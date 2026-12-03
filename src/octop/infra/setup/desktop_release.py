@@ -117,17 +117,22 @@ class _ZipOutput(io.RawIOBase):
         return data
 
 
+def installer_download_name(origin: str, extension: str) -> str:
+    origin = origin.rstrip("/")
+    if not origin:
+        return f"mosswork-default{extension}"
+    encoded = base64.urlsafe_b64encode(origin.encode("utf-8")).decode("ascii").rstrip("=")
+    name = f"mosswork-{encoded}.company{extension}"
+    # Leave room for the copy suffix Finder and browsers add on repeated downloads.
+    if len(name) > 245:
+        raise ValueError("MOSSWORK_COMPANY_URL exceeds the 168-byte installer address limit")
+    return name
+
+
 def configured_installer(path: Path, origin: str) -> Iterator[bytes]:
     """Stream the original native installer and per-user provisioning files."""
-    windows = path.suffix == ".exe"
-    entry = "Install.cmd" if windows else "Install.command"
-    launcher = (Path(__file__).with_name("client_installer") / entry).read_text(encoding="utf-8")
-    info = zipfile.ZipInfo(f"mosswork-install/{entry}")
-    info.create_system = 3
-    info.external_attr = 0o100755 << 16
     output = _ZipOutput()
     with path.open("rb") as source, zipfile.ZipFile(output, "w") as archive:
-        archive.writestr(info, launcher.replace("\n", "\r\n") if windows else launcher)
         archive.writestr(zipfile.ZipInfo("mosswork-install/payload/server-url.txt"), origin + "\n")
         native = zipfile.ZipInfo(f"mosswork-install/payload/mosswork{path.suffix}")
         native.file_size = os.fstat(source.fileno()).st_size

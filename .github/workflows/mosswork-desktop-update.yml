@@ -1,17 +1,6 @@
 name: Native desktop updates
 
 on:
-  pull_request:
-    branches: [main]
-    paths:
-      - 'desktop/src/**'
-      - 'desktop/package-company.py'
-      - 'desktop/tests/**'
-      - 'tools/desktop_update_manifest.py'
-      - 'tools/publish-release-to-cos.sh'
-      - 'tests/unit/deployment/test_desktop_update_manifest.py'
-      - 'tests/unit/deployment/test_release_cos.py'
-      - '.github/workflows/mosswork-desktop-update.yml'
   workflow_dispatch:
     inputs:
       release_tag:

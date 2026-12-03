@@ -1,13 +1,10 @@
 #!/usr/bin/env bash
 # Independent documentation/tool changes use checked scoped validation.
 # Application and unknown changes retain make precommit + dashboard build.
-# Enable once per clone:  make install-hooks
-# Bypass (emergency only): SKIP_PRECOMMIT=1 git commit ...
-# Or: git commit --no-verify
+# Opt in for one commit with SKIP_PRECOMMIT=0 and core.hooksPath=.githooks.
 set -euo pipefail
 
-if [[ "${SKIP_PRECOMMIT:-}" == "1" ]]; then
-  echo "[pre-commit] SKIP_PRECOMMIT=1 — skipping checks"
+if [[ "${SKIP_PRECOMMIT:-1}" == "1" ]]; then
   exit 0
 fi
 

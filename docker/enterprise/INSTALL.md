@@ -1,6 +1,6 @@
 # moss-server 镜像部署
 
-服务端通过 Docker Compose 运行 moss-server、通信服务和 PostgreSQL。客户端名称为 **mosswork**。安装器将同版本的 macOS ARM64 DMG 和 Windows x64 EXE 部署到服务端文件系统。服务端使用同一份企业 ZIP 提供首次安装和自动更新。员工从内网登录页下载完整安装包，桌面客户端也从当前连接的服务端检查和下载更新。
+服务端通过 Docker Compose 运行 moss-server、通信服务和 PostgreSQL。客户端名称为 **mosswork**。安装器将同版本的 macOS ARM64 DMG 和 Windows x64 EXE 部署到服务端文件系统。服务端为首次安装提供原生安装包，为自动更新提供 ZIP。员工从内网登录页下载完整安装包，桌面客户端也从当前连接的服务端检查和下载更新。
 
 ## 客户端默认服务器地址
 
@@ -10,7 +10,7 @@
 MOSSWORK_COMPANY_URL=https://ai.example.com/
 ```
 
-首次部署前可编辑部署包中的 `.env`。已有实例修改安装目录中的 `.env` 后，运行 `sudo bash /opt/moss-server/start.sh` 重新载入容器配置。员工在登录页下载企业安装 ZIP，完整解压后运行 `Install.cmd`（Windows）或 `Install.command`（macOS），按原生安装提示完成安装。下次打开客户端即可登录。地址留空或省略时，安装入口沿用客户端默认地址。修改服务端配置后，请下载新包以取得新地址。
+首次部署前可编辑部署包中的 `.env`。已有实例修改安装目录中的 `.env` 后，运行 `sudo bash /opt/moss-server/start.sh` 重新载入容器配置。员工在登录页下载对应平台的安装包。Windows 保留下载文件名，直接运行 EXE 并确认企业地址。macOS 保留下载文件名，打开 DMG 并双击「安装 mosswork」，确认显示的企业地址。两种下载文件名均支持最多 168 个 UTF-8 字节的服务器地址，超出时请使用较短的企业域名。下次打开客户端即可登录。地址留空或省略时，安装入口沿用客户端默认地址。修改服务端配置后，请下载新包以取得新地址。
 
 ## 私有客户端发行源
 

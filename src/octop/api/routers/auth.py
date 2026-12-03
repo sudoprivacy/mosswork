@@ -7,8 +7,8 @@ import logging
 import time
 from typing import Any, Literal
 
-from fastapi import APIRouter, Depends, File, Request, Response, UploadFile
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi import APIRouter, Depends, File, HTTPException, Request, Response, UploadFile
+from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
 from octop import __version__
@@ -17,7 +17,7 @@ from octop.api.deps import _decode, current_user, extract_raw_token, get_server,
 from octop.infra.auth.captcha import current_env, ensure_captcha, load_effective, public_config
 from octop.infra.auth.tokens import session_id
 from octop.infra.errors import ErrorCode, MossworkError
-from octop.infra.setup.desktop_release import configured_installer, installer_path
+from octop.infra.setup.desktop_release import installer_download_name, installer_path
 from octop.infra.users.email import normalize_email
 from octop.infra.users.permissions import effective_permissions
 from octop.infra.utils.locale import normalize_locale
@@ -117,7 +117,7 @@ def client_downloads(server: Any = Depends(get_server)) -> ClientDownloadsRespon
     responses={
         200: {
             "content": {
-                "application/zip": {"schema": {"type": "string", "format": "binary"}},
+                "application/x-apple-diskimage": {"schema": {"type": "string", "format": "binary"}},
                 "application/octet-stream": {"schema": {"type": "string", "format": "binary"}},
             }
         }
@@ -131,13 +131,15 @@ def client_download(
     if version is not None and version != __version__:
         raise MossworkError.localized(ErrorCode.NOT_FOUND)
     path = installer_path(server.services.config, server.paths.root, __version__, platform)
-    return StreamingResponse(
-        configured_installer(path, server.services.config.company_url or ""),
-        media_type="application/zip",
-        headers={
-            "Content-Disposition": f'attachment; filename="{path.stem}.zip"',
-            "Cache-Control": "no-store",
-        },
+    try:
+        name = installer_download_name(server.services.config.company_url or "", path.suffix)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return FileResponse(
+        path,
+        filename=name,
+        media_type="application/x-apple-diskimage" if platform == "macos" else "application/octet-stream",
+        headers={"Cache-Control": "no-store"},
     )
 
 

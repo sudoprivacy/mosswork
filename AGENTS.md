@@ -4,6 +4,8 @@
 
 本仓库采用以下发行约定：对外名称 mosswork，项目仓库 https://github.com/sudoprivacy/mosswork；主项目和自有通信服务使用 MIT。当前版本不因资料整理自动升级。仅在维护者明确要求时修改版本或提交 Git，不主动推送。只运行受影响模块及关联检查。原生企业客户端使用本仓库官方 COS 稳定清单更新完整客户端，目标架构以 desktop/src/internal/desktopupdate/targets.json 为准。服务器/Python 包在线自更新与上游安装脚本保持停用，不得通过上游 PyPI 包覆盖本分支。公开源码必须使用 tools/export_public_source.py 导出，排除本地记录、Git 历史和限制再分发的材料；上游自动发布工作流在公开副本中归档为 inactive。发布事项以 docs/open-source-release.md 为准。
 
+维护者要求发布 Release 时，默认跳过测试套件和提交钩子，直接构建并发布正式 GitHub Release。macOS 安装包在 CI 中完成 Developer ID 签名和 Apple 公证。维护者另行要求测试时再运行指定测试。
+
 同一次正式发布之前，所有源码修改统一累积在本仓库，只维护一个当前待发布入口。准备或刷新候选源码时，按既定公开源码范围导出完整当前工作区，包括未提交修改和新增测试，不按本次对话或修复批次挑选文件。尚未验证的改动应列为待验证项，不得静默漏出候选范围。旧候选快照仅作历史记录；后续修改继续更新同一待发布版本。维护者明确要求发布时，再核对完整差异并统一构建安装包和运行时工具包。
 
 桌面客户端名称为 mosswork，服务端展示名称为 moss-server；Python 发行包与命令使用 mosswork，源码模块位于 src/octop，环境变量使用 MOSSWORK_ 前缀。自有引擎 moss-harness 位于 packages/moss-harness，Python 模块为 moss_harness，与主项目统一构建发布。moss-memory、moss-browser、moss-gateway 同样位于 packages/，Python 模块使用下划线名称，四个组件均通过 uv workspace 从本仓库构建；历史版权与来源记录保持可追溯。
@@ -207,7 +209,7 @@ cd dashboard && npx tsc -b             # frontend typecheck (after UI changes)
 make build-frontend                     # dashboard/ → src/octop/dashboard/
 ```
 
-**本地提交钩子**默认通过 `SKIP_PRECOMMIT=1 git commit …` 跳过。提交前单独运行受影响模块及关联检查。维护者明确要求运行提交钩子时，使用 `git -c core.hooksPath=.githooks commit …`。
+**本地提交钩子**默认关闭。提交前单独运行受影响模块及关联检查。维护者明确要求运行提交钩子时，使用 `SKIP_PRECOMMIT=0 git -c core.hooksPath=.githooks commit …`。
 
 ## 7. Key patterns
 

@@ -87,6 +87,7 @@ def actual_tool_history(tmp_path, request):
         and not key.startswith("GIT_")
     }
     environment.update(
+        SKIP_PRECOMMIT="0",
         UV_NO_SYNC="1",
         UV_PROJECT_ENVIRONMENT=sys.prefix,
         UV_PYTHON=sys.executable,
@@ -373,7 +374,8 @@ def git(root: Path, *argv: str) -> str:
 
 
 @pytest.fixture
-def repo(tmp_path: Path) -> Path:
+def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    monkeypatch.setenv("SKIP_PRECOMMIT", "0")
     root = tmp_path / "repo"
     root.mkdir()
     git(root, "init", "-q")

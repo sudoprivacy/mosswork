@@ -89,6 +89,12 @@ Section
         File "/oname=${MOSSWORK_COMPANY_RUNTIME_NAME}" "${MOSSWORK_COMPANY_RUNTIME_ZIP}"
     !endif
 
+    !ifdef MOSSWORK_COMPANY_OFFLINE
+        ; Server preconfiguration is optional. Continue if it cannot be applied.
+        nsExec::Exec '"$INSTDIR\${PRODUCT_EXECUTABLE}" --apply-installer-origin "$EXEFILE"'
+        Pop $0
+    !endif
+
     ; Replace shortcuts from the previous display name during upgrades.
     Delete "$SMPROGRAMS\mosswork.lnk"
     Delete "$DESKTOP\mosswork.lnk"

@@ -5419,7 +5419,7 @@
   },
   "login": {
     "clientDownloads": {
-      "installConfigured": "解压 ZIP 后，Windows 运行 Install.cmd，macOS 运行 Install.command。",
+      "installConfigured": "Windows 双击下载的 EXE 安装。macOS 打开 DMG，双击「安装 mosswork」。",
       "title": "下载客户端",
       "loading": "正在获取下载链接…",
       "unavailable": "暂时无法获取下载链接，请刷新后重试。",

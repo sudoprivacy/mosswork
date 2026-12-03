@@ -5419,7 +5419,7 @@
   },
   "login": {
     "clientDownloads": {
-      "installConfigured": "Extract the ZIP and run Install.cmd on Windows or Install.command on Mac.",
+      "installConfigured": "On Windows, open the downloaded EXE. On Mac, open the DMG and double-click the installer.",
       "title": "Download desktop client",
       "loading": "Loading download links…",
       "unavailable": "Download links are unavailable. Please refresh and try again.",

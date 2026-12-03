@@ -401,6 +401,13 @@ func (a *App) requestQuit() {
 func main() {
 	// Helpers must run before tool preparation, account loading or GUI startup.
 	updater.HandleHelperMode()
+	if runtime.GOOS == "windows" && companyOnly && len(os.Args) == 3 && os.Args[1] == "--apply-installer-origin" {
+		if err := writeInstallerOrigin(windowsInstallerOrigin(os.Args[2])); err != nil {
+			log.Print(err)
+			os.Exit(1)
+		}
+		return
+	}
 	if len(os.Args) == 2 && os.Args[1] == "--verify-private-payload" {
 		if err := verifyPrivatePayload(); err != nil {
 			log.Print(formatDesktopError(err))

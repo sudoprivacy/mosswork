@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import io
-import zipfile
 from pathlib import Path
 
 import httpx
@@ -107,16 +105,11 @@ async def test_public_client_downloads_match_running_server(client, monkeypatch,
         assert url == f"/api/auth/client-downloads/{platform}?version={version}"
         download = await c.get(url)
         assert download.status_code == 200
-        assert f"{path.stem}.zip" in download.headers["content-disposition"]
-        with zipfile.ZipFile(io.BytesIO(download.content)) as bundle:
-            assert bundle.testzip() is None
-            expected = b"https://company.example.test" if links["configured"] else b""
-            assert bundle.read("mosswork-install/payload/server-url.txt").strip() == expected
-            assert (
-                bundle.read(f"mosswork-install/payload/mosswork{path.suffix}") == path.read_bytes()
-            )
-            entry = "Install.cmd" if platform == "windows" else "Install.command"
-            assert bundle.getinfo(f"mosswork-install/{entry}").external_attr >> 16 & 0o100
+        from octop.infra.setup.desktop_release import installer_download_name
+
+        origin = "https://company.example.test" if links["configured"] else ""
+        assert installer_download_name(origin, path.suffix) in download.headers["content-disposition"]
+        assert download.content == path.read_bytes()
 
     monkeypatch.setattr(auth, "__version__", "0.0.6")
     assert (await c.get(links["windows_url"])).status_code == 404

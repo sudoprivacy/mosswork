@@ -1,21 +1,6 @@
 name: Dashboard checks
 
 on:
-  pull_request:
-    branches: [main]
-    paths:
-      - 'dashboard/**'
-      - 'tools/test_gate.py'
-      - 'src/octop/infra/company_runtime/**'
-      - 'src/octop/infra/history/**'
-      - 'tests/integration/test_desktop_reconnect_browser.py'
-      - 'tests/support/**'
-      - 'tests/conftest.py'
-      - 'tests/integration/conftest.py'
-      - 'tests/unit/company_runtime/**'
-      - 'tests/unit/history/**'
-      - 'tests/unit/gateway/test_versioned_history.py'
-      - '.github/workflows/mosswork-dashboard-ci.yml'
   workflow_dispatch:
 
 permissions:

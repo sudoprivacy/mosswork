@@ -252,7 +252,9 @@ def verify_distribution(dmg, update, team, identifier, architectures, version, *
     with tempfile.TemporaryDirectory(prefix="mosswork-signature-") as temporary:
         root = Path(temporary)
         with mounted_dmg(dmg, root / "mounted", runner=runner) as mount:
-            app = one_app(mount)
+            # stapler needs the bundle itself, not the updater's compatibility symlink.
+            app = (mount / "mosswork.app").resolve(strict=True)
+            app.relative_to(mount.resolve())
             dmg_identity = signed_app(app, team, identifier, architectures, version, runner=runner)
             dmg_files = content_manifest(app)
         runner("ditto", "-x", "-k", str(update), str(root / "update"))

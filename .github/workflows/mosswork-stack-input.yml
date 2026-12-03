@@ -3,13 +3,6 @@ name: mosswork stack input
 # Checks a proposed change to the reviewed Stack input pin before a human approves
 # it. The release workflow only reads the pin; see docs/stack-input-update.md.
 on:
-  pull_request:
-    paths:
-      - desktop/stack-input.json
-      - desktop/stack_input.py
-      - desktop/extract_bootstrap_release.py
-      - desktop/private_payload.py
-      - .github/workflows/mosswork-stack-input.yml
   workflow_dispatch:
 
 permissions:

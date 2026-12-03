@@ -20,6 +20,14 @@ _spec.loader.exec_module(module)
 
 
 class CompanyPackageTest(unittest.TestCase):
+    def test_windows_server_preconfiguration_cannot_abort_installation(self):
+        script = (
+            Path(__file__).resolve().parents[1] / "src/build/windows/nsis/project.nsi"
+        ).read_text()
+        commands = script.split("!ifdef MOSSWORK_COMPANY_OFFLINE", 1)[1].split("!endif", 1)[0]
+        self.assertIn('--apply-installer-origin "$EXEFILE"', commands)
+        self.assertNotRegex(commands, r"(?im)^\s*(?:Abort|MessageBox|SetErrorLevel)\b")
+
     def test_uninstall_preserves_employee_workspace_files(self):
         script = (
             Path(__file__).resolve().parents[1] / "src/build/windows/nsis/project.nsi"
@@ -262,7 +270,7 @@ def test_single_arch_build_needs_only_its_own_payload(
             Path(args[args.index("-o") + 1]).write_bytes(b"shell")
         elif args[:3] == ("wails3", "generate", "icons"):
             Path(args[args.index("-macfilename") + 1]).write_bytes(b"icon")
-        elif args[:2] == ("hdiutil", "create"):
+        elif args[0] == "uvx" and "dmgbuild" in args:
             Path(args[-1]).write_bytes(b"dmg")
         elif args[0] == "makensis":
             name = next(
@@ -363,8 +371,6 @@ def test_single_arch_build_needs_only_its_own_payload(
     updates = list(output.glob("*-update.*"))
     assert len(updates) == 1
     assert updates[0].name.startswith("mosswork-company-")
-    if platform == "darwin":
-        assert links == [("/Applications", output.parent / "build-company/dmg/Applications")]
     if platform == "windows":
         assert updates[0].read_bytes() == b"shell"
         assert not any("MOSSWORK_COMPANY_RUNTIME_ZIP=" in str(args) for args, _ in commands)

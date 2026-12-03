@@ -59,7 +59,7 @@ In a shared linked worktree, enable the hook for the commit without changing
 other worktrees' Git settings:
 
 ```sh
-git -c core.hooksPath=.githooks commit -m "Describe the change"
+SKIP_PRECOMMIT=0 git -c core.hooksPath=.githooks commit -m "Describe the change"
 ```
 
 For a standalone clone, `make install-hooks` remains available. Hooks are checked

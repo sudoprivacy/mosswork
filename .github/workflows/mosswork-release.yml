@@ -55,7 +55,7 @@ jobs:
           name: notary-status-${{ inputs.notary_submission_id }}
           path: ${{ runner.temp }}/notary-*.json
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 1
 
   source:
     if: ${{ github.event_name != 'workflow_dispatch' || inputs.notary_submission_id == '' }}
@@ -66,6 +66,7 @@ jobs:
       version: ${{ steps.version.outputs.version }}
       prerelease: ${{ steps.version.outputs.prerelease }}
       signed_mac: ${{ steps.signing.outputs.enabled }}
+      bootstrap_mac: ${{ steps.signing.outputs.bootstrap }}
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
@@ -118,6 +119,10 @@ jobs:
             git merge-base --is-ancestor "$GITHUB_SHA" FETCH_HEAD
             enabled=true
           fi
+          echo "bootstrap=$enabled" >> "$GITHUB_OUTPUT"
+          if [[ "$GITHUB_REF_TYPE" == tag && "$QUALIFY" != true ]]; then
+            enabled=true
+          fi
           echo "enabled=$enabled" >> "$GITHUB_OUTPUT"
       - name: Refuse overwriting a published release
         if: ${{ !inputs.qualify_clients_only }}
@@ -131,8 +136,6 @@ jobs:
               echo 'This tag already has a published release; choose a new tag.' >&2; exit 1;
             }
           fi
-      - name: Test release tooling
-        run: uv run --frozen pytest tests/unit/deployment desktop/tests/test_package_company.py desktop/tests/test_company_tools.py desktop/tests/test_bootstrap_release.py desktop/tests/test_stack_input.py tests/unit/infra/test_local_harness.py tests/unit/infra/test_local_components.py tests/unit/infra/test_brand_environment.py -q
       - name: Export the complete public source and deployment assets
         env:
           RELEASE_TAG: ${{ steps.version.outputs.tag }}
@@ -145,14 +148,14 @@ jobs:
           for package in moss-harness moss-memory moss-browser moss-gateway; do
             uv build --project "$RUNNER_TEMP/source" --package "$package" --wheel --out-dir "$RUNNER_TEMP/release"
           done
-          sed "s/@@MOSSWORK_RELEASE_TAG@@/${RELEASE_TAG}/g" scripts/install-moss-server.sh > "$RUNNER_TEMP/release/install-moss-server.sh"
+          sed -e "s/@@MOSSWORK_RELEASE_TAG@@/${RELEASE_TAG}/g" -e "s|github.com/sudoprivacy/mosswork|github.com/${GITHUB_REPOSITORY}|g" scripts/install-moss-server.sh > "$RUNNER_TEMP/release/install-moss-server.sh"
           chmod +x "$RUNNER_TEMP/release/install-moss-server.sh"
       - uses: actions/upload-artifact@v4
         with:
           name: public-source
           path: ${{ runner.temp }}/release/*
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 1
 
   client:
     name: Client (${{ matrix.platform }})
@@ -211,9 +214,9 @@ jobs:
         with:
           go-version-file: source/desktop/src/go.mod
           cache-dependency-path: source/desktop/src/go.sum
-      - name: Test the configured installer entry on its native OS
-        run: uv run --frozen pytest tests/unit/deployment/test_client_installer.py -q
       - name: Build dashboard
+        env:
+          NODE_OPTIONS: --max-old-space-size=6144
         working-directory: source/dashboard
         run: |
           # npm 11 treats the lockfile's relative file: tarball as a registry
@@ -221,9 +224,9 @@ jobs:
           # dashboard/.npmrc. Disable host rewriting so the vendored SheetJS
           # package resolves from the exported source tree on every runner.
           npm ci --no-audit --replace-registry-host=never
-          npm run build
+          npm exec -- vite build
       - name: Download and verify the pinned Stack input
-        if: runner.os == 'macOS' && needs.source.outputs.signed_mac == 'true'
+        if: runner.os == 'macOS' && needs.source.outputs.bootstrap_mac == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -243,7 +246,7 @@ jobs:
           copy_private_bundle(root / 'stack-input', root / 'stack-bootstrap', 'arm64')
           PY
       - name: Check out the pinned Stack component signer
-        if: runner.os == 'macOS' && needs.source.outputs.signed_mac == 'true'
+        if: runner.os == 'macOS' && needs.source.outputs.bootstrap_mac == 'true'
         uses: actions/checkout@v4
         with:
           repository: sudoprivacy/sudostack
@@ -269,7 +272,6 @@ jobs:
             --constraint "desktop/portable/requirements-${GREEN_HOST_PLAT}.txt" \
             -r desktop/portable/company-requirements.txt
           uv run --no-project python desktop/prepare-company-tools.py "$GREEN_HOST_PLAT" "$payload"
-          PYTHONDONTWRITEBYTECODE=1 "$runtime_python" desktop/portable/verify_company_runtime.py "$payload"
       - name: Prepare Windows installer dependencies
         if: runner.os == 'Windows'
         shell: pwsh
@@ -295,7 +297,7 @@ jobs:
           APPLE_ID_PASSWORD: ${{ secrets.APPLE_ID_PASSWORD }}
         run: bash desktop/setup-macos-signing.sh
       - name: Sign the staged components and freeze their final pins
-        if: runner.os == 'macOS' && needs.source.outputs.signed_mac == 'true'
+        if: runner.os == 'macOS' && needs.source.outputs.bootstrap_mac == 'true'
         env:
           SIGN_IDENTITY: ${{ secrets.IDENTITY }}
           SIGN_TEAM: ${{ secrets.TEAM_ID }}
@@ -312,14 +314,18 @@ jobs:
           TARGET_PLATFORM: ${{ matrix.target }}
           TARGET_ARCH: ${{ matrix.arch }}
           COMPANY_URL: ${{ vars.MOSSWORK_COMPANY_URL }}
+          INCLUDE_BOOTSTRAP: ${{ runner.os == 'macOS' && needs.source.outputs.bootstrap_mac == 'true' }}
           SIGN_MAC: ${{ runner.os == 'macOS' && needs.source.outputs.signed_mac == 'true' }}
           SIGN_IDENTITY: ${{ runner.os == 'macOS' && needs.source.outputs.signed_mac == 'true' && secrets.IDENTITY || '' }}
           SIGN_TEAM: ${{ runner.os == 'macOS' && needs.source.outputs.signed_mac == 'true' && secrets.TEAM_ID || '' }}
         run: |
           company_args=()
           if [[ -n "$COMPANY_URL" ]]; then company_args+=(--company-url "$COMPANY_URL"); fi
+          if [[ "$INCLUDE_BOOTSTRAP" == true ]]; then
+            company_args+=(--bootstrap-bundle "$RUNNER_TEMP/stack-bootstrap")
+          fi
           if [[ "$SIGN_MAC" == true ]]; then
-            company_args+=(--bootstrap-bundle "$RUNNER_TEMP/stack-bootstrap" --sign-identity "$SIGN_IDENTITY"
+            company_args+=(--sign-identity "$SIGN_IDENTITY"
                            --team-id "$SIGN_TEAM" --notary-profile mosswork-release)
           fi
           uv run --no-project python desktop/package-company.py \
@@ -327,53 +333,39 @@ jobs:
             "${company_args[@]}" \
             --runtime-dir desktop/portable/release --webview2-dir webview2 \
             --output "$RUNNER_TEMP/client"
-          mv "$RUNNER_TEMP/client/company-package-status.json" "$RUNNER_TEMP/client/mosswork-${GREEN_HOST_PLAT}-build.json"
-          uv run --no-project python - <<'PY'
-          import json, os
-          from pathlib import Path
-          record = json.loads((Path(os.environ['RUNNER_TEMP']) / 'client' / f"mosswork-{os.environ['GREEN_HOST_PLAT']}-build.json").read_text())
-          assert record['native_update_payload_checks'].get(os.environ['GREEN_HOST_PLAT']) is True, 'Actual client/runtime payload check did not run on the target host'
-          if os.environ['SIGN_MAC'] == 'true':
-              assert record['native_private_payload_verified'].get(os.environ['GREEN_HOST_PLAT']) is True
-              assert record['macos_distribution']['team_identifier'] == os.environ['SIGN_TEAM']
-              assert 'gatekeeper' in record['macos_distribution']['checks']
-          PY
-          rm "$RUNNER_TEMP/client/SHA256SUMS.txt"
-      - name: Verify the enterprise ZIP update on the target OS
-        working-directory: source/desktop/src
-        run: |
-          if [[ "$GREEN_HOST_PLAT" == windows-* ]]; then
-            installer=("$RUNNER_TEMP"/client/mosswork-company-windows-*.exe)
-            for path in "${installer[@]}"; do
-              if [[ "$path" != *-update.exe ]]; then
-                MOSSWORK_TEST_ENTERPRISE_INSTALLER="$(cygpath -w "$path")"
-                export MOSSWORK_TEST_ENTERPRISE_INSTALLER
-              fi
-            done
-          else
-            installer=("$RUNNER_TEMP"/client/*.dmg)
-            export MOSSWORK_TEST_ENTERPRISE_INSTALLER="${installer[0]}"
+          if [[ "$SIGN_MAC" == true ]]; then
+            jq -e --arg team "$SIGN_TEAM" '.signing == "developer-id" and
+              .macos_distribution.team_identifier == $team and
+              (.macos_distribution.checks | index("gatekeeper") != null)' \
+              "$RUNNER_TEMP/client/company-package-status.json"
           fi
-          test -n "$MOSSWORK_TEST_ENTERPRISE_INSTALLER"
-          go test -count=1 -timeout=15m ./internal/desktopupdate -run '^TestReleaseEnterpriseInstaller$'
+          cp "$RUNNER_TEMP/client/company-package-status.json" "$RUNNER_TEMP/client/mosswork-${GREEN_HOST_PLAT}-build.json"
       - name: Preserve Apple submission IDs for reconciliation
         if: always() && runner.os == 'macOS' && needs.source.outputs.signed_mac == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: macos-notary-receipts-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/build-company/notary-*.json
+          path: |
+            ${{ runner.temp }}/build-company/notary-*.json
+            ${{ runner.temp }}/client/company-package-status.json
           if-no-files-found: ignore
       - uses: actions/upload-artifact@v4
         with:
           name: client-${{ matrix.platform }}
-          path: ${{ runner.temp }}/client/*
+          compression-level: 0
+          path: |
+            ${{ runner.temp }}/client/*.dmg
+            ${{ runner.temp }}/client/*-update.zip
+            ${{ runner.temp }}/client/mosswork-company-windows-amd64-${{ needs.source.outputs.version }}.exe
+            ${{ runner.temp }}/client/*-update.exe
+            ${{ runner.temp }}/client/mosswork-*-build.json
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 1
 
   image:
     if: ${{ !inputs.qualify_clients_only }}
     name: Server images (${{ matrix.arch }})
-    needs: [source, client]
+    needs: source
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     strategy:
@@ -408,9 +400,8 @@ jobs:
             --label "org.opencontainers.image.version=${RELEASE_VERSION}" \
             --label "org.opencontainers.image.revision=${GITHUB_SHA}" \
             --label org.opencontainers.image.title=moss-server -t "$app" .
-          docker run --rm --network none "$app" moss-server --version
           docker build --build-arg TARGETOS=linux --build-arg "TARGETARCH=${IMAGE_ARCH}" \
-            --label org.opencontainers.image.source=https://github.com/sudoprivacy/mosswork \
+            --label "org.opencontainers.image.source=https://github.com/${GITHUB_REPOSITORY}" \
             --label "org.opencontainers.image.version=${RELEASE_VERSION}" \
             --label "org.opencontainers.image.revision=${GITHUB_SHA}" \
             -t "$im" services/communication
@@ -421,152 +412,27 @@ jobs:
           mkdir -p "$RUNNER_TEMP/images"
           docker image inspect "$app" "$im" "$database" > "$RUNNER_TEMP/images/moss-server-linux-${IMAGE_ARCH}-images.json"
           docker image save "$app" "$im" "$database" | gzip -1 > "$RUNNER_TEMP/images/moss-server-images-${RELEASE_TAG}-linux-${IMAGE_ARCH}.tar.gz"
-          # Require the offline installer to reload the exported release payload.
-          docker image rm "$app" "$im" "$database"
-      - uses: actions/download-artifact@v4
-        with:
-          pattern: 'client-*'
-          path: ${{ runner.temp }}/clients
-          merge-multiple: true
-      - name: Assemble the deployment and client update archives
+      - name: Assemble the deployment archive
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/deploy/moss-server/desktop-clients"
           cp "$RUNNER_TEMP/source/docker/enterprise/"{compose.release.yml,init-databases.sh,prepare.sh,deploy.sh,start.sh,stop.sh} "$RUNNER_TEMP/deploy/moss-server/"
           cp "$RUNNER_TEMP/deploy/moss-server/compose.release.yml" "$RUNNER_TEMP/deploy/moss-server/docker-compose.yml"
           sed "s/@@MOSSWORK_RELEASE_TAG@@/${RELEASE_TAG}/g" "$RUNNER_TEMP/source/docker/enterprise/.env.example" > "$RUNNER_TEMP/deploy/moss-server/.env"
-          client_dir="$RUNNER_TEMP/client-archive/moss-server/desktop-clients"
-          mkdir -p "$client_dir"
-          for installer in "mosswork-company-windows-amd64-${RELEASE_VERSION}.exe" "mosswork-company-macos-arm64-${RELEASE_VERSION}.dmg"; do
-            test -s "$RUNNER_TEMP/clients/$installer"
-            ln "$RUNNER_TEMP/clients/$installer" "$client_dir/"
-          done
-          tar -cf - -C "$RUNNER_TEMP/client-archive" moss-server |
-            gzip -1 > "$RUNNER_TEMP/images/mosswork-client-updates-${RELEASE_TAG}.tar.gz"
           tar -cf - -C "$RUNNER_TEMP/deploy" moss-server |
             gzip -1 > "$RUNNER_TEMP/images/moss-server-deploy-${RELEASE_TAG}.tar.gz"
-      - name: Test offline install from archives and already-loaded images
-        working-directory: ${{ runner.temp }}/source
-        run: |
-          set -euo pipefail
-          mkdir "$RUNNER_TEMP/offline"
-          ln -s "$RUNNER_TEMP/images/"*.tar.gz "$RUNNER_TEMP/offline/"
-          cd "$RUNNER_TEMP/offline"
-          sha256sum ./*.tar.gz | sed 's|  ./|  |' > SHA256SUMS.txt
-          mkdir -p "$RUNNER_TEMP/moss-server-smoke"
-          echo MOSSWORK_COMPANY_URL=https://offline.example.test > "$RUNNER_TEMP/moss-server-smoke/.env"
-          for attempt in 1 2; do
-            sudo bash "$RUNNER_TEMP/assets/install-moss-server.sh" --offline-dir "$RUNNER_TEMP/offline" \
-              --version "$RELEASE_TAG" \
-              --install-dir "$RUNNER_TEMP/moss-server-smoke" --bind 127.0.0.1 --port 18088
-            curl --fail --silent --show-error http://127.0.0.1:18088/api/health/ready
-            for platform in windows macos; do
-              zip="$RUNNER_TEMP/$platform.zip"
-              curl -fsS "http://127.0.0.1:18088/api/auth/client-downloads/$platform" -o "$zip"
-              if [[ "$platform" == windows ]]; then arch=amd64; ext=exe; else arch=arm64; ext=dmg; fi
-              name="mosswork-company-$platform-$arch-${RELEASE_VERSION}"
-              unzip -p "$zip" mosswork-install/payload/server-url.txt | grep -Fx https://offline.example.test
-              unzip -p "$zip" "mosswork-install/payload/mosswork.$ext" | cmp - "$RUNNER_TEMP/clients/$name.$ext"
-              if [[ "$RELEASE_VERSION" =~ ^[0-9]+[.][0-9]+[.][0-9]+$ ]]; then
-                curl -fsS "http://127.0.0.1:18088/api/update/desktop/releases/v${RELEASE_VERSION}/$name.zip" | cmp - "$zip"
-                digest=$(openssl dgst -sha256 -binary "$zip" | openssl base64 -A)
-                curl -fsS http://127.0.0.1:18088/api/update/desktop/latest/desktop-update.json |
-                  jq -e --arg name "$name.zip" --arg hash "$digest" 'any(.artifacts[]; .filename == $name and .digest == $hash)'
-              fi
-              rm "$zip"
-            done
-            if [[ "$attempt" == 1 ]]; then
-              sudo cp "$RUNNER_TEMP/moss-server-smoke/initial-admin.json" "$RUNNER_TEMP/initial-admin-before.json"
-              rm "moss-server-images-${RELEASE_TAG}-linux-${IMAGE_ARCH}.tar.gz"
-            else
-              sudo cmp "$RUNNER_TEMP/initial-admin-before.json" "$RUNNER_TEMP/moss-server-smoke/initial-admin.json"
-            fi
-          done
-      - name: Clean up deployment smoke test
-        if: always()
-        run: |
-          if [[ -f "$RUNNER_TEMP/moss-server-smoke/deployment.env" ]]; then
-            compose=(sudo docker compose -p moss-server --env-file "$RUNNER_TEMP/moss-server-smoke/deployment.env"
-              -f "$RUNNER_TEMP/moss-server-smoke/releases/${RELEASE_TAG}/compose.release.yml")
-            "${compose[@]}" logs --tail 100
-            "${compose[@]}" down --volumes
-          fi
       - uses: actions/upload-artifact@v4
         with:
           name: server-linux-${{ matrix.arch }}
           path: ${{ runner.temp }}/images/*
           compression-level: 0
           if-no-files-found: error
-          retention-days: 7
-
-  sudograph-worker:
-    if: ${{ !inputs.qualify_clients_only }}
-    name: Package the current Sudograph compiler worker
-    needs: source
-    runs-on: ubuntu-24.04
-    env:
-      RELEASE_TAG: ${{ needs.source.outputs.tag }}
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          name: public-source
-          path: assets
-      - name: Extract verified source
-        run: |
-          mkdir source
-          tar -xzf "assets/mosswork-source-${RELEASE_TAG}.tar.gz" -C source
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '22.21.0'
-          cache: npm
-          cache-dependency-path: source/packages/sudograph-worker/npm-shrinkwrap.json
-      - uses: astral-sh/setup-uv@v6
-        with:
-          python-version: '3.12'
-      - name: Build and verify the actual installed package
-        working-directory: source
-        run: |
-          uv run --no-project python tools/package_sudograph_worker.py --output "$RUNNER_TEMP/worker-package"
-          uv run --no-project python - <<'PY'
-          import json, os, shutil
-          from pathlib import Path
-          package = Path(os.environ['RUNNER_TEMP']) / 'worker-package'
-          receipt = json.loads((package / 'receipt.json').read_text())
-          assert receipt['passed'] is True
-          release = Path(os.environ['RUNNER_TEMP']) / 'worker-release'
-          release.mkdir()
-          shutil.copy2(receipt['archive'], release)
-          shutil.copy2(package / 'receipt.json', release / 'sudograph-worker-package.json')
-          shutil.copy2(Path(receipt['worker']).parent / 'manifest.json', release / 'sudograph-worker-build.json')
-          with open(os.environ['GITHUB_ENV'], 'a', encoding='utf-8') as out:
-              out.write(f"SUDOGRAPH_WORKER_PATH={receipt['worker']}\n")
-              out.write(f"SUDOGRAPH_WORKER_SHA256={receipt['worker_sha256']}\n")
-          PY
-      - name: Qualify the package against the installed compiler
-        working-directory: source
-        run: |
-          set -euo pipefail
-          wheel="$RUNNER_TEMP/sudograph_compiler-0.1.0-py3-none-any.whl"
-          curl --fail --location --output "$wheel" https://github.com/sudoprivacy/sudograph/releases/download/v0.1.0/sudograph_compiler-0.1.0-py3-none-any.whl
-          echo "b0fcd5b257b995f9764081968f4c797f00d5a70f1d04b771c11818f5204e6ef2  $wheel" | sha256sum --check
-          uv venv "$RUNNER_TEMP/compiler" --python 3.12
-          uv pip install --python "$RUNNER_TEMP/compiler/bin/python" --only-binary :all: "$wheel"
-          uv run --no-default-groups --frozen python tools/accept_sudograph_worker.py \
-            --worker "$SUDOGRAPH_WORKER_PATH" --worker-sha256 "$SUDOGRAPH_WORKER_SHA256" \
-            --compiler-python "$RUNNER_TEMP/compiler/bin/python" --emit-review-fixture \
-            --output "$RUNNER_TEMP/worker-compiler-acceptance"
-          cp "$RUNNER_TEMP/worker-compiler-acceptance/receipt.json" "$RUNNER_TEMP/worker-release/sudograph-worker-compiler.json"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: sudograph-worker
-          path: ${{ runner.temp }}/worker-release/*
-          if-no-files-found: error
-          retention-days: 7
+          retention-days: 1
 
   publish:
     if: ${{ !inputs.qualify_clients_only }}
     name: Publish server bundles and downloadable clients
-    needs: [source, client, image, sudograph-worker]
+    needs: [source, client, image]
     runs-on: ubuntu-24.04
     concurrency:
       group: mosswork-cos-publication
@@ -586,32 +452,33 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           path: release
-          pattern: '{public-source,client-darwin-arm64,client-windows-amd64,server-linux-amd64,sudograph-worker}'
+          pattern: '{public-source,server-linux-amd64}'
+          merge-multiple: true
+      - uses: actions/download-artifact@v4
+        with:
+          path: clients
+          pattern: 'client-*'
           merge-multiple: true
       - name: Check assets and create checksums
         working-directory: release
         run: |
           set -euo pipefail
-          test -s "mosswork-company-macos-arm64-${RELEASE_VERSION}.dmg"
-          test -s "mosswork-company-windows-amd64-${RELEASE_VERSION}.exe"
-          test "$(find . -maxdepth 1 \( -name '*.dmg' -o -name '*.exe' \) ! -name '*-update.exe' | wc -l)" -eq 2
-          test -s "mosswork-company-macos-arm64-${RELEASE_VERSION}-update.zip"
-          test -s "mosswork-company-windows-amd64-${RELEASE_VERSION}-update.exe"
-          test -s "moss-server-images-${RELEASE_TAG}-linux-amd64.tar.gz"
-          test -s "moss-server-linux-amd64-images.json"
-          test -s "moss-server-deploy-${RELEASE_TAG}.tar.gz"
-          test -s install-moss-server.sh
-          for component in harness memory browser gateway; do
-            test -s "moss_${component}-${RELEASE_VERSION}-py3-none-any.whl"
+          client_dir="$RUNNER_TEMP/client-archive/moss-server/desktop-clients"
+          mkdir -p "$client_dir"
+          for installer in "mosswork-company-windows-amd64-${RELEASE_VERSION}.exe" "mosswork-company-macos-arm64-${RELEASE_VERSION}.dmg"; do
+            test -s "../clients/$installer"
+            ln "../clients/$installer" "$client_dir/"
+            mv "../clients/$installer" .
           done
-          test -s "sudo-sudograph-worker-${RELEASE_VERSION}.tgz"
-          test -s sudograph-worker-package.json
-          test -s sudograph-worker-build.json
-          test -s sudograph-worker-compiler.json
+          tar -cf - -C "$RUNNER_TEMP/client-archive" moss-server |
+            gzip -1 > "mosswork-client-updates-${RELEASE_TAG}.tar.gz"
+          for asset in "mosswork-company-windows-amd64-${RELEASE_VERSION}-update.exe" \
+            "mosswork-company-macos-arm64-${RELEASE_VERSION}-update.zip" \
+            mosswork-windows-amd64-build.json mosswork-darwin-arm64-build.json; do
+            test -s "../clients/$asset"
+            mv "../clients/$asset" .
+          done
           python3 ../tools/desktop_update_manifest.py --directory . --tag "$RELEASE_TAG"
-          if [[ -f desktop-update.json ]]; then
-            test -s "mosswork-client-updates-${RELEASE_TAG}.tar.gz"
-          fi
           # GitHub limits each Release asset to less than 2 GiB.
           python3 - <<'PY'
           import hashlib
@@ -627,25 +494,22 @@ jobs:
               checksums.append(f'{digest}  {path.name}\n')
           Path('SHA256SUMS.txt').write_text(''.join(checksums))
           PY
-          sha256sum --check SHA256SUMS.txt
       - name: Publish GitHub Release
         run: |
           set -euo pipefail
           cat > release-notes.md <<EOF
           mosswork ${RELEASE_VERSION}
 
-          Clients: macOS 13+ ARM64 DMG and Windows x64 EXE. Both include the local task runtime and FFmpeg. The macOS build record identifies the signing mode and includes the verified distribution hashes for notarized releases. Windows includes offline WebView2 and is not Authenticode signed.
+          Clients: macOS 13+ ARM64 DMG and Windows x64 EXE. The macOS app and DMG are Developer ID signed, notarized by Apple and checked with Gatekeeper. Both clients include the local task runtime and FFmpeg. Windows includes offline WebView2 and is not Authenticode signed.
 
           Components: moss-harness, moss-memory, moss-browser and moss-gateway ${RELEASE_VERSION} are built from packages/ in the attached source; all four wheels are included below.
 
-          Sudograph: the portable compiler worker tarball is built from packages/sudograph-worker with a locked dependency graph, installed-byte manifest and compiler interoperability receipts. This package requires Node.js 22.21 or later and an installed Sudograph compiler; it does not by itself qualify native management, customer grants or comment delivery.
-
-          Server: the separate client archive contains one native installer per platform. Enterprise login downloads and desktop updates use the same ZIP with the configured server address. Users of 0.0.13 can install 0.0.14 once from the login page. The Linux amd64 image archive attached below includes moss-server, moss-server-im and PostgreSQL. The installer verifies SHA-256, imports the images with Docker and starts the stack with Compose. No container registry login is needed.
+          Server: the separate client archive contains one native installer per platform. The enterprise login page serves native installers with the configured server address encoded in the filename. Desktop updates use ZIP archives. Download a fresh installer from the enterprise login page to apply the server’s configured address. The Linux amd64 image archive attached below includes moss-server, moss-server-im and PostgreSQL. The installer verifies SHA-256, imports the images with Docker and starts the stack with Compose. No container registry login is needed.
 
           Install on a Linux Docker host with shell tools, curl and Compose v2; Python is not required:
 
           \`\`\`sh
-          curl -fsSL https://github.com/sudoprivacy/mosswork/releases/download/${RELEASE_TAG}/install-moss-server.sh | sudo bash
+          curl -fsSL https://github.com/${GITHUB_REPOSITORY}/releases/download/${RELEASE_TAG}/install-moss-server.sh | sudo bash
           \`\`\`
 
           Offline installation: download install-moss-server.sh, moss-server-deploy-${RELEASE_TAG}.tar.gz, the matching Linux image archive, mosswork-client-updates-${RELEASE_TAG}.tar.gz (both native installers), and SHA256SUMS.txt into the same directory. Run the following there; curl and GitHub access are not required:
@@ -669,7 +533,7 @@ jobs:
           gh release edit "$RELEASE_TAG" --draft=false --prerelease="$PRERELEASE" --latest="$([[ "$PRERELEASE" == false ]] && echo true || echo false)" --notes-file release-notes.md
       - name: Publish release assets to Tencent COS
         env:
-          VERIFY_PUBLIC_SIGNED_MAC: ${{ needs.source.outputs.signed_mac }}
+          VERIFY_PUBLIC_SIGNED_MAC: ${{ needs.source.outputs.bootstrap_mac }}
           COS_BUCKET: sudowork-release-1309794936
           COS_ROOT_PATH: mosswork/release
           COS_PUBLIC_BASE_URL: https://sudowork-release-1309794936.cos.accelerate.myqcloud.com

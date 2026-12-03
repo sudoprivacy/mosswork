@@ -518,7 +518,6 @@ def main() -> None:
             )
             if copied_payload != private_payload:
                 raise ValueError("Private bundle changed after desktop compilation")
-        os.symlink("/Applications", dmgroot / "Applications")
         if args.sign_identity:
             run(
                 "codesign",
@@ -553,17 +552,17 @@ def main() -> None:
             output
             / f"mosswork-company{'-legacy-shell' if args.legacy_shell_only else ''}-macos-{mac_arch}-{version}.dmg"
         )
+        installer_app = stage / "安装 mosswork.app"
         run(
-            "hdiutil",
-            "create",
-            "-volname",
-            "mosswork Company",
-            "-srcfolder",
-            dmgroot,
-            "-format",
-            "UDZO",
-            dmg,
-            cwd=source,
+            sys.executable, root / "desktop/macos-installer/build.py", installer_app,
+            version, resources / "icons.icns",
+            *(["--identity", args.sign_identity] if args.sign_identity else []), cwd=source,
+        )
+        run(
+            "uvx", "--from", "dmgbuild==1.6.7", "dmgbuild",
+            "-s", build / "darwin/company-dmg.py", "-D", f"app={app}",
+            "-D", f"installer={installer_app}", "-D", f"background={build}/darwin/company-install.png",
+            "mosswork Company", dmg, cwd=source,
         )
         if args.sign_identity:
             run("codesign", "--timestamp", "--sign", args.sign_identity, dmg, cwd=source)

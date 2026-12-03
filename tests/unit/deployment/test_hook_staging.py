@@ -50,6 +50,7 @@ def install_dispatcher(root: Path) -> None:
 def test_full_hook_restages_literal_paths_without_argv_limit(
     repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, path_count: int
 ) -> None:
+    monkeypatch.setenv("SKIP_PRECOMMIT", "0")
     install_dispatcher(repo)
     (repo / "dashboard").mkdir()
     literal = "src/kept[1].txt"
