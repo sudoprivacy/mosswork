@@ -426,17 +426,18 @@ func main() {
 	// The unified installer opens the login UI first. Its company worker
 	// verifies and extracts the runtime on first use in company_runtime.go.
 	bootstrapIncluded := privateManifestSHA256 != "" && privateChecksumsSHA256 != ""
-	if companyOnly && !bootstrapIncluded {
-		go func() { _, _ = ensureCompanyPortable() }()
-	}
 	api := newApp(store, defaultCompanyJournal())
 	if companyOnly || store.get().ConnectionMode != "local" {
 		api.companyURL, _ = company.BaseURL(companyServerURL(store.get()))
 	}
 
+	windowReady := make(chan struct{})
 	app := application.New(application.Options{
 		Name:        "mosswork",
 		Description: "mosswork desktop",
+		SingleInstance: desktopSingleInstanceOptions(windowReady, func() {
+			restoreMainAfterDockClick(api.window, api.settingsWindow)
+		}),
 		Flags: map[string]any{
 			"mossworkNativeTitlebar": !mainWindowFrameless(runtime.GOOS),
 		},
@@ -457,11 +458,16 @@ func main() {
 			ApplicationShouldTerminateAfterLastWindowClosed: false,
 		},
 	})
+	// Only the first instance may prepare the runtime or create windows.
+	if companyOnly && !bootstrapIncluded {
+		go func() { _, _ = ensureCompanyPortable() }()
+	}
 	api.app = app
 	api.configureDesktopUpdates()
 	attachOpenURLEventListener(app, api.OpenExternal)
 	attachDesktopEventListener(app, &connectionEventListener{app: api})
 	app.Event.OnApplicationEvent(events.Common.ApplicationStarted, func(_ *application.ApplicationEvent) {
+		close(windowReady)
 		api.startDesktopUpdateChecks()
 		applyAppIcon(app)
 	})
