@@ -2,7 +2,7 @@
 
 from importlib.metadata import version
 
-SUPPORTED_HARNESS_VERSION = "0.0.15"
+SUPPORTED_HARNESS_VERSION = "0.0.16"
 
 
 def require_supported_harness() -> None:

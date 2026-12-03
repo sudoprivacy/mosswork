@@ -1,10 +1,10 @@
 {
   "fixed": {
-    "file_version": "0.0.15.0"
+    "file_version": "0.0.16.0"
   },
   "info": {
     "0000": {
-      "ProductVersion": "0.0.15",
+      "ProductVersion": "0.0.16",
       "CompanyName": "mosswork contributors",
       "FileDescription": "mosswork desktop",
       "LegalCopyright": "Copyright © 2026",
