@@ -101,16 +101,22 @@ html[data-mosswork-desktop-chrome] .ant-drawer-right .ant-drawer-close {
 }
 
 /* Checkboxes, segmented controls, and selected rows share the switch accent. */
-.mosswork-checkbox-checked .mosswork-checkbox-inner,
-.ant-checkbox-checked .ant-checkbox-inner {
+.mosswork-checkbox-checked:not(.mosswork-checkbox-disabled)
+  .mosswork-checkbox-inner,
+.ant-checkbox-checked:not(.ant-checkbox-disabled) .ant-checkbox-inner {
   background: var(--fn-color-brand) !important;
   border-color: var(--fn-color-brand) !important;
 }
 
-.mosswork-checkbox-wrapper:hover .mosswork-checkbox-inner,
-.ant-checkbox-wrapper:hover .ant-checkbox-inner,
-.mosswork-checkbox:hover .mosswork-checkbox-inner,
-.ant-checkbox:hover .ant-checkbox-inner {
+.mosswork-checkbox-wrapper:not(.mosswork-checkbox-wrapper-disabled):hover
+  .mosswork-checkbox:not(.mosswork-checkbox-disabled)
+  .mosswork-checkbox-inner,
+.ant-checkbox-wrapper:not(.ant-checkbox-wrapper-disabled):hover
+  .ant-checkbox:not(.ant-checkbox-disabled)
+  .ant-checkbox-inner,
+.mosswork-checkbox:not(.mosswork-checkbox-disabled):hover
+  .mosswork-checkbox-inner,
+.ant-checkbox:not(.ant-checkbox-disabled):hover .ant-checkbox-inner {
   border-color: var(--fn-color-brand-hover) !important;
 }
 
@@ -148,58 +154,76 @@ html[data-mosswork-desktop-chrome] .ant-drawer-right .ant-drawer-close {
   background: var(--fn-row-selected-hover) !important;
 }
 
-/* Alerts and inline notices use the same warm brand language as controls. */
+/* Notice colors convey status independently of the selected brand palette. */
 .mosswork-alert-info,
 .ant-alert-info {
-  background: var(--fn-color-brand-bg) !important;
-  border-color: var(--fn-color-brand-border) !important;
+  background: var(--fn-bg-info-light) !important;
+  border-color: var(--fn-color-info-border) !important;
 }
 
-.mosswork-alert-info .mosswork-alert-message,
-.mosswork-alert-info .mosswork-alert-description,
-.ant-alert-info .ant-alert-message,
-.ant-alert-info .ant-alert-description,
 .mosswork-alert-info .mosswork-alert-icon,
 .ant-alert-info .ant-alert-icon {
-  color: var(--fn-color-brand-soft) !important;
+  color: var(--fn-color-info) !important;
 }
 
 .mosswork-alert-warning,
 .ant-alert-warning {
-  background: color-mix(
-    in srgb,
-    var(--fn-color-brand) 10%,
-    transparent
-  ) !important;
-  border-color: color-mix(
-    in srgb,
-    var(--fn-color-brand) 28%,
-    transparent
-  ) !important;
+  background: var(--fn-bg-warning-light) !important;
+  border-color: var(--fn-color-warning-border) !important;
 }
 
-.mosswork-alert-warning .mosswork-alert-message,
-.mosswork-alert-warning .mosswork-alert-description,
 .mosswork-alert-warning .mosswork-alert-icon,
-.ant-alert-warning .ant-alert-message,
-.ant-alert-warning .ant-alert-description,
 .ant-alert-warning .ant-alert-icon {
-  color: var(--fn-color-brand-soft) !important;
+  color: var(--fn-color-warning-text) !important;
 }
 
-/* Sudowork's primary action uses a brighter orange surface. */
-html[data-palette="amber"] .mosswork-btn-primary,
-html[data-palette="amber"] .ant-btn-primary,
-html:not([data-palette]) .mosswork-btn-primary,
-html:not([data-palette]) .ant-btn-primary {
+.mosswork-alert .mosswork-alert-message,
+.ant-alert .ant-alert-message {
+  color: var(--fn-text-primary) !important;
+}
+
+.mosswork-alert .mosswork-alert-description,
+.ant-alert .ant-alert-description {
+  color: var(--fn-text-secondary) !important;
+}
+
+/* Orange primary actions must leave disabled buttons to the theme. */
+html[data-palette="amber"]
+  .mosswork-btn-primary:not(:disabled):not([aria-disabled="true"]):not(
+    .mosswork-btn-disabled
+  ):not(.ant-btn-disabled),
+html[data-palette="amber"]
+  .ant-btn-primary:not(:disabled):not([aria-disabled="true"]):not(
+    .mosswork-btn-disabled
+  ):not(.ant-btn-disabled),
+html:not([data-palette])
+  .mosswork-btn-primary:not(:disabled):not([aria-disabled="true"]):not(
+    .mosswork-btn-disabled
+  ):not(.ant-btn-disabled),
+html:not([data-palette])
+  .ant-btn-primary:not(:disabled):not([aria-disabled="true"]):not(
+    .mosswork-btn-disabled
+  ):not(.ant-btn-disabled) {
   background: #f97316 !important;
   border-color: #f97316 !important;
 }
 
-html[data-palette="amber"] .mosswork-btn-primary:hover,
-html[data-palette="amber"] .ant-btn-primary:hover,
-html:not([data-palette]) .mosswork-btn-primary:hover,
-html:not([data-palette]) .ant-btn-primary:hover {
+html[data-palette="amber"]
+  .mosswork-btn-primary:not(:disabled):not([aria-disabled="true"]):not(
+    .mosswork-btn-disabled
+  ):not(.ant-btn-disabled):hover,
+html[data-palette="amber"]
+  .ant-btn-primary:not(:disabled):not([aria-disabled="true"]):not(
+    .mosswork-btn-disabled
+  ):not(.ant-btn-disabled):hover,
+html:not([data-palette])
+  .mosswork-btn-primary:not(:disabled):not([aria-disabled="true"]):not(
+    .mosswork-btn-disabled
+  ):not(.ant-btn-disabled):hover,
+html:not([data-palette])
+  .ant-btn-primary:not(:disabled):not([aria-disabled="true"]):not(
+    .mosswork-btn-disabled
+  ):not(.ant-btn-disabled):hover {
   background: #ea580c !important;
   border-color: #ea580c !important;
 }
@@ -423,14 +447,22 @@ html[data-theme="dark"] .mosswork-ant-pagination-item a {
 }
 
 /* Checkbox */
-html[data-theme="dark"] .ant-checkbox-inner,
-html[data-theme="dark"] .mosswork-ant-checkbox-inner {
+html[data-theme="dark"]
+  .ant-checkbox:not(.ant-checkbox-disabled)
+  .ant-checkbox-inner,
+html[data-theme="dark"]
+  .mosswork-checkbox:not(.mosswork-checkbox-disabled)
+  .mosswork-checkbox-inner {
   background-color: transparent !important;
   border-color: var(--fn-border-input) !important;
 }
 
-html[data-theme="dark"] .ant-checkbox-checked .ant-checkbox-inner,
-html[data-theme="dark"] .mosswork-checkbox-checked .mosswork-checkbox-inner {
+html[data-theme="dark"]
+  .ant-checkbox-checked:not(.ant-checkbox-disabled)
+  .ant-checkbox-inner,
+html[data-theme="dark"]
+  .mosswork-checkbox-checked:not(.mosswork-checkbox-disabled)
+  .mosswork-checkbox-inner {
   background-color: var(--fn-color-brand) !important;
   border-color: var(--fn-color-brand) !important;
 }
