@@ -1,4 +1,121 @@
 /* Layout refresh overrides */
+/* Readable secondary controls in both themes, with softer text than the body. */
+.chatInput,
+.msgMetaRow {
+  --fn-text-tertiary: var(--fn-text-secondary);
+  --fn-text-quaternary: var(--fn-text-secondary);
+  --fn-text-placeholder: var(--fn-text-secondary);
+}
+
+.textarea::placeholder {
+  opacity: 0.85;
+}
+
+.msgMetaRow {
+  opacity: 0.85;
+
+  .messageBubble:hover & {
+    opacity: 0.95;
+  }
+}
+
+.contextChipCompact {
+  .contextChipIcon,
+  .contextChipLabel {
+    color: var(--fn-text-secondary) !important;
+  }
+}
+
+.contextChip .contextChipRemove {
+  color: var(--fn-text-secondary);
+  opacity: 0.8;
+
+  &:hover {
+    opacity: 1;
+  }
+}
+
+:global(html[data-theme="dark"]) {
+  .inputWrapper,
+  .secondaryBtn,
+  .newChatBtn,
+  .msgCopyBtn,
+  .msgActionBtn,
+  .contextChipCompact {
+    border-color: color-mix(in srgb, var(--fn-text-primary) 35%, transparent);
+  }
+
+  .inputWrapper:focus-within {
+    border-color: var(--fn-text-brand);
+  }
+
+  .secondaryBtnActive {
+    color: #93c5fd !important;
+
+    &:hover {
+      color: #bfdbfe !important;
+    }
+  }
+
+  .secondaryBtnSkillActive {
+    color: #c4b5fd !important;
+
+    &:hover {
+      color: #ddd6fe !important;
+    }
+  }
+
+  .secondaryBtnExpertActive {
+    color: #fcd34d !important;
+  }
+
+  .secondaryBtnSubagentActive {
+    color: #5eead4 !important;
+  }
+
+  .contextChipSkill {
+    --chat-chip-ink: #c4b5fd;
+  }
+
+  .contextChipConnector {
+    --chat-chip-ink: #93c5fd;
+  }
+
+  .contextChipKnowledge {
+    --chat-chip-ink: #7dd3fc;
+  }
+
+  .contextChipExpert {
+    --chat-chip-ink: #a5b4fc;
+  }
+
+  .contextChipModel {
+    --chat-chip-ink: var(--fn-text-brand);
+  }
+
+  .contextChip {
+    border-color: color-mix(
+      in srgb,
+      var(--chat-chip-ink, var(--fn-text-secondary)) 40%,
+      transparent
+    );
+
+    .contextChipIcon,
+    .contextChipLabel,
+    .contextChipRemove {
+      color: var(--chat-chip-ink, var(--fn-text-secondary));
+    }
+
+    .contextChipRemove:hover {
+      color: var(--fn-text-primary);
+    }
+  }
+
+  .contextChipCompact {
+    border-color: var(--fn-border-input) !important;
+  }
+}
+
 /* ---------- Chat Refresh Overrides ---------- */
 .chatPage {
   position: relative;

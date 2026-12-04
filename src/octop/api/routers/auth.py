@@ -138,7 +138,9 @@ def client_download(
     return FileResponse(
         path,
         filename=name,
-        media_type="application/x-apple-diskimage" if platform == "macos" else "application/octet-stream",
+        media_type="application/x-apple-diskimage"
+        if platform == "macos"
+        else "application/octet-stream",
         headers={"Cache-Control": "no-store"},
     )
 

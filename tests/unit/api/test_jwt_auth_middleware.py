@@ -108,7 +108,9 @@ async def test_public_client_downloads_match_running_server(client, monkeypatch,
         from octop.infra.setup.desktop_release import installer_download_name
 
         origin = "https://company.example.test" if links["configured"] else ""
-        assert installer_download_name(origin, path.suffix) in download.headers["content-disposition"]
+        assert (
+            installer_download_name(origin, path.suffix) in download.headers["content-disposition"]
+        )
         assert download.content == path.read_bytes()
 
     monkeypatch.setattr(auth, "__version__", "0.0.6")
