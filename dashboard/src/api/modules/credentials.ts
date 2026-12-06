@@ -1,0 +1,302 @@
+import { request } from "../request";
+
+/** Mirrors backend ``octop/infra/credentials/fields.py`` (dual validation). */
+
+export type OwnerType = "user" | "department" | "company";
+export type CredentialKind =
+  | "http_basic"
+  | "api_key_header"
+  | "bearer_token"
+  | "oauth2"
+  | "client_credentials";
+
+export interface LocalizedText {
+  zh?: string;
+  en?: string;
+}
+
+export interface TemplateField {
+  key: string;
+  label: LocalizedText;
+  input_type: "text" | "password";
+  required: boolean;
+  secret: boolean;
+  help?: LocalizedText;
+}
+
+export interface TargetPolicy {
+  base_url?: string;
+  allowed_path_prefixes?: string[];
+  allowed_methods?: string[];
+  network_scope?: string;
+  allow_cross_origin_redirect?: boolean;
+  header_name?: string | null;
+  authorization_url?: string | null;
+  token_url?: string | null;
+}
+
+export interface CredentialTemplate {
+  template_id: string;
+  version: number;
+  owner_type: OwnerType;
+  name: string;
+  description: string;
+  kind: CredentialKind;
+  fields: TemplateField[];
+  target_policy: TargetPolicy;
+  consumer_types: string[];
+  test_operation: { method: string; path: string } | null;
+  rotation_policy: { remind_after_days?: number | null; expires_after_days?: number | null };
+  status: "active" | "deprecated" | "disabled";
+  created_at: number;
+  updated_at: number;
+}
+
+export interface CredentialRow {
+  credential_id: string;
+  template_id: string;
+  owner_user_id: number;
+  display_name: string;
+  scope_type: OwnerType;
+  status: "active" | "revoked" | "expired" | "deleted";
+  current_version: number;
+  expires_at: number | null;
+  created_at: number;
+  updated_at: number;
+  rotated_at: number | null;
+  binding_count: number;
+  kind?: CredentialKind;
+  template_name?: string;
+  department_ids?: string[];
+}
+
+export interface CredentialBinding {
+  binding_id: string;
+  credential_id: number;
+  consumer_type: "agent_skill" | "cron_job" | "connector_instance";
+  consumer_id: string;
+  agent_id: string | null;
+  binding_alias: string;
+  requirement_id: string | null;
+  status: "active" | "needs_review" | "revoked";
+  created_at: number;
+  updated_at: number;
+}
+
+export const FIELD_KEY_RE = /^[a-z][a-z0-9_]{1,31}$/;
+export const HEADER_NAME_RE = /^[A-Za-z0-9-]+$/;
+export const RESERVED_FIELD_KEYS = [
+  "authorization",
+  "vault_ref",
+  "instance_id",
+  "secret_blob",
+  "credential_id",
+];
+
+function field(
+  key: string,
+  zh: string,
+  en: string,
+  extra?: Partial<TemplateField>,
+): TemplateField {
+  return {
+    key,
+    label: { zh, en },
+    input_type: "text",
+    required: true,
+    secret: false,
+    ...extra,
+  };
+}
+
+/** Default field sets pre-filled when the admin switches the auth kind. */
+export const DEFAULT_FIELDS_BY_KIND: Record<CredentialKind, TemplateField[]> = {
+  http_basic: [
+    field("username", "用户名", "Username"),
+    field("password", "密码", "Password", {
+      input_type: "password",
+      secret: true,
+    }),
+  ],
+  api_key_header: [
+    field("api_key", "API 密钥", "API key", {
+      input_type: "password",
+      secret: true,
+    }),
+  ],
+  bearer_token: [
+    field("token", "访问令牌", "Access token", {
+      input_type: "password",
+      secret: true,
+    }),
+  ],
+  oauth2: [
+    field("client_id", "客户端 ID", "Client ID"),
+    field("client_secret", "客户端密钥", "Client secret", {
+      input_type: "password",
+      secret: true,
+    }),
+  ],
+  client_credentials: [
+    field("client_id", "客户端 ID", "Client ID"),
+    field("client_secret", "客户端密钥", "Client secret", {
+      input_type: "password",
+      secret: true,
+    }),
+  ],
+};
+
+export const KIND_OPTIONS: { value: CredentialKind; label: string }[] = [
+  { value: "http_basic", label: "Basic 认证" },
+  { value: "api_key_header", label: "API Key（Header）" },
+  { value: "bearer_token", label: "Bearer Token" },
+  { value: "oauth2", label: "OAuth2" },
+  { value: "client_credentials", label: "Client Credentials" },
+];
+
+export const OWNER_TYPE_OPTIONS: { value: OwnerType; label: string }[] = [
+  { value: "user", label: "用户" },
+  { value: "department", label: "部门" },
+  { value: "company", label: "公司" },
+];
+
+/** Client half of the dual template validation (server re-checks). */
+export function validateTemplateFields(
+  kind: CredentialKind,
+  fields: TemplateField[],
+): string | null {
+  if (fields.length > 12) return "每个模板最多 12 个字段";
+  const seen = new Set<string>();
+  for (const f of fields) {
+    if (!FIELD_KEY_RE.test(f.key)) return `字段标识 ${f.key} 不合法`;
+    if (RESERVED_FIELD_KEYS.includes(f.key)) return `字段标识 ${f.key} 为保留字`;
+    if (seen.has(f.key)) return `字段标识 ${f.key} 重复`;
+    seen.add(f.key);
+    if (f.secret && f.input_type !== "password")
+      return `敏感字段 ${f.key} 必须使用密码输入`;
+  }
+  const required = DEFAULT_FIELDS_BY_KIND[kind].filter((f) => f.required);
+  const missing = required.filter((f) => !seen.has(f.key));
+  if (missing.length) return `该认证类型必须包含字段：${missing.map((f) => f.key).join("、")}`;
+  return null;
+}
+
+export const credentialApi = {
+  listTemplates: () => request<CredentialTemplate[]>("/credential-templates"),
+
+  listCredentials: () => request<CredentialRow[]>("/credentials"),
+
+  getCredential: (credentialId: string) =>
+    request<CredentialRow & { bindings: CredentialBinding[] }>(
+      `/credentials/${credentialId}`,
+    ),
+
+  createCredential: (body: {
+    template_id: string;
+    display_name: string;
+    field_values: Record<string, string>;
+  }) =>
+    request<CredentialRow>("/credentials", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+
+  rotateCredential: (credentialId: string, fieldValues: Record<string, string>) =>
+    request<CredentialRow>(`/credentials/${credentialId}/rotate`, {
+      method: "POST",
+      body: JSON.stringify({ field_values: fieldValues }),
+    }),
+
+  revokeCredential: (credentialId: string) =>
+    request<CredentialRow>(`/credentials/${credentialId}/revoke`, {
+      method: "POST",
+    }),
+
+  deleteCredential: (credentialId: string, force = false) =>
+    request<{ ok: boolean }>(`/credentials/${credentialId}?force=${force}`, {
+      method: "DELETE",
+    }),
+
+  listBindings: (agentId?: string) =>
+    request<CredentialBinding[]>(
+      agentId ? `/credential-bindings?agent_id=${encodeURIComponent(agentId)}` : "/credential-bindings",
+    ),
+
+  bindingOptions: (templateId: string) =>
+    request<{
+      template_id: string;
+      options: { mine: CredentialRow[]; department: CredentialRow[]; company: CredentialRow[] };
+    }>(`/credential-bindings/options?template_id=${encodeURIComponent(templateId)}`),
+
+  createBinding: (body: {
+    credential_id: string;
+    consumer_type: "agent_skill" | "cron_job";
+    consumer_id: string;
+    agent_id?: string | null;
+    binding_alias: string;
+    requirement_id?: string | null;
+  }) =>
+    request<CredentialBinding>("/credential-bindings", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+
+  deleteBinding: (bindingId: string) =>
+    request<{ ok: boolean }>(`/credential-bindings/${bindingId}`, {
+      method: "DELETE",
+    }),
+};
+
+export const credentialAdminApi = {
+  listTemplates: () =>
+    request<CredentialTemplate[]>("/admin/credential-templates"),
+
+  createTemplate: (body: Record<string, unknown>) =>
+    request<CredentialTemplate>("/admin/credential-templates", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+
+  patchTemplate: (templateId: string, body: Record<string, unknown>) =>
+    request<CredentialTemplate>(`/admin/credential-templates/${templateId}`, {
+      method: "PATCH",
+      body: JSON.stringify(body),
+    }),
+
+  disableTemplate: (templateId: string) =>
+    request<CredentialTemplate>(
+      `/admin/credential-templates/${templateId}/disable`,
+      { method: "POST" },
+    ),
+
+  listCredentials: (scopeType?: "department" | "company") =>
+    request<CredentialRow[]>(
+      scopeType ? `/admin/credentials?scope_type=${scopeType}` : "/admin/credentials",
+    ),
+
+  createCredential: (body: {
+    template_id: string;
+    display_name: string;
+    field_values: Record<string, string>;
+    department_ids?: string[];
+  }) =>
+    request<CredentialRow>("/admin/credentials", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+
+  revokeCredential: (credentialId: string) =>
+    request<CredentialRow>(`/admin/credentials/${credentialId}/revoke`, {
+      method: "POST",
+    }),
+
+  deleteCredential: (credentialId: string, force = false) =>
+    request<{ ok: boolean }>(`/admin/credentials/${credentialId}?force=${force}`, {
+      method: "DELETE",
+    }),
+
+  audit: (limit = 100) =>
+    request<{ ts: number; actor: string | null; action: string; target: string | null }[]>(
+      `/admin/credential-audit?limit=${limit}`,
+    ),
+};

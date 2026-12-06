@@ -1,0 +1,117 @@
+import { describe, expect, it } from "vitest";
+import {
+  DEFAULT_FIELDS_BY_KIND,
+  KIND_OPTIONS,
+  RESERVED_FIELD_KEYS,
+  validateTemplateFields,
+  type CredentialKind,
+  type TemplateField,
+} from "./credentials";
+
+const KINDS: CredentialKind[] = [
+  "http_basic",
+  "api_key_header",
+  "bearer_token",
+  "oauth2",
+  "client_credentials",
+];
+
+function clone(kind: CredentialKind): TemplateField[] {
+  return DEFAULT_FIELDS_BY_KIND[kind].map((f) => ({ ...f }));
+}
+
+describe("DEFAULT_FIELDS_BY_KIND", () => {
+  it("covers all five kinds (frontend mirror of the backend sets)", () => {
+    expect(KIND_OPTIONS.map((o) => o.value).sort()).toEqual([...KINDS].sort());
+  });
+
+  it("marks required field sets per kind", () => {
+    expect(
+      DEFAULT_FIELDS_BY_KIND.http_basic.filter((f) => f.required).map((f) => f.key),
+    ).toEqual(["username", "password"]);
+    expect(
+      DEFAULT_FIELDS_BY_KIND.api_key_header.map((f) => f.key),
+    ).toEqual(["api_key"]);
+    expect(DEFAULT_FIELDS_BY_KIND.bearer_token.map((f) => f.key)).toEqual(["token"]);
+    expect(
+      DEFAULT_FIELDS_BY_KIND.oauth2.map((f) => f.key).sort(),
+    ).toEqual(["client_id", "client_secret"]);
+    expect(
+      DEFAULT_FIELDS_BY_KIND.client_credentials.map((f) => f.key).sort(),
+    ).toEqual(["client_id", "client_secret"]);
+  });
+
+  it("marks secret fields as password inputs", () => {
+    for (const kind of KINDS) {
+      for (const f of DEFAULT_FIELDS_BY_KIND[kind]) {
+        if (f.secret) expect(f.input_type).toBe("password");
+      }
+    }
+  });
+});
+
+describe("validateTemplateFields (dual validation, client half)", () => {
+  it("accepts the defaults plus optional additions", () => {
+    expect(validateTemplateFields("http_basic", clone("http_basic"))).toBeNull();
+    expect(
+      validateTemplateFields("http_basic", [
+        ...clone("http_basic"),
+        {
+          key: "region",
+          label: { zh: "区域", en: "Region" },
+          input_type: "text",
+          required: false,
+          secret: false,
+        },
+      ]),
+    ).toBeNull();
+  });
+
+  it("rejects removing a required field", () => {
+    expect(
+      validateTemplateFields("http_basic", clone("http_basic").slice(0, 1)),
+    ).toMatchObject(expect.any(String));
+    expect(validateTemplateFields("bearer_token", [])).toBeTruthy();
+  });
+
+  it("rejects reserved, duplicate and malformed keys", () => {
+    const base = clone("bearer_token");
+    for (const key of ["BadKey", "1x", "with space", ...RESERVED_FIELD_KEYS]) {
+      expect(
+        validateTemplateFields("bearer_token", [
+          { ...base[0], key: base[0].key }, // keep token
+          {
+            key,
+            label: { zh: "", en: "" },
+            input_type: "text",
+            required: false,
+            secret: false,
+          },
+        ]),
+      ).toBeTruthy();
+    }
+    expect(
+      validateTemplateFields("bearer_token", [...base, { ...base[0] }]),
+    ).toBeTruthy();
+  });
+
+  it("rejects secret fields rendered as plain text", () => {
+    expect(
+      validateTemplateFields("http_basic", [
+        { ...clone("http_basic")[1], input_type: "text" },
+        clone("http_basic")[0],
+      ]),
+    ).toBeTruthy();
+  });
+
+  it("caps the field count", () => {
+    const extra = Array.from({ length: 11 }, (_, i) => ({
+      key: `opt${i}`,
+      label: { zh: "", en: "" },
+      input_type: "text",
+      required: false,
+      secret: false,
+    }));
+    expect(validateTemplateFields("http_basic", [...clone("http_basic"), ...extra])).toBeTruthy();
+  });
+});

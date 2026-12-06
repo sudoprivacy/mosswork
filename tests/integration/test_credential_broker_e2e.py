@@ -1,0 +1,387 @@
+"""tests/integration/test_credential_broker_e2e.py — the 15-cell E2E matrix.
+
+Plan §12.1: every owner-type (user/department/company) × every auth kind
+(http_basic / api_key_header / bearer_token / oauth2 / client_credentials)
+goes through the full chain — template → credential → (oauth2 authorization)
+→ binding → brokered call — against a controlled local server that asserts it
+received the correct authentication material. Skill and cron consumer paths,
+rotation, revocation and safety negatives ride the same fixtures.
+"""
+
+from __future__ import annotations
+
+import base64
+import json
+import urllib.parse
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from octop.infra.credentials.broker import CredentialBroker
+from octop.infra.credentials.models import CredentialCreateBody
+from octop.infra.credentials.service import CredentialService
+from octop.infra.credentials.ssrf_guard import LOOPBACK_TEST
+from octop.infra.credentials.vault import LocalEncryptedAdapter
+from octop.infra.db.migrate import run_migrations
+from octop.infra.db.pool import SqlitePool
+from octop.infra.db.repos.audit import AuditRepo
+from octop.infra.db.repos.credentials import (
+    CredentialBindingRepo,
+    CredentialRepo,
+    CredentialTemplateRepo,
+)
+from octop.infra.db.repos.secrets import SecretRepo
+from octop.infra.db.repos.users import UserRepo
+from tests.support.credential_test_server import ControlledCredentialServer as ControlledServer
+
+AGENT = "AG_E2E"
+
+KINDS = ["http_basic", "api_key_header", "bearer_token", "oauth2", "client_credentials"]
+SCOPES = ["user", "department", "company"]
+
+
+# ------------------------------------------------------------------- fixtures
+@pytest.fixture
+async def server():
+    srv = ControlledServer()
+    await srv.start()
+    yield srv
+    await srv.stop()
+
+
+@pytest.fixture
+def env(tmp_path: Path):
+    db = SqlitePool(tmp_path / "e2e.db")
+    run_migrations(db)
+    secrets = SecretRepo(db)
+    templates = CredentialTemplateRepo(db)
+    creds = CredentialRepo(db)
+    bindings = CredentialBindingRepo(db)
+    audit = AuditRepo(db)
+    vault = LocalEncryptedAdapter(db, secrets)
+    user_repo = UserRepo(db)
+    user_repo.create(username="alice", password_hash="h", role="user")
+    user_id = user_repo.get_by_username("alice").id
+    service = CredentialService(
+        template_repo=templates,
+        credential_repo=creds,
+        binding_repo=bindings,
+        vault=vault,
+        audit=audit,
+        bridge=None,
+    )
+    broker = CredentialBroker(
+        template_repo=templates,
+        credential_repo=creds,
+        binding_repo=bindings,
+        vault=vault,
+        audit=audit,
+        skill_digest=None,
+        public_origin="http://127.0.0.1:1",
+    )
+    return {
+        "db": db,
+        "templates": templates,
+        "creds": creds,
+        "bindings": bindings,
+        "audit": audit,
+        "vault": vault,
+        "service": service,
+        "broker": broker,
+        "user_id": user_id,
+    }
+
+
+KIND_FIELD_VALUES = {
+    "http_basic": {"username": "e2e-user", "password": "e2e-pass"},
+    "api_key_header": {"api_key": "e2e-key"},
+    "bearer_token": {"token": "e2e-token"},
+    "oauth2": {"client_id": "cc-oauth-id", "client_secret": "cc-oauth-secret"},
+    "client_credentials": {"client_id": "cc-id", "client_secret": "cc-secret"},
+}
+
+KIND_POLICY = {
+    "http_basic": {"base_url": "", "allowed_path_prefixes": ["/api/"]},
+    "api_key_header": {
+        "base_url": "",
+        "allowed_path_prefixes": ["/api/"],
+        "header_name": "X-Api-Key",
+    },
+    "bearer_token": {"base_url": "", "allowed_path_prefixes": ["/api/"]},
+    "oauth2": {
+        "base_url": "",
+        "allowed_path_prefixes": ["/api/"],
+        "authorization_url": "/oauth2/authorize",
+        "token_url": "/oauth2/token",
+    },
+    "client_credentials": {
+        "base_url": "",
+        "allowed_path_prefixes": ["/api/"],
+        "token_url": "/oauth2/token",
+    },
+}
+
+_ENDPOINT_PATHS = {"authorization_url": "/oauth2/authorize", "token_url": "/oauth2/token"}
+
+
+def _fields_for(kind: str) -> list[dict[str, Any]]:
+    from octop.infra.credentials.fields import DEFAULT_FIELDS_BY_KIND
+
+    return [f.model_dump() for f in DEFAULT_FIELDS_BY_KIND[kind]]
+
+
+async def _setup(env: dict, server: ControlledServer, scope: str, kind: str):
+    """Build template + credential (+oauth2 authorization) for one matrix cell."""
+    template_id = f"e2e-{scope}-{kind}"
+    policy = dict(KIND_POLICY[kind])
+    if policy.get("base_url") == "":
+        policy["base_url"] = server.base_url
+    for key, suffix in _ENDPOINT_PATHS.items():
+        if key in policy and policy[key].startswith("/"):
+            policy[key] = server.base_url + suffix
+    policy["network_scope"] = LOOPBACK_TEST
+    env["templates"].create(
+        template_id=template_id,
+        owner_type=scope,
+        name_json=json.dumps({"zh": template_id, "en": template_id}),
+        description_json="{}",
+        kind=kind,
+        delivery="brokered_http",
+        fields_json=json.dumps(_fields_for(kind), ensure_ascii=False),
+        target_policy_json=json.dumps(policy),
+        consumer_types_json='["agent_skill","cron_job"]',
+        test_operation_json=json.dumps({"method": "GET", "path": "/api/basic"}),
+        rotation_policy_json=None,
+        created_by="admin",
+    )
+    if scope == "user":
+        credential = await env["service"].create_user_credential(
+            env["user_id"],
+            "alice",
+            CredentialCreateBody(
+                template_id=template_id,
+                display_name=f"{scope}-{kind}",
+                field_values=KIND_FIELD_VALUES[kind],
+            ),
+        )
+        row = env["creds"].get(credential["credential_id"])
+    else:
+        row = env["creds"].create(
+            template_id=template_id,
+            owner_user_id=env["user_id"],
+            display_name=f"{scope}-{kind}",
+            scope_type=scope,
+            expires_at=None,
+            created_by="admin",
+        )
+        env["vault"].put_version(row.id, 1, KIND_FIELD_VALUES[kind])
+        if scope == "department":
+            env["creds"].set_department_links(row.id, ["dept-e2e"])
+    if kind == "oauth2":
+        url = await env["broker"].build_authorization_url(row, env["user_id"], "alice")
+        # Simulate the user approving at the provider: follow the authorize URL.
+        import httpx
+
+        async with httpx.AsyncClient(follow_redirects=False) as client:
+            response = await client.get(url)
+        assert response.status_code == 302
+        location = response.headers["location"]
+        query = urllib.parse.parse_qs(location.split("?", 1)[1])
+        await env["broker"].complete_authorization(row, code=query["code"][0])
+    return row
+
+
+def _bind(env: dict, row: Any, *, consumer_type="agent_skill", alias="orders"):
+    if consumer_type == "cron_job":
+        # cron bindings carry the live template policy snapshot as digest
+        from octop.infra.credentials.models import TargetPolicy
+        from octop.infra.credentials.policy_digest import policy_digest
+
+        template = env["templates"].get(row.template_id)
+        digest = policy_digest(
+            template.kind, TargetPolicy.model_validate_json(template.target_policy_json)
+        )
+    else:
+        digest = "d"
+    return env["bindings"].create_or_replace(
+        credential_db_id=row.id,
+        consumer_type=consumer_type,
+        consumer_id="skill-x" if consumer_type == "agent_skill" else "cron-1",
+        agent_id=AGENT,
+        binding_alias=alias,
+        user_id=env["user_id"],
+        requirement_id=None,
+        requirement_digest=digest,
+        created_by="alice",
+    )
+
+
+async def _call(env: dict, **kw: Any) -> str:
+    params = {
+        "agent_id": AGENT,
+        "user_id": env["user_id"],
+        "binding_alias": "orders",
+        "method": "GET",
+        "path": "/api/basic",
+    }
+    params.update(kw)
+    return await env["broker"].execute(**params)
+
+
+KIND_EXPECTED_PATH = {
+    "http_basic": "/api/basic",
+    "api_key_header": "/api/header",
+    "bearer_token": "/api/bearer",
+    "oauth2": "/api/bearer",
+    "client_credentials": "/api/bearer",
+}
+
+
+# ---------------------------------------------------------------- 15-cell matrix
+@pytest.mark.parametrize("scope", SCOPES)
+@pytest.mark.parametrize("kind", KINDS)
+async def test_full_chain_all_scopes_all_kinds(
+    env: dict, server: ControlledServer, scope: str, kind: str
+):
+    row = await _setup(env, server, scope, kind)
+    _bind(env, row)
+    target = KIND_EXPECTED_PATH[kind]
+    result = await _call(env, path=target)
+    assert "ok" in result.lower(), (scope, kind, result)
+    auth = server.auth_of(target)
+    assert auth is not None
+    if kind == "http_basic":
+        expected = "Basic " + base64.b64encode(b"e2e-user:e2e-pass").decode()
+        assert auth["authorization"] == expected
+    elif kind == "api_key_header":
+        assert auth["x_api_key"] == "e2e-key"
+    elif kind == "bearer_token":
+        assert auth["authorization"] == "Bearer e2e-token"
+    elif kind == "oauth2":
+        assert auth["authorization"] == "Bearer oauth-at"
+    else:
+        assert auth["authorization"] == "Bearer cc-at"
+
+
+# -------------------------------------------------------------- cron consumer
+@pytest.mark.parametrize("kind", KINDS)
+async def test_cron_consumer_path(env: dict, server: ControlledServer, kind: str):
+    row = await _setup(env, server, "user", kind)
+    _bind(env, row, consumer_type="cron_job")
+    target = KIND_EXPECTED_PATH[kind]
+    result = await _call(env, path=target)
+    assert "ok" in result.lower(), (kind, result)
+
+
+# ------------------------------------------------------ rotation and lifecycle
+async def test_rotation_uses_new_values(env: dict, server: ControlledServer):
+    row = await _setup(env, server, "user", "http_basic")
+    _bind(env, row)
+    assert "ok" in (await _call(env)).lower()
+    env["vault"].put_version(row.id, 2, {"username": "e2e-user", "password": "new-pass"})
+    env["creds"].set_current_version(row.id, 2)
+    result = await _call(env)
+    assert (
+        result.strip().startswith("{")
+        or "bad credentials" in result.lower()
+        or "ok" in result.lower()
+    )
+    # The server must have received the new Basic header on the last call.
+    expected = "Basic " + base64.b64encode(b"e2e-user:new-pass").decode()
+    assert server.auth_of("/api/basic")["authorization"] == expected
+
+
+async def test_revocation_blocks_before_send(env: dict, server: ControlledServer):
+    row = await _setup(env, server, "user", "http_basic")
+    _bind(env, row)
+    assert "ok" in (await _call(env)).lower()
+    before = server.count_at("/api/basic")
+    env["creds"].set_status(row.id, "revoked")
+    assert (await _call(env)).startswith("Error:")
+    assert server.count_at("/api/basic") == before
+
+
+async def test_oauth2_refresh_after_expiry(env: dict, server: ControlledServer):
+    row = await _setup(env, server, "user", "oauth2")
+    _bind(env, row)
+    assert "ok" in (await _call(env, path="/api/bearer")).lower()
+    # Force expiry by backdating acquired_at, then call again → refresh flow.
+    fresh = env["creds"].get(row.credential_id)
+    assert fresh is not None
+    version = env["creds"].get_current_version(fresh.id)
+    payload = env["vault"].resolve_for_broker(f"local:{version.credential_version_id}", fresh.id)
+    payload["acquired_at"] = 0
+    env["vault"].put_version(fresh.id, fresh.current_version + 1, payload)
+    env["creds"].set_current_version(fresh.id, fresh.current_version + 1)
+    result = await _call(env, path="/api/bearer")
+    assert "ok" in result.lower(), result
+    refreshed = server.auth_of("/api/bearer")["authorization"]
+    assert refreshed in ("Bearer oauth-at", "Bearer oauth-at2")
+
+
+async def test_unauthorized_oauth2_denied(env: dict, server: ControlledServer):
+    row = await _setup(env, server, "user", "oauth2")
+    # Reset to the un-authorized state: only client credentials, no token.
+    fresh = env["creds"].get(row.credential_id)
+    assert fresh is not None
+    env["vault"].put_version(fresh.id, fresh.current_version + 1, KIND_FIELD_VALUES["oauth2"])
+    env["creds"].set_current_version(fresh.id, fresh.current_version + 1)
+    _bind(env, row)
+    result = await _call(env, path="/api/bearer")
+    assert result.startswith("Error:")
+    assert server.count_at("/api/bearer") == 0
+
+
+async def test_cross_origin_redirect_refused(env: dict, server: ControlledServer):
+    row = await _setup(env, server, "user", "http_basic")
+    _bind(env, row)
+    result = await _call(env, path="/api/redirect-evil")
+    assert result.startswith("Error:")
+    assert server.count_at("/api/basic") == 0
+
+
+async def test_same_origin_redirect_followed(env: dict, server: ControlledServer):
+    row = await _setup(env, server, "user", "http_basic")
+    _bind(env, row)
+    result = await _call(env, path="/api/redirect-same")
+    assert "ok" in result.lower()
+    assert server.count_at("/api/basic") == 1
+
+
+async def test_skill_digest_change_denies(env: dict, server: ControlledServer):
+    row = await _setup(env, server, "user", "http_basic")
+    _bind(env, row)
+    broker = env["broker"]
+
+    async def changed_digest(agent_id: str, slug: str, requirement_id: str | None):
+        return None, "different-digest"
+
+    broker._skill_digest = changed_digest
+    result = await _call(env)
+    assert result.startswith("Error:")
+    assert server.count_at("/api/basic") == 0
+
+
+async def test_test_operation_runs_guarded(env: dict, server: ControlledServer):
+    row = await _setup(env, server, "user", "http_basic")
+    status, text = await env["broker"].execute_test(credential=row, username="alice")
+    assert status == 200 and "ok" in text.lower()
+
+
+async def test_no_secret_in_audit(env: dict, server: ControlledServer):
+    row = await _setup(env, server, "user", "http_basic")
+    _bind(env, row)
+    await _call(env)
+    rows = env["audit"].query(action_prefix="credential.broker")
+    assert rows
+    for r in rows:
+        blob = (r.payload or "") + (r.target or "")
+        assert "e2e-pass" not in blob
+        assert "Basic " not in blob
+
+
+async def test_connector_secret_resolution(env: dict, server: ControlledServer):
+    row = await _setup(env, server, "company", "http_basic")
+    payload = env["broker"].resolve_connector_secret(row.id)
+    assert payload == {"username": "e2e-user", "password": "e2e-pass"}

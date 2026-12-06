@@ -8,6 +8,7 @@ const ResourceMarketPage = lazy(() => import("../pages/ResourceMarket"));
 const ExpertsPage = lazy(() => import("../pages/Experts"));
 const CronJobsPage = lazy(() => import("../pages/Control/CronJobs"));
 const ConnectorsPage = lazy(() => import("../pages/Agent/Connectors"));
+const CredentialsPage = lazy(() => import("../pages/Settings/Credentials"));
 const SkillPackagesPage = lazy(() => import("../pages/SkillPackages"));
 const KnowledgeBasesPage = lazy(() => import("../pages/KnowledgeBases"));
 const BridgePage = lazy(() => import("../pages/Settings/Bridge"));
@@ -62,6 +63,7 @@ export const pathToKey: Record<string, string> = {
   "/resource-market": "resource-market",
   "/tasks": "tasks",
   "/connectors": "connectors",
+  "/credentials": "credentials",
   "/skill-packages": "skill-packages",
   "/knowledge-bases": "knowledge-bases",
   "/bridge": "bridge",
@@ -178,6 +180,7 @@ export const routeConfigs: RouteConfig[] = [
   { path: "/resource-market", element: <ResourceMarketPage /> },
   { path: "/tasks", element: <CronJobsPage /> },
   { path: "/connectors", element: <ConnectorsPage /> },
+  { path: "/credentials", element: <CredentialsPage /> },
   { path: "/skill-packages", element: <SkillPackagesPage /> },
   { path: "/knowledge-bases", element: <KnowledgeBasesPage /> },
   { path: "/bridge", element: <BridgePage /> },

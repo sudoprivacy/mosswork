@@ -1,0 +1,627 @@
+import { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  Alert,
+  Button,
+  Drawer,
+  Form,
+  Input,
+  InputNumber,
+  Popconfirm,
+  Select,
+  Table,
+  Tag,
+  type FormInstance,
+} from "antd";
+import { useTranslation } from "react-i18next";
+import { KeyRound, Pencil, Plus, ShieldBan } from "lucide-react";
+import { message } from "@/utils/antdMessage";
+import {
+  credentialAdminApi,
+  DEFAULT_FIELDS_BY_KIND,
+  KIND_OPTIONS,
+  OWNER_TYPE_OPTIONS,
+  validateTemplateFields,
+  type CredentialKind,
+  type CredentialTemplate,
+  type OwnerType,
+  type TemplateField,
+} from "../../../api/modules/credentials";
+
+interface TemplateFormValues {
+  template_id: string;
+  owner_type: OwnerType;
+  name_zh: string;
+  name_en: string;
+  description_zh?: string;
+  kind: CredentialKind;
+  fields: TemplateField[];
+  base_url?: string;
+  allowed_path_prefixes?: string;
+  allowed_methods?: string[];
+  header_name?: string;
+  authorization_url?: string;
+  token_url?: string;
+  test_method?: string;
+  test_path?: string;
+  remind_after_days?: number | null;
+  expires_after_days?: number | null;
+}
+
+function templateToValues(tpl: CredentialTemplate): TemplateFormValues {
+  return {
+    template_id: tpl.template_id,
+    owner_type: tpl.owner_type,
+    name_zh: tpl.name ?? "",
+    name_en: "",
+    description_zh: tpl.description ?? "",
+    kind: tpl.kind,
+    fields: tpl.fields ?? [],
+    base_url: tpl.target_policy?.base_url ?? "",
+    allowed_path_prefixes: (tpl.target_policy?.allowed_path_prefixes ?? []).join("\n"),
+    allowed_methods: tpl.target_policy?.allowed_methods ?? ["GET"],
+    header_name: tpl.target_policy?.header_name ?? undefined,
+    authorization_url: tpl.target_policy?.authorization_url ?? undefined,
+    token_url: tpl.target_policy?.token_url ?? undefined,
+    test_method: tpl.test_operation?.method,
+    test_path: tpl.test_operation?.path,
+    remind_after_days: tpl.rotation_policy?.remind_after_days ?? undefined,
+    expires_after_days: tpl.rotation_policy?.expires_after_days ?? undefined,
+  };
+}
+
+/** moss-style editor: switching the kind replaces the field set wholesale. */
+function applyKindDefaults(kind: CredentialKind, form: FormInstance): void {
+  form.setFieldValue("fields", DEFAULT_FIELDS_BY_KIND[kind].map((f) => ({ ...f })));
+  if (kind === "api_key_header" && !form.getFieldValue("header_name")) {
+    form.setFieldValue("header_name", "X-API-Key");
+  }
+}
+
+export default function CredentialTemplatesPanel() {
+  const { t } = useTranslation();
+  const [form] = Form.useForm();
+  const [templates, setTemplates] = useState<CredentialTemplate[]>([]);
+  const [auditRows, setAuditRows] = useState<
+    { ts: number; actor: string | null; action: string; target: string | null }[]
+  >([]);
+  const [loading, setLoading] = useState(false);
+  const [editing, setEditing] = useState<CredentialTemplate | null>(null);
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const kind = Form.useWatch("kind", form) as CredentialKind | undefined;
+
+  const reload = useCallback(async () => {
+    setLoading(true);
+    try {
+      const [tpls, audit] = await Promise.all([
+        credentialAdminApi.listTemplates(),
+        credentialAdminApi.audit(),
+      ]);
+      setTemplates(tpls);
+      setAuditRows(audit);
+    } catch {
+      message.error(t("credentials.loadFailed", "凭证加载失败"));
+    } finally {
+      setLoading(false);
+    }
+  }, [t]);
+
+  useEffect(() => {
+    void reload();
+  }, [reload]);
+
+  const openCreate = () => {
+    setEditing(null);
+    form.resetFields();
+    form.setFieldsValue({
+      owner_type: "user",
+      kind: "http_basic",
+      fields: DEFAULT_FIELDS_BY_KIND.http_basic.map((f) => ({ ...f })),
+      allowed_methods: ["GET"],
+    });
+    setDrawerOpen(true);
+  };
+
+  const openEdit = (tpl: CredentialTemplate) => {
+    setEditing(tpl);
+    form.resetFields();
+    form.setFieldsValue(templateToValues(tpl));
+    setDrawerOpen(true);
+  };
+
+  const handleSave = async () => {
+    let values: TemplateFormValues;
+    try {
+      values = await form.validateFields();
+    } catch {
+      return;
+    }
+    const fieldError = validateTemplateFields(values.kind, values.fields ?? []);
+    if (fieldError) {
+      message.error(fieldError);
+      return;
+    }
+    const prefixes = (values.allowed_path_prefixes ?? "")
+      .split("\n")
+      .map((line) => line.trim())
+      .filter(Boolean);
+    const body: Record<string, unknown> = {
+      name: { zh: values.name_zh, en: values.name_en || values.name_zh },
+      description: { zh: values.description_zh ?? "", en: "" },
+      fields: values.fields,
+      target_policy: {
+        base_url: values.base_url ?? "",
+        allowed_path_prefixes: prefixes,
+        allowed_methods: values.allowed_methods ?? ["GET"],
+        header_name: values.header_name ?? null,
+        authorization_url: values.authorization_url ?? null,
+        token_url: values.token_url ?? null,
+      },
+      test_operation:
+        values.test_path && values.test_method
+          ? { method: values.test_method, path: values.test_path }
+          : null,
+      rotation_policy: {
+        remind_after_days: values.remind_after_days ?? null,
+        expires_after_days: values.expires_after_days ?? null,
+      },
+    };
+    setSaving(true);
+    try {
+      if (editing) {
+        await credentialAdminApi.patchTemplate(editing.template_id, body);
+      } else {
+        await credentialAdminApi.createTemplate({
+          ...body,
+          template_id: values.template_id,
+          owner_type: values.owner_type,
+          kind: values.kind,
+        });
+      }
+      message.success(t("credentials.templateSaved", "模板已保存"));
+      setDrawerOpen(false);
+      void reload();
+    } catch (exc) {
+      const detail = exc instanceof Error ? exc.message : String(exc);
+      message.error(
+        t("credentials.templateSaveFailed", "保存失败") + (detail ? `：${detail}` : ""),
+      );
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleDisable = async (tpl: CredentialTemplate) => {
+    try {
+      await credentialAdminApi.disableTemplate(tpl.template_id);
+      message.success(t("credentials.templateDisabled", "模板已停用"));
+      void reload();
+    } catch {
+      message.error(t("credentials.templateDisableFailed", "停用失败"));
+    }
+  };
+
+  const requiredKeys = useMemo(
+    () =>
+      kind
+        ? new Set(DEFAULT_FIELDS_BY_KIND[kind].filter((f) => f.required).map((f) => f.key))
+        : new Set<string>(),
+    [kind],
+  );
+
+  return (
+    <div>
+      <div
+        style={{
+          display: "flex",
+          justifyContent: "space-between",
+          alignItems: "center",
+          marginBottom: 12,
+        }}
+      >
+        <h3 style={{ margin: 0, fontSize: 15 }}>
+          {t("credentials.templatesTitle", "凭证模板")}
+        </h3>
+        <Button
+          size="small"
+          type="primary"
+          icon={<Plus size={14} />}
+          onClick={openCreate}
+        >
+          {t("credentials.newTemplate", "新建模板")}
+        </Button>
+      </div>
+      <Table<CredentialTemplate>
+        rowKey="template_id"
+        size="small"
+        loading={loading}
+        dataSource={templates}
+        pagination={false}
+        columns={[
+          {
+            title: t("credentials.colTemplateId", "模板 ID"),
+            dataIndex: "template_id",
+            width: 200,
+            ellipsis: true,
+          },
+          {
+            title: t("credentials.colName", "名称"),
+            dataIndex: "name",
+            ellipsis: true,
+          },
+          {
+            title: t("credentials.colOwnerType", "归属类型"),
+            dataIndex: "owner_type",
+            width: 100,
+            render: (v: OwnerType) => (
+              <Tag>{t(`credentials.scope_${v}`)}</Tag>
+            ),
+          },
+          {
+            title: t("credentials.colKind", "认证类型"),
+            dataIndex: "kind",
+            width: 150,
+            render: (v: CredentialKind) =>
+              KIND_OPTIONS.find((o) => o.value === v)?.label ?? v,
+          },
+          {
+            title: t("credentials.colVersion", "版本"),
+            dataIndex: "version",
+            width: 70,
+          },
+          {
+            title: t("credentials.colStatus", "状态"),
+            dataIndex: "status",
+            width: 90,
+            render: (v: string) => (
+              <Tag color={v === "active" ? "green" : "default"}>{v}</Tag>
+            ),
+          },
+          {
+            title: t("credentials.colActions", "操作"),
+            width: 110,
+            render: (_: unknown, tpl: CredentialTemplate) => (
+              <div style={{ display: "flex", gap: 4 }}>
+                <Button
+                  type="text"
+                  size="small"
+                  icon={<Pencil size={13} />}
+                  onClick={() => openEdit(tpl)}
+                />
+                <Popconfirm
+                  title={t(
+                    "credentials.disableConfirm",
+                    "停用后不可新建凭证与绑定，已有使用不受影响",
+                  )}
+                  onConfirm={() => handleDisable(tpl)}
+                  disabled={tpl.status !== "active"}
+                >
+                  <Button
+                    type="text"
+                    size="small"
+                    danger
+                    icon={<ShieldBan size={13} />}
+                    disabled={tpl.status !== "active"}
+                  />
+                </Popconfirm>
+              </div>
+            ),
+          },
+        ]}
+      />
+
+      <h3 style={{ margin: "24px 0 12px", fontSize: 15 }}>
+        {t("credentials.auditTitle", "凭证审计")}
+      </h3>
+      <Table
+        rowKey={(r) => `${r.ts}-${r.action}-${r.target ?? ""}`}
+        size="small"
+        dataSource={auditRows}
+        pagination={{ pageSize: 10, hideOnSinglePage: true }}
+        columns={[
+          {
+            title: t("credentials.colTime", "时间"),
+            dataIndex: "ts",
+            width: 180,
+            render: (v: number) => new Date(v * 1000).toLocaleString(),
+          },
+          {
+            title: t("credentials.colActor", "操作者"),
+            dataIndex: "actor",
+            width: 120,
+          },
+          { title: t("credentials.colAction", "事件"), dataIndex: "action" },
+          {
+            title: t("credentials.colTarget", "对象"),
+            dataIndex: "target",
+            ellipsis: true,
+          },
+        ]}
+      />
+
+      <Drawer
+        title={
+          editing
+            ? t("credentials.editTemplate", "编辑模板")
+            : t("credentials.newTemplate", "新建模板")
+        }
+        open={drawerOpen}
+        width={560}
+        onClose={() => setDrawerOpen(false)}
+        destroyOnHidden
+        footer={
+          <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
+            <Button onClick={() => setDrawerOpen(false)}>
+              {t("common.cancel")}
+            </Button>
+            <Button type="primary" loading={saving} onClick={handleSave}>
+              {t("common.save")}
+            </Button>
+          </div>
+        }
+      >
+        <Form form={form} layout="vertical">
+          <Form.Item
+            name="template_id"
+            label={t("credentials.templateId", "模板 ID")}
+            rules={[{ required: true }]}
+            extra={t("credentials.templateIdHelp", "创建后不可修改，如 orders-readonly-v1")}
+          >
+            <Input disabled={Boolean(editing)} placeholder="orders-readonly-v1" />
+          </Form.Item>
+          <Form.Item
+            name="owner_type"
+            label={t("credentials.ownerType", "归属类型")}
+            rules={[{ required: true }]}
+            extra={t(
+              "credentials.ownerTypeHelp",
+              "用户类型由用户自己配置；部门/公司类型仅管理员配置",
+            )}
+          >
+            <Select
+              disabled={Boolean(editing)}
+              options={OWNER_TYPE_OPTIONS}
+            />
+          </Form.Item>
+          <Form.Item
+            name="kind"
+            label={t("credentials.kind", "认证类型")}
+            rules={[{ required: true }]}
+            extra={t(
+              "credentials.kindHelp",
+              "切换认证类型将重置用户字段为该类型的默认集合",
+            )}
+          >
+            <Select
+              disabled={Boolean(editing)}
+              options={KIND_OPTIONS}
+              onChange={(v: CredentialKind) => applyKindDefaults(v, form)}
+            />
+          </Form.Item>
+          <Form.Item
+            name="name_zh"
+            label={t("credentials.templateName", "模板名称")}
+            rules={[{ required: true }]}
+          >
+            <Input />
+          </Form.Item>
+          <Form.Item name="description_zh" label={t("credentials.templateDesc", "说明")}>
+            <Input.TextArea rows={2} />
+          </Form.Item>
+
+          <Form.Item
+            name="fields"
+            label={t("credentials.userFields", "用户字段")}
+            required
+          >
+            <FieldsEditor requiredKeys={requiredKeys} />
+          </Form.Item>
+
+          <Form.Item
+            name="base_url"
+            label={t("credentials.baseUrl", "目标服务（https）")}
+            rules={[{ required: true }]}
+          >
+            <Input placeholder="https://orders.example.com" />
+          </Form.Item>
+          <Form.Item
+            name="allowed_path_prefixes"
+            label={t("credentials.pathPrefixes", "可访问路径前缀（每行一个）")}
+            rules={[{ required: true }]}
+          >
+            <Input.TextArea rows={2} placeholder={"/api/v1/orders/"} />
+          </Form.Item>
+          <Form.Item
+            name="allowed_methods"
+            label={t("credentials.allowedMethods", "允许的 HTTP 方法")}
+            rules={[{ required: true }]}
+          >
+            <Select
+              mode="multiple"
+              options={["GET", "POST", "PUT", "PATCH", "DELETE"].map((m) => ({
+                value: m,
+                label: m,
+              }))}
+            />
+          </Form.Item>
+          {kind === "api_key_header" ? (
+            <Form.Item
+              name="header_name"
+              label={t("credentials.headerName", "Header 名称")}
+              rules={[{ required: true }]}
+            >
+              <Input placeholder="X-API-Key" />
+            </Form.Item>
+          ) : null}
+          {kind === "oauth2" || kind === "client_credentials" ? (
+            <>
+              {kind === "oauth2" ? (
+                <Form.Item
+                  name="authorization_url"
+                  label={t("credentials.authorizationUrl", "授权地址（https）")}
+                  rules={[{ required: true }]}
+                >
+                  <Input placeholder="https://idp.example.com/authorize" />
+                </Form.Item>
+              ) : null}
+              <Form.Item
+                name="token_url"
+                label={t("credentials.tokenUrl", "Token 地址（https）")}
+                rules={[{ required: true }]}
+              >
+                <Input placeholder="https://idp.example.com/token" />
+              </Form.Item>
+            </>
+          ) : null}
+          <Form.Item
+            name="test_path"
+            label={t("credentials.testPath", "测试路径（可选）")}
+          >
+            <Input placeholder="/api/v1/me" />
+          </Form.Item>
+          <div style={{ display: "flex", gap: 12 }}>
+            <Form.Item
+              name="remind_after_days"
+              label={t("credentials.remindAfterDays", "轮换提醒（天）")}
+              style={{ flex: 1 }}
+            >
+              <InputNumber min={1} style={{ width: "100%" }} />
+            </Form.Item>
+            <Form.Item
+              name="expires_after_days"
+              label={t("credentials.expiresAfterDays", "有效期（天）")}
+              style={{ flex: 1 }}
+            >
+              <InputNumber min={1} style={{ width: "100%" }} />
+            </Form.Item>
+          </div>
+        </Form>
+        <Alert
+          type="info"
+          showIcon
+          message={t(
+            "credentials.policyChangeHint",
+            "修改目标策略后，基于该模板的现有绑定需要用户重新确认",
+          )}
+          style={{ marginTop: 8 }}
+        />
+      </Drawer>
+    </div>
+  );
+}
+
+/** Editable field list; required keys of the chosen kind cannot be removed. */
+function FieldsEditor({
+  value,
+  onChange,
+  requiredKeys,
+}: {
+  value?: TemplateField[];
+  onChange?: (v: TemplateField[]) => void;
+  requiredKeys: Set<string>;
+}) {
+  const { t, i18n } = useTranslation();
+  const locale = i18n.language?.startsWith("zh") ? "zh" : "en";
+  const fields = value ?? [];
+  const update = (next: TemplateField[]) => onChange?.(next);
+
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+      {fields.map((f, idx) => {
+        const locked = requiredKeys.has(f.key);
+        return (
+          <div
+            key={idx}
+            style={{
+              display: "grid",
+              gridTemplateColumns: "1.2fr 1fr 1fr auto auto",
+              gap: 8,
+              alignItems: "center",
+            }}
+          >
+            <Input
+              value={f.key}
+              disabled={locked}
+              placeholder="key"
+              onChange={(e) => {
+                const next = [...fields];
+                next[idx] = { ...f, key: e.target.value };
+                update(next);
+              }}
+            />
+            <Input
+              value={f.label?.[locale] ?? f.label?.zh ?? ""}
+              placeholder={t("credentials.fieldLabel", "显示名")}
+              onChange={(e) => {
+                const next = [...fields];
+                next[idx] = {
+                  ...f,
+                  label: { ...f.label, [locale]: e.target.value },
+                };
+                update(next);
+              }}
+            />
+            <Select
+              value={f.input_type}
+              options={[
+                { value: "text", label: t("credentials.inputText", "文本") },
+                { value: "password", label: t("credentials.inputPassword", "密码") },
+              ]}
+              onChange={(v: TemplateField["input_type"]) => {
+                const next = [...fields];
+                next[idx] = {
+                  ...f,
+                  input_type: v,
+                  secret: v === "password" ? true : f.secret,
+                };
+                update(next);
+              }}
+            />
+            <Select
+              value={f.required ? "req" : "opt"}
+              style={{ width: 96 }}
+              disabled={locked}
+              options={[
+                { value: "req", label: t("credentials.fieldRequired", "必填") },
+                { value: "opt", label: t("credentials.fieldOptional", "可选") },
+              ]}
+              onChange={(v: string) => {
+                const next = [...fields];
+                next[idx] = { ...f, required: v === "req" };
+                update(next);
+              }}
+            />
+            <Button
+              type="text"
+              size="small"
+              danger
+              disabled={locked}
+              icon={<KeyRound size={13} style={{ display: "inline" }} />}
+              onClick={() => update(fields.filter((_, i) => i !== idx))}
+            >
+              {t("common.delete", "删除")}
+            </Button>
+          </div>
+        );
+      })}
+      <Button
+        size="small"
+        icon={<Plus size={13} />}
+        onClick={() =>
+          update([
+            ...fields,
+            {
+              key: "",
+              label: { zh: "", en: "" },
+              input_type: "text",
+              required: false,
+              secret: false,
+            },
+          ])
+        }
+      >
+        {t("credentials.addField", "添加字段")}
+      </Button>
+    </div>
+  );
+}

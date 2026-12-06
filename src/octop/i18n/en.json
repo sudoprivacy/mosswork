@@ -534,7 +534,21 @@
     "MARKET_CONTENT_CORRUPT": "Package content is missing or its digest failed verification. Contact an administrator.",
     "MARKET_SKILL_CONFLICT": "Skill “{slug}” conflicts with an existing source or another skill’s pinned dependency. Use a different package.",
     "MARKET_INSTALL_CHANGED": "Package contents changed. Preview and confirm the installation again.",
-    "MARKET_INSTALL_UNSUPPORTED": "This resource requires an execution environment, configuration or capability not supported by this installer. Use a portable server package or complete its runtime integration first."
+    "MARKET_INSTALL_UNSUPPORTED": "This resource requires an execution environment, configuration or capability not supported by this installer. Use a portable server package or complete its runtime integration first.",
+    "CREDENTIAL_TEMPLATE_NOT_FOUND": "Credential template not found.",
+    "CREDENTIAL_TEMPLATE_INVALID": "Credential template configuration is invalid: {reason}",
+    "CREDENTIAL_NOT_FOUND": "Credential not found or not visible.",
+    "CREDENTIAL_BINDING_NOT_FOUND": "Credential binding not found.",
+    "CREDENTIAL_BINDING_INVALID": "Credential binding is invalid or incomplete.",
+    "CREDENTIAL_REQUIREMENT_CHANGED": "The skill's credential requirements changed; re-confirm the binding.",
+    "CREDENTIAL_REVOKED": "The credential was revoked; configure a new one.",
+    "CREDENTIAL_EXPIRED": "The credential expired; rotate or re-authorize it.",
+    "CREDENTIAL_VAULT_UNAVAILABLE": "The credential vault is unavailable; retry later or contact an admin.",
+    "CREDENTIAL_TARGET_DENIED": "The request is outside the credential's allowed target policy.",
+    "CREDENTIAL_BROKER_DENIED": "The credential call was denied: {reason}",
+    "CREDENTIAL_FIELD_INVALID": "Credential field value is invalid: {reason}",
+    "CREDENTIAL_SCOPE_DENIED": "Not allowed to create or use this credential in that scope.",
+    "CREDENTIAL_DEPARTMENT_UNAVAILABLE": "The organization service is unavailable; department credentials are temporarily unusable."
   },
   "desktop": {
     "install_log_deps": "Installing Python dependencies…",

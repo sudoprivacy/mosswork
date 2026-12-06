@@ -34,6 +34,7 @@ class CronCreateBody(BaseModel):
     model: str | None = None
     task_type: str = "text"
     mcp_servers: list[str] = Field(default_factory=list)
+    credential_binding_ids: list[str] = Field(default_factory=list)
 
 
 class CronPatchBody(BaseModel):
@@ -49,6 +50,7 @@ class CronPatchBody(BaseModel):
     model: str | None = None
     task_type: str | None = None
     mcp_servers: list[str] | None = None
+    credential_binding_ids: list[str] | None = None
 
 
 class CronExamplesResponse(BaseModel):
@@ -73,6 +75,36 @@ def _assert_cron_manage(
         raise MossworkError(ErrorCode.NOT_FOUND, "cron job not found")
     if not _user_may_manage_agent_cron(agent_row=agent_row, user=user):
         raise MossworkError(ErrorCode.FORBIDDEN, "cron job not accessible to user")
+
+
+def _validated_credential_bindings(
+    server: Any, agent_id: str, user_id: int, binding_ids: list[str]
+) -> list[str]:
+    """Cron may only reference the caller's own active bindings on this agent.
+
+    Nothing is decrypted here; refs are stored and resolved per run (plan §9.3).
+    """
+    repos = server.services
+    cleaned: list[str] = []
+    for raw in binding_ids:
+        binding_id = str(raw).strip()
+        row = repos.credential_binding_repo.get(binding_id)
+        if (
+            row is None
+            or row.status != "active"
+            or row.agent_id != agent_id
+            or row.user_id != user_id
+        ):
+            raise MossworkError(
+                ErrorCode.CREDENTIAL_BINDING_INVALID, "credential binding not usable"
+            )
+        active = repos.credential_binding_repo.find_active_by_alias(row.binding_alias, agent_id)
+        if len(active) != 1 or active[0].binding_id != binding_id:
+            raise MossworkError(
+                ErrorCode.CREDENTIAL_BINDING_INVALID, "credential binding alias is ambiguous"
+            )
+        cleaned.append(binding_id)
+    return cleaned
 
 
 @router.get("/cron/settings", summary="Cron server settings")
@@ -155,7 +187,14 @@ async def create_cron(
         mcp_servers=mcp_servers,
         username=user.username,
     )
-    row = await _get_cron_manager(server).create(spec)
+    mgr = _get_cron_manager(server)
+    row = await mgr.create(spec)
+    if body.credential_binding_ids:
+        validated = _validated_credential_bindings(
+            server, agent_id, user.id, body.credential_binding_ids
+        )
+        server.services.cron_repo.update(cron_id, credential_binding_ids=validated)
+        row = mgr.get(cron_id) or row
     return cast(dict[str, Any], row.to_public_dict(include_agent=True))
 
 
@@ -218,6 +257,12 @@ async def patch_cron(
         **({"model": (body.model or "").strip() or None} if "model" in patch_fields else {}),
         mcp_servers=mcp_arg,
     )
+    if "credential_binding_ids" in patch_fields:
+        validated = _validated_credential_bindings(
+            server, agent_id, user.id, body.credential_binding_ids or []
+        )
+        server.services.cron_repo.update(cron_id, credential_binding_ids=validated)
+        row = mgr.get(cron_id) or row
     return cast(dict[str, Any], row.to_public_dict(include_agent=True))
 
 

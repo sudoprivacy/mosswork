@@ -14,6 +14,7 @@ import { useTranslation } from "react-i18next";
 import type { FormInstance } from "antd";
 import { providerApi } from "../../../../api/modules/provider";
 import { connectorsApi } from "../../../../api/modules/connectors";
+import { credentialApi } from "../../../../api/modules/credentials";
 import { mossworkThreadsApi } from "../../../../api/modules/mossworkThreads";
 import { isBridgeAgentId } from "../../../../utils/remoteExpert";
 import {
@@ -105,6 +106,10 @@ export function JobDrawer({
     Array<{ label: string; value: string }>
   >([]);
   const [connectorsLoading, setConnectorsLoading] = useState(false);
+  const [bindingOptions, setBindingOptions] = useState<
+    Array<{ label: string; value: string }>
+  >([]);
+  const [bindingsLoading, setBindingsLoading] = useState(false);
   const [mailOptions, setMailOptions] = useState<
     Array<{ label: string; value: string }>
   >([]);
@@ -229,6 +234,28 @@ export function JobDrawer({
     models,
     t("experts.defaultModelAuto"),
   );
+
+  useEffect(() => {
+    if (!open || !activeAgentId) {
+      setBindingOptions([]);
+      return;
+    }
+    setBindingsLoading(true);
+    void credentialApi
+      .listBindings(activeAgentId)
+      .then((bindings) => {
+        setBindingOptions(
+          (bindings || [])
+            .filter((b) => b.status === "active")
+            .map((b) => ({
+              value: b.binding_id,
+              label: `${b.binding_alias} (${b.consumer_type === "cron_job" ? "Cron" : "Skill"})`,
+            })),
+        );
+      })
+      .catch(() => setBindingOptions([]))
+      .finally(() => setBindingsLoading(false));
+  }, [open, activeAgentId]);
 
   return (
     <Drawer
@@ -485,6 +512,27 @@ export function JobDrawer({
             loading={connectorsLoading}
             placeholder={t("cronJobs.form.connectorsPlaceholder")}
             options={connectorOptions}
+            optionFilterProp="label"
+          />
+        </Form.Item>
+
+        <Form.Item
+          name="credential_binding_ids"
+          label={t("cronJobs.form.credentials")}
+          tooltip={t("cronJobs.form.credentialsTooltip")}
+          extra={
+            <Text type="secondary" style={{ fontSize: 12 }}>
+              {t("cronJobs.form.credentialsHint")}
+            </Text>
+          }
+        >
+          <Select
+            mode="multiple"
+            allowClear
+            showSearch
+            loading={bindingsLoading}
+            placeholder={t("cronJobs.form.credentialsPlaceholder")}
+            options={bindingOptions}
             optionFilterProp="label"
           />
         </Form.Item>

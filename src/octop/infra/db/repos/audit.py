@@ -84,6 +84,7 @@ class AuditRepo:
         since: int | None = None,
         actor: str | None = None,
         action: str | None = None,
+        action_prefix: str | None = None,
         limit: int = 100,
     ) -> list[AuditRow]:
         conditions: list[str] = []
@@ -97,6 +98,9 @@ class AuditRepo:
         if action is not None:
             conditions.append("action = ?")
             params.append(action)
+        if action_prefix is not None:
+            conditions.append("action LIKE ?")
+            params.append(action_prefix + "%")
         sql = "SELECT * FROM audit_log"
         if conditions:
             sql += " WHERE " + " AND ".join(conditions)

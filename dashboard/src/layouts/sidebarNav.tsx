@@ -7,6 +7,7 @@ import {
   SlidersHorizontal,
   Waypoints,
   Link2,
+  KeyRound,
   Database,
   Cpu,
   Users as UsersIcon,
@@ -229,6 +230,14 @@ export function buildNavSections(
       path: "/connectors",
       icon: <Link2 size={iconSize} strokeWidth={iconStroke} />,
       labelKey: "nav.connectors",
+    });
+  }
+  if (navAllowed(user, "credentials")) {
+    settingsItems.push({
+      key: "credentials",
+      path: "/credentials",
+      icon: <KeyRound size={iconSize} strokeWidth={iconStroke} />,
+      labelKey: "nav.credentials",
     });
   }
   if (navAllowed(user, "skill-packages")) {

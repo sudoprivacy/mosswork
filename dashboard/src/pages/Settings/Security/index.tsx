@@ -5,6 +5,7 @@ import {
   EyeOff,
   FileSearch,
   FolderLock,
+  KeyRound,
   ScrollText,
   ShieldAlert,
   UserCheck,
@@ -24,6 +25,7 @@ import TabBar, { type TabBarItem } from "../../../components/TabLabel/TabBar";
 import AuditLogPanel from "./AuditLogPanel";
 import HitlToolsPicker from "./HitlToolsPicker";
 import ToolGuardRulesPanel from "./ToolGuardRulesPanel";
+import CredentialTemplatesPanel from "./CredentialTemplatesPanel";
 import styles from "./index.module.less";
 import ForbiddenPage from "../../../components/ForbiddenPage";
 import { useGatedSearchTabs } from "../../../hooks/useGatedSearchTabs";
@@ -39,6 +41,7 @@ type SecurityTabKey =
   | "pii"
   | "tool_guard"
   | "skill_scan"
+  | "credential_templates"
   | "audit";
 
 const TABS: TabBarItem<SecurityTabKey>[] = [
@@ -47,6 +50,7 @@ const TABS: TabBarItem<SecurityTabKey>[] = [
   { key: "pii", labelKey: "security.tabPii", icon: EyeOff },
   { key: "tool_guard", labelKey: "security.tabToolGuard", icon: ShieldAlert },
   { key: "skill_scan", labelKey: "security.tabSkillScan", icon: FileSearch },
+  { key: "credential_templates", labelKey: "security.tabCredentialTemplates", icon: KeyRound },
   { key: "audit", labelKey: "security.tabAudit", icon: ScrollText },
 ];
 
@@ -56,6 +60,7 @@ function parseTab(raw: string | null): SecurityTabKey {
     raw === "pii" ||
     raw === "tool_guard" ||
     raw === "skill_scan" ||
+    raw === "credential_templates" ||
     raw === "audit"
   ) {
     return raw;
@@ -399,6 +404,16 @@ export default function SecuritySettingsPage() {
         <TabBar tabs={allowedTabs} activeKey={activeTab} onChange={selectTab} />
       }
     >
+      {activeTab === "credential_templates" ? (
+        <div className={styles.panel}>
+          <TabPanelHeader
+            icon={<KeyRound size={22} />}
+            title={t("security.tabCredentialTemplates")}
+            description={t("security.credentialTemplatesDesc")}
+          />
+          <CredentialTemplatesPanel />
+        </div>
+      ) : null}
       {activeTab === "audit" ? (
         <div className={styles.panel}>
           <TabPanelHeader

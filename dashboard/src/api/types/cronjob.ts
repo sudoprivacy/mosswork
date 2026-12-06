@@ -77,6 +77,7 @@ export interface MossworkCronRow {
   task_type: "text" | "agent";
   model: string | null;
   mcp_servers?: string[];
+  credential_binding_ids?: string[];
   last_run_at: number | null;
   last_status: string | null;
   last_error: string | null;
@@ -93,6 +94,7 @@ export interface MossworkCronCreateBody {
   model?: string | null;
   task_type?: "text" | "agent";
   mcp_servers?: string[];
+  credential_binding_ids?: string[];
 }
 
 /** Body sent to PATCH /api/agents/:id/cron/:cron_id */
@@ -106,4 +108,5 @@ export interface MossworkCronPatchBody {
   model?: string | null;
   task_type?: "text" | "agent";
   mcp_servers?: string[];
+  credential_binding_ids?: string[];
 }
