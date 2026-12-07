@@ -408,6 +408,63 @@ async def admin_delete_credential(
     return {"ok": True}
 
 
+def _require_org_credential_row(svc: Any, credential_id: str) -> Any:
+    """Admin-path fetch limited to department/company credentials."""
+    row = svc._creds.get(credential_id)
+    if row is None or row.scope_type == "user":
+        raise MossworkError(ErrorCode.CREDENTIAL_NOT_FOUND, "credential not found or not visible")
+    return row
+
+
+@admin_router.post("/credentials/{credential_id}/rotate", summary="Rotate an org credential")
+async def admin_rotate_credential(
+    body: RotateBody,
+    credential_id: str,
+    user: Any = Depends(current_user),
+    server: Any = Depends(get_server),
+    _: Any = Depends(require_permission("credential_templates")),
+) -> dict[str, Any]:
+    svc = _svc(server)
+    _require_org_credential_row(svc, credential_id)
+    return svc.rotate_credential(
+        user.id, user.username, credential_id, body.field_values, None, admin_path=True
+    )
+
+
+@admin_router.post("/credentials/{credential_id}/test", summary="Test an org credential")
+async def admin_test_credential(
+    body: RotateBody | None,
+    credential_id: str,
+    user: Any = Depends(current_user),
+    server: Any = Depends(get_server),
+    _: Any = Depends(require_permission("credential_templates")),
+) -> dict[str, Any]:
+    svc = _svc(server)
+    credential = _require_org_credential_row(svc, credential_id)
+    status, text = await server.credential_broker.execute_test(
+        credential=credential,
+        username=user.username,
+        field_values=body.field_values if body else None,
+    )
+    return {"status": status, "result": text[:4000]}
+
+
+@admin_router.post(
+    "/credentials/{credential_id}/oauth2/authorize",
+    summary="Start OAuth2 authorization for an org credential",
+)
+async def admin_oauth2_authorize(
+    credential_id: str,
+    user: Any = Depends(current_user),
+    server: Any = Depends(get_server),
+    _: Any = Depends(require_permission("credential_templates")),
+) -> dict[str, str]:
+    svc = _svc(server)
+    credential = _require_org_credential_row(svc, credential_id)
+    url = await server.credential_broker.build_authorization_url(credential, user.id, user.username)
+    return {"authorize_url": url}
+
+
 @admin_router.get("/credential-audit", summary="Credential audit trail")
 async def admin_credential_audit(
     user: Any = Depends(current_user),

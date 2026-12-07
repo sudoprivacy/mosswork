@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Button, Popconfirm, Select, Table, Tag } from "antd";
+import { Button, Modal, Popconfirm, Select, Table, Tag } from "antd";
 import { useTranslation } from "react-i18next";
-import { KeyRound, RefreshCw, ShieldOff, Trash2 } from "lucide-react";
+import { KeyRound, LogIn, RefreshCw, ShieldOff, Trash2, Zap } from "lucide-react";
 import { message } from "@/utils/antdMessage";
 import PageShell from "../../../layouts/PageShell";
 import { MossworkEmptyMascot } from "../../../components/EmptyState/MossworkEmptyMascot";
@@ -53,6 +53,11 @@ export default function CredentialsPage() {
   const [selectedTemplate, setSelectedTemplate] = useState<
     Record<OwnerType, string | undefined>
   >({ user: undefined, department: undefined, company: undefined });
+  const [testResult, setTestResult] = useState<{
+    name: string;
+    status: number;
+    result: string;
+  } | null>(null);
 
   const reload = useCallback(async () => {
     setLoading(true);
@@ -145,6 +150,40 @@ export default function CredentialsPage() {
     }
   };
 
+  const handleTest = async (row: CredentialRow) => {
+    try {
+      const call =
+        manageOrg && row.scope_type !== "user"
+          ? credentialAdminApi.testCredential
+          : credentialApi.testCredential;
+      const res = await call(row.credential_id);
+      setTestResult({ name: row.display_name, status: res.status, result: res.result });
+    } catch (exc) {
+      const server = (exc as Error & { serverMessage?: string }).serverMessage;
+      message.error(
+        server ??
+          (exc instanceof Error ? exc.message : t("credentials.testFailed", "测试失败")),
+      );
+    }
+  };
+
+  const handleAuthorize = async (row: CredentialRow) => {
+    try {
+      const call =
+        manageOrg && row.scope_type !== "user"
+          ? credentialAdminApi.oauth2Authorize
+          : credentialApi.oauth2Authorize;
+      const { authorize_url: url } = await call(row.credential_id);
+      window.location.href = url;
+    } catch (exc) {
+      const server = (exc as Error & { serverMessage?: string }).serverMessage;
+      message.error(
+        server ??
+          (exc instanceof Error ? exc.message : t("credentials.authorizeFailed", "发起授权失败")),
+      );
+    }
+  };
+
   const renderSection = (
     scope: OwnerType,
     rows: CredentialRow[],
@@ -205,14 +244,33 @@ export default function CredentialsPage() {
           dataSource={rows}
           pagination={false}
           locale={{
-            emptyText: (
-              <div style={{ padding: "18px 0" }}>
-                <MossworkEmptyMascot size={96} />
-                <div style={{ color: "var(--ant-color-text-tertiary)", marginTop: 8 }}>
-                  {t("credentials.emptySection", "暂无凭证")}
+            emptyText:
+              scopeTemplates.length > 0 ? (
+                <div style={{ padding: "18px 0" }}>
+                  <MossworkEmptyMascot size={96} />
+                  <div style={{ color: "var(--ant-color-text-tertiary)", marginTop: 8 }}>
+                    {t("credentials.pendingTemplates", {
+                      defaultValue: "已有 {count} 个可用模板待配置",
+                      count: scopeTemplates.length,
+                    })}
+                  </div>
+                  <Button
+                    type="primary"
+                    style={{ marginTop: 12 }}
+                    icon={<KeyRound size={14} />}
+                    onClick={() => openCreate(scope)}
+                  >
+                    {t("credentials.newButton", "新建凭证")}
+                  </Button>
                 </div>
-              </div>
-            ),
+              ) : (
+                <div style={{ padding: "18px 0" }}>
+                  <MossworkEmptyMascot size={96} />
+                  <div style={{ color: "var(--ant-color-text-tertiary)", marginTop: 8 }}>
+                    {t("credentials.emptySection", "暂无凭证")}
+                  </div>
+                </div>
+              ),
           }}
           columns={[
             {
@@ -238,10 +296,21 @@ export default function CredentialsPage() {
             },
             {
               title: t("credentials.colStatus", "状态"),
-              width: 110,
+              width: 130,
               render: (_: unknown, row: CredentialRow) => {
                 const s = statusOf(row);
-                return <Tag color={s.color}>{t(`credentials.status_${s.key}`)}</Tag>;
+                return (
+                  <span style={{ display: "inline-flex", gap: 4, alignItems: "center" }}>
+                    <Tag color={s.color}>{t(`credentials.status_${s.key}`)}</Tag>
+                    {row.kind === "oauth2" ? (
+                      <Tag color={row.oauth2_authorized ? "green" : "orange"}>
+                        {row.oauth2_authorized
+                          ? t("credentials.oauth2Authorized", "已授权")
+                          : t("credentials.oauth2Unauthorized", "未授权")}
+                      </Tag>
+                    ) : null}
+                  </span>
+                );
               },
             },
             {
@@ -260,7 +329,7 @@ export default function CredentialsPage() {
             },
             {
               title: t("credentials.colActions", "操作"),
-              width: 150,
+              width: 190,
               render: (_: unknown, row: CredentialRow) => {
                 const template = templates.find(
                   (tpl) => tpl.template_id === row.template_id,
@@ -270,8 +339,31 @@ export default function CredentialsPage() {
                   (manageOrg && row.owner_user_id === user?.id);
                 const mayRotate =
                   row.status === "active" && template && mayManage;
+                const mayOperate = row.status === "active" && mayManage;
                 return (
                   <div style={{ display: "flex", gap: 4 }}>
+                    {row.status === "active" ? (
+                      <Button
+                        type="text"
+                        size="small"
+                        disabled={!mayOperate}
+                        icon={<Zap size={13} />}
+                        title={t("credentials.testAction", "测试连接")}
+                        onClick={() => void handleTest(row)}
+                      />
+                    ) : null}
+                    {row.kind === "oauth2" &&
+                    row.status === "active" &&
+                    !row.oauth2_authorized ? (
+                      <Button
+                        type="text"
+                        size="small"
+                        disabled={!mayOperate}
+                        icon={<LogIn size={13} />}
+                        title={t("credentials.authorizeAction", "去授权")}
+                        onClick={() => void handleAuthorize(row)}
+                      />
+                    ) : null}
                     <Button
                       type="text"
                       size="small"
@@ -349,6 +441,32 @@ export default function CredentialsPage() {
         onClose={() => setDrawer(null)}
         onSaved={() => void reload()}
       />
+      <Modal
+        open={testResult !== null}
+        title={t("credentials.testResultTitle", {
+          defaultValue: "测试连接：{name}",
+          name: testResult?.name ?? "",
+        })}
+        footer={null}
+        onCancel={() => setTestResult(null)}
+      >
+        <div style={{ marginBottom: 8 }}>
+          <Tag color={testResult && testResult.status >= 200 && testResult.status < 300 ? "green" : "red"}>
+            HTTP {testResult?.status ?? "-"}
+          </Tag>
+        </div>
+        <pre
+          style={{
+            margin: 0,
+            maxHeight: 320,
+            overflow: "auto",
+            whiteSpace: "pre-wrap",
+            wordBreak: "break-all",
+          }}
+        >
+          {testResult?.result ?? ""}
+        </pre>
+      </Modal>
     </PageShell>
   );
 }

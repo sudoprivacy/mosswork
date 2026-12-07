@@ -24,7 +24,9 @@ export function NewCredentialDrawer({ mode, onClose, onSaved }: Props) {
   const { t, i18n } = useTranslation();
   const [form] = Form.useForm();
   const [saving, setSaving] = useState(false);
+  const [testing, setTesting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [testInfo, setTestInfo] = useState<string | null>(null);
   const [departments, setDepartments] = useState<
     { department_id: string; name: string }[]
   >([]);
@@ -34,6 +36,7 @@ export function NewCredentialDrawer({ mode, onClose, onSaved }: Props) {
 
   useEffect(() => {
     setError(null);
+    setTestInfo(null);
     form.resetFields();
     if (!mode) return;
     if (mode.kind === "create" && mode.scope === "department") {
@@ -84,18 +87,56 @@ export function NewCredentialDrawer({ mode, onClose, onSaved }: Props) {
           });
         }
       } else {
-        await credentialApi.rotateCredential(
-          mode.credential.credential_id,
-          fieldValues,
-        );
+        // Org credentials rotate through the admin path (P10): the user-side
+        // endpoint is gated on list_visible and would 404 for non-members.
+        if (mode.scope === "user") {
+          await credentialApi.rotateCredential(
+            mode.credential.credential_id,
+            fieldValues,
+          );
+        } else {
+          await credentialAdminApi.rotateCredential(
+            mode.credential.credential_id,
+            fieldValues,
+          );
+        }
       }
       onSaved();
       onClose();
     } catch (exc) {
-      const message = exc instanceof Error ? exc.message : String(exc);
-      setError(message);
+      const server = (exc as Error & { serverMessage?: string }).serverMessage;
+      setError(server ?? (exc instanceof Error ? exc.message : String(exc)));
     } finally {
       setSaving(false);
+    }
+  };
+
+  /** Rotate mode only: try the form values against the test operation without saving. */
+  const handleTest = async () => {
+    if (!mode || mode.kind !== "rotate") return;
+    try {
+      const values = await form.validateFields();
+      setTesting(true);
+      setError(null);
+      setTestInfo(null);
+      const fieldValues: Record<string, string> = {};
+      for (const f of fieldDescriptors) {
+        const v = values[`f_${f.key}`];
+        if (typeof v === "string" && v.length > 0) fieldValues[f.key] = v;
+      }
+      const call =
+        mode.scope === "user"
+          ? credentialApi.testCredential
+          : credentialAdminApi.testCredential;
+      const res = await call(mode.credential.credential_id, fieldValues);
+      setTestInfo(
+        `${t("credentials.testResultLabel", "测试结果")}：HTTP ${res.status}\n${res.result}`,
+      );
+    } catch (exc) {
+      const server = (exc as Error & { serverMessage?: string }).serverMessage;
+      setError(server ?? (exc instanceof Error ? exc.message : String(exc)));
+    } finally {
+      setTesting(false);
     }
   };
 
@@ -115,6 +156,11 @@ export function NewCredentialDrawer({ mode, onClose, onSaved }: Props) {
       footer={
         <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
           <Button onClick={onClose}>{t("common.cancel")}</Button>
+          {mode.kind === "rotate" && mode.template.test_operation ? (
+            <Button loading={testing} onClick={handleTest}>
+              {t("credentials.testConnection", "测试连接")}
+            </Button>
+          ) : null}
           <Button type="primary" loading={saving} onClick={handleSave}>
             {mode.kind === "create"
               ? t("common.save")
@@ -186,6 +232,27 @@ export function NewCredentialDrawer({ mode, onClose, onSaved }: Props) {
       </Form>
       {error ? (
         <Alert type="error" showIcon message={error} style={{ marginTop: 12 }} />
+      ) : null}
+      {testInfo ? (
+        <Alert
+          type="info"
+          showIcon
+          message={t("credentials.testResultLabel", "测试结果")}
+          description={
+            <pre
+              style={{
+                margin: 0,
+                maxHeight: 240,
+                overflow: "auto",
+                whiteSpace: "pre-wrap",
+                wordBreak: "break-all",
+              }}
+            >
+              {testInfo}
+            </pre>
+          }
+          style={{ marginTop: 12 }}
+        />
       ) : null}
     </Drawer>
   );

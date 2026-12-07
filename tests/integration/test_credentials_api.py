@@ -107,14 +107,32 @@ async def test_template_listing_scoped_by_permission(env: Any) -> None:
     assert r.status_code == 403
 
 
-async def test_template_validation_rejects_missing_required_fields(env: Any) -> None:
+async def test_template_allows_removing_preset_field(env: Any) -> None:
+    # Presets are convenience only (requirement: fully editable, no enforcement);
+    # dropping a preset field must succeed — the gap surfaces as an explicit
+    # broker denial at call time instead of a template rejection.
     c, _srv, _a, _b, _aid = env
     admin = await _admin_auth(c)
     body = _template_body("t-bad", "user")
     body["fields"] = [body["fields"][0]]  # drop password
     r = await c.post("/api/admin/credential-templates", headers=admin, json=body)
+    assert r.status_code == 201
+
+
+async def test_template_422_message_is_localized(env: Any) -> None:
+    # P3: the structured issue code replaces the raw English reason.
+    c, _srv, _a, _b, _aid = env
+    admin = await _admin_auth(c)
+    body = _template_body("t-https", "user")
+    body["target_policy"]["base_url"] = "http://insecure.example.com"
+    r = await c.post("/api/admin/credential-templates", headers=admin, json=body)
     assert r.status_code == 422
-    assert r.json()["error"]["code"] == "CREDENTIAL_TEMPLATE_INVALID"
+    err = r.json()["error"]
+    assert err["code"] == "CREDENTIAL_TEMPLATE_INVALID"
+    assert err["details"]["issue"] == "base_url_https"
+    # Localized sub-reason (zh or en), never the raw English reason string.
+    assert "https" in err["message"]
+    assert "must be an https:// origin" not in err["message"]
 
 
 async def test_template_patch_bumps_version_and_disables(env: Any) -> None:
@@ -223,6 +241,62 @@ async def test_company_credential_shared_across_users(env: Any) -> None:
     # Regular users cannot manage the company credential.
     r = await c.post(f"/api/credentials/{shared_id}/revoke", headers=alice_auth)
     assert r.status_code == 403
+
+
+async def test_org_credential_admin_rotate_test_authorize_paths(env: Any) -> None:
+    """P10: rotate/test/authorize on org credentials via admin endpoints.
+
+    Admin needs no department membership here — the user-side endpoints'
+    list_visible gate does not apply to the admin path.
+    """
+    c, _srv, alice_auth, _bob_auth, _aid = env
+    admin = await _admin_auth(c)
+    await _create_template(c, admin, "t-co-adm", "company")
+    r = await c.post(
+        "/api/admin/credentials",
+        headers=admin,
+        json={
+            "template_id": "t-co-adm",
+            "display_name": "admin 路径",
+            "field_values": {"username": "cu", "password": "cp"},
+        },
+    )
+    assert r.status_code == 201, r.text
+    org_id = r.json()["credential_id"]
+
+    # Rotate via admin endpoint succeeds without department membership.
+    r = await c.post(
+        f"/api/admin/credentials/{org_id}/rotate",
+        headers=admin,
+        json={"field_values": {"username": "cu2", "password": "cp2"}},
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["current_version"] == 2
+
+    # Regular users (no credential_templates permission) get 403.
+    r = await c.post(
+        f"/api/admin/credentials/{org_id}/rotate",
+        headers=alice_auth,
+        json={"field_values": {"username": "x", "password": "y"}},
+    )
+    assert r.status_code == 403
+
+    # Test endpoint reaches the broker path (template defines no test_operation
+    # → structured 422; what matters is the credential resolves, not 403/404).
+    r = await c.post(f"/api/admin/credentials/{org_id}/test", headers=admin, json={})
+    assert r.status_code == 422
+    assert r.json()["error"]["code"] == "CREDENTIAL_TEMPLATE_INVALID"
+
+    # User-scope credentials are outside the admin path.
+    await _create_template(c, admin, "t-u-adm", "user")
+    user_cred = await _create_user_credential(c, alice_auth, "t-u-adm", "alice own")
+    for sub in ("rotate", "test", "oauth2/authorize"):
+        r = await c.post(
+            f"/api/admin/credentials/{user_cred['credential_id']}/{sub}",
+            headers=admin,
+            json={} if sub != "oauth2/authorize" else None,
+        )
+        assert r.status_code == 404, sub
 
 
 async def test_department_credential_fails_closed_without_bridge(env: Any) -> None:

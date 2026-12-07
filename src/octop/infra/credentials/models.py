@@ -12,6 +12,7 @@ CredentialKind = Literal[
 ]
 ConsumerType = Literal["agent_skill", "cron_job", "connector_instance"]
 FieldInputType = Literal["text", "password"]
+AuthRole = Literal["username", "password", "api_key", "token", "client_id", "client_secret"]
 
 OWNER_TYPES: tuple[str, ...] = ("user", "department", "company")
 CREDENTIAL_KINDS: tuple[str, ...] = (
@@ -22,6 +23,14 @@ CREDENTIAL_KINDS: tuple[str, ...] = (
     "client_credentials",
 )
 CONSUMER_TYPES: tuple[str, ...] = ("agent_skill", "cron_job", "connector_instance")
+AUTH_ROLES: tuple[str, ...] = (
+    "username",
+    "password",
+    "api_key",
+    "token",
+    "client_id",
+    "client_secret",
+)
 
 
 class LocalizedText(BaseModel):
@@ -36,6 +45,9 @@ class TemplateField(BaseModel):
     required: bool = False
     secret: bool = False
     help: LocalizedText = Field(default_factory=LocalizedText)
+    # Which broker auth material this field carries (preset default fields carry
+    # one; admins may edit/remove freely — presets are convenience only).
+    auth_role: AuthRole | None = None
 
 
 class TargetPolicy(BaseModel):

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import {
   Alert,
   Button,
@@ -19,7 +19,9 @@ import {
   credentialAdminApi,
   DEFAULT_FIELDS_BY_KIND,
   KIND_OPTIONS,
+  missingAuthRoles,
   OWNER_TYPE_OPTIONS,
+  validateHttpsUrl,
   validateTemplateFields,
   type CredentialKind,
   type CredentialTemplate,
@@ -36,6 +38,7 @@ interface TemplateFormValues {
   kind: CredentialKind;
   fields: TemplateField[];
   base_url?: string;
+  network_scope?: string;
   allowed_path_prefixes?: string;
   allowed_methods?: string[];
   header_name?: string;
@@ -57,6 +60,7 @@ function templateToValues(tpl: CredentialTemplate): TemplateFormValues {
     kind: tpl.kind,
     fields: tpl.fields ?? [],
     base_url: tpl.target_policy?.base_url ?? "",
+    network_scope: tpl.target_policy?.network_scope ?? "public_https",
     allowed_path_prefixes: (tpl.target_policy?.allowed_path_prefixes ?? []).join("\n"),
     allowed_methods: tpl.target_policy?.allowed_methods ?? ["GET"],
     header_name: tpl.target_policy?.header_name ?? undefined,
@@ -89,6 +93,7 @@ export default function CredentialTemplatesPanel() {
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const kind = Form.useWatch("kind", form) as CredentialKind | undefined;
+  const networkScope = (Form.useWatch("network_scope", form) as string | undefined) ?? "public_https";
 
   const reload = useCallback(async () => {
     setLoading(true);
@@ -117,6 +122,7 @@ export default function CredentialTemplatesPanel() {
       owner_type: "user",
       kind: "http_basic",
       fields: DEFAULT_FIELDS_BY_KIND.http_basic.map((f) => ({ ...f })),
+      network_scope: "public_https",
       allowed_methods: ["GET"],
     });
     setDrawerOpen(true);
@@ -141,6 +147,17 @@ export default function CredentialTemplatesPanel() {
       message.error(fieldError);
       return;
     }
+    // Presets are convenience only — removing all fields for a role is the
+    // admin's call; warn (non-blocking) that calls will fail until re-added.
+    const missingRoles = missingAuthRoles(values.kind, values.fields ?? []);
+    if (missingRoles.length) {
+      message.warning(
+        t("credentials.missingRolesWarn", {
+          defaultValue: "注意：该模板缺少认证用途字段（{roles}），凭证调用时会失败",
+          roles: missingRoles.join("、"),
+        }),
+      );
+    }
     const prefixes = (values.allowed_path_prefixes ?? "")
       .split("\n")
       .map((line) => line.trim())
@@ -151,6 +168,7 @@ export default function CredentialTemplatesPanel() {
       fields: values.fields,
       target_policy: {
         base_url: values.base_url ?? "",
+        network_scope: values.network_scope ?? "public_https",
         allowed_path_prefixes: prefixes,
         allowed_methods: values.allowed_methods ?? ["GET"],
         header_name: values.header_name ?? null,
@@ -182,7 +200,8 @@ export default function CredentialTemplatesPanel() {
       setDrawerOpen(false);
       void reload();
     } catch (exc) {
-      const detail = exc instanceof Error ? exc.message : String(exc);
+      const server = (exc as Error & { serverMessage?: string }).serverMessage;
+      const detail = server ?? (exc instanceof Error ? exc.message : String(exc));
       message.error(
         t("credentials.templateSaveFailed", "保存失败") + (detail ? `：${detail}` : ""),
       );
@@ -200,14 +219,6 @@ export default function CredentialTemplatesPanel() {
       message.error(t("credentials.templateDisableFailed", "停用失败"));
     }
   };
-
-  const requiredKeys = useMemo(
-    () =>
-      kind
-        ? new Set(DEFAULT_FIELDS_BY_KIND[kind].filter((f) => f.required).map((f) => f.key))
-        : new Set<string>(),
-    [kind],
-  );
 
   return (
     <div>
@@ -414,13 +425,42 @@ export default function CredentialTemplatesPanel() {
             label={t("credentials.userFields", "用户字段")}
             required
           >
-            <FieldsEditor requiredKeys={requiredKeys} />
+            <FieldsEditor />
           </Form.Item>
 
           <Form.Item
+            name="network_scope"
+            label={t("credentials.networkScope", "网络范围")}
+            initialValue="public_https"
+          >
+            <Select
+              options={[
+                {
+                  value: "public_https",
+                  label: t("credentials.scopePublicHttps", "公网服务（https）"),
+                },
+                {
+                  value: "loopback_test",
+                  label: t("credentials.scopeLoopbackTest", "本机回环测试（http 限 127.0.0.1）"),
+                },
+              ]}
+            />
+          </Form.Item>
+          <Form.Item
             name="base_url"
             label={t("credentials.baseUrl", "目标服务（https）")}
-            rules={[{ required: true }]}
+            rules={[
+              { required: true },
+              {
+                validator: (_: unknown, value: string) => {
+                  const err = validateHttpsUrl(
+                    value ?? "",
+                    networkScope === "loopback_test",
+                  );
+                  return err ? Promise.reject(new Error(err)) : Promise.resolve();
+                },
+              },
+            ]}
           >
             <Input placeholder="https://orders.example.com" />
           </Form.Item>
@@ -459,7 +499,15 @@ export default function CredentialTemplatesPanel() {
                 <Form.Item
                   name="authorization_url"
                   label={t("credentials.authorizationUrl", "授权地址（https）")}
-                  rules={[{ required: true }]}
+                  rules={[
+                    { required: true },
+                    {
+                      validator: (_: unknown, value: string) => {
+                        const err = validateHttpsUrl(value ?? "", networkScope === "loopback_test");
+                        return err ? Promise.reject(new Error(err)) : Promise.resolve();
+                      },
+                    },
+                  ]}
                 >
                   <Input placeholder="https://idp.example.com/authorize" />
                 </Form.Item>
@@ -467,7 +515,15 @@ export default function CredentialTemplatesPanel() {
               <Form.Item
                 name="token_url"
                 label={t("credentials.tokenUrl", "Token 地址（https）")}
-                rules={[{ required: true }]}
+                rules={[
+                  { required: true },
+                  {
+                    validator: (_: unknown, value: string) => {
+                      const err = validateHttpsUrl(value ?? "", networkScope === "loopback_test");
+                      return err ? Promise.reject(new Error(err)) : Promise.resolve();
+                    },
+                  },
+                ]}
               >
                 <Input placeholder="https://idp.example.com/token" />
               </Form.Item>
@@ -510,15 +566,17 @@ export default function CredentialTemplatesPanel() {
   );
 }
 
-/** Editable field list; required keys of the chosen kind cannot be removed. */
+/**
+ * Editable field list. Presets are convenience only — every key, required
+ * toggle and row (including preset ones) is freely editable/removable; the
+ * auth-role badge is an indicator, never a lock.
+ */
 function FieldsEditor({
   value,
   onChange,
-  requiredKeys,
 }: {
   value?: TemplateField[];
   onChange?: (v: TemplateField[]) => void;
-  requiredKeys: Set<string>;
 }) {
   const { t, i18n } = useTranslation();
   const locale = i18n.language?.startsWith("zh") ? "zh" : "en";
@@ -527,83 +585,97 @@ function FieldsEditor({
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-      {fields.map((f, idx) => {
-        const locked = requiredKeys.has(f.key);
-        return (
-          <div
-            key={idx}
-            style={{
-              display: "grid",
-              gridTemplateColumns: "1.2fr 1fr 1fr auto auto",
-              gap: 8,
-              alignItems: "center",
+      {fields.map((f, idx) => (
+        <div
+          key={idx}
+          style={{
+            display: "grid",
+            gridTemplateColumns: "1.2fr 1fr 1fr auto auto",
+            gap: 8,
+            alignItems: "center",
+          }}
+        >
+          <Input
+            value={f.key}
+            placeholder="key"
+            addonAfter={
+              f.auth_role ? (
+                <Tag style={{ marginInlineEnd: 0 }} color="blue">
+                  {t("credentials.authRole", "用途")}:{f.auth_role}
+                </Tag>
+              ) : null
+            }
+            onChange={(e) => {
+              const next = [...fields];
+              next[idx] = { ...f, key: e.target.value };
+              update(next);
+            }}
+          />
+          <Input
+            value={f.label?.[locale] ?? f.label?.zh ?? ""}
+            placeholder={t("credentials.fieldLabel", "显示名")}
+            onChange={(e) => {
+              const next = [...fields];
+              next[idx] = {
+                ...f,
+                label: { ...f.label, [locale]: e.target.value },
+              };
+              update(next);
+            }}
+          />
+          <Select
+            value={f.input_type}
+            options={[
+              { value: "text", label: t("credentials.inputText", "文本") },
+              { value: "password", label: t("credentials.inputPassword", "密码") },
+            ]}
+            onChange={(v: TemplateField["input_type"]) => {
+              const next = [...fields];
+              next[idx] = {
+                ...f,
+                input_type: v,
+                secret: v === "password" ? true : f.secret,
+              };
+              update(next);
+            }}
+          />
+          <Select
+            value={f.required ? "req" : "opt"}
+            style={{ width: 96 }}
+            options={[
+              { value: "req", label: t("credentials.fieldRequired", "必填") },
+              { value: "opt", label: t("credentials.fieldOptional", "可选") },
+            ]}
+            onChange={(v: string) => {
+              const next = [...fields];
+              next[idx] = { ...f, required: v === "req" };
+              update(next);
+            }}
+          />
+          <Button
+            type="text"
+            size="small"
+            danger
+            icon={<KeyRound size={13} style={{ display: "inline" }} />}
+            onClick={() => {
+              if (f.auth_role) {
+                // Non-blocking heads-up: removing the only field carrying this
+                // role means brokered calls fail until a field takes it back.
+                message.warning(
+                  t("credentials.removeRoleWarn", {
+                    defaultValue:
+                      "已删除承担“{role}”用途的字段；该模板的凭证在重新补上前将无法调用",
+                    role: f.auth_role,
+                  }),
+                );
+              }
+              update(fields.filter((_, i) => i !== idx));
             }}
           >
-            <Input
-              value={f.key}
-              disabled={locked}
-              placeholder="key"
-              onChange={(e) => {
-                const next = [...fields];
-                next[idx] = { ...f, key: e.target.value };
-                update(next);
-              }}
-            />
-            <Input
-              value={f.label?.[locale] ?? f.label?.zh ?? ""}
-              placeholder={t("credentials.fieldLabel", "显示名")}
-              onChange={(e) => {
-                const next = [...fields];
-                next[idx] = {
-                  ...f,
-                  label: { ...f.label, [locale]: e.target.value },
-                };
-                update(next);
-              }}
-            />
-            <Select
-              value={f.input_type}
-              options={[
-                { value: "text", label: t("credentials.inputText", "文本") },
-                { value: "password", label: t("credentials.inputPassword", "密码") },
-              ]}
-              onChange={(v: TemplateField["input_type"]) => {
-                const next = [...fields];
-                next[idx] = {
-                  ...f,
-                  input_type: v,
-                  secret: v === "password" ? true : f.secret,
-                };
-                update(next);
-              }}
-            />
-            <Select
-              value={f.required ? "req" : "opt"}
-              style={{ width: 96 }}
-              disabled={locked}
-              options={[
-                { value: "req", label: t("credentials.fieldRequired", "必填") },
-                { value: "opt", label: t("credentials.fieldOptional", "可选") },
-              ]}
-              onChange={(v: string) => {
-                const next = [...fields];
-                next[idx] = { ...f, required: v === "req" };
-                update(next);
-              }}
-            />
-            <Button
-              type="text"
-              size="small"
-              danger
-              disabled={locked}
-              icon={<KeyRound size={13} style={{ display: "inline" }} />}
-              onClick={() => update(fields.filter((_, i) => i !== idx))}
-            >
-              {t("common.delete", "删除")}
-            </Button>
-          </div>
-        );
-      })}
+            {t("common.delete", "删除")}
+          </Button>
+        </div>
+      ))}
       <Button
         size="small"
         icon={<Plus size={13} />}

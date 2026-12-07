@@ -20,6 +20,12 @@ import { showApiError } from "../../../utils/showApiToast";
  * (always ``"workspace"`` for now — every mosswork skill is editable).
  * The optional ``emoji`` from frontmatter is also surfaced for the card.
  */
+export interface SkillCredentialRequirement {
+  id: string;
+  template_ref: string;
+  required: boolean;
+}
+
 export interface SkillSpec {
   /** Identifier used in URLs / list keys. Equal to the server's ``name``. */
   slug: string;
@@ -37,6 +43,8 @@ export interface SkillSpec {
     | string
     | { zh?: string; en?: string; [key: string]: string | undefined };
   displayName?: string;
+  /** ``mosswork.credential_requirements`` frontmatter (server-parsed). */
+  credential_requirements?: SkillCredentialRequirement[];
 }
 
 export interface SkillDetail extends SkillSpec {
@@ -63,6 +71,7 @@ interface ServerSummary {
     | string
     | { zh?: string; en?: string; [key: string]: string | undefined };
   display_name?: string;
+  credential_requirements?: SkillCredentialRequirement[];
   /** Present when the skill manifest exists but cannot be decoded. */
   corrupt?: boolean;
   error?: string;
@@ -91,6 +100,7 @@ const toSpec = (row: ServerSummary): SkillSpec => ({
   iconUrl: row.icon_url,
   label: row.label,
   displayName: row.display_name,
+  credential_requirements: row.credential_requirements,
 });
 
 const toDetail = (row: ServerDetail): SkillDetail => ({

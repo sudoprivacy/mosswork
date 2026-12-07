@@ -16,7 +16,7 @@ from typing import Any
 
 import httpx
 
-from octop.infra.credentials.models import TargetPolicy
+from octop.infra.credentials.models import TargetPolicy, TemplateField
 from octop.infra.credentials.oauth2 import (
     OAuth2Flow,
     OAuth2StateStore,
@@ -395,6 +395,38 @@ class CredentialBroker:
 
         return policy_digest(template.kind, CredentialBroker._policy(template))
 
+    @staticmethod
+    def _template_auth_fields(template: CredentialTemplateRow) -> list[TemplateField]:
+        """Parse ``fields_json`` leniently — corrupt rows behave as no fields."""
+        try:
+            return [
+                TemplateField.model_validate(item)
+                for item in json.loads(template.fields_json or "[]")
+            ]
+        except Exception:
+            return []
+
+    def _auth_value(
+        self, template: CredentialTemplateRow, payload: dict[str, Any], role: str
+    ) -> str:
+        """Auth material by ``auth_role`` (falls back to legacy key == role)."""
+        fields = self._template_auth_fields(template)
+        key: str | None = next((f.key for f in fields if f.auth_role == role), None)
+        if key is None and any(f.key == role for f in fields):
+            key = role  # templates created before auth_role existed
+        if key is None:
+            raise self._deny(
+                ErrorCode.CREDENTIAL_BROKER_DENIED,
+                f"凭证模板缺少 {role} 认证用途字段，无法生成认证信息",
+            )
+        value = payload.get(key)
+        if value is None or not str(value).strip():
+            raise self._deny(
+                ErrorCode.CREDENTIAL_BROKER_DENIED,
+                f"凭证字段 {key} 未配置值，无法生成认证信息",
+            )
+        return str(value)
+
     async def _auth_headers(
         self,
         template: CredentialTemplateRow,
@@ -404,21 +436,21 @@ class CredentialBroker:
     ) -> dict[str, str]:
         kind = template.kind
         if kind == "http_basic":
-            raw = f"{payload.get('username', '')}:{payload.get('password', '')}"
+            raw = f"{self._auth_value(template, payload, 'username')}:{self._auth_value(template, payload, 'password')}"
             token = base64.b64encode(raw.encode("utf-8")).decode("ascii")
             return {"Authorization": f"Basic {token}"}
         if kind == "api_key_header":
             name = policy.header_name or "X-API-Key"
-            return {name: str(payload.get("api_key", ""))}
+            return {name: self._auth_value(template, payload, "api_key")}
         if kind == "bearer_token":
-            return {"Authorization": f"Bearer {payload.get('token', '')}"}
+            return {"Authorization": f"Bearer {self._auth_value(template, payload, 'token')}"}
         if kind == "oauth2":
-            access, refreshed = await self._oauth2_access(policy, credential, payload)
+            access, refreshed = await self._oauth2_access(template, policy, credential, payload)
             if refreshed is not None:
                 payload = refreshed
             return {"Authorization": f"Bearer {access}"}
         if kind == "client_credentials":
-            access = await self._client_credentials_token(policy, credential, payload)
+            access = await self._client_credentials_token(template, policy, credential, payload)
             return {"Authorization": f"Bearer {access}"}
         raise self._deny(
             ErrorCode.CREDENTIAL_BROKER_DENIED,
@@ -426,7 +458,11 @@ class CredentialBroker:
         )
 
     async def _oauth2_access(
-        self, policy: TargetPolicy, credential: CredentialRow, payload: dict[str, Any]
+        self,
+        template: CredentialTemplateRow,
+        policy: TargetPolicy,
+        credential: CredentialRow,
+        payload: dict[str, Any],
     ) -> tuple[str, dict[str, Any] | None]:
         """Return (access_token, refreshed_payload_or_None)."""
         access = payload.get("access_token")
@@ -453,7 +489,7 @@ class CredentialBroker:
                 ErrorCode.CREDENTIAL_EXPIRED,
                 "oauth2 token expired; re-authorize the credential",
             )
-        flow = self._oauth2_flow(policy, payload)
+        flow = self._oauth2_flow(template, policy, payload)
         try:
             tokens = await oauth2_refresh(flow, str(refresh_token))
         except Exception as exc:
@@ -468,17 +504,26 @@ class CredentialBroker:
         self._audit.system_event("credential.oauth2.refresh", target=credential.credential_id)
         return str(tokens["access_token"]), merged
 
-    def _oauth2_flow(self, policy: TargetPolicy, payload: dict[str, Any]) -> OAuth2Flow:
+    def _oauth2_flow(
+        self,
+        template: CredentialTemplateRow,
+        policy: TargetPolicy,
+        payload: dict[str, Any],
+    ) -> OAuth2Flow:
         return OAuth2Flow(
             authorization_url=policy.authorization_url or "",
             token_url=policy.token_url or "",
-            client_id=str(payload.get("client_id", "")),
-            client_secret=str(payload.get("client_secret", "")),
+            client_id=self._auth_value(template, payload, "client_id"),
+            client_secret=self._auth_value(template, payload, "client_secret"),
             redirect_uri=f"{self._public_origin}/api/credentials/oauth2/callback",
         )
 
     async def _client_credentials_token(
-        self, policy: TargetPolicy, credential: CredentialRow, payload: dict[str, Any]
+        self,
+        template: CredentialTemplateRow,
+        policy: TargetPolicy,
+        credential: CredentialRow,
+        payload: dict[str, Any],
     ) -> str:
         key = (credential.id, credential.current_version, policy.token_url or "")
         cached = self._cc_tokens.get(key)
@@ -486,8 +531,8 @@ class CredentialBroker:
             return cached[0]
         flow_data = {
             "grant_type": "client_credentials",
-            "client_id": str(payload.get("client_id", "")),
-            "client_secret": str(payload.get("client_secret", "")),
+            "client_id": self._auth_value(template, payload, "client_id"),
+            "client_secret": self._auth_value(template, payload, "client_secret"),
         }
         try:
             async with httpx.AsyncClient(
@@ -579,7 +624,7 @@ class CredentialBroker:
         policy = self._policy(template)
         payload = self._resolve_payload(credential)
         state = self._oauth2_states.issue(credential.id, user_id)
-        flow = self._oauth2_flow(policy, payload)
+        flow = self._oauth2_flow(template, policy, payload)
         self._audit.user_event(
             username, "credential.oauth2.authorize", target=credential.credential_id
         )
@@ -598,7 +643,7 @@ class CredentialBroker:
         template = self._load_template(credential.template_id)
         policy = self._policy(template)
         payload = self._resolve_payload(credential)
-        flow = self._oauth2_flow(policy, payload)
+        flow = self._oauth2_flow(template, policy, payload)
         try:
             tokens = await exchange_code(flow, code)
         except Exception as exc:

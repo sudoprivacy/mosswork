@@ -36,6 +36,8 @@ class CredentialVault(Protocol):
 
     def retire_version(self, vault_ref: str) -> None: ...
 
+    def has_oauth2_token(self, credential_db_id: int, version: int) -> bool | None: ...
+
     def health(self) -> Literal["ready", "unavailable"]: ...
 
 
@@ -119,6 +121,29 @@ class LocalEncryptedAdapter:
                 )
         except Exception as exc:
             raise _vault_error("retire", exc) from None
+
+    def has_oauth2_token(self, credential_db_id: int, version: int) -> bool | None:
+        """Boolean-only peek for UI status: does this version carry an access_token?
+
+        Never returns payload material. ``None`` means "unknown" (storage or
+        crypto failure) — a status label must not break list endpoints.
+        """
+        try:
+            with self._db.connect() as conn:
+                row = conn.execute(
+                    "SELECT secret_blob FROM credential_versions"
+                    " WHERE credential_id = ? AND version = ?",
+                    (credential_db_id, version),
+                ).fetchone()
+            if row is None:
+                return False
+            payload = decrypt_payload(
+                self._secrets, CREDENTIAL_FERNET_KEY, bytes(row["secret_blob"])
+            )
+        except Exception as exc:
+            logger.warning("credential vault peek failed: %s: %s", type(exc).__name__, exc)
+            return None
+        return bool(payload.get("access_token"))
 
     def health(self) -> Literal["ready", "unavailable"]:
         try:

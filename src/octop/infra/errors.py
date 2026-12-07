@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any
@@ -371,8 +372,15 @@ class MossworkError(Exception):
 
     def localized_message(self, locale: str | Locale, **kwargs: object) -> str:
         loc = normalize_locale(str(locale))
+        merged: dict[str, object] = {**self.details, **kwargs}
+        issue = merged.get("issue")
+        if isinstance(issue, str) and issue:
+            # Structured sub-reason key, e.g. errors.CREDENTIAL_TEMPLATE_INVALID__base_url_https,
+            # overrides the raw English reason when a translation exists.
+            with contextlib.suppress(KeyError):
+                merged["reason"] = i18n_error_message(f"{self.code.value}__{issue}", loc)
         try:
-            return i18n_error_message(self.code.value, loc, **{**self.details, **kwargs})
+            return i18n_error_message(self.code.value, loc, **merged)
         except KeyError:
             return self.message
 

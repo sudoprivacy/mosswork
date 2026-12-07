@@ -15,6 +15,32 @@ export interface LocalizedText {
   en?: string;
 }
 
+export type AuthRole =
+  | "username"
+  | "password"
+  | "api_key"
+  | "token"
+  | "client_id"
+  | "client_secret";
+
+export const AUTH_ROLES: AuthRole[] = [
+  "username",
+  "password",
+  "api_key",
+  "token",
+  "client_id",
+  "client_secret",
+];
+
+/** Roles each kind needs to build its auth header at call time. */
+export const REQUIRED_AUTH_ROLES_BY_KIND: Record<CredentialKind, AuthRole[]> = {
+  http_basic: ["username", "password"],
+  api_key_header: ["api_key"],
+  bearer_token: ["token"],
+  oauth2: ["client_id", "client_secret"],
+  client_credentials: ["client_id", "client_secret"],
+};
+
 export interface TemplateField {
   key: string;
   label: LocalizedText;
@@ -22,6 +48,8 @@ export interface TemplateField {
   required: boolean;
   secret: boolean;
   help?: LocalizedText;
+  /** Auth material this field carries; presets carry one, fully editable. */
+  auth_role?: AuthRole | null;
 }
 
 export interface TargetPolicy {
@@ -68,6 +96,8 @@ export interface CredentialRow {
   kind?: CredentialKind;
   template_name?: string;
   department_ids?: string[];
+  /** oauth2 only: whether the current version carries an access token. */
+  oauth2_authorized?: boolean | null;
 }
 
 export interface CredentialBinding {
@@ -112,36 +142,41 @@ function field(
 /** Default field sets pre-filled when the admin switches the auth kind. */
 export const DEFAULT_FIELDS_BY_KIND: Record<CredentialKind, TemplateField[]> = {
   http_basic: [
-    field("username", "用户名", "Username"),
+    field("username", "用户名", "Username", { auth_role: "username" }),
     field("password", "密码", "Password", {
       input_type: "password",
       secret: true,
+      auth_role: "password",
     }),
   ],
   api_key_header: [
     field("api_key", "API 密钥", "API key", {
       input_type: "password",
       secret: true,
+      auth_role: "api_key",
     }),
   ],
   bearer_token: [
     field("token", "访问令牌", "Access token", {
       input_type: "password",
       secret: true,
+      auth_role: "token",
     }),
   ],
   oauth2: [
-    field("client_id", "客户端 ID", "Client ID"),
+    field("client_id", "客户端 ID", "Client ID", { auth_role: "client_id" }),
     field("client_secret", "客户端密钥", "Client secret", {
       input_type: "password",
       secret: true,
+      auth_role: "client_secret",
     }),
   ],
   client_credentials: [
-    field("client_id", "客户端 ID", "Client ID"),
+    field("client_id", "客户端 ID", "Client ID", { auth_role: "client_id" }),
     field("client_secret", "客户端密钥", "Client secret", {
       input_type: "password",
       secret: true,
+      auth_role: "client_secret",
     }),
   ],
 };
@@ -160,13 +195,52 @@ export const OWNER_TYPE_OPTIONS: { value: OwnerType; label: string }[] = [
   { value: "company", label: "公司" },
 ];
 
+/** Roles of *kind* no field carries — non-fatal, shown as a save warning. */
+export function missingAuthRoles(
+  kind: CredentialKind,
+  fields: TemplateField[],
+): AuthRole[] {
+  const carried = new Set(
+    fields.filter((f) => f.auth_role).map((f) => f.auth_role),
+  );
+  return REQUIRED_AUTH_ROLES_BY_KIND[kind].filter((r) => !carried.has(r));
+}
+
+/**
+ * Front-of-house URL check (server keeps its own authoritative rule).
+ * With ``allowLoopback`` the server's loopback_test whitelist applies:
+ * http://127.0.0.1, http://localhost and http://[::1] are also accepted.
+ */
+export function validateHttpsUrl(url: string, allowLoopback = false): string | null {
+  if (!url) return null;
+  const loopbackOk =
+    allowLoopback &&
+    (url.startsWith("http://127.0.0.1") ||
+      url.startsWith("http://localhost") ||
+      url.startsWith("http://[::1]"));
+  if (!url.startsWith("https://") && !loopbackOk)
+    return allowLoopback
+      ? "地址必须以 https:// 开头（本机回环测试可选 http://127.0.0.1）"
+      : "地址必须以 https:// 开头";
+  try {
+    const parsed = new URL(url);
+    if (!parsed.hostname) return "地址缺少有效的主机名";
+    if (!loopbackOk && !parsed.hostname.includes("."))
+      return "地址缺少有效的主机名";
+    return null;
+  } catch {
+    return "地址格式不正确";
+  }
+}
+
 /** Client half of the dual template validation (server re-checks). */
 export function validateTemplateFields(
-  kind: CredentialKind,
+  _kind: CredentialKind,
   fields: TemplateField[],
 ): string | null {
   if (fields.length > 12) return "每个模板最多 12 个字段";
   const seen = new Set<string>();
+  const rolesSeen = new Set<string>();
   for (const f of fields) {
     if (!FIELD_KEY_RE.test(f.key)) return `字段标识 ${f.key} 不合法`;
     if (RESERVED_FIELD_KEYS.includes(f.key)) return `字段标识 ${f.key} 为保留字`;
@@ -174,10 +248,13 @@ export function validateTemplateFields(
     seen.add(f.key);
     if (f.secret && f.input_type !== "password")
       return `敏感字段 ${f.key} 必须使用密码输入`;
+    if (f.auth_role) {
+      if (!AUTH_ROLES.includes(f.auth_role)) return `认证用途 ${f.auth_role} 不合法`;
+      if (rolesSeen.has(f.auth_role))
+        return `认证用途 ${f.auth_role} 只能由一个字段承担`;
+      rolesSeen.add(f.auth_role);
+    }
   }
-  const required = DEFAULT_FIELDS_BY_KIND[kind].filter((f) => f.required);
-  const missing = required.filter((f) => !seen.has(f.key));
-  if (missing.length) return `该认证类型必须包含字段：${missing.map((f) => f.key).join("、")}`;
   return null;
 }
 
@@ -205,6 +282,17 @@ export const credentialApi = {
     request<CredentialRow>(`/credentials/${credentialId}/rotate`, {
       method: "POST",
       body: JSON.stringify({ field_values: fieldValues }),
+    }),
+
+  testCredential: (credentialId: string, fieldValues?: Record<string, string>) =>
+    request<{ status: number; result: string }>(`/credentials/${credentialId}/test`, {
+      method: "POST",
+      body: JSON.stringify({ field_values: fieldValues ?? {} }),
+    }),
+
+  oauth2Authorize: (credentialId: string) =>
+    request<{ authorize_url: string }>(`/credentials/${credentialId}/oauth2/authorize`, {
+      method: "POST",
     }),
 
   revokeCredential: (credentialId: string) =>
@@ -289,6 +377,24 @@ export const credentialAdminApi = {
     request<CredentialRow>(`/admin/credentials/${credentialId}/revoke`, {
       method: "POST",
     }),
+
+  rotateCredential: (credentialId: string, fieldValues: Record<string, string>) =>
+    request<CredentialRow>(`/admin/credentials/${credentialId}/rotate`, {
+      method: "POST",
+      body: JSON.stringify({ field_values: fieldValues }),
+    }),
+
+  testCredential: (credentialId: string, fieldValues?: Record<string, string>) =>
+    request<{ status: number; result: string }>(`/admin/credentials/${credentialId}/test`, {
+      method: "POST",
+      body: JSON.stringify({ field_values: fieldValues ?? {} }),
+    }),
+
+  oauth2Authorize: (credentialId: string) =>
+    request<{ authorize_url: string }>(
+      `/admin/credentials/${credentialId}/oauth2/authorize`,
+      { method: "POST" },
+    ),
 
   deleteCredential: (credentialId: string, force = false) =>
     request<{ ok: boolean }>(`/admin/credentials/${credentialId}?force=${force}`, {

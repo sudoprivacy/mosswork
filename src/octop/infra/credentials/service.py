@@ -136,7 +136,10 @@ class CredentialService:
             raise MossworkError(
                 ErrorCode.CREDENTIAL_TEMPLATE_INVALID,
                 f"template_id already exists: {body.template_id}",
-                details={"reason": "template_id already exists"},
+                details={
+                    "reason": "template_id already exists",
+                    "issue": "template_id_exists",
+                },
             )
         row = self._templates.create(
             template_id=body.template_id,
@@ -287,7 +290,11 @@ class CredentialService:
     ) -> dict[str, Any]:
         template = self._require_template(body.template_id)
         if template.status != "active":
-            raise MossworkError(ErrorCode.CREDENTIAL_TEMPLATE_INVALID, "template is not active")
+            raise MossworkError(
+                ErrorCode.CREDENTIAL_TEMPLATE_INVALID,
+                "template is not active",
+                details={"reason": "template is not active", "issue": "template_not_active"},
+            )
         if template.owner_type != "user":
             # Even admins must not create user-owned credentials for others.
             raise MossworkError(
@@ -307,7 +314,11 @@ class CredentialService:
     ) -> dict[str, Any]:
         template = self._require_template(body.template_id)
         if template.status != "active":
-            raise MossworkError(ErrorCode.CREDENTIAL_TEMPLATE_INVALID, "template is not active")
+            raise MossworkError(
+                ErrorCode.CREDENTIAL_TEMPLATE_INVALID,
+                "template is not active",
+                details={"reason": "template is not active", "issue": "template_not_active"},
+            )
         if template.owner_type == "user":
             raise MossworkError(
                 ErrorCode.CREDENTIAL_SCOPE_DENIED, "not allowed for this credential scope"
@@ -319,6 +330,10 @@ class CredentialService:
                 raise MossworkError(
                     ErrorCode.CREDENTIAL_TEMPLATE_INVALID,
                     "department credentials require department_ids",
+                    details={
+                        "reason": "department credentials require department_ids",
+                        "issue": "department_ids_required",
+                    },
                 )
             known = await self.organization_department_ids(admin_id)
             unknown = sorted(set(department_ids) - known)
@@ -326,7 +341,10 @@ class CredentialService:
                 raise MossworkError(
                     ErrorCode.CREDENTIAL_TEMPLATE_INVALID,
                     f"unknown departments: {unknown}",
-                    details={"reason": f"unknown departments: {unknown}"},
+                    details={
+                        "reason": f"unknown departments: {unknown}",
+                        "issue": "departments_unknown",
+                    },
                 )
         return await self._store_credential(
             template=template,
@@ -379,10 +397,19 @@ class CredentialService:
         credential_id: str,
         field_values: dict[str, str],
         department_id: str | None,
+        *,
+        admin_path: bool = False,
     ) -> dict[str, Any]:
-        row = self._require_credential(
-            credential_id, visible_to=user_id, department_id=department_id
-        )
+        if admin_path:
+            row = self._creds.get(credential_id)
+            if row is None:
+                raise MossworkError(
+                    ErrorCode.CREDENTIAL_NOT_FOUND, "credential not found or not visible"
+                )
+        else:
+            row = self._require_credential(
+                credential_id, visible_to=user_id, department_id=department_id
+            )
         if row.scope_type != "user" and row.owner_user_id != user_id:
             raise MossworkError(
                 ErrorCode.CREDENTIAL_SCOPE_DENIED, "not allowed for this credential scope"
@@ -504,6 +531,9 @@ class CredentialService:
             out["kind"] = template.kind
             out["template_name"] = _localized(template.name_json, locale)
             out["template_status"] = template.status
+            if template.kind == "oauth2":
+                # Boolean-only status label; payload material never leaves the vault.
+                out["oauth2_authorized"] = self._vault.has_oauth2_token(row.id, row.current_version)
         return out
 
     async def list_credentials(self, user_id: int, locale: str) -> list[dict[str, Any]]:
