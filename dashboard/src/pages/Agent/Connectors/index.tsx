@@ -347,6 +347,27 @@ function ConnectorConfigDrawer({
   const [feishuRefreshExpiresAt, setFeishuRefreshExpiresAt] = useState<
     string | null
   >(null);
+  const [migratingCredential, setMigratingCredential] = useState(false);
+
+  const handleMigrateCredential = async () => {
+    if (!instance?.instance_id || migratingCredential) return;
+    setMigratingCredential(true);
+    try {
+      await connectorsApi.migrateCredential(instance.instance_id);
+      message.success(
+        t("connectors.migrateVaultDone", "已迁移到凭证库，原凭证保留作为回滚备份"),
+      );
+    } catch (exc) {
+      const text = exc instanceof Error ? exc.message : "";
+      if (text.includes("already migrated")) {
+        message.info(t("connectors.migrateVaultAlready", "该连接器已迁移过"));
+      } else {
+        message.error(t("connectors.migrateVaultFailed", "迁移失败"));
+      }
+    } finally {
+      setMigratingCredential(false);
+    }
+  };
 
   const hasStoredCredentials = Boolean(
     instanceDetail?.has_credentials ?? instance?.has_credentials,
@@ -1961,6 +1982,23 @@ function ConnectorConfigDrawer({
                   {t("connectors.oauthConfigured", "已授权，可直接探测或保存")}
                 </div>
               )}
+              {instance?.instance_id &&
+              hasStoredCredentials &&
+              !instance.credential_ref &&
+              (instanceDetail?.can_manage ?? instance.can_manage) ? (
+                <Button
+                  size="small"
+                  type="link"
+                  loading={migratingCredential}
+                  onClick={handleMigrateCredential}
+                  style={{ padding: 0, marginBottom: 8 }}
+                >
+                  {t(
+                    "connectors.migrateToVault",
+                    "迁移到凭证库（统一轮换与审计）",
+                  )}
+                </Button>
+              ) : null}
               {entry.kind === "qcc" &&
                 preview?.api_key_configured &&
                 !showManual && (

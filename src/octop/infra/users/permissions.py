@@ -71,6 +71,7 @@ PERMISSIONS: dict[str, PermissionDef] = {
     # --- settings (nav.settings) — listed & default-selected for new users ---
     "channels": _p("channels", "settings", "通道", "Channels"),
     "connectors": _p("connectors", "settings", "连接器", "Connectors"),
+    "credentials": _p("credentials", "settings", "凭证库", "Credential vault"),
     "skill_packages": _p("skill_packages", "settings", "技能包", "Skill Packages"),
     "knowledge_bases": _p("knowledge_bases", "settings", "知识库", "Knowledge Base"),
     # --- control (nav.control) — page/tab labels ---
@@ -148,6 +149,15 @@ PERMISSIONS: dict[str, PermissionDef] = {
         "admin",
         "审计日志",
         "Audit log",
+        page="security",
+        page_zh="安全防护",
+        page_en="Security",
+    ),
+    "credential_templates": _p(
+        "credential_templates",
+        "admin",
+        "凭证模板",
+        "Credential templates",
         page="security",
         page_zh="安全防护",
         page_en="Security",

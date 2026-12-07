@@ -52,6 +52,25 @@ def _decode_mcp_servers(raw: Any) -> list[str]:
     return [str(n).strip() for n in parsed if str(n).strip()]
 
 
+def _encode_credential_bindings(ids: list[str] | None) -> str:
+    cleaned = [str(n).strip() for n in (ids or []) if str(n).strip()]
+    return json.dumps(cleaned, ensure_ascii=False)
+
+
+def _decode_credential_bindings(raw: Any) -> list[str]:
+    if raw is None or raw == "":
+        return []
+    if isinstance(raw, list):
+        return [str(n).strip() for n in raw if str(n).strip()]
+    try:
+        parsed = json.loads(str(raw))
+    except (TypeError, ValueError, json.JSONDecodeError):
+        return []
+    if not isinstance(parsed, list):
+        return []
+    return [str(n).strip() for n in parsed if str(n).strip()]
+
+
 def _optional_str(r: DbRow, key: str) -> str | None:
     try:
         value = r[key]
@@ -59,6 +78,13 @@ def _optional_str(r: DbRow, key: str) -> str | None:
         return None
     text = str(value).strip() if value else ""
     return text or None
+
+
+def _optional_col(r: DbRow, key: str) -> Any:
+    try:
+        return r[key]
+    except (KeyError, IndexError):
+        return None
 
 
 @dataclass(frozen=True)
@@ -76,6 +102,7 @@ class CronJobRow:
     enabled: int
     task_type: str
     mcp_servers: list[str]
+    credential_binding_ids: list[str]
     last_run_at: int | None
     last_status: str | None
     last_error: str | None
@@ -98,6 +125,9 @@ class CronJobRow:
             enabled=r["enabled"],
             task_type=normalize_cron_task_type(str(r["task_type"])),
             mcp_servers=_decode_mcp_servers(r["mcp_servers"]),
+            credential_binding_ids=_decode_credential_bindings(
+                _optional_col(r, "credential_binding_ids")
+            ),
             last_run_at=r["last_run_at"],
             last_status=r["last_status"],
             last_error=r["last_error"],
@@ -117,6 +147,7 @@ class CronJobRow:
             "enabled": bool(self.enabled),
             "task_type": self.task_type,
             "mcp_servers": list(self.mcp_servers),
+            "credential_binding_ids": list(self.credential_binding_ids),
             "last_run_at": self.last_run_at,
             "last_status": self.last_status,
         }
@@ -143,6 +174,7 @@ class CronJobRepo:
         model: str | None = None,
         task_type: CronTaskType = DEFAULT_CRON_TASK_TYPE,
         mcp_servers: list[str] | None = None,
+        credential_binding_ids: list[str] | None = None,
         enabled: bool = True,
         name: str | None = None,
     ) -> str:
@@ -150,9 +182,9 @@ class CronJobRepo:
         with self._db.transaction() as conn:
             conn.execute(
                 "INSERT INTO cron_jobs(cron_id, name, agent_id, user_id, schedule_spec, prompt, "
-                "session_key, model, fresh_thread, task_type, mcp_servers, enabled, "
-                "created_at, updated_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "session_key, model, fresh_thread, task_type, mcp_servers, "
+                "credential_binding_ids, enabled, created_at, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     cron_id,
                     (name or "").strip() or default_cron_name(prompt, cron_id),
@@ -165,6 +197,7 @@ class CronJobRepo:
                     bool_int(fresh_thread),
                     task_type,
                     _encode_mcp_servers(mcp_servers),
+                    _encode_credential_bindings(credential_binding_ids),
                     bool_int(enabled),
                     ts,
                     ts,
@@ -233,6 +266,7 @@ class CronJobRepo:
         task_type: CronTaskType | None = None,
         model: str | None | object = UNSET,
         mcp_servers: list[str] | None | object = UNSET,
+        credential_binding_ids: list[str] | None | object = UNSET,
     ) -> None:
         fields, params = partial_updates(
             [
@@ -253,6 +287,13 @@ class CronJobRepo:
             fields.append("mcp_servers = ?")
             params.append(
                 _encode_mcp_servers(mcp_servers if isinstance(mcp_servers, list) else None)
+            )
+        if credential_binding_ids is not UNSET:
+            fields.append("credential_binding_ids = ?")
+            params.append(
+                _encode_credential_bindings(
+                    credential_binding_ids if isinstance(credential_binding_ids, list) else None
+                )
             )
         if enabled is not None:
             fields.append("enabled = ?")

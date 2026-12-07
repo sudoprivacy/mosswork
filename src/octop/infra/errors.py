@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any
@@ -167,6 +168,20 @@ class ErrorCode(StrEnum):
     TEAM_MEMBER_BUSY = "TEAM_MEMBER_BUSY"
     TEAM_NOT_SHAREABLE = "TEAM_NOT_SHAREABLE"
     LOCAL_DOWNLOAD_UNAVAILABLE = "LOCAL_DOWNLOAD_UNAVAILABLE"
+    CREDENTIAL_TEMPLATE_NOT_FOUND = "CREDENTIAL_TEMPLATE_NOT_FOUND"
+    CREDENTIAL_TEMPLATE_INVALID = "CREDENTIAL_TEMPLATE_INVALID"
+    CREDENTIAL_NOT_FOUND = "CREDENTIAL_NOT_FOUND"
+    CREDENTIAL_BINDING_NOT_FOUND = "CREDENTIAL_BINDING_NOT_FOUND"
+    CREDENTIAL_BINDING_INVALID = "CREDENTIAL_BINDING_INVALID"
+    CREDENTIAL_REQUIREMENT_CHANGED = "CREDENTIAL_REQUIREMENT_CHANGED"
+    CREDENTIAL_REVOKED = "CREDENTIAL_REVOKED"
+    CREDENTIAL_EXPIRED = "CREDENTIAL_EXPIRED"
+    CREDENTIAL_VAULT_UNAVAILABLE = "CREDENTIAL_VAULT_UNAVAILABLE"
+    CREDENTIAL_TARGET_DENIED = "CREDENTIAL_TARGET_DENIED"
+    CREDENTIAL_BROKER_DENIED = "CREDENTIAL_BROKER_DENIED"
+    CREDENTIAL_FIELD_INVALID = "CREDENTIAL_FIELD_INVALID"
+    CREDENTIAL_SCOPE_DENIED = "CREDENTIAL_SCOPE_DENIED"
+    CREDENTIAL_DEPARTMENT_UNAVAILABLE = "CREDENTIAL_DEPARTMENT_UNAVAILABLE"
 
 
 _DEFAULT_STATUS: dict[ErrorCode, int] = {
@@ -326,6 +341,20 @@ _DEFAULT_STATUS: dict[ErrorCode, int] = {
     ErrorCode.TEAM_MEMBER_BUSY: 409,
     ErrorCode.TEAM_NOT_SHAREABLE: 400,
     ErrorCode.LOCAL_DOWNLOAD_UNAVAILABLE: 403,
+    ErrorCode.CREDENTIAL_TEMPLATE_NOT_FOUND: 404,
+    ErrorCode.CREDENTIAL_TEMPLATE_INVALID: 422,
+    ErrorCode.CREDENTIAL_NOT_FOUND: 404,
+    ErrorCode.CREDENTIAL_BINDING_NOT_FOUND: 404,
+    ErrorCode.CREDENTIAL_BINDING_INVALID: 403,
+    ErrorCode.CREDENTIAL_REQUIREMENT_CHANGED: 403,
+    ErrorCode.CREDENTIAL_REVOKED: 403,
+    ErrorCode.CREDENTIAL_EXPIRED: 403,
+    ErrorCode.CREDENTIAL_VAULT_UNAVAILABLE: 503,
+    ErrorCode.CREDENTIAL_TARGET_DENIED: 403,
+    ErrorCode.CREDENTIAL_BROKER_DENIED: 403,
+    ErrorCode.CREDENTIAL_FIELD_INVALID: 422,
+    ErrorCode.CREDENTIAL_SCOPE_DENIED: 403,
+    ErrorCode.CREDENTIAL_DEPARTMENT_UNAVAILABLE: 503,
 }
 
 
@@ -343,8 +372,15 @@ class MossworkError(Exception):
 
     def localized_message(self, locale: str | Locale, **kwargs: object) -> str:
         loc = normalize_locale(str(locale))
+        merged: dict[str, object] = {**self.details, **kwargs}
+        issue = merged.get("issue")
+        if isinstance(issue, str) and issue:
+            # Structured sub-reason key, e.g. errors.CREDENTIAL_TEMPLATE_INVALID__base_url_https,
+            # overrides the raw English reason when a translation exists.
+            with contextlib.suppress(KeyError):
+                merged["reason"] = i18n_error_message(f"{self.code.value}__{issue}", loc)
         try:
-            return i18n_error_message(self.code.value, loc, **{**self.details, **kwargs})
+            return i18n_error_message(self.code.value, loc, **merged)
         except KeyError:
             return self.message
 

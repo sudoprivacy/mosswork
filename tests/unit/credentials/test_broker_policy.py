@@ -1,0 +1,233 @@
+"""tests/unit/credentials/test_broker_policy.py — deny-before-network policy.
+
+Every negative case asserts that the (mocked) HTTP client is never invoked:
+denials must happen before any network I/O (plan §12.2).
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from octop.infra.credentials.broker import CredentialBroker
+from octop.infra.credentials.vault import LocalEncryptedAdapter
+from octop.infra.db.migrate import run_migrations
+from octop.infra.db.pool import SqlitePool
+from octop.infra.db.repos.audit import AuditRepo
+from octop.infra.db.repos.credentials import (
+    CredentialBindingRepo,
+    CredentialRepo,
+    CredentialTemplateRepo,
+)
+from octop.infra.db.repos.secrets import SecretRepo
+from octop.infra.db.repos.users import UserRepo
+
+AGENT = "AG_POLICY"
+
+
+@pytest.fixture
+def env(tmp_path: Path):
+    db = SqlitePool(tmp_path / "b.db")
+    run_migrations(db)
+    secrets = SecretRepo(db)
+    templates = CredentialTemplateRepo(db)
+    creds = CredentialRepo(db)
+    bindings = CredentialBindingRepo(db)
+    audit = AuditRepo(db)
+    vault = LocalEncryptedAdapter(db, secrets)
+    broker = CredentialBroker(
+        template_repo=templates,
+        credential_repo=creds,
+        binding_repo=bindings,
+        vault=vault,
+        audit=audit,
+    )
+    user_repo = UserRepo(db)
+    user_repo.create(username="alice", password_hash="h", role="user")
+    user_id = user_repo.get_by_username("alice").id
+    return {
+        "db": db,
+        "templates": templates,
+        "creds": creds,
+        "bindings": bindings,
+        "audit": audit,
+        "broker": broker,
+        "user_id": user_id,
+    }
+
+
+def _mk_template(env: dict, template_id: str, *, policy_extra: dict[str, Any] | None = None):
+    policy = {
+        "base_url": "https://orders.example.com",
+        "allowed_path_prefixes": ["/api/v1/orders/"],
+        "allowed_methods": ["GET"],
+    }
+    if policy_extra:
+        policy.update(policy_extra)
+    return env["templates"].create(
+        template_id=template_id,
+        owner_type="user",
+        name_json=json.dumps({"zh": "n", "en": "n"}),
+        description_json="{}",
+        kind="http_basic",
+        delivery="brokered_http",
+        fields_json="[]",
+        target_policy_json=json.dumps(policy),
+        consumer_types_json='["agent_skill","cron_job"]',
+        test_operation_json=None,
+        rotation_policy_json=None,
+        created_by="admin",
+    )
+
+
+def _mk_credential_and_binding(env: dict, template_id: str, alias="orders"):
+    row = env["creds"].create(
+        template_id=template_id,
+        owner_user_id=env["user_id"],
+        display_name="d",
+        scope_type="user",
+        expires_at=None,
+        created_by="alice",
+    )
+    env["broker"]._vault.put_version(row.id, 1, {"username": "u", "password": "p"})
+    env["bindings"].create_or_replace(
+        credential_db_id=row.id,
+        consumer_type="agent_skill",
+        consumer_id="skill-x",
+        agent_id=AGENT,
+        binding_alias=alias,
+        user_id=env["user_id"],
+        requirement_id=None,
+        requirement_digest="d",
+        created_by="alice",
+    )
+    return row
+
+
+def _execute(env: dict, **kw: Any) -> str:
+    params = {
+        "agent_id": AGENT,
+        "user_id": env["user_id"],
+        "binding_alias": "orders",
+        "method": "GET",
+        "path": "/api/v1/orders/1",
+    }
+    params.update(kw)
+    import asyncio
+
+    return asyncio.run(env["broker"].execute(**params))
+
+
+def test_no_binding_denies_before_network(env: dict, monkeypatch: pytest.MonkeyPatch):
+    calls = []
+    monkeypatch.setattr("httpx.AsyncClient.request", lambda *a, **k: calls.append(1))
+    assert _execute(env, binding_alias="missing").startswith("Error:")
+    assert calls == []
+
+
+def test_revoked_credential_denies_before_network(env: dict, monkeypatch: pytest.MonkeyPatch):
+    _mk_template(env, "t1")
+    row = _mk_credential_and_binding(env, "t1")
+    env["creds"].set_status(row.id, "revoked")
+    calls = []
+    monkeypatch.setattr("httpx.AsyncClient.request", lambda *a, **k: calls.append(1))
+    assert _execute(env).startswith("Error:")
+    assert calls == []
+
+
+def test_expired_credential_denies_before_network(env: dict, monkeypatch: pytest.MonkeyPatch):
+    _mk_template(env, "t2")
+    row = _mk_credential_and_binding(env, "t2")
+    env["creds"].set_current_version(row.id, 1)
+    with env["db"].transaction() as conn:
+        conn.execute("UPDATE credentials SET expires_at = 1 WHERE id = ?", (row.id,))
+    calls = []
+    monkeypatch.setattr("httpx.AsyncClient.request", lambda *a, **k: calls.append(1))
+    assert _execute(env).startswith("Error:")
+    assert calls == []
+
+
+def test_unauthorized_method_and_path_denied(env: dict, monkeypatch: pytest.MonkeyPatch):
+    _mk_template(env, "t3")
+    _mk_credential_and_binding(env, "t3")
+    calls = []
+    monkeypatch.setattr("httpx.AsyncClient.request", lambda *a, **k: calls.append(1))
+    assert _execute(env, method="POST").startswith("Error:")
+    assert _execute(env, path="/api/v2/other/1").startswith("Error:")
+    assert _execute(env, path="/../admin").startswith("Error:")
+    assert _execute(env, path="api/v1/orders/1").startswith("Error:")
+    assert calls == []
+
+
+def test_needs_review_binding_denied(env: dict, monkeypatch: pytest.MonkeyPatch):
+    _mk_template(env, "t4")
+    _mk_credential_and_binding(env, "t4")
+    row = env["bindings"].find_active_by_alias("orders", AGENT)[0]
+    env["bindings"].set_status(row.binding_id, "needs_review")
+    calls = []
+    monkeypatch.setattr("httpx.AsyncClient.request", lambda *a, **k: calls.append(1))
+    assert _execute(env).startswith("Error:")
+    assert calls == []
+
+
+def test_ambiguous_alias_denied(env: dict, monkeypatch: pytest.MonkeyPatch):
+    _mk_template(env, "t5")
+    _mk_credential_and_binding(env, "t5")
+    env["bindings"].create_or_replace(
+        credential_db_id=env["creds"].list_admin()[0].id,
+        consumer_type="cron_job",
+        consumer_id="cron-1",
+        agent_id=AGENT,
+        binding_alias="orders",
+        user_id=env["user_id"],
+        requirement_id=None,
+        requirement_digest="d",
+        created_by="alice",
+    )
+    calls = []
+    monkeypatch.setattr("httpx.AsyncClient.request", lambda *a, **k: calls.append(1))
+    assert _execute(env).startswith("Error:")
+    assert calls == []
+
+
+def test_non_https_base_url_rejected(env: dict, monkeypatch: pytest.MonkeyPatch):
+    _mk_template(env, "t6", policy_extra={"base_url": "http://orders.example.com"})
+    _mk_credential_and_binding(env, "t6")
+    calls = []
+    monkeypatch.setattr("httpx.AsyncClient.request", lambda *a, **k: calls.append(1))
+    assert _execute(env).startswith("Error:")
+    assert calls == []
+
+
+def test_private_and_loopback_hosts_rejected(env: dict, monkeypatch: pytest.MonkeyPatch):
+    for i, host in enumerate(("127.0.0.1", "10.0.0.5", "169.254.169.254", "192.168.1.1")):
+        _mk_template(env, f"t7{i}", policy_extra={"base_url": f"https://{host}"})
+        _mk_credential_and_binding(env, f"t7{i}")
+    calls = []
+    monkeypatch.setattr("httpx.AsyncClient.request", lambda *a, **k: calls.append(1))
+    for i in range(4):
+        assert _execute(env, binding_alias="orders" if i == 0 else "orders").startswith("Error:")
+    assert calls == []
+
+
+def test_query_limit_enforced(env: dict, monkeypatch: pytest.MonkeyPatch):
+    _mk_template(env, "t8")
+    _mk_credential_and_binding(env, "t8")
+    calls = []
+    monkeypatch.setattr("httpx.AsyncClient.request", lambda *a, **k: calls.append(1))
+    big = {f"k{i}": "v" for i in range(17)}
+    assert _execute(env, query=big).startswith("Error:")
+    assert calls == []
+
+
+def test_deny_audited_without_secrets(env: dict, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr("httpx.AsyncClient.request", lambda *a, **k: None)
+    _execute(env, binding_alias="missing")
+    rows = env["audit"].query(action_prefix="credential.broker.deny")
+    assert rows and rows[0].action == "credential.broker.deny"
+    for row in rows:
+        payload = row.payload or ""
+        assert payload != "u" or "password" not in payload

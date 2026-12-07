@@ -160,6 +160,8 @@ def _summary_dict(
     kind: str,
     locale: Locale | None = None,
 ) -> dict[str, Any]:
+    from octop.infra.credentials.requirements import parse_credential_requirements
+
     out = apply_skill_presentation(
         {
             # ``slug`` is the directory name — the stable identifier used for all
@@ -172,11 +174,42 @@ def _summary_dict(
             "description": str(meta.get("description") or ""),
             "enabled": enabled,
             "kind": kind,
+            "credential_requirements": [
+                {"id": r.id, "template_ref": r.template_ref, "required": r.required}
+                for r in parse_credential_requirements(meta)
+            ],
         },
         meta,
         locale=locale,
     )
     return out
+
+
+async def _refresh_skill_requirements(
+    server: Any, agent_id: str, workspace: Any, slug: str
+) -> None:
+    """After a skill write: flag agent_skill bindings whose digest moved."""
+    import json
+
+    from octop.infra.credentials.requirements import (
+        read_skill_metadata,
+        skill_requirement_info,
+    )
+
+    services = getattr(server, "services", None)
+    if services is None:
+        return
+    meta = await read_skill_metadata(workspace, slug)
+    _ref, digest, _reqs = skill_requirement_info(meta, services.credential_template_repo, None)
+    count = services.credential_binding_repo.mark_needs_review_where_digest_differs(
+        consumer_type="agent_skill", consumer_id=slug, agent_id=agent_id, digest=digest
+    )
+    if count:
+        services.audit_repo.system_event(
+            "credential.binding.needs_review",
+            target=slug,
+            payload=json.dumps({"affected": count, "agent_id": agent_id, "cause": "skill_update"}),
+        )
 
 
 def _valid_skillhub_icon_url(value: str) -> bool:
@@ -659,6 +692,7 @@ async def copy_skill_package_to_workspace(
 
     for slug in copied:
         copied_identity_keys.update(await _skill_disable_keys(ctx, slug))
+        await _refresh_skill_requirements(server, agent_id, ctx.workspace, slug)
     disabled = _disabled_set(ctx.config)
     if disabled.intersection(copied_identity_keys):
         disabled.difference_update(copied_identity_keys)
@@ -874,6 +908,7 @@ async def create_skill(
         body.content.encode("utf-8"),
     )
     meta, _body = _parse_frontmatter(skill_md.decode("utf-8", errors="replace"))
+    await _refresh_skill_requirements(server, agent_id, ctx.workspace, name)
     return _summary_dict(name, meta, enabled=True, kind="workspace")
 
 
@@ -930,6 +965,7 @@ async def update_skill(
         body.content.encode("utf-8"),
     )
     meta, _body = _parse_frontmatter(skill_md.decode("utf-8", errors="replace"))
+    await _refresh_skill_requirements(server, agent_id, ctx.workspace, slug)
     disabled = _disabled_set(ctx.config)
     return _summary_dict(
         slug,
@@ -965,6 +1001,7 @@ class _AgentWorkspaceInstallTarget:
         await _write_skill_files(self._workspace, skill_root, files)
 
     async def after_install(self, slug: str, *, enable: bool | None = None) -> None:
+        await _refresh_skill_requirements(self._server, self._agent_id, self._workspace, slug)
         if not enable:
             return
         disabled = _disabled_set(self._config)

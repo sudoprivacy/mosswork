@@ -22,6 +22,7 @@ import FileViewer from "../../Workspace/components/FileViewer";
 import { getDocKind } from "../../Workspace/utils/docKind";
 import { getMediaKind } from "../../Workspace/utils/mediaKind";
 import { SkillFileTree } from "./SkillFileTree";
+import { SkillCredentialBindings } from "./SkillCredentialBindings";
 import styles from "./SkillDrawer.module.less";
 
 export interface MetadataEntry {
@@ -815,6 +816,13 @@ export function SkillDrawer({
               <Input disabled />
             </Form.Item>
             {viewContentBlock}
+            {agentId && editingSkill ? (
+              <SkillCredentialBindings
+                agentId={agentId}
+                slug={editingSkill.slug}
+                requirements={editingSkill.credential_requirements ?? []}
+              />
+            ) : null}
           </div>
         )
       ) : (

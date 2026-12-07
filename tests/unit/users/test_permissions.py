@@ -60,6 +60,7 @@ def test_categories_match_nav_groups() -> None:
     assert {k for k, p in PERMISSIONS.items() if p.category == "settings"} == {
         "channels",
         "connectors",
+        "credentials",
         "skill_packages",
         "knowledge_bases",
     }

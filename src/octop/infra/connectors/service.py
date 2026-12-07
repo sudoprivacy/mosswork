@@ -95,11 +95,16 @@ class ConnectorService:
         secret_repo: SecretRepo,
         settings_repo: Any,
         config: MossworkConfig,
+        credential_broker: Any = None,
+        credential_store: Any = None,
     ) -> None:
+        """``credential_broker``/``credential_store`` enable the vault (E) pathway."""
         self._repo = repo
         self._secret_repo = secret_repo
         self._settings_repo = settings_repo
         self._config = config
+        self._credential_broker = credential_broker
+        self._credential_store = credential_store
 
     @property
     def config(self) -> MossworkConfig:
@@ -121,7 +126,15 @@ class ConnectorService:
 
     def decrypt(self, instance_id: str) -> dict[str, Any]:
         row = self._repo.get(instance_id)
-        if row is None or not row.credential_blob:
+        if row is None:
+            return {}
+        # E pathway: vault ref wins; the legacy blob stays as rollback source.
+        if row.credential_ref and self._credential_broker is not None:
+            resolved: dict[str, Any] = self._credential_broker.resolve_connector_secret(
+                int(row.credential_ref)
+            )
+            return resolved
+        if not row.credential_blob:
             return {}
         return decrypt_credentials(self._secret_repo, row.credential_blob)
 
@@ -130,6 +143,7 @@ class ConnectorService:
         *,
         instance_id: str,
         payload: dict[str, Any],
+        use_vault: bool = False,
     ) -> None:
         stored = dict(payload)
         row = self._repo.get(instance_id)
@@ -153,6 +167,17 @@ class ConnectorService:
         stored["instance_id"] = instance_id
         expires_at = stored.get("expires_at")
         exp = int(expires_at) if expires_at is not None else None
+        if use_vault and self._credential_store is not None and row is not None:
+            # Vault pathway: metadata ref only; legacy blob is left untouched
+            # so the migration can be rolled back by clearing the ref.
+            ref = self._credential_store.store_connector_secret(
+                instance_id=instance_id,
+                owner_user_id=row.user_id,
+                payload=dict(stored),
+                username="connector",
+            )
+            self._repo.set_credential_ref(instance_id, ref)
+            return
         blob = encrypt_credentials(self._secret_repo, stored)
         self._repo.upsert_credentials(instance_id=instance_id, blob=blob, expires_at=exp)
 

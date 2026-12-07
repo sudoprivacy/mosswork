@@ -33,6 +33,7 @@ export interface CronJobFormValues {
   fresh_thread: boolean;
   session_key?: string | null;
   mcp_servers?: string[];
+  credential_binding_ids?: string[];
 }
 
 function promptLabel(prompt: string, id: string): string {
@@ -83,6 +84,7 @@ function fromMosswork(row: MossworkCronRow, timezone: string): CronJob {
       mosswork_model: row.model,
       mosswork_task_type: row.task_type,
       mosswork_mcp_servers: row.mcp_servers ?? [],
+      mosswork_credential_bindings: row.credential_binding_ids ?? [],
       mosswork_last_run_at: row.last_run_at,
       mosswork_last_status: row.last_status,
       mosswork_last_error: row.last_error,
@@ -136,6 +138,9 @@ export function jobToFormValues(
     mcp_servers: Array.isArray(meta.mosswork_mcp_servers)
       ? (meta.mosswork_mcp_servers as string[])
       : [],
+    credential_binding_ids: Array.isArray(meta.mosswork_credential_bindings)
+      ? (meta.mosswork_credential_bindings as string[])
+      : [],
     _scheduleMode: cronExpr.startsWith("agently:")
       ? "agently"
       : matchedPreset
@@ -171,6 +176,7 @@ function toMossworkCreateBody(values: CronJobFormValues) {
     enabled: Boolean(values.enabled),
     model: defaultModelFromForm(values.model),
     mcp_servers: values.mcp_servers ?? [],
+    credential_binding_ids: values.credential_binding_ids ?? [],
   };
 }
 
