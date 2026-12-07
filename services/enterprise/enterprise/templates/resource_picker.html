@@ -1,0 +1,6 @@
+{{ source_catalog.items|json_script:"binding-options" }}
+{{ agent.draft.resource_refs|json_script:"binding-selected" }}
+<div id="enterprise-bindings">{% for ref in agent.draft.resource_refs %}<input type="hidden" name="resource_refs" value="{{ ref }}">{% endfor %}</div>
+{% if source_catalog.unavailable_experts %}<p class="notice">专家工作区暂不可用 · {{ source_catalog.unavailable_experts|join:"、" }}</p>{% endif %}
+{% if source_catalog.unavailable %}<p class="notice">连接器暂无可用工具 · {{ source_catalog.unavailable|join:"、" }}</p>{% endif %}
+<p><a class="btn small" href="/console/credentials">配置企业连接器</a></p>

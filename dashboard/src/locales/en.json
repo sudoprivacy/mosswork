@@ -1,4 +1,21 @@
 {
+  "enterpriseAgents": {
+    "title": "Enterprise agents",
+    "select": "Choose an agent",
+    "empty": "No published enterprise agents available",
+    "chat": "Conversation",
+    "new": "New conversation",
+    "send": "Send",
+    "status": {
+      "running": "Running",
+      "approval": "Awaiting approval",
+      "dispatching": "Executing tool",
+      "completed": "Completed",
+      "failed": "Failed",
+      "unknown": "Unknown outcome",
+      "rejected": "Rejected"
+    }
+  },
   "errorDiagnostics": {
     "title": "Error diagnostics",
     "description": "View the latest 200 errors and exception chains from this server process and browser tab. Restarting or reloading clears the cache; server and desktop runtime logs retain history. Common credentials are redacted; original errors may contain business data. Server records are restricted to administrators. No telemetry configuration is required.",

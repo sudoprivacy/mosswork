@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import time
 from typing import Any, Literal
 
@@ -42,6 +43,7 @@ def _user_json(user: Any, *, locale: str | None = None) -> dict[str, Any]:
 def me_payload(user: Any, server: Any) -> dict[str, Any]:
     """Profile JSON for ``/auth/me`` and OAuth bind/unbind responses."""
     payload = _user_json(user, locale=user.locale)
+    payload["enterprise_agents_enabled"] = bool(os.getenv("MOSSWORK_ENTERPRISE_URL"))
     assignments = getattr(server.services, "expert_assignment_repo", None)
     if assignments is not None:
         state = assignments.state(user.id)

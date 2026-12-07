@@ -51,12 +51,13 @@ This script must not be used to upgrade or repair an existing instance; existing
 
 ### 2. Set images and the employee entry point
 
-Edit `/etc/mosswork.env` with the administrator's editor, keep the generated passwords and keys, and change the three image values in place:
+Edit `/etc/mosswork.env` with the administrator's editor, keep the generated passwords and keys, and change the four image values in place:
 
 ```dotenv
 MOSSWORK_BASE_IMAGE="moss-server-base:enterprise-1.0.1b2"
 MOSSWORK_APP_IMAGE="moss-server:enterprise-1.0.1b2"
 MOSSWORK_IM_IMAGE="moss-server-im:enterprise-1.0.1b2"
+MOSSWORK_ENTERPRISE_IMAGE="moss-enterprise:enterprise-1.0.1b2"
 ```
 
 The default `MOSSWORK_BIND_ADDRESS="127.0.0.1"` means port 8088 is reachable only from the server itself or a local reverse proxy; employee computers cannot connect directly. Choose according to the deployment scenario:
@@ -73,7 +74,8 @@ When the client omits the scheme it uses HTTPS and does not fall back to HTTP. C
 ```sh
 sudo docker build -f docker/Dockerfile -t moss-server-base:enterprise-1.0.1b2 .
 sudo docker compose --env-file /etc/mosswork.env -f docker/enterprise/compose.yml config -q
-sudo docker compose --env-file /etc/mosswork.env -f docker/enterprise/compose.yml build
+sudo docker compose --env-file /etc/mosswork.env -f docker/enterprise/compose.yml build mosswork communication
+sudo docker compose --env-file /etc/mosswork.env -f docker/enterprise/compose.yml build enterprise
 sudo docker compose --env-file /etc/mosswork.env -f docker/enterprise/compose.yml up -d --wait postgres
 sudo docker compose --env-file /etc/mosswork.env -f docker/enterprise/compose.yml run --rm --no-deps communication --migrate
 sudo docker compose --env-file /etc/mosswork.env -f docker/enterprise/compose.yml run --rm --no-deps mosswork mosswork init

@@ -1,0 +1,9 @@
+{% load static %}<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{{ title|default:"登录" }} · moss-enterprise</title><link rel="stylesheet" href="{% static 'enterprise.css' %}"><script src="{% static 'console.js' %}" defer></script>{% block head %}{% endblock %}</head>
+<body>{% if actor %}<div class="app"><aside class="rail" id="rail">
+<a class="brand" href="/"><b class="brand-mark">m</b><div><strong>mosswork</strong><span>Enterprise Console</span></div></a>
+<nav aria-label="主导航">{% for group,items in nav %}<div class="nav-group"><div class="nav-label">{{ group }}</div>{% for key,label,icon in items %}<a href="/console/{{ key }}" class="nav-item {% if area == key %}active{% endif %}"><span class="nav-icon">{{ icon }}</span>{{ label }}</a>{% endfor %}</div>{% endfor %}</nav>
+<div class="tenant"><div class="tenant-label">当前账号</div><div class="tenant-name"><b class="tenant-icon">{{ actor.name|first }}</b>{{ actor.name }}</div><div class="tenant-meta">{% if actor.admin %}企业管理员{% elif actor.manager %}部门管理员{% else %}员工{% endif %}</div></div></aside>
+<main class="main"><header class="topbar"><div class="crumb"><button class="btn mobile-menu" type="button" aria-controls="rail" aria-expanded="false">菜单</button><span>mosswork</span> › <strong>Enterprise</strong> › {{ title }}</div><form method="post" action="/auth/logout">{% csrf_token %}<button class="btn small">退出登录</button></form></header>
+<div class="page">{% block page %}{% endblock %}</div></main></div>{% else %}{% block guest %}{% endblock %}{% endif %}
+<div id="feedback" role="alert" hidden></div></body></html>

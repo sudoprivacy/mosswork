@@ -842,3 +842,49 @@ async def test_oauth_callback_escapes_error_html(env, exchange_error):
     assert response.status_code == 400
     assert payload not in response.text
     assert escape(payload) in response.text
+
+
+async def test_enterprise_declared_credentials_create_and_rotate(env):
+    from fastapi import HTTPException
+
+    from octop.api.enterprise_console.runtime import (
+        ConnectorKey,
+        Principal,
+        credentials,
+        save_connector_key,
+    )
+    from octop.api.routers.connectors import _connector_service
+
+    c, server, auth, _ = env
+    uid = await resolve_user_id(c, auth, "admin")
+    catalog = await credentials(Principal(user_id=uid), server)
+    entry = next(item for item in catalog["types"] if item["kind"] == "weknora")
+    assert [f["key"] for f in entry["credential_fields"]] == [
+        "base_url",
+        "api_key",
+        "tenant_id",
+        "knowledge_base_ids",
+    ]
+    body = {"user_id": uid, "kind": "weknora"}
+    initial = {
+        "base_url": "https://knowledge.example.org",
+        "api_key": "test-old",
+        "knowledge_base_ids": "alpha,beta",
+    }
+    result = await save_connector_key(
+        ConnectorKey.model_validate({**body, "credentials": initial}), server
+    )
+    instance = result["instance_id"]
+    body["instance_id"] = instance
+    await save_connector_key(
+        ConnectorKey.model_validate({**body, "credentials": {"api_key": "test-new"}}), server
+    )
+    stored = _connector_service(server).decrypt(instance)
+    assert stored["api_key"] == "test-new"
+    assert stored["knowledge_base_ids"] == ["alpha", "beta"]
+    assert "test-new" not in str(await credentials(Principal(user_id=uid), server))
+    with pytest.raises(HTTPException, match="422"):
+        await save_connector_key(
+            ConnectorKey.model_validate({**body, "credentials": {"unexpected_key": "value"}}),
+            server,
+        )

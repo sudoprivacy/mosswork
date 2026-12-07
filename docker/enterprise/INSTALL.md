@@ -47,6 +47,8 @@ curl -fsSL https://github.com/sudoprivacy/mosswork/releases/latest/download/inst
 sudo cat /opt/moss-server/initial-admin.json
 ```
 
+Enterprise 随部署默认启动，端口为 8780。外部访问时在部署目录的 `.env` 设置 `MOSSWORK_ENTERPRISE_ORIGIN` 和 `MOSSWORK_COMPANY_URL` 为浏览器可达的控制台及 moss-server 地址。内网 HTTP 联调还需设置 `MOSSWORK_ENTERPRISE_LAN_HOST` 为服务器的内网 IP，执行 `start.sh` 应用配置。备份时保留 `.env`、共享 PostgreSQL 数据和 Compose 的 `enterprise_workspaces` 卷。
+
 打开 `http://服务器IP:8088` 登录，修改初始密码、配置模型并给员工授权。外网访问应配置受信任的 HTTPS 入口；使用反向代理时可绑定 `127.0.0.1`。数据库和通信端口不对宿主开放。应用会挂载本机 Docker socket，以创建隔离工作区。
 
 ## 文件与运维
@@ -113,11 +115,11 @@ curl -fsSL https://github.com/sudoprivacy/mosswork/releases/latest/download/inst
 
 升级保留数据和密钥，先下载、校验并导入镜像，再停止应用和通信服务、执行迁移并启动新版本。已有智能体较多时，恢复运行状态可能需要数分钟。安装器最多等待 20 分钟，健康检查一通过便更新 `deployment.env` 和 `current`。失败时保留现场检查日志；数据库迁移可能已经执行，不能只切换旧镜像来回退。需要恢复时，在隔离主机上恢复完整备份并使用对应旧镜像验证，再切换入口。
 
-Release 提供 `moss-server-images-<tag>-linux-amd64.tar.gz`，包含 `moss-server:<version>`、`moss-server-im:<version>` 和 PostgreSQL 镜像。服务端仅支持 Linux amd64；`moss-server-linux-amd64-images.json` 记录镜像 ID、标签及架构，`SHA256SUMS.txt` 记录附件摘要。Compose 仅使用本地已导入的镜像，不自动拉取镜像。源码部署与更细的资源规划见[企业部署与恢复](README.md)。
+Release 提供 `moss-server-images-<tag>-linux-amd64.tar.gz`，包含 `moss-server:<version>`、`moss-enterprise:<version>`、`moss-server-im:<version>`。PostgreSQL 位于同版 `moss-server-postgres-<tag>-linux-amd64.tar.gz`。服务端仅支持 Linux amd64；`moss-server-linux-amd64-images.json` 记录镜像 ID、标签及架构，`SHA256SUMS.txt` 记录附件摘要。Compose 仅使用本地已导入的镜像，不自动拉取镜像。源码部署与更细的资源规划见[企业部署与恢复](README.md)。
 
 ## 离线安装与本地镜像
 
-将同一 Release 的 `install-moss-server.sh`、部署包、amd64 镜像包及 `SHA256SUMS.txt` 提前复制到 Linux amd64 服务器，例如 `/srv/moss-server-release`。再将第五个文件 `mosswork-client-updates-<tag>.tar.gz` 复制到同一目录。0.0.13 客户端首次迁移到此格式时，从登录页手动安装一次。进入该目录执行离线安装：
+将同一 Release 的 `install-moss-server.sh`、部署包、amd64 应用镜像包、PostgreSQL 镜像包及 `SHA256SUMS.txt` 提前复制到 Linux amd64 服务器，例如 `/srv/moss-server-release`。再将客户端归档 `mosswork-client-updates-<tag>.tar.gz` 复制到同一目录。0.0.13 客户端首次迁移到此格式时，从登录页手动安装一次。进入该目录执行离线安装：
 
 ```sh
 cd /srv/moss-server-release
@@ -133,7 +135,7 @@ sudo bash /srv/moss-server-release/install-moss-server.sh \
 
 `--offline` 表示使用当前工作目录，`--local-dir PATH` 与 `--offline-dir PATH` 等价。安装器直接读取本地文件，校验后导入镜像，不下载附件、不查询 GitHub 最新版本，也不会将大镜像包复制到临时目录。源文件会保留，缺文件或校验失败直接报错，不转为在线下载。源码脚本未指定版本时，只在目录内有唯一部署包时推断版本；有多个版本时必须传 `--version`。
 
-如果 Docker 中已经加载了对应版本的 moss-server、moss-server-im 和 PostgreSQL 镜像，可以省略镜像包。部署脚本会检查本地三个镜像，缺少时会报错。目录中仍有镜像包时会校验并重新导入。
+如果 Docker 中已经加载了对应版本的 moss-server、moss-enterprise、moss-server-im 和 PostgreSQL 镜像，可以省略镜像包。部署脚本会检查本地四个镜像，缺少时会报错。目录中仍有镜像包时会校验并重新导入。
 
 离线安装同样支持 `--install-dir`、`--port`、`--bind`、`--socket` 和 `--upgrade`，例如：
 
@@ -148,9 +150,11 @@ sudo bash install-moss-server.sh --offline-dir /srv/moss-server-release \
 
 ```sh
 sha256sum --check --ignore-missing SHA256SUMS.txt
-sudo docker image load --input moss-server-images-v0.0.7-linux-amd64.tar.gz
-tar -xzf moss-server-deploy-v0.0.7.tar.gz
-sudo bash moss-server/deploy.sh --version v0.0.7
+sudo docker image load --input moss-server-images-v0.0.17-linux-amd64.tar.gz
+sudo docker image load --input moss-server-postgres-v0.0.17-linux-amd64.tar.gz
+tar -xzf moss-server-deploy-v0.0.17.tar.gz
+tar -xzf mosswork-client-updates-v0.0.17.tar.gz
+sudo bash moss-server/deploy.sh --version v0.0.17
 ```
 
 导入和启动阶段不需要镜像仓库访问权限。镜像包较大，下载和导入前应预留临时文件与 Docker 镜像的磁盘空间。

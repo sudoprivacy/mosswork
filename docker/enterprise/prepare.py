@@ -42,6 +42,10 @@ def prepare(data: Path, env_file: Path, socket: Path) -> None:
         "MOSSWORK_BASE_IMAGE": "moss-server-base:source",
         "MOSSWORK_APP_IMAGE": "moss-server:source",
         "MOSSWORK_IM_IMAGE": "moss-server-im:source",
+        "MOSSWORK_ENTERPRISE_IMAGE": "moss-enterprise:source",
+        "MOSSWORK_ENTERPRISE_SESSION_SECRET": secrets.token_hex(32),
+        "MOSSWORK_ENTERPRISE_OAUTH_SECRET": secrets.token_hex(32),
+        "MOSSWORK_ENTERPRISE_RUNTIME_SECRET": secrets.token_hex(32),
         "MOSSWORK_MEDIA_HTTP_ORIGINS": "",
     }
     env_file.parent.mkdir(parents=True, exist_ok=True)

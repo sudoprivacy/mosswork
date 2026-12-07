@@ -1,0 +1,60 @@
+{% extends 'base.html' %}{% load static %}
+{% block head %}
+<link rel="stylesheet" href="{% static 'run-chat/common.css' %}">
+<link rel="stylesheet" href="{% static 'trace.css' %}">
+<script type="module" src="{% static 'run-chat/chat.js' %}"></script>
+{% endblock %}
+{% block page %}
+<div class="mw-chat-chatPage" id="run-chat">
+<div class="mw-chat-chatMain">
+<header class="mw-chat-chatTitleBar"><div class="mw-chat-chatTitleLeft">
+  <a href="/agents/{{ run.agent_id }}" class="trace-back" aria-label="返回智能体" title="返回智能体">‹</a>
+  <h1 class="mw-chat-chatTitleText">{{ run.agent.name }}</h1>
+  <span class="tag">{% if run.version_id %}生产版本 v{{ run.version.number }}{% else %}草稿试跑{% endif %}</span>
+</div></header>
+
+<div class="mw-chat-messageList" role="log" aria-label="会话消息"><div class="mw-chat-messageListInner">
+{% for turn in turns %}
+<article id="turn-{{ turn.id }}">
+  {% if show_content %}
+  <div class="mw-chat-messageBubble mw-chat-userBubble">
+    <div class="mw-chat-bubbleContent"><div class="mw-chat-userText">{{ turn.question }}</div>
+      <div class="mw-chat-msgTime mw-chat-msgTimeRight">{{ turn.created_at|date:"m-d H:i" }}</div>
+    </div>
+    <div class="mw-chat-avatarCol" aria-label="{{ actor.name }}"><span data-user-avatar></span></div>
+  </div>
+  {% endif %}
+  <div class="mw-chat-messageBubble mw-chat-assistantBubble">
+    <div class="mw-chat-avatarCol" aria-label="{{ run.agent.name }}"><span data-expert-avatar></span></div>
+    <div class="mw-chat-bubbleContent">
+      <div class="mw-chat-assistantText">{% if show_content and turn.answer %}<div data-answer>{{ turn.answer }}</div>{% else %}{{ turn.get_status_display }}{% endif %}</div>
+      <details class="run-details"><summary>{{ turn.updated_at|date:"m-d H:i" }} · 运行详情</summary>
+        <ol>{% for event in turn.events.all %}<li>{{ event.message }}</li>{% endfor %}</ol>
+      </details>
+    </div>
+  </div>
+</article>
+{% endfor %}
+{% if can_reply %}
+<div class="outgoing-turn" aria-live="polite">
+  <div class="mw-chat-messageBubble mw-chat-userBubble"><div class="mw-chat-bubbleContent"><div class="mw-chat-userText" data-outgoing></div></div><div class="mw-chat-avatarCol"><span data-user-avatar></span></div></div>
+  <div class="mw-chat-messageBubble mw-chat-assistantBubble"><div class="mw-chat-avatarCol"><span data-expert-avatar></span></div><div class="mw-chat-bubbleContent">正在回复…</div></div>
+</div>
+{% endif %}
+{% if own_approval %}<p class="notice">此工具调用正在等待另一位管理员审批。审批完成后刷新会话即可查看结果并继续提问。</p>{% endif %}
+{% if review %}
+<section class="card"><h2>待审批的工具请求</h2><p>{{ pending_name }}</p><pre>{{ pending_args }}</pre><form method="post" action="/api/approvals/{{ run.id }}">{% csrf_token %}<button class="btn" name="decision" value="reject">拒绝</button><button class="btn primary" name="decision" value="approve">批准执行</button></form></section>
+{% endif %}
+</div></div>
+
+{% if can_reply %}
+<form class="mw-chat-chatInput" data-run-composer method="post" action="/api/agents/{{ run.agent_id }}/session">{% csrf_token %}
+  <input type="hidden" name="session" value="{{ run.session_id }}"><input type="hidden" name="key" value="{{ next_key }}"><input type="hidden" name="mode" value="{{ run.mode }}">
+  <div class="mw-chat-inputWrapper">
+    <div class="mw-chat-inputRow"><textarea name="question" required maxlength="16000" class="mw-chat-textarea" aria-label="继续提问" placeholder="继续提问…" rows="2"></textarea></div>
+    <div class="mw-chat-actionsRow"><div class="mw-chat-inputActions"><button class="mw-chat-sendBtn" type="submit" aria-label="发送" title="发送">↑</button></div></div>
+  </div>
+</form>
+{% endif %}
+</div></div>
+{% endblock %}

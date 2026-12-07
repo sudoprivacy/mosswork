@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 from typing import Any, Literal
 
-from fastapi import APIRouter, Depends, File, Query, UploadFile
+from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
 from fastapi.responses import Response
 
 from octop.api.common.agent import assert_agent_access_row, assert_agent_owner
@@ -294,6 +295,17 @@ async def list_agents(
         for payload in payloads:
             if payload.get("managed"):
                 payload.update(await resources.display_profile(user.id, payload["agent_id"]))
+    if (
+        scope == "mine"
+        and os.getenv("MOSSWORK_ENTERPRISE_URL")
+        and os.getenv("MOSSWORK_ENTERPRISE_RUNTIME_SECRET")
+    ):
+        from octop.api.enterprise_console.chat import published_experts
+
+        try:
+            payloads.extend(await published_experts(user))
+        except HTTPException as exc:
+            logger.info("Enterprise expert catalog unavailable (%s)", exc.status_code)
     return payloads
 
 

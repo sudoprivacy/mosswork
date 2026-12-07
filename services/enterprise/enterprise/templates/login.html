@@ -1,0 +1,4 @@
+{% extends 'base.html' %}{% block guest %}
+<main class="login"><section class="card"><div class="brand"><b class="brand-mark">m</b><b>mosswork Enterprise</b></div><h1>企业智能体管理</h1>
+<p>使用企业 mosswork 账号登录控制台。</p>{% if error %}<p role="alert">{{ error }}</p>{% endif %}<a class="btn primary" href="/auth/login">企业统一登录 →</a></section></main>
+{% endblock %}

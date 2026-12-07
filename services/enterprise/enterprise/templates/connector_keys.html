@@ -1,0 +1,14 @@
+{{ credential_catalog.types|json_script:"connector-types" }}
+<div class="detail-grid"><section class="card"><h2>配置企业连接器</h2>
+<form data-connector-setup method="post" action="/api/resources/connector-key">{% csrf_token %}
+<label>连接器类型<select class="field" name="kind" required>{% for type in credential_catalog.types %}<option value="{{ type.kind }}">{{ type.name }}</option>{% endfor %}</select></label>
+<label>实例名称（可选）<input class="field" name="display_name" maxlength="100"></label>
+<p>关联智能体时按此名称选择。留空使用连接器名称，同一服务的多个账号可按用途命名，例如「差旅地图」。</p>
+<div data-credential-fields></div>
+<p><a data-guide target="_blank" rel="noopener noreferrer">查看此服务的凭证说明 ↗</a></p>
+<button class="btn primary">保存凭证</button></form></section>
+<section class="card"><h2>我的企业连接器</h2>
+{% for c in credential_catalog.items %}<details class="source-group"><summary>{{ c.display_name }} · {% if c.has_credentials %}已配置{% endif %}</summary>
+<form data-connector-setup method="post" action="/api/resources/connector-key">{% csrf_token %}<input type="hidden" name="kind" value="{{ c.kind }}"><input type="hidden" name="instance_id" value="{{ c.instance_id }}">
+<div data-credential-fields></div><button class="btn">更新凭证</button></form></details>
+{% empty %}<p class="blank">尚未配置企业连接器</p>{% endfor %}</section></div>

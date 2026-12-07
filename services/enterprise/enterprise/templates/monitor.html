@@ -1,0 +1,9 @@
+<h2>近 7 天运行情况</h2>
+<div class="metrics">
+<div class="metric"><div class="metric-label">会话数</div><div class="metric-value">{{ stats.sessions }}</div></div>
+<div class="metric"><div class="metric-label">运行次数</div><div class="metric-value">{{ stats.calls }}</div></div>
+<div class="metric"><div class="metric-label">运行失败</div><div class="metric-value">{{ stats.failed }}</div></div>
+<div class="metric"><div class="metric-label">待审批</div><div class="metric-value">{{ stats.pending }}</div></div>
+</div>
+<form method="get" class="toolbar"><label>运行状态 <select name="status" class="field"><option value="">全部</option>{% for key,label in statuses %}<option value="{{ key }}" {% if status == key %}selected{% endif %}>{{ label }}</option>{% endfor %}</select></label><button class="btn">筛选</button></form>
+{% include 'runs.html' %}

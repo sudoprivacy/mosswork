@@ -520,6 +520,14 @@ def build_app(
     from octop.api.routers.tls import router as tls_router
     from octop.api.routers.voice import admin_router as admin_voice_router
 
+    if os.environ.get("MOSSWORK_ENTERPRISE_RUNTIME_SECRET") and os.environ.get(
+        "MOSSWORK_ENTERPRISE_URL"
+    ):
+        # Register the reserved expert namespace before generic agent-id routes.
+        from octop.api.enterprise_console.chat import router as enterprise_chat_router
+
+        app.include_router(enterprise_chat_router)
+
     _mount_routers(
         app,
         [
@@ -620,10 +628,13 @@ def build_app(
             )
 
     if os.environ.get("MOSSWORK_ENTERPRISE_RUNTIME_SECRET"):
-        from importlib import import_module
+        from octop.api.enterprise_console.runtime import endpoints
 
-        # Optional worker adapter shipped by the independently deployed Enterprise console.
-        app.include_router(import_module("moss_enterprise_runtime").endpoints)
+        app.include_router(endpoints)
+        if os.environ.get("MOSSWORK_ENTERPRISE_URL"):
+            from octop.api.enterprise_console.terminal import router as terminal_router
+
+            app.include_router(terminal_router)
 
     if enable_dashboard:
         dashboard_dir = Path(__file__).parent.parent / "dashboard"

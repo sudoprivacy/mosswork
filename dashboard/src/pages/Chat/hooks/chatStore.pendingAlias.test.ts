@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   appendUserMessage,
   detachSessionKey,
@@ -6,6 +6,8 @@ import {
   removeSession,
   renameSessionKey,
   setMessages,
+  setCloudTask,
+  usesLocalRuntime,
   type ChatMessage,
 } from "./chatStore";
 import { PENDING_THREAD_ID } from "../constants";
@@ -19,9 +21,19 @@ describe("renameSessionKey pending alias", () => {
   const tid2 = "thr_alias_test_2";
 
   afterEach(() => {
+    vi.unstubAllGlobals();
     removeSession(PENDING_THREAD_ID);
     removeSession(tid1);
     removeSession(tid2);
+  });
+
+  it("retains server execution when the first optimistic turn adopts its thread ID", () => {
+    appendUserMessage(PENDING_THREAD_ID, makeMessage("u1"));
+    vi.stubGlobal("__mossworkRuntime", {});
+    expect(usesLocalRuntime(tid1)).toBe(true);
+    setCloudTask(tid1);
+    renameSessionKey(PENDING_THREAD_ID, tid1);
+    expect(usesLocalRuntime(tid1)).toBe(false);
   });
 
   it("does not let a reused __pending__ key mutate a renamed thread", async () => {

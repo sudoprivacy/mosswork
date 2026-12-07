@@ -1,0 +1,9 @@
+<section class="list-card">
+<form class="toolbar" method="get"><label class="search">⌕ <input name="q" placeholder="搜索我的 moss-server Agent" value="{{ q }}"></label><button class="btn">搜索</button></form>
+<p>可导入当前账号已启用的 Agent。草稿包含名称、说明、模型和提示词，发布前可在 Enterprise 绑定所需能力。</p>
+<table class="table"><thead><tr><th>原生 Agent</th><th>来源 ID</th><th>模型</th><th></th></tr></thead><tbody>
+{% for a in native %}<tr><td>{{ a.name }}</td><td>{{ a.id }}</td><td>{{ a.model|default:"未设置" }}</td><td>
+{% if a.enterprise_id %}<a class="btn" href="/agents/{{ a.enterprise_id }}">查看已导入 Agent</a>
+{% else %}<form method="post" action="/api/agents/import">{% csrf_token %}<input type="hidden" name="source_id" value="{{ a.id }}"><button class="btn primary">导入草稿</button></form>{% endif %}
+</td></tr>{% empty %}<tr><td class="blank" colspan="4">{% if q %}没有匹配的 Agent{% else %}当前 moss-server 账号没有可导入的 Agent{% endif %}</td></tr>{% endfor %}
+</tbody></table></section>
