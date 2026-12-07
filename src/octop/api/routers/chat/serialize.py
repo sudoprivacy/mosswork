@@ -456,6 +456,12 @@ def _load_projected_thread_messages(
         limit=limit,
         offset=offset,
     )
+    return render_projected_rows(rows, agent_id, thread_id, user), has_more
+
+
+def render_projected_rows(
+    rows: list[Any], agent_id: str, thread_id: str, user: Any
+) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
     for row in rows:
         try:
@@ -476,7 +482,7 @@ def _load_projected_thread_messages(
         )
         if entry is not None:
             out.append(entry)
-    return _enrich_history_tool_media(out, agent_id=agent_id), has_more
+    return _enrich_history_tool_media(out, agent_id=agent_id)
 
 
 async def _backfill_thread_projection(

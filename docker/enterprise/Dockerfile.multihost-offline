@@ -1,0 +1,48 @@
+ARG NODE_BUILD_IMAGE
+ARG PYTHON_BUILD_IMAGE
+ARG RUNTIME_IMAGE
+ARG GO_BUILD_IMAGE
+ARG IM_RUNTIME_IMAGE
+
+FROM ${NODE_BUILD_IMAGE} AS dashboard
+USER root
+RUN rm -rf /build/dashboard /build/src/octop/dashboard
+WORKDIR /build/dashboard
+COPY dashboard/ ./
+RUN npm ci --offline --no-audit --no-fund && NODE_OPTIONS=--max-old-space-size=4096 npm run build:docker
+
+FROM ${PYTHON_BUILD_IMAGE} AS application
+USER root
+RUN rm -rf /app
+WORKDIR /app
+COPY pyproject.toml uv.lock README.md LICENSE .env.example ./
+COPY packages/ ./packages/
+COPY src/ ./src/
+COPY --from=dashboard /build/src/octop/dashboard/ ./src/octop/dashboard/
+ENV UV_PYTHON_DOWNLOADS=never UV_OFFLINE=1 UV_LINK_MODE=copy
+RUN uv sync --locked --offline --no-dev --extra browser --extra local-embedding
+
+FROM ${RUNTIME_IMAGE} AS server
+USER root
+RUN rm -rf /app
+COPY --from=application /app/ /app/
+COPY docker/docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
+COPY docker/enterprise/verify_runtime.py /usr/local/libexec/mosswork/verify_runtime.py
+ENV PATH="/app/.venv/bin:${PATH}" PLAYWRIGHT_BROWSERS_PATH=/opt/moss-browser
+WORKDIR /app
+USER 1000:1000
+RUN test -s src/octop/dashboard/index.html && test -s src/octop/infra/db/migrations/036_workspace_recovery.pg.sql && python -c 'from octop.infra.execution import recovery, runtime_grants' && python /usr/local/libexec/mosswork/verify_runtime.py
+ENTRYPOINT []
+CMD ["mosswork", "run", "--host", "0.0.0.0", "--port", "8088"]
+
+FROM ${GO_BUILD_IMAGE} AS communication
+USER root
+RUN rm -rf /build-im
+WORKDIR /build-im
+COPY services/communication/ ./
+RUN GOPROXY=off GOTOOLCHAIN=local CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -mod=readonly -trimpath -ldflags='-s -w' -o /out/im-server ./cmd/im-server
+
+FROM ${IM_RUNTIME_IMAGE} AS im
+COPY --from=communication /out/im-server /usr/local/bin/im-server
+USER 1000:1000
+ENTRYPOINT ["/usr/local/bin/im-server"]

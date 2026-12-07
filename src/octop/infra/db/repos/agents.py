@@ -118,6 +118,7 @@ class AgentRepo:
         knowledge_base_ids: str | None = None,
         mcp_servers: str | None = None,
         kind: str = "expert",
+        creation_executor: tuple[str, str] | None = None,
     ) -> str:
         ts = now_ts()
         agent_kind = kind if kind in {"expert", "team"} else "expert"
@@ -153,6 +154,12 @@ class AgentRepo:
                     ts,
                 ),
             )
+            if creation_executor is not None:
+                from octop.infra.db.repos.execution import ExecutionRepo
+
+                ExecutionRepo(self._db).bind_new_instance(
+                    conn, int(user_id or 0), agent_id, *creation_executor
+                )
         return agent_id
 
     def get(self, agent_id: str) -> AgentRow | None:

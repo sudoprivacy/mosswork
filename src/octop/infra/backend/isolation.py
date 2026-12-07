@@ -40,6 +40,15 @@ def isolation_enabled() -> bool:
     return os.environ.get("MOSSWORK_AGENT_ISOLATION", "").strip().lower() == "docker"
 
 
+def require_sandbox_memory_limits(client: Any) -> None:
+    info = client.info()
+    if info.get("MemoryLimit") is not True or info.get("SwapLimit") is not True:
+        raise RuntimeError(
+            "Docker sandbox isolation requires MemoryLimit=true and SwapLimit=true on the worker "
+            f"host (reported MemoryLimit={info.get('MemoryLimit')}, SwapLimit={info.get('SwapLimit')})"
+        )
+
+
 def host_mcp(spec: Any) -> bool:
     return isinstance(spec, dict) and (
         spec.get("transport") == "stdio" or bool(spec.get("command"))
@@ -120,6 +129,14 @@ def create_isolated_backend(
         state = container.attrs.get("State", {})
         return all(state.get(key) is False for key in ("Running", "Paused", "Restarting"))
 
+    def verify_memory(container: Any, limit: int) -> None:
+        host = container.attrs.get("HostConfig", {})
+        if host.get("Memory") != limit or host.get("MemorySwap") != limit:
+            raise RuntimeError(
+                f"sandbox requires Memory=MemorySwap={limit} "
+                f"(reported Memory={host.get('Memory')}, MemorySwap={host.get('MemorySwap')})"
+            )
+
     class IsolatedDockerSandbox(DockerSandbox):
         def __init__(self, **kwargs: Any) -> None:
             self._mosswork_run_options: dict[str, Any] = options
@@ -165,7 +182,7 @@ def create_isolated_backend(
             if tracking is not None:
                 repo, node, incarnation = tracking
                 self._budget_token = repo.reserve_sandbox(
-                    node, incarnation, spec["agent_id"], name, memory
+                    node, incarnation, spec["agent_id"], name, memory, volume=spec["volume"]
                 )
                 if self._budget_token is None:
                     raise ExecutionConflict("sandbox_memory_exhausted")
@@ -179,18 +196,20 @@ def create_isolated_backend(
             # Override harness orphan/recreate fallback: an uncertain start must
             # never create another container against the same reservation.
             with self._lock, container_lock:
-                self._reserve()
+                require_sandbox_memory_limits(self._client)
                 existing = self._get_named_container(name)
                 self._reused = existing is not None
                 if existing is not None:
                     self._ensure_running(existing)
                     return existing
+                self._reserve()
                 return self._create_container()
 
         def _ensure_running(self, container: Any) -> bool:
             with self._lock, container_lock:
-                self._reserve()
                 container.reload()
+                verify_memory(container, memory)
+                self._reserve()
                 self._track(container)
                 state = container.attrs.get("State", {})
                 if state.get("Running") is not True:
@@ -228,6 +247,8 @@ def create_isolated_backend(
             try:
                 volume = self._client.volumes.get(spec["volume"])
             except self._docker.errors.NotFound:
+                if tracking is not None and tracking[0].requires_restored_volume(spec["agent_id"]):
+                    raise ExecutionConflict("workspace_volume_missing") from None
                 volume = self._client.volumes.create(
                     name=spec["volume"], labels={"mosswork.agent.id": spec["agent_id"]}
                 )
@@ -235,6 +256,9 @@ def create_isolated_backend(
                 "agent_id"
             ] or volume.attrs.get("Options"):
                 raise RuntimeError("refusing an unmanaged workspace volume")
+            if tracking is not None:
+                repo, node, incarnation = tracking
+                repo.record_volume(spec["agent_id"], spec["volume"], node, incarnation)
             # The initializer and private container share one reservation and
             # never run together. Keep its stopped identity for crash recovery.
             helper = self._init_container()
@@ -243,6 +267,7 @@ def create_isolated_backend(
             self._track(helper)
             helper.reload()
             if helper.status == "created":
+                verify_memory(helper, init_memory)
                 helper.start()
             result = helper.wait(timeout=30)
             if result.get("StatusCode") != 0 or not stopped(helper):
@@ -287,8 +312,6 @@ def create_isolated_backend(
                 or host.get("Privileged")
                 or not host.get("ReadonlyRootfs")
                 or host.get("NetworkMode") != "none"
-                or host.get("Memory") != memory
-                or host.get("MemorySwap") != memory
                 or config.get("User") != "1000:1000"
                 or "ALL" not in host.get("CapDrop", [])
                 or "no-new-privileges:true" not in host.get("SecurityOpt", [])

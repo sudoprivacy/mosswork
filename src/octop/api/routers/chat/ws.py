@@ -79,6 +79,7 @@ async def dashboard_chat_ws(
 
     connection_id = uuid.uuid4().hex
     send_lock = asyncio.Lock()
+    queued_receipt: tuple[str, int] | None = None
     await websocket.accept()
 
     async def send_frame(frame: dict[str, Any]) -> None:
@@ -90,6 +91,8 @@ async def dashboard_chat_ws(
 
     async def send_live_frame(frame: dict[str, Any]) -> None:
         async with send_lock:
+            if queued_receipt == (frame.get("execution_id"), frame.get("event_seq")):
+                return
             await send_frame(frame)
 
     hub.register(connection_id, send_live_frame)
@@ -306,6 +309,7 @@ async def dashboard_chat_ws(
                         for accepted in public_frames(
                             event, run=run["run_id"], thread=prepared_early.thread_id
                         ):
+                            queued_receipt = (run["run_id"], event["seq"])
                             await send_frame(accepted)
             elif prepared_early.cloud_task:
                 if not hub.begin_cloud_turn(

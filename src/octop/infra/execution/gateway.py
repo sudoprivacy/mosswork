@@ -15,6 +15,7 @@ from langchain_core.messages import BaseMessage, messages_from_dict, messages_to
 from moss_gateway.models import InboundMessage, MessageEvent
 
 from octop.infra.db.repos.execution import ExecutionConflict
+from octop.infra.execution import checkpoint_resume
 from octop.infra.execution.admission import CurrentAdmissionRequired
 from octop.infra.execution.service import ExecutionService, current_execution, public_frames
 from octop.infra.gateway.cli.events import message_event_to_cli_chunks
@@ -432,7 +433,47 @@ class GatewayExecution:
             message = request["request"]["messages"][index]
             request["request"]["messages"][index] = messages_from_dict([message])[0]
         resumed_stream = None
-        if decision is not None:
+        stream: Any
+        turn = request.get("request", {})
+        messages = turn.get("messages") if isinstance(turn, dict) else None
+        control_text = (
+            request["mode"] == "harness"
+            and run["operation"] == "chat"
+            and self.service.human_admissions is None
+            and "canonical_actor" not in request
+            and isinstance(messages, list)
+            and len(messages) == 1
+            and isinstance(messages[0], dict)
+            and messages[0].get("role") == "user"
+            and isinstance(messages[0].get("content"), str)
+        )
+        if control_text:
+            row = await self.service.io.run(self.server.services.thread_repo.get, run["thread_id"])
+            if (
+                row is None
+                or (row.agent_id, row.user_id) != (run["agent_id"], run["user_id"])
+                or turn.get("thread_id") != run["thread_id"]
+                or turn.get("user", str(row.user_id)) != str(row.user_id)
+            ):
+                raise ExecutionConflict("thread_not_owned")
+        can_seal = (
+            self.service.node_channel is not None
+            and run.get("guarded_claim")
+            and self.service.human_admissions is None
+            and not registry.uses_managed_backend
+            and checkpoint_resume.eligible(run, request)
+        )
+        if "checkpoint_resume" in run:
+            if (
+                decision is None
+                or self.service.human_admissions is not None
+                or registry.uses_managed_backend
+                or not checkpoint_resume.eligible(run, request)
+            ):
+                raise ExecutionConflict("checkpoint_resume_unavailable")
+            stream = self._resume_checkpoint(registry, run, request["request"], decision)
+            resumed_stream = stream
+        elif decision is not None:
             stream = self.processor.iter_hitl_resume_chunks(
                 agent_id=run["agent_id"],
                 thread_id=run["thread_id"],
@@ -466,12 +507,34 @@ class GatewayExecution:
                         message.channel_type,
                     ),
                 )
-        elif request["mode"] == "cron":
+        elif request["mode"] == "proactive":
+            session = await self.service.io.run(
+                self.server.services.session_repo.get, request["session_key"]
+            )
+            if session is None or (session.agent_id, session.user_id, session.thread_id) != (
+                run["agent_id"],
+                run["user_id"],
+                run["thread_id"],
+            ):
+                raise ExecutionConflict("scheduled_session_changed")
+            config = await self.service.io.run(
+                self.server.services.repos.proactive_care_config_repo.get, run["agent_id"]
+            )
+            if config.enabled:
+                await self.server.app_runtime.proactive_scheduler._care_service._run(
+                    run["agent_id"], session.session_key
+                )
+            yield {"type": "done"}
+            return
+        elif request["mode"] in {"cron", "control_cron"}:
             from octop.infra.cron.delivery import CronDeliveryCommand
 
-            await self.server.app_runtime.cron_manager._delivery_service.deliver(
-                CronDeliveryCommand(**request["command"])
-            )
+            delivery = self.server.app_runtime.cron_manager._delivery_service
+            command = CronDeliveryCommand(**request["command"])
+            if request["mode"] == "control_cron":
+                await delivery.deliver(command, admitted_thread=run["thread_id"])
+            else:
+                await delivery.deliver(command)
             yield {"type": "done"}
             return
         elif request["mode"] == "call":
@@ -482,13 +545,29 @@ class GatewayExecution:
             }
             return
         elif request["mode"] == "harness":
-            stream = registry.stream(run["agent_id"], request["request"])
+            turn = request["request"]
+            if control_text:
+                turn = {**turn, "user": str(run["user_id"])}
+            if can_seal:
+                turn = {**turn, "metadata": checkpoint_resume.run_metadata(run)}
+            stream = registry.stream(run["agent_id"], turn)
+            if can_seal:
+                stream = self._seal_stream(registry, run, stream)
         elif request["mode"] == "channel":
             stream = self.processor(InboundMessage.model_validate(request["message"]))
         else:
             stream = self.processor.iter_turn_chunks(
                 InboundMessage.model_validate(request["message"])
             )
+        if control_text and (decision is None or "checkpoint_resume" in run):
+            stream = self.processor.record_harness_turn(
+                stream,
+                agent_id=run["agent_id"],
+                thread_id=run["thread_id"],
+                request=turn if decision is None else {},
+                resume=decision is not None,
+            )
+            resumed_stream = stream
         try:
             async for frame in stream:
                 if isinstance(frame, MessageEvent):
@@ -500,6 +579,90 @@ class GatewayExecution:
         finally:
             if resumed_stream is not None:
                 await resumed_stream.aclose()
+
+    async def _graph_revision(self, registry: Any, run: dict[str, Any], agent: Any) -> list[Any]:
+        row = await self.service.io.run(self.server.services.agent_repo.get, run["agent_id"])
+        if not row or row.user_id != run["user_id"] or not row.enabled:
+            raise ExecutionConflict("thread_not_owned")
+        fields = asdict(row)
+        for field in ("last_state", "last_error", "updated_at"):
+            fields.pop(field, None)
+        return [
+            fields,
+            getattr(agent, "_mosswork_resource_revision", None),
+            getattr(agent, "_mosswork_resource_fingerprint", None),
+            registry.get_thread_model(run["agent_id"], run["thread_id"]),
+        ]
+
+    async def _seal_stream(
+        self, registry: Any, run: dict[str, Any], stream: Any
+    ) -> AsyncGenerator[dict[str, Any], None]:
+        pauses = []
+        try:
+            async for frame in stream:
+                if frame.get("type") == "hitl_required":
+                    pauses.append(frame)
+                else:
+                    yield frame
+        finally:
+            await stream.aclose()
+        if pauses:
+            async with registry._thread_execution_lock(run["agent_id"], run["thread_id"]):
+                agent = registry.get_agent(run["agent_id"])
+                revision = await self._graph_revision(registry, run, agent)
+                seal = await checkpoint_resume.inspect_pause(agent.graph, run, revision)
+                if seal is not None and all(
+                    checkpoint_resume.matches_request(seal, frame) for frame in pauses
+                ):
+                    active = current_execution.get()
+                    if active is None:
+                        raise ExecutionConflict("executor_fenced")
+                    await active.request("checkpoint-seal", seal=seal)
+                    pauses = [{**pauses[0], "pending_id": seal["approval_id"]}]
+        for frame in pauses:
+            yield frame
+
+    async def _resume_checkpoint(
+        self, registry: Any, run: dict[str, Any], turn: dict[str, Any], decision: dict[str, Any]
+    ) -> AsyncGenerator[dict[str, Any], None]:
+        from moss_harness.llm.session_header import session_header_scope
+        from moss_harness.request import ChatRequest
+
+        from octop.infra.agents.security.hitl_session import hitl_thread_scope
+        from octop.infra.utils.turn_failure import turn_model_scope
+
+        agent_id, thread = run["agent_id"], run["thread_id"]
+        active = current_execution.get()
+        if active is None or active.run is not run:
+            raise ExecutionConflict("executor_fenced")
+
+        async def authorize() -> None:
+            await self.server.employee_resources.authorize(run["user_id"], agent_id, prepared=True)
+            await active.check()
+
+        async with (
+            registry._thread_execution_lock(agent_id, thread),
+            registry._track_invocation(agent_id),
+        ):
+            registry._apply_pending_bootstrap_graph_refresh(agent_id)
+            agent = registry.get_agent(agent_id)
+            turn = registry._prepare_stream_request(agent_id, turn)
+            config = ChatRequest.coerce(turn).to_runnable_config()
+            revision = await self._graph_revision(registry, run, agent)
+            async with agent._invocation():
+                with (
+                    hitl_thread_scope(thread),
+                    session_header_scope(thread),
+                    turn_model_scope(registry._stream_model_label(agent_id, turn, thread)),
+                ):
+                    stream = checkpoint_resume.resume_pause(
+                        agent.graph, run, revision, decision, config, authorize
+                    )
+                    try:
+                        async for frame in stream:
+                            yield frame
+                    finally:
+                        await stream.aclose()
 
 
 def _json_value(value: Any) -> Any:

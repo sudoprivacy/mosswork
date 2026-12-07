@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 import secrets
 import time
 import uuid
+from contextlib import suppress
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -77,6 +79,8 @@ def initialize(home: Path) -> None:
         from octop.infra.execution.shards import worker_topology
 
         services.execution_repo.configure_topology(worker_topology())
+        if os.environ.get("MOSSWORK_CONTROL_URL"):
+            services.execution_repo.enable_placements()
         services.execution_repo.configure(
             running=limits.running, models=model_concurrency(), queued=limits.queued, user_queued=8
         )
@@ -95,12 +99,8 @@ def initialize(home: Path) -> None:
         db.close()
 
 
-class WebProcess:
-    """Metadata and auth only; no agent, scheduler, plugin or device runtime."""
-
-    role = "web"
-
-    def __init__(self, home: Path, *, node: str, incarnation: str | None = None) -> None:
+class ManagementProcess:
+    def __init__(self, home: Path) -> None:
         self.paths = PathLayout(home)
         self.config = load_config(self.paths.config)
         self.services = build_shared_services(
@@ -117,13 +117,6 @@ class WebProcess:
         self.user_manager = UserManager(self.services)
         self.communication = CommunicationBridge(self.services)
         self.app_runtime = SimpleNamespace(user_manager=self.user_manager)
-        self.execution = ExecutionService(
-            self.services.execution_repo,
-            node=node,
-            incarnation=incarnation or uuid.uuid4().hex,
-            role="web",
-            conninfo=self.config.database.postgresql_conninfo(),
-        )
         self._started = False
         self._started_at = int(time.time())
 
@@ -131,11 +124,88 @@ class WebProcess:
     def database_bound(self) -> bool:
         return self._started
 
+
+class ControlProcess(ManagementProcess):
+    role = "control"
+
+    def __init__(self, home: Path) -> None:
+        from octop.infra.auth.ldap.service import LdapAuthService
+        from octop.infra.auth.ldap.throttle import LdapBindThrottle
+        from octop.infra.auth.sso.service import SsoService
+        from octop.infra.users.employee_resources import EmployeeResources
+        from octop.infra.users.source_publication import SourcePublication
+
+        super().__init__(home)
+        self.ldap_service = LdapAuthService(self.services, self.user_manager)
+        self.ldap_bind_throttle = LdapBindThrottle(
+            max_attempts=self.config.login_max_attempts,
+            window_seconds=60,
+            block_seconds=self.config.login_lockout_seconds,
+        )
+        self.sso_service = SsoService(self.services, self.user_manager)
+        self.employee_resources = EmployeeResources(self)
+        self.employee_resources.publication = SourcePublication(
+            self.employee_resources, shared=True
+        )
+        self._sweeper: asyncio.Task[None] | None = None
+        self._scheduler: asyncio.Task[None] | None = None
+
+    async def _expire_leases(self) -> None:
+        while True:
+            try:
+                await self.management_io.run(self.services.execution_repo.expire_nodes)
+            except Exception:
+                logging.getLogger(__name__).exception("Control lease sweep failed")
+            await asyncio.sleep(5)
+
+    async def start(self) -> None:
+        from octop.infra.cron.control import ControlScheduler
+
+        if self._started:
+            return
+        if (
+            await self.management_io.run(
+                self.services.settings_repo.get, "execution.placement_cutoff"
+            )
+            is None
+        ):
+            raise ValueError("Control requires initialized instance placements")
+        await self.communication.start(background=False)
+        self._sweeper = asyncio.create_task(self._expire_leases(), name="control-lease-sweep")
+        self._scheduler = asyncio.create_task(
+            ControlScheduler(self).serve(), name="control-scheduler"
+        )
+        self._started = True
+
+    async def stop(self) -> None:
+        self._started = False
+        for task in (self._scheduler, self._sweeper):
+            if task is not None:
+                task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await task
+        await self.employee_resources.drain()
+        await self.communication.stop()
+        await self.management_io.drain()
+        self.services.db.close()
+
+
+class WebProcess(ManagementProcess):
+    role = "web"
+
+    def __init__(self, home: Path, *, node: str, incarnation: str | None = None) -> None:
+        super().__init__(home)
+        self.execution = ExecutionService(
+            self.services.execution_repo,
+            node=node,
+            incarnation=incarnation or uuid.uuid4().hex,
+            role="web",
+            conninfo=self.config.database.postgresql_conninfo(),
+        )
+
     async def start(self) -> None:
         logging.basicConfig(level=logging.INFO)
         await self.execution.start()
-        # Same-origin IM transport belongs to the lightweight edge. Only the
-        # primary worker runs background identity delivery/reconciliation.
         await self.communication.start(background=False)
         self._started = True
 

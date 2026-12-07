@@ -1,0 +1,50 @@
+map $http_upgrade $mosswork_multihost_connection {
+    default upgrade;
+    ''      close;
+}
+
+server {
+    listen 443 ssl;
+    server_name employees.example.test;
+    ssl_certificate /etc/nginx/mosswork/employees-fullchain.pem;
+    ssl_certificate_key /etc/nginx/mosswork/employees-key.pem;
+
+    location = /_cluster { return 404; }
+    location ^~ /_cluster/ { return 404; }
+    location / {
+        client_max_body_size 512m;
+        proxy_pass http://127.0.0.1:8088;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $mosswork_multihost_connection;
+        proxy_request_buffering off;
+        proxy_buffering off;
+        proxy_next_upstream off;
+        proxy_read_timeout 3600s;
+        proxy_send_timeout 3600s;
+    }
+}
+
+server {
+    listen 443 ssl;
+    server_name worker-control.example.test;
+    ssl_certificate /etc/nginx/mosswork/control-fullchain.pem;
+    ssl_certificate_key /etc/nginx/mosswork/control-key.pem;
+
+    location / { return 404; }
+    location ^~ /_cluster/worker/ {
+        allow 192.0.2.29;
+        allow 192.0.2.158;
+        deny all;
+        client_max_body_size 2m;
+        proxy_pass http://127.0.0.1:8091;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header Authorization $http_authorization;
+        proxy_set_header Connection "";
+        proxy_next_upstream off;
+    }
+}

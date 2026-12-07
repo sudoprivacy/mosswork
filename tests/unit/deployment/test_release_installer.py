@@ -49,7 +49,7 @@ def installer(tmp_path):
     binaries = tmp_path / "bin"
     binaries.mkdir()
     # Restrict PATH so an offline run can prove curl is not required.
-    for name in ("bash", "tar", "gzip", "sha256sum", "awk", "cut", "rm", "mktemp"):
+    for name in ("bash", "cat", "tar", "gzip", "sha256sum", "awk", "cut", "rm", "mktemp"):
         executable = shutil.which(name)
         assert executable is not None, f"Installer test requires {name}"
         (binaries / name).symlink_to(executable)
@@ -154,6 +154,28 @@ def test_release_installer_handles_separate_client_update_archive(installer, tmp
     else:
         assert result.returncode == 0, result.stderr
         assert (tmp_path / "deployed.update").read_bytes() == data
+
+
+@pytest.mark.parametrize("offline", [False, True])
+@pytest.mark.parametrize("damaged", [False, True])
+def test_installer_requires_every_listed_image_part(installer, tmp_path, offline, damaged):
+    downloads, _, run = installer
+    name = f"moss-server-images-{TAG}-linux-amd64.tar.gz"
+    (downloads / name).unlink()
+    parts = {
+        name + ".part000": b"docker image ",
+        name + ".part001": b"archive",
+        name + ".parts": b"2\n",
+    }
+    with (downloads / "SHA256SUMS.txt").open("a") as sums:
+        for filename, payload in parts.items():
+            (downloads / filename).write_bytes(payload)
+            sums.write(f"{hashlib.sha256(payload).hexdigest()}  {filename}\n")
+    if damaged:
+        (downloads / (name + ".part001")).write_bytes(b"bad")
+    result = run(*(["--offline"] if offline else []), no_network=offline)
+    assert (result.returncode == 0) == (not damaged), result.stderr
+    assert (tmp_path / "loaded.txt").exists() == (not damaged)
 
 
 @pytest.mark.parametrize("machine", ["x86_64"])

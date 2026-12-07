@@ -59,12 +59,23 @@ command -v curl >/dev/null 2>&1 || {
 required_files=(
   "install-moss-server.sh"
   "moss-server-deploy-${RELEASE_TAG}.tar.gz"
-  "moss-server-images-${RELEASE_TAG}-linux-amd64.tar.gz"
   "moss-server-linux-amd64-images.json"
   "mosswork-company-macos-arm64-${VERSION}.dmg"
   "mosswork-company-windows-amd64-${VERSION}.exe"
   "SHA256SUMS.txt"
 )
+images="moss-server-images-${RELEASE_TAG}-linux-amd64.tar.gz"
+if [[ -f "$ASSETS_DIR/$images.parts" ]]; then
+  read -r count < "$ASSETS_DIR/$images.parts"
+  [[ "$count" =~ ^[1-9][0-9]{0,2}$ ]] || { echo 'Invalid image part count' >&2; exit 1; }
+  required_files+=("$images.parts")
+  for ((index=0; index<count; index++)); do
+    printf -v part '%s.part%03d' "$images" "$index"
+    required_files+=("$part")
+  done
+else
+  required_files+=("$images")
+fi
 latest_client_sources=(
   "mosswork-company-macos-arm64-${VERSION}.dmg"
   "mosswork-company-windows-amd64-${VERSION}.exe"

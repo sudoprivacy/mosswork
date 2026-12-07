@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
@@ -66,7 +67,9 @@ class CronDeliveryService:
         """Retarget projection and locale lookups after a control-plane swap."""
         self._repos = repos
 
-    async def deliver(self, command: CronDeliveryCommand) -> None:
+    async def deliver(
+        self, command: CronDeliveryCommand, *, admitted_thread: str | None = None
+    ) -> None:
         """Run one delivery under the target channel session lock."""
         execution = getattr(self._agent_manager, "execution", None)
         if execution is not None and execution.should_submit is True:
@@ -74,13 +77,20 @@ class CronDeliveryService:
             return
 
         async def _locked() -> None:
-            if command.fresh_thread:
+            if command.fresh_thread and admitted_thread is None:
                 await self._gateway.thread_registry.reset_by_session_key(command.session_key)
             session = self._gateway.require_session(command.agent_id, command.session_key)
             if session.user_id != command.user_id:
                 raise ValueError(
                     f"session {command.session_key!r} does not belong to user {command.user_id!r}"
                 )
+            if command.fresh_thread and admitted_thread is not None:
+                await asyncio.to_thread(
+                    self._repos.session_repo.set_thread, command.session_key, admitted_thread
+                )
+                session = self._gateway.require_session(command.agent_id, command.session_key)
+            if admitted_thread is not None and session.thread_id != admitted_thread:
+                raise ValueError("scheduled_session_changed")
             if command.task_type == "text":
                 await self._deliver_text(command, session)
             else:

@@ -20,6 +20,8 @@
 
 ## Tag 自动发布
 
+Web、Control 和多台 Worker 的发行操作见[多机部署包的 GitHub 发布手册](multihost-github-release.md)。
+
 推送与 `pyproject.toml` 版本完全一致的 `v<version>` tag 后，`mosswork-release.yml` 自动构建。当前版本对应 `v0.0.16`；工作流不自动修改版本、提交代码或创建 tag。手工重跑须选择同一个 tag，选择分支会被拒绝。
 
 需要在合并或创建发行 tag 前验证原生安装包时，可在手工运行中启用 `qualify_clients_only`。此模式允许选择当前分支，从完整导出源码构建两个原生客户端并执行实际程序的完整运行时检查；不构建服务器镜像、不发布 GitHub 或 COS、不创建或修改 tag。关闭该选项时，仍须使用与源码版本一致的发行 tag。

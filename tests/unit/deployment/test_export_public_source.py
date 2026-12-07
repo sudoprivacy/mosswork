@@ -103,6 +103,14 @@ def test_export_includes_dirty_and_untracked_source_but_not_private_material(
         exporter.export(root, target)
 
 
+def test_multihost_delivery_excludes_site_records_and_includes_recovery_guide() -> None:
+    assert exporter.excluded(".planning/control-worker/progress.md")
+    assert exporter.excluded("docs/design/control-worker-acceptance.md")
+    assert exporter.excluded("docs/design/web-control-worker-implementation.md")
+    assert not exporter.excluded("docker/enterprise/MULTIHOST.md")
+    assert not exporter.excluded("docs/design/workspace-recovery-certificates.md")
+
+
 def test_export_excludes_nested_local_caches_before_credential_scanning(tmp_path: Path) -> None:
     root = tmp_path / "repo"
     _repo(root)

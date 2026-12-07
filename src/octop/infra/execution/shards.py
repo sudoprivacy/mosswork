@@ -19,6 +19,10 @@ logger = logging.getLogger(__name__)
 def worker_topology() -> dict[str, str]:
     raw = os.environ.get("MOSSWORK_WORKER_URLS") or '{"runtime-worker":"http://worker:8088"}'
     value = json.loads(raw)
+    return validate_topology(value)
+
+
+def validate_topology(value: Any) -> dict[str, str]:
     if not isinstance(value, dict) or not 1 <= len(value) <= 16:
         raise ValueError("MOSSWORK_WORKER_URLS must map node IDs to fixed HTTP origins")
     for node, origin in value.items():
@@ -53,10 +57,11 @@ class RuntimeShards:
             raise ValueError("worker node is absent from the initialized topology")
         from octop.infra.execution.profiles import profile
 
-        self.service.capacity = max(
-            1, (profile().running + len(self.workers) - 1) // len(self.workers)
-        )
-        self.primary = self.node == sorted(self.workers)[0]
+        if self.service.node_channel is None:
+            self.service.capacity = max(
+                1, (profile().running + len(self.workers) - 1) // len(self.workers)
+            )
+        self.primary = self.node == self.repo.worker_for(None)
         self.idle_seconds = float(os.environ.get("MOSSWORK_RUNTIME_IDLE_SECONDS", "300"))
         if not 1 <= self.idle_seconds <= 86400:
             raise ValueError("MOSSWORK_RUNTIME_IDLE_SECONDS must be between 1 and 86400")
@@ -75,6 +80,18 @@ class RuntimeShards:
 
     def assert_user(self, user: int | None) -> None:
         self.repo.own_user(int(user or 0), self.node, self.incarnation)
+
+    def assert_agent(self, user: int | None, agent: str) -> None:
+        self.repo.own_agent(int(user or 0), self.node, self.incarnation, agent)
+
+    def owns_agent(self, user: int | None, agent: str) -> bool:
+        from octop.infra.db.repos.execution import ExecutionConflict
+
+        try:
+            self.assert_agent(user, agent)
+        except ExecutionConflict:
+            return False
+        return True
 
     @asynccontextmanager
     async def activity(self, user: int | None, agent: str | None = None) -> AsyncIterator[None]:
@@ -133,7 +150,7 @@ class RuntimeShards:
     async def reap(self) -> list[str]:
         registry = self.server.app_runtime.agent_registry
         removed = []
-        pressure = await self.service.io.run(self.repo.sandbox_pressure)
+        pressure = await self.service.io.run(self.repo.sandbox_pressure, self.node)
         for agent, used in sorted(registry.runtime_last_used.items(), key=lambda item: item[1]):
             age = 0 if pressure else self.idle_seconds
             if time.monotonic() - used < age:
@@ -150,7 +167,7 @@ class RuntimeShards:
                 if await registry.evict_idle(agent, before=time.monotonic() - age):
                     removed.append(agent)
             if pressure:
-                pressure = await self.service.io.run(self.repo.sandbox_pressure)
+                pressure = await self.service.io.run(self.repo.sandbox_pressure, self.node)
         return removed
 
     async def _sweep(self) -> None:

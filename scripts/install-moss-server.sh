@@ -92,12 +92,12 @@ if [ -n "$offline_dir" ]; then
       exit 1
     }
   done
-  if [ ! -f "$asset_dir/$images" ]; then
+  if [ ! -f "$asset_dir/$images" ] && [ ! -f "$asset_dir/$images.parts" ]; then
     echo "Offline image archive not found; using already-loaded Docker images: $images" >&2
   fi
 else
   base="https://github.com/sudoprivacy/mosswork/releases/download/${release_tag}"
-  for name in "$asset" "$images" SHA256SUMS.txt; do
+  for name in "$asset" SHA256SUMS.txt; do
     curl --fail --silent --show-error --location --retry 3 "$base/$name" -o "$download_dir/$name"
   done
 fi
@@ -115,6 +115,9 @@ verify_checksum() {
     exit 1
   fi
 }
+if [ -z "$offline_dir" ] && [ -z "$(expected_checksum "$images.parts")" ]; then
+  curl --fail --silent --show-error --location --retry 3 "$base/$images" -o "$asset_dir/$images"
+fi
 verify_checksum "$asset"
 if [ -n "$(expected_checksum "$client_updates")" ]; then
   if [ -z "$offline_dir" ]; then
@@ -128,7 +131,23 @@ fi
 if [ -f "$asset_dir/$client_updates" ]; then
   verify_checksum "$client_updates"
 fi
-if [ -f "$asset_dir/$images" ]; then
+if [ -n "$(expected_checksum "$images.parts")" ] && { [ -z "$offline_dir" ] || compgen -G "$asset_dir/$images.part*" >/dev/null; }; then
+  if [ -z "$offline_dir" ]; then
+    curl --fail --silent --show-error --location --retry 3 "$base/$images.parts" -o "$asset_dir/$images.parts"
+  fi
+  verify_checksum "$images.parts"
+  read -r count < "$asset_dir/$images.parts"
+  [[ "$count" =~ ^[1-9][0-9]{0,2}$ ]] || { echo 'Invalid image part count' >&2; exit 1; }
+  for ((index=0; index<count; index++)); do
+    printf -v part '%s.part%03d' "$images" "$index"
+    if [ -z "$offline_dir" ]; then
+      curl --fail --silent --show-error --location --retry 3 "$base/$part" -o "$asset_dir/$part"
+    fi
+    verify_checksum "$part"
+    cat "$asset_dir/$part" >> "$download_dir/joined-images.tar.gz"
+  done
+  docker image load --input "$download_dir/joined-images.tar.gz"
+elif [ -f "$asset_dir/$images" ]; then
   verify_checksum "$images"
   docker image load --input "$asset_dir/$images"
 fi

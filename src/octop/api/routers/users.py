@@ -269,6 +269,11 @@ def _assert_can_assign(actor: User, permissions: list[str]) -> None:
         )
 
 
+def _assert_can_manage_target(actor: User, row: Any) -> None:
+    _require_admin_to_grant_admin(actor, row.role)
+    _assert_can_assign(actor, list(row.permissions or []))
+
+
 def _can_manage_users(row: Any) -> bool:
     if str(getattr(row, "role", "")) == "admin":
         return True
@@ -321,6 +326,15 @@ async def list_permission_catalog(
                 }
             )
     return items
+
+
+@router.get("/roles", summary="List role templates")
+async def list_user_roles(
+    _: User = Depends(require_permission("users")), server: Any = Depends(get_server)
+) -> list[dict[str, Any]]:
+    from octop.api.routers.user_roles import list_role_templates
+
+    return await management_read(server, list_role_templates, server)
 
 
 @router.get("")
@@ -452,6 +466,7 @@ async def _batch_apply_one(
             error="user not found",
         )
     try:
+        _assert_can_manage_target(actor, row)
         if action == "enable":
             await server.user_manager.enable(row.username)
         elif action == "disable":
@@ -639,6 +654,7 @@ async def patch_user(
         raise MossworkError(
             ErrorCode.FORBIDDEN, "only administrators may assign knowledge to employees"
         )
+    _assert_can_manage_target(actor, row)
     if body.model_access is not None:
         if not actor.is_admin or body.role == Role.ADMIN:
             raise MossworkError(
@@ -678,6 +694,8 @@ async def patch_user(
         if user_id == actor.id and role_id != Role.ADMIN:
             raise MossworkError(ErrorCode.FORBIDDEN, "cannot demote yourself")
         _require_admin_to_grant_admin(actor, role_id)
+        if body.permissions is None:
+            _assert_can_assign(actor, template_perms)
         await server.user_manager.set_role(row.username, role_id)
         if "role_name" not in body.model_fields_set:
             server.services.user_repo.set_role_name(user_id, template_name)
@@ -743,13 +761,14 @@ async def patch_user(
 @router.post("/{user_id}/unlock-login", status_code=204, summary="Clear login lockout")
 async def unlock_user_login(
     user_id: int,
-    _: Any = Depends(require_permission("users")),
+    actor: Any = Depends(require_permission("users")),
     server: Any = Depends(get_server),
 ) -> None:
     """Clear failed-login counter and temporary lock for a user."""
     row = server.user_manager.get_row(user_id)
     if row is None:
         raise MossworkError(ErrorCode.NOT_FOUND, "user not found")
+    _assert_can_manage_target(actor, row)
     await server.user_manager.unlock_login(row.username)
 
 
@@ -757,12 +776,13 @@ async def unlock_user_login(
 async def reset_password(
     user_id: int,
     body: ResetPasswordBody,
-    _: Any = Depends(require_permission("users")),
+    actor: Any = Depends(require_permission("users")),
     server: Any = Depends(get_server),
 ) -> None:
     row = server.user_manager.get_row(user_id)
     if row is None:
         raise MossworkError(ErrorCode.NOT_FOUND, "user not found")
+    _assert_can_manage_target(actor, row)
     await server.user_manager.reset_password(row.username, body.new_password)
 
 
@@ -777,6 +797,7 @@ async def delete_user(
     row = server.user_manager.get_row(user_id)
     if row is None:
         raise MossworkError(ErrorCode.NOT_FOUND, "user not found")
+    _assert_can_manage_target(actor, row)
     await server.user_manager.remove(row.username)
     from octop.infra.users.profile_avatar import delete_profile_avatar
 
@@ -787,11 +808,13 @@ async def delete_user(
 async def upload_user_avatar(
     user_id: int,
     file: UploadFile = File(...),  # noqa: B008
-    _: Any = Depends(require_permission("users")),
+    actor: Any = Depends(require_permission("users")),
     server: Any = Depends(get_server),
 ) -> dict[str, str | None]:
-    if server.user_manager.get_row(user_id) is None:
+    row = server.user_manager.get_row(user_id)
+    if row is None:
         raise MossworkError(ErrorCode.NOT_FOUND, "user not found")
+    _assert_can_manage_target(actor, row)
     from octop.infra.users.profile_avatar import notify_user_avatar_changed, write_profile_avatar
 
     write_profile_avatar(
@@ -823,11 +846,13 @@ async def get_user_avatar(
 @router.delete("/{user_id}/avatar", status_code=204)
 async def delete_user_avatar(
     user_id: int,
-    _: Any = Depends(require_permission("users")),
+    actor: Any = Depends(require_permission("users")),
     server: Any = Depends(get_server),
 ) -> None:
-    if server.user_manager.get_row(user_id) is None:
+    row = server.user_manager.get_row(user_id)
+    if row is None:
         raise MossworkError(ErrorCode.NOT_FOUND, "user not found")
+    _assert_can_manage_target(actor, row)
     from octop.infra.users.profile_avatar import (
         delete_profile_avatar,
         notify_user_avatar_changed,

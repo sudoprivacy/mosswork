@@ -14,6 +14,7 @@ import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, field, fields, replace
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
@@ -611,7 +612,9 @@ class AgentManager:
         # Source publication reads workspaces without starting every source expert.
         rows = [] if lazy else self._repos.agent_repo.list_all(include_disabled=False)
         if self.runtime_shards is not None:
-            rows = [row for row in rows if self.runtime_shards.owns_user(row.user_id)]
+            rows = [
+                row for row in rows if self.runtime_shards.owns_agent(row.user_id, row.agent_id)
+            ]
         for row in rows:
             if row.last_state == "stopped":
                 continue
@@ -791,7 +794,12 @@ class AgentManager:
             if isolation_enabled():
                 config = isolated_config(config)
                 config["workspace_dir"] = str(self._paths.agents_dir / agent_id)
-            seed_workspace_dir_on_create(config, paths=self._paths, agent_id=agent_id)
+            shards = self.runtime_shards
+            place_on_create = (
+                getattr(getattr(shards, "service", None), "node_channel", None) is not None
+            )
+            if not place_on_create:
+                seed_workspace_dir_on_create(config, paths=self._paths, agent_id=agent_id)
             # ``system_files_path`` is an internal layout control and must not
             # be user-configurable. New agents always use the default prefix.
             config.pop("system_files_path", None)
@@ -820,7 +828,8 @@ class AgentManager:
             else:
                 raw_mcp = profile.get("mcp_servers")
                 mcp_servers_json = raw_mcp if isinstance(raw_mcp, str) else None
-            self._repos.agent_repo.create(
+            create_row = partial(
+                self._repos.agent_repo.create,
                 agent_id=agent_id,
                 user_id=spec.user_id,
                 name=spec.name,
@@ -845,6 +854,22 @@ class AgentManager:
                 mcp_servers=mcp_servers_json,
                 kind=spec.kind if spec.kind in {"expert", "team"} else "expert",
             )
+            if place_on_create:
+                executor = (shards.node, shards.incarnation) if initialize_runtime else None
+                await asyncio.to_thread(create_row, creation_executor=executor)
+                if initialize_runtime:
+                    try:
+                        await asyncio.to_thread(
+                            seed_workspace_dir_on_create,
+                            config,
+                            paths=self._paths,
+                            agent_id=agent_id,
+                        )
+                    except Exception:
+                        await self._abort_incomplete_create(agent_id)
+                        raise
+            else:
+                create_row()
             row = self._repos.agent_repo.get(agent_id)
             assert row is not None
             if not initialize_runtime:
@@ -1299,7 +1324,7 @@ class AgentManager:
             if row is None:
                 raise KeyError(agent_id)
             if self.runtime_shards is not None:
-                self.runtime_shards.assert_user(row.user_id)
+                self.runtime_shards.assert_agent(row.user_id, row.agent_id)
             cfg = self._agent_config_dict(row)
             directory = self.resolve_workspace_dir(agent_id)
             spec = self._backend_spec_for_row(row, cfg=cfg, workspace_dir=directory)
@@ -1509,7 +1534,7 @@ class AgentManager:
         row = self.get_row(agent_id)
         if row is None:
             raise self._unavailable_error(agent_id)
-        await asyncio.to_thread(self.runtime_shards.assert_user, row.user_id)
+        await asyncio.to_thread(self.runtime_shards.assert_agent, row.user_id, row.agent_id)
         from octop.infra.users.expert_access import ExpertAccess
 
         ExpertAccess(self._repos).assert_owner_execution(agent_id)
@@ -1541,7 +1566,7 @@ class AgentManager:
         if row is None:
             raise self._unavailable_error(agent_id)
         if self.runtime_shards is not None:
-            await asyncio.to_thread(self.runtime_shards.assert_user, row.user_id)
+            await asyncio.to_thread(self.runtime_shards.assert_agent, row.user_id, row.agent_id)
         if isolation_enabled():
             spec = self._backend_spec_for_row(row)
             return await asyncio.to_thread(isolated_context_workspace, spec)
@@ -2569,9 +2594,36 @@ class AgentManager:
         return row
 
     async def instantiate_shared(self, source_id: str, user_id: int) -> AgentRow:
-        from octop.infra.agents.experts.private_instance import instantiate_shared
+        from octop.infra.agents.experts.private_instance import (
+            _instantiate_private,
+            instantiate_shared,
+        )
+        from octop.infra.users.employee_resources import shared_clone_id
 
-        return cast("AgentRow", await instantiate_shared(self, source_id, user_id))
+        shards = getattr(self, "runtime_shards", None)
+        if shards is None or getattr(shards.service, "node_channel", None) is None:
+            return cast("AgentRow", await instantiate_shared(self, source_id, user_id))
+        source = await asyncio.to_thread(self.get_row, source_id)
+        if source is None or not source.enabled:
+            raise MossworkError(ErrorCode.AGENT_NOT_FOUND, "shared expert not found")
+        if source.user_id == user_id:
+            return source
+        if not source.is_shared or source.kind == "team":
+            raise MossworkError(ErrorCode.FORBIDDEN, "expert is not shared")
+        identity = shared_clone_id(source_id, user_id)
+        existing = await asyncio.to_thread(self.get_row, identity)
+        if existing is not None:
+            if existing.user_id != user_id:
+                raise MossworkError(ErrorCode.FORBIDDEN, "private expert ownership mismatch")
+            return existing
+        async with shards.activity(source.user_id, source_id):
+            await asyncio.to_thread(shards.assert_agent, source.user_id, source_id)
+            return cast(
+                "AgentRow",
+                await shards.retry_sandbox(
+                    lambda: _instantiate_private(self, source, user_id, identity, shared=True)
+                ),
+            )
 
     async def update_config_json(self, agent_id: str, config_json: str) -> AgentRow:
         """Patch ``config_json`` and reload the harness runtime in the background."""
@@ -3243,7 +3295,7 @@ class AgentManager:
             return None
         assert self._harness_manager is not None, "_start_agent called before boot()"
         if self.runtime_shards is not None:
-            await asyncio.to_thread(self.runtime_shards.assert_user, row.user_id)
+            await asyncio.to_thread(self.runtime_shards.assert_agent, row.user_id, row.agent_id)
             sync_providers_to_harness(
                 self._harness_manager,
                 self._providers.build_harness_configs(),
@@ -3496,7 +3548,7 @@ class AgentManager:
     ) -> Any:
         """Resolve :class:`BackendWorkspace` for *row* without a running harness agent."""
         if self.runtime_shards is not None:
-            self.runtime_shards.assert_user(row.user_id)
+            self.runtime_shards.assert_agent(row.user_id, row.agent_id)
         self.runtime_last_used[row.agent_id] = time.monotonic()
         from moss_harness.backends import resolve_backend  # noqa: PLC0415
         from moss_harness.backends.workspace import BackendWorkspace  # noqa: PLC0415
@@ -3650,7 +3702,7 @@ class AgentManager:
         assert self._harness_manager is not None
         if self.runtime_shards is not None:
             row = self._repos.agent_repo.get(agent_id)
-            if row is None or not self.runtime_shards.owns_user(row.user_id):
+            if row is None or not self.runtime_shards.owns_agent(row.user_id, row.agent_id):
                 return
             # Configuration changes do not eagerly rehydrate every employee.
             if self._mosswork_harness_or_none(agent_id) is None:
@@ -4056,7 +4108,10 @@ class AgentManager:
             DeviceToolGuardMiddleware,
             DeviceToolsMiddleware,
         )
-        from octop.infra.agents.middleware.execution_budget import ExecutionBudgetMiddleware
+        from octop.infra.agents.middleware.execution_budget import (
+            ExecutionBudgetMiddleware,
+            ExecutionToolReceiptMiddleware,
+        )
         from octop.infra.agents.middleware.expert_access import ExpertAccessMiddleware
         from octop.infra.agents.middleware.history_roles import HistoryRolesMiddleware
         from octop.infra.agents.middleware.model_access import ModelAccessMiddleware
@@ -4081,6 +4136,7 @@ class AgentManager:
             lambda: self.device_manager, lambda: DeviceRepo(self._repos.db)
         )
         agent_middleware: list[Any] = [
+            ExecutionToolReceiptMiddleware(),
             DeviceToolGuardMiddleware(device_policy),
             *plugin_middleware,
             ExpertAccessMiddleware(

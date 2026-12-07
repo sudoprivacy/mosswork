@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import uuid
 from contextlib import suppress
@@ -11,6 +12,30 @@ from langchain.agents.middleware import AgentMiddleware
 
 from octop.infra.db.repos.execution import ExecutionConflict
 from octop.infra.execution.service import current_execution
+
+
+class ExecutionToolReceiptMiddleware(AgentMiddleware[Any, Any]):
+    async def awrap_tool_call(self, request: Any, handler: Any) -> Any:
+        active = current_execution.get()
+        if active is None:
+            return await handler(request)
+        call = request.tool_call
+        call_id, name = call.get("id"), call.get("name")
+        if not isinstance(call_id, str) or not 0 < len(call_id) <= 256 or not name:
+            raise ExecutionConflict("tool_call_identity_required")
+        arguments = json.dumps(call.get("args", {}), sort_keys=True, separators=(",", ":"))
+        operation = f"harness:{call_id}"
+        repo = active.service.repo
+        await active.service.io.run(
+            repo.start_harness_tool,
+            *active.fence,
+            operation,
+            str(name),
+            hashlib.sha256(arguments.encode()).hexdigest(),
+        )
+        response = await handler(request)
+        await active.service.io.run(repo.finish_harness_tool, *active.fence, operation)
+        return response
 
 
 class ExecutionBudgetMiddleware(AgentMiddleware[Any, Any]):

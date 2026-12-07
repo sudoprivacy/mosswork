@@ -7,7 +7,7 @@ from typing import Any, cast
 
 import httpx
 
-from octop.infra.backend.isolation import isolation_enabled
+from octop.infra.backend.isolation import isolation_enabled, require_sandbox_memory_limits
 from octop.infra.company_runtime.maintenance import storage_summary
 from octop.infra.utils.asyncio import offload
 
@@ -27,7 +27,7 @@ def _sandbox_ready() -> bool:
 
     client = cast(Any, docker).from_env(timeout=3)
     try:
-        client.ping()
+        require_sandbox_memory_limits(client)
         client.images.get(os.environ.get("MOSSWORK_SANDBOX_IMAGE", ""))
         return True
     finally:
@@ -39,9 +39,14 @@ async def readiness(server: Any) -> dict[str, Any]:
     execution = getattr(server, "execution", None)
     if execution is not None:
         try:
-            checks["execution"] = execution._accepting and await execution.io.run(
-                execution.repo.runtime_ready
-            )
+            if getattr(server, "role", None) == "worker" and os.environ.get("MOSSWORK_CONTROL_URL"):
+                checks["execution"] = execution._accepting and await execution.io.run(
+                    execution.repo.node_ready, execution.node, execution.incarnation
+                )
+            else:
+                checks["execution"] = execution._accepting and await execution.io.run(
+                    execution.repo.runtime_ready
+                )
         except Exception:
             checks["execution"] = False
     bridge = getattr(server, "communication", None)
