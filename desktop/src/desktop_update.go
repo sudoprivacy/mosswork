@@ -240,7 +240,8 @@ func desktopUpdateIdle(data json.RawMessage) error {
 
 var desktopUpdateCopy = map[Locale]map[string]string{
 	LocaleEN: {
-		"title": "About mosswork", "current": "Client version", "latest": "New client version",
+		"error-logs": "Error logs",
+		"title":      "About mosswork", "current": "Client version", "latest": "New client version",
 		"server": "Update server", "platform": "Platform", "no-server": "Set your server address before checking for updates.",
 		"unconfigured": "Automatic updates are available in supported stable company installers.",
 		"development":  "Development builds do not support online updates. Install a stable company client to enable updates.",
@@ -257,7 +258,8 @@ var desktopUpdateCopy = map[Locale]map[string]string{
 		"note":    "Your account settings and working folders are preserved. Installation restarts the client; save any unsent edits first.",
 	},
 	LocaleZH: {
-		"title": "关于 mosswork", "current": "客户端版本", "latest": "新版客户端",
+		"error-logs": "错误日志",
+		"title":      "关于 mosswork", "current": "客户端版本", "latest": "新版客户端",
 		"server": "更新服务端", "platform": "系统架构", "no-server": "请先设置服务端地址，再检查更新。",
 		"unconfigured": "请使用受支持的正式版企业客户端安装包启用自动更新。",
 		"development":  "开发版不支持在线更新。请安装正式版企业客户端后使用此功能。",

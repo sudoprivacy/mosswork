@@ -49,7 +49,7 @@ jobs:
         run: |
           node desktop/login/build.mjs
           python desktop/build-dashboard.py
-          node --test desktop/tests/desktop-update.test.mjs
+          node --test desktop/tests/desktop-update.test.mjs desktop/tests/error-logs.test.mjs
       - name: Check native restart task admission and packaged-runtime selection
         if: runner.os != 'Linux'
         working-directory: desktop/src
