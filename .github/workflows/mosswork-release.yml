@@ -5,6 +5,10 @@ on:
     tags: ['v*']
   workflow_dispatch:
     inputs:
+      offline_bundle_only:
+        description: 'Build the offline Compose bundle from this ref without publishing'
+        type: boolean
+        default: false
       qualify_clients_only:
         description: 'Build and validate current native clients without publishing or changing a release'
         type: boolean
@@ -76,8 +80,15 @@ jobs:
       - id: version
         name: Require a tag matching the package version
         env:
-          QUALIFY_CLIENTS_ONLY: ${{ github.event_name == 'workflow_dispatch' && inputs.qualify_clients_only || false }}
+          OFFLINE_ONLY: ${{ inputs.offline_bundle_only || false }}
+          CLIENT_ONLY: ${{ inputs.qualify_clients_only || false }}
+          SIGN_CLIENT: ${{ inputs.sign_bootstrap_candidate || false }}
+          CANDIDATE: ${{ github.event_name == 'workflow_dispatch' && (inputs.qualify_clients_only || inputs.offline_bundle_only) || false }}
         run: |
+          if [[ "$OFFLINE_ONLY" == true && ("$CLIENT_ONLY" == true || "$SIGN_CLIENT" == true) ]]; then
+            echo 'Choose either offline bundle or client qualification.' >&2
+            exit 2
+          fi
           uv run --no-project python - <<'PY'
           import json, os, re, tomllib
           from pathlib import Path
@@ -86,10 +97,10 @@ jobs:
           if worker_version != version:
               raise SystemExit('Sudograph worker version must match the application release version.')
           tag = os.environ['GITHUB_REF_NAME']
-          qualification = os.environ['QUALIFY_CLIENTS_ONLY'] == 'true'
+          qualification = os.environ['CANDIDATE'] == 'true'
           if qualification:
               tag = f'v{version}'
-              print('CLIENT QUALIFICATION ONLY: no GitHub/COS publication or tag changes.')
+              print(f'Building candidate {tag} for {os.environ["GITHUB_SHA"]}.')
           elif os.environ['GITHUB_REF_TYPE'] != 'tag' or tag != f'v{version}':
               raise SystemExit('Run on a v<pyproject.toml version> tag; no version is changed automatically.')
           if not re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+[A-Za-z0-9._-]*', version):
@@ -99,6 +110,7 @@ jobs:
               out.write(f'tag={tag}\nversion={version}\nprerelease={str(prerelease).lower()}\n')
           PY
       - name: Select the macOS signing path
+        if: ${{ !inputs.offline_bundle_only }}
         id: signing
         env:
           SIGN_CANDIDATE: ${{ inputs.sign_bootstrap_candidate || false }}
@@ -125,7 +137,7 @@ jobs:
           fi
           echo "enabled=$enabled" >> "$GITHUB_OUTPUT"
       - name: Refuse overwriting a published release
-        if: ${{ !inputs.qualify_clients_only }}
+        if: ${{ !inputs.qualify_clients_only && !inputs.offline_bundle_only }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
@@ -145,6 +157,12 @@ jobs:
           python3 tools/check_public_source.py --root "$RUNNER_TEMP/source"
           mkdir -p "$RUNNER_TEMP/release"
           tar -czf "$RUNNER_TEMP/release/mosswork-source-${RELEASE_TAG}.tar.gz" -C "$RUNNER_TEMP/source" .
+      - name: Prepare the release deployment assets
+        if: ${{ !inputs.offline_bundle_only }}
+        env:
+          RELEASE_TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          set -euo pipefail
           python3 "$RUNNER_TEMP/source/tools/package_multihost.py" \
             "$RUNNER_TEMP/release/moss-server-multihost-${RELEASE_TAG}.tar.gz"
           for package in moss-harness moss-memory moss-browser moss-gateway; do
@@ -160,6 +178,7 @@ jobs:
           retention-days: 1
 
   client:
+    if: ${{ !inputs.offline_bundle_only }}
     name: Client (${{ matrix.platform }})
     needs: source
     # GitHub requires contents write access to read draft release assets.
@@ -369,7 +388,7 @@ jobs:
     name: Server images (${{ matrix.arch }})
     needs: source
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 90
+    timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
@@ -381,6 +400,10 @@ jobs:
       RELEASE_VERSION: ${{ needs.source.outputs.version }}
       IMAGE_ARCH: ${{ matrix.arch }}
     steps:
+      - name: Reclaim hosted runner space for Docker layers and archives
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc
+          df -h "$RUNNER_TEMP" /var/lib/docker
       - uses: actions/download-artifact@v4
         with:
           name: public-source
@@ -395,7 +418,6 @@ jobs:
           set -euo pipefail
           app="moss-server:${RELEASE_VERSION}"
           im="moss-server-im:${RELEASE_VERSION}"
-          database=postgres:17.11-bookworm
           source_sha=$(sha256sum < "$RUNNER_TEMP/assets/mosswork-source-${RELEASE_TAG}.tar.gz" | cut -d' ' -f1)
           # The native Docker builder can resolve the local base image in stage two.
           docker build -f docker/Dockerfile -t moss-server-base:build .
@@ -412,19 +434,32 @@ jobs:
             -t "$im" services/communication
           test "$(docker image inspect --format '{{.Architecture}}' "$app")" = "$IMAGE_ARCH"
           test "$(docker image inspect --format '{{.Architecture}}' "$im")" = "$IMAGE_ARCH"
-          docker pull "$database"
-          test "$(docker image inspect --format '{{.Architecture}}' "$database")" = "$IMAGE_ARCH"
           mkdir -p "$RUNNER_TEMP/images"
           for image in "$app" "$im"; do
             test "$(docker image inspect --format '{{index .Config.Labels "org.mosswork.source-archive-sha256"}}' "$image")" = "$source_sha"
           done
           docker run --rm -i --pull=never --network=none --entrypoint python "$app" -B - < docker/enterprise/verify_image_timezone.py
+          docker builder prune --all --force
+      - name: Export legacy release images
+        if: ${{ !inputs.offline_bundle_only }}
+        working-directory: ${{ runner.temp }}/source
+        run: |
+          set -euo pipefail
+          app="moss-server:${RELEASE_VERSION}"
+          im="moss-server-im:${RELEASE_VERSION}"
+          database=postgres:17.11-bookworm
+          docker pull "$database"
+          test "$(docker image inspect --format '{{.Architecture}}' "$database")" = "$IMAGE_ARCH"
+          source_sha=$(sha256sum < "$RUNNER_TEMP/assets/mosswork-source-${RELEASE_TAG}.tar.gz" | cut -d' ' -f1)
           printf 'MOSSWORK_SOURCE_SHA256=%s\nMOSSWORK_APP_IMAGE=%s\nMOSSWORK_IM_IMAGE=%s\n' \
             "$source_sha" "$app" "$im" > "$RUNNER_TEMP/images/moss-server-multihost-images-${RELEASE_TAG}.env"
           docker image inspect "$app" "$im" "$database" > "$RUNNER_TEMP/images/moss-server-linux-${IMAGE_ARCH}-images.json"
           docker image save "$app" "$im" "$database" | gzip -1 > "$RUNNER_TEMP/images/moss-server-images-${RELEASE_TAG}-linux-${IMAGE_ARCH}.tar.gz"
           archive="$RUNNER_TEMP/images/moss-server-images-${RELEASE_TAG}-linux-${IMAGE_ARCH}.tar.gz"
           if (( $(stat -c %s "$archive") >= 2147483648 )); then
+            bytes=$(stat -c %s "$archive")
+            available=$(df -B1 --output=avail "$RUNNER_TEMP" | tail -1)
+            (( available >= bytes )) || { echo "Need $bytes free bytes to split $archive (available $available)" >&2; exit 1; }
             split -b 1G -d -a 3 "$archive" "$archive.part"
             parts=("$archive".part[0-9][0-9][0-9])
             printf '%s\n' "${#parts[@]}" > "$archive.parts"
@@ -432,6 +467,7 @@ jobs:
             rm "$archive"
           fi
       - name: Assemble the deployment archive
+        if: ${{ !inputs.offline_bundle_only }}
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/deploy/moss-server/desktop-clients"
@@ -440,7 +476,39 @@ jobs:
           sed "s/@@MOSSWORK_RELEASE_TAG@@/${RELEASE_TAG}/g" "$RUNNER_TEMP/source/docker/enterprise/.env.example" > "$RUNNER_TEMP/deploy/moss-server/.env"
           tar -cf - -C "$RUNNER_TEMP/deploy" moss-server |
             gzip -1 > "$RUNNER_TEMP/images/moss-server-deploy-${RELEASE_TAG}.tar.gz"
+      - name: Assemble and verify the complete offline Compose bundle
+        working-directory: ${{ runner.temp }}/source
+        run: |
+          set -euo pipefail
+          cache="$RUNNER_TEMP/compose-images"
+          output="$RUNNER_TEMP/offline"
+          mkdir "$cache"
+          trap 'rm -rf "$cache"' EXIT
+          proxy=nginx@sha256:5aca99593157f4ae539a5dec1092a0ad8762f8e2eb1789085a13a0f5622369f6
+          postgres=postgres@sha256:839fbb5a4942a7758dd93e18b42ea5649807491a0545b5eeeb8f0b8bb11857a5
+          docker pull --platform linux/amd64 "$proxy"
+          docker pull --platform linux/amd64 "$postgres"
+          for pair in "app moss-server:$RELEASE_VERSION" "im moss-server-im:$RELEASE_VERSION" "pg $postgres" "edge $proxy"; do
+            read -r role image <<< "$pair"
+            test "$(docker image inspect -f '{{.Os}}/{{.Architecture}}' "$image")" = linux/amd64
+            id=$(docker image inspect -f '{{.Id}}' "$image")
+            ref=moss-offline/$role:${id:7:20}
+            docker tag "$image" "$ref"; docker save "$ref" | gzip -1 > "$cache/$role.tar.gz"
+            echo "$role $ref $id" >> "$cache/images.tsv"
+          done
+          digest=$(sha256sum < "$RUNNER_TEMP/assets/mosswork-source-${RELEASE_TAG}.tar.gz" | cut -d' ' -f1)
+          bash tools/package_offline_compose.sh "$RELEASE_TAG" "$GITHUB_SHA" "$digest" "$cache" "$output"
+          cp tools/fetch-bundle.sh "$output/"
+          (cd "$output" && sha256sum -c "moss-server-$RELEASE_TAG-linux-amd64.tar.gz.sha256")
       - uses: actions/upload-artifact@v4
+        with:
+          name: offline-compose-${{ needs.source.outputs.tag }}-linux-amd64
+          path: ${{ runner.temp }}/offline/*
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        if: ${{ !inputs.offline_bundle_only }}
         with:
           name: server-linux-${{ matrix.arch }}
           path: ${{ runner.temp }}/images/*
@@ -449,13 +517,10 @@ jobs:
           retention-days: 1
 
   publish:
-    if: ${{ !inputs.qualify_clients_only }}
+    if: ${{ !inputs.qualify_clients_only && !inputs.offline_bundle_only }}
     name: Publish server bundles and downloadable clients
     needs: [source, client, image]
     runs-on: ubuntu-24.04
-    concurrency:
-      group: mosswork-cos-publication
-      cancel-in-progress: false
     permissions:
       contents: write
     env:
@@ -464,20 +529,43 @@ jobs:
       RELEASE_TAG: ${{ needs.source.outputs.tag }}
       RELEASE_VERSION: ${{ needs.source.outputs.version }}
       PRERELEASE: ${{ needs.source.outputs.prerelease }}
-      TENCENT_SECRET_ID: ${{ secrets.TENCENT_SECRET_ID }}
-      TENCENT_SECRET_KEY: ${{ secrets.TENCENT_SECRET_KEY }}
     steps:
+      - name: Reclaim hosted runner space for release assets
+        run: sudo rm -rf /usr/local/lib/android
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           path: release
-          pattern: '{public-source,server-linux-amd64}'
+          pattern: '{public-source,server-linux-amd64,offline-compose-*}'
           merge-multiple: true
       - uses: actions/download-artifact@v4
         with:
           path: clients
           pattern: 'client-*'
           merge-multiple: true
+      - name: Prepare offline GitHub assets
+        working-directory: release
+        env:
+          ASSET_LIMIT_BYTES: '2147483648'
+          PART_BYTES: '1073741824'
+        run: |
+          set -euo pipefail
+          name="moss-server-$RELEASE_TAG-linux-amd64.tar.gz"
+          test -s "$name"
+          test -s fetch-bundle.sh
+          sha256sum -c "$name.sha256"
+          bytes=$(wc -c < "$name")
+          if (( bytes >= ASSET_LIMIT_BYTES )); then
+            kib=$(df -Pk . | awk 'END {print $4}')
+            available=$((kib * 1024))
+            (( available >= bytes )) || { echo "Need $bytes free bytes to split $name (available $available)" >&2; exit 1; }
+            split -b "$PART_BYTES" -d -a 3 "$name" "$name.part"
+            parts=("$name".part[0-9][0-9][0-9])
+            sha256sum "${parts[@]}" > "$name.parts.sha256"
+            rebuilt=$(cat "${parts[@]}" | sha256sum)
+            [[ ${rebuilt%% *} == "$(cut -d' ' -f1 "$name.sha256")" ]]
+            rm "$name"
+          fi
       - name: Check assets and create checksums
         working-directory: release
         run: |
@@ -518,12 +606,16 @@ jobs:
       - name: Publish GitHub Release
         run: |
           set -euo pipefail
+          bundle="moss-server-$RELEASE_TAG-linux-amd64.tar.gz"
+          cos_url="https://sudowork-release-1309794936.cos.accelerate.myqcloud.com/mosswork/release/releases/$RELEASE_TAG"
           cat > release-notes.md <<EOF
           mosswork ${RELEASE_VERSION}
 
           Clients: macOS 13+ ARM64 DMG and Windows x64 EXE. The macOS app and DMG are Developer ID signed, notarized by Apple and checked with Gatekeeper. Both clients include the local task runtime and FFmpeg. Windows includes offline WebView2 and is not Authenticode signed.
 
           Components: moss-harness, moss-memory, moss-browser and moss-gateway ${RELEASE_VERSION} are built from packages/ in the attached source; all four wheels are included below.
+
+          Offline Compose for Linux amd64 includes application, communication, PostgreSQL and edge images. Download fetch-bundle.sh from this release and run \`bash fetch-bundle.sh --tag ${RELEASE_TAG} --output ./delivery\` to fetch and verify all parts. Alternatively download the [complete COS archive](${cos_url}/${bundle}) and its [SHA-256](${cos_url}/${bundle}.sha256). Verify against ${bundle}.sha256 from this release, extract the archive and follow README-运维.md.
 
           Multi-host deployment: download moss-server-multihost-${RELEASE_TAG}.tar.gz, moss-server-multihost-images-${RELEASE_TAG}.env, every moss-server-images-${RELEASE_TAG}-linux-amd64.tar.gz* asset and SHA256SUMS.txt. Large archives have a .parts count and numbered parts starting at .part000. Follow MULTIHOST.md inside the multi-host archive on the control host and each worker.
 
@@ -553,13 +645,56 @@ jobs:
             gh release create "$RELEASE_TAG" --verify-tag --draft --title "mosswork ${RELEASE_VERSION}" --notes-file release-notes.md
           fi
           gh release upload "$RELEASE_TAG" release/* --clobber
+          # A resumed draft can contain an obsolete whole archive or surplus parts.
+          gh release view "$RELEASE_TAG" --json assets --jq '.assets[].name' > "$RUNNER_TEMP/draft-assets"
+          while IFS= read -r asset; do
+            case "$asset" in
+              "$bundle"|"$bundle".parts.sha256|"$bundle".part[0-9][0-9][0-9])
+                [[ -f release/$asset ]] || gh release delete-asset "$RELEASE_TAG" "$asset" --yes ;;
+            esac
+          done < "$RUNNER_TEMP/draft-assets"
           gh release edit "$RELEASE_TAG" --draft=false --prerelease="$PRERELEASE" --latest="$([[ "$PRERELEASE" == false ]] && echo true || echo false)" --notes-file release-notes.md
+
+  cos:
+    name: Deliver the verified GitHub Release to COS
+    needs: [source, publish]
+    runs-on: ubuntu-24.04
+    concurrency:
+      group: mosswork-cos-publication
+      cancel-in-progress: false
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      GH_REPO: ${{ github.repository }}
+      RELEASE_TAG: ${{ needs.source.outputs.tag }}
+      VERIFY_PUBLIC_SIGNED_MAC: ${{ needs.source.outputs.bootstrap_mac }}
+      COS_BUCKET: sudowork-release-1309794936
+      COS_ROOT_PATH: mosswork/release
+      COS_PUBLIC_BASE_URL: https://sudowork-release-1309794936.cos.accelerate.myqcloud.com
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download the published assets
+        run: |
+          set -euo pipefail
+          sudo rm -rf /usr/local/lib/android
+          mkdir release
+          prefix="moss-server-$RELEASE_TAG-linux-amd64.tar.gz.part"
+          bytes=$(gh release view "$RELEASE_TAG" --json assets | jq --arg prefix "$prefix" \
+            '[.assets[] | if (.name | startswith($prefix)) then 2 * .size else .size end] | add')
+          available=$(df -B1 --output=avail release | tail -1)
+          (( available >= bytes )) || { echo "Need $bytes free bytes for release assets (available $available)" >&2; exit 1; }
+          gh release download "$RELEASE_TAG" --dir release
+      - name: Reassemble the complete archive from the published GitHub assets
+        working-directory: release
+        run: |
+          set -euo pipefail
+          name="moss-server-$RELEASE_TAG-linux-amd64.tar.gz"
+          sha256sum -c SHA256SUMS.txt
+          bash ../tools/fetch-bundle.sh --tag "$RELEASE_TAG" --from-dir . --output .
+          sha256sum -c "$name.sha256"
       - name: Publish release assets to Tencent COS
         env:
-          VERIFY_PUBLIC_SIGNED_MAC: ${{ needs.source.outputs.bootstrap_mac }}
-          COS_BUCKET: sudowork-release-1309794936
-          COS_ROOT_PATH: mosswork/release
-          COS_PUBLIC_BASE_URL: https://sudowork-release-1309794936.cos.accelerate.myqcloud.com
+          TENCENT_SECRET_ID: ${{ secrets.TENCENT_SECRET_ID }}
+          TENCENT_SECRET_KEY: ${{ secrets.TENCENT_SECRET_KEY }}
         run: |
           set -euo pipefail
           [[ -n "$TENCENT_SECRET_ID" && -n "$TENCENT_SECRET_KEY" ]] || {
@@ -569,11 +704,25 @@ jobs:
           python3 -m pip install --disable-pip-version-check --quiet coscmd
           coscmd config -a "$TENCENT_SECRET_ID" -s "$TENCENT_SECRET_KEY" \
             -b "$COS_BUCKET" -e cos.accelerate.myqcloud.com
-          mode=--release-only
-          if [[ "$PRERELEASE" == false ]]; then
-            mode=--all
-          fi
-          bash tools/publish-release-to-cos.sh release "$RELEASE_TAG" "$mode" | tee cos-download-urls.txt
+          bash tools/publish-release-to-cos.sh release "$RELEASE_TAG" --release-only | tee cos-download-urls.txt
+      - name: Verify the complete COS download
+        run: |
+          set -euo pipefail
+          name="moss-server-$RELEASE_TAG-linux-amd64.tar.gz"
+          url="$COS_PUBLIC_BASE_URL/$COS_ROOT_PATH/releases/$RELEASE_TAG/$name"
+          digest=$(curl --silent --show-error --fail --location --connect-timeout 15 "$url" | sha256sum)
+          [[ ${digest%% *} == "$(cut -d' ' -f1 "release/$name.sha256")" ]] || {
+            echo "COS archive checksum mismatch: $url" >&2; exit 1;
+          }
+          curl --silent --show-error --fail --location --connect-timeout 15 "$url.sha256" | cmp - "release/$name.sha256"
+          echo "Offline Compose: $url ($url.sha256)" >> "$GITHUB_STEP_SUMMARY"
+      - name: Promote the verified stable release
+        if: ${{ needs.source.outputs.prerelease == 'false' }}
+        run: |
+          set -euo pipefail
+          bash tools/publish-release-to-cos.sh release "$RELEASE_TAG" --latest-only | tee -a cos-download-urls.txt
+      - name: Report COS downloads
+        run: |
           {
             echo '## Tencent COS downloads'
             echo

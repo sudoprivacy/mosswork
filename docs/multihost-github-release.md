@@ -1,6 +1,31 @@
 # 在 GitHub 发布多机部署包
 
-本手册供 mosswork 发行维护者使用。部署人员从同一 GitHub Release 领取部署包、配套镜像和摘要。安装步骤位于部署包内的 `MULTIHOST.md`。
+本手册供 mosswork 发行维护者使用。全容器安装交付一个 Linux amd64 归档和整包 SHA-256，包内的 `README-运维.md` 涵盖单机、按角色拆机和原地扩容。
+
+## 从分支构建离线 Compose 候选包
+
+将改动推到待验收分支，在联网构建或交付机执行下列命令。将 `REF` 和 `RUN_ID` 换成本次分支与对应的运行编号。候选工作流将归档、摘要和下载脚本保存在 Actions artifact 中，保留七天。
+
+```bash
+REPO=sudoprivacy/mosswork
+REF=codex/web-control-worker
+gh workflow run mosswork-release.yml --repo "$REPO" --ref "$REF" -f offline_bundle_only=true
+gh run list --repo "$REPO" --workflow mosswork-release.yml --branch "$REF" --limit 5
+gh run watch "$RUN_ID" --repo "$REPO" --exit-status
+ARTIFACT=$(gh api "repos/$REPO/actions/runs/$RUN_ID/artifacts" --jq '.artifacts[].name | select(startswith("offline-compose-"))')
+gh run download "$RUN_ID" --repo "$REPO" --name "$ARTIFACT" --dir ./candidate
+(cd ./candidate && sha256sum -c *.tar.gz.sha256)
+```
+
+正式标签按下节流程发布。在联网交付机从同一 Release 取下载脚本并合包，再把完整归档和可信摘要上传至目标机。
+
+```bash
+gh release download "$TAG" --repo "$REPO" --pattern fetch-bundle.sh --dir ./release-tools
+bash ./release-tools/fetch-bundle.sh --tag "$TAG" --output ./delivery
+(cd ./delivery && sha256sum -c "moss-server-$TAG-linux-amd64.tar.gz.sha256")
+```
+
+下面的 `MULTIHOST.md` 命令用于分开领取配置包和镜像的交付方式。
 
 ## 准备发行提交
 

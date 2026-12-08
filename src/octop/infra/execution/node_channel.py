@@ -41,8 +41,28 @@ class NodeChannel:
             loopback = ipaddress.ip_address(host).is_loopback
         except ValueError:
             loopback = host == "localhost"
+        private_target = os.environ.get("MOSSWORK_CONTROL_HTTP_IP", "")
+        pinned_http = parsed.scheme == "http" and origin.rstrip("/") == os.environ.get(
+            "MOSSWORK_TRUSTED_HTTP_ORIGIN"
+        )
+        if pinned_http:
+            address = ipaddress.IPv4Address(private_target)
+            if not any(
+                address in ipaddress.ip_network(block)
+                for block in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")
+            ):
+                raise ValueError("Control HTTP requires an approved private address")
+            try:
+                literal = ipaddress.ip_address(host)
+            except ValueError:
+                literal = None
+            if literal is not None and literal != address:
+                raise ValueError("Control HTTP address differs from configured origin")
         if (
-            (parsed.scheme != "https" and not (parsed.scheme == "http" and loopback))
+            (
+                parsed.scheme != "https"
+                and not (parsed.scheme == "http" and (loopback or pinned_http))
+            )
             or not host
             or parsed.username is not None
             or parsed.query
@@ -51,7 +71,10 @@ class NodeChannel:
         ):
             raise ValueError("worker control channel requires HTTPS or a loopback tunnel")
         self.node, self.incarnation = node, incarnation
-        self.url = origin.rstrip("/") + "/_cluster/worker"
+        self.url = (
+            f"http://{private_target}:{parsed.port or 80}" if pinned_http else origin.rstrip("/")
+        ) + "/_cluster/worker"
+        self.host_header = {"Host": parsed.netloc} if pinned_http else {}
         self.secret = Path(os.environ["MOSSWORK_NODE_TOKEN_FILE"])
         self._lock = asyncio.Lock()
         self._client: httpx.AsyncClient | None = None
@@ -85,13 +108,15 @@ class NodeChannel:
                 context = await asyncio.to_thread(
                     ssl.create_default_context, cafile=os.environ.get("MOSSWORK_CONTROL_CA_FILE")
                 )
-                self._client = httpx.AsyncClient(verify=context, trust_env=False, timeout=5)
+                self._client = httpx.AsyncClient(
+                    verify=context, trust_env=False, follow_redirects=False, timeout=5
+                )
             client = self._client
         token = (await asyncio.to_thread(self.secret.read_text)).strip()
         request = client.build_request(
             "POST",
             self.url + "/" + action,
-            headers={"Authorization": "Bearer " + token},
+            headers={"Authorization": "Bearer " + token, **self.host_header},
             json={**data, "node": self.node, "incarnation": self.incarnation},
         )
         try:

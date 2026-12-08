@@ -169,7 +169,7 @@ async def run_foreground(
             await _serve(
                 uvicorn.Server(
                     uvicorn.Config(
-                        build_app(srv),
+                        await asyncio.to_thread(build_app, srv),
                         host=host or "0.0.0.0",
                         port=port or 8088,
                         log_level=log_level or srv.config.log_level,

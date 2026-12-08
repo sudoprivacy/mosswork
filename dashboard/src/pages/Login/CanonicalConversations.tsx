@@ -1,6 +1,7 @@
 import { Alert, Button, Input, Space, Typography } from "antd";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { createRuntimeTaskId } from "../../api/desktopRuntime";
 import { buildDashboardChatWsUrl } from "../../api/modules/wsChat";
 import { request } from "../../api/request";
 
@@ -124,7 +125,7 @@ function CurrentConversation({
               type: "user_turn",
               thread_id: item.thread_id,
               text,
-              client_request_id: crypto.randomUUID(),
+              client_request_id: createRuntimeTaskId(),
             }),
           );
         } else if (checkpoint) {
