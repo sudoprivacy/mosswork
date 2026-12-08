@@ -54,7 +54,7 @@ class PublishedTools(AgentMiddleware):
         return ToolMessage(content=message, tool_call_id=call["id"], status="error")
 
 
-def enterprise_turn(bridge, payload):
+def enterprise_turn(payload):
     """Resolve the published model from shared Postgres and execute it in this worker."""
     uid = payload["user_id"]
     ref = payload["manifest"]["model"]
@@ -79,7 +79,7 @@ def enterprise_turn(bridge, payload):
             if provider.id == provider_name and any(item.id == model for item in provider.models):
                 if credential_id:
                     provider = apply_model_key(payload["agent_id"], credential_id, provider)
-                result = asyncio.run(_run_graph(bridge, payload, provider))
+                result = asyncio.run(_run_graph(payload, provider))
                 repos.usage_repo.charge_enterprise_tokens(uid, result["tokens"])
                 return result
         raise ServiceError(
@@ -107,13 +107,24 @@ def session_workspace(payload):
     return path
 
 
-async def _run_graph(bridge, payload, provider):
+async def _run_graph(payload, provider):
     ref = payload["manifest"]["model"]
     run_id = payload["run_id"]
     capabilities = payload["manifest"]["capabilities"]
-    schemas = []
-    if payload["tool_result"] is None and any(c["kind"] == "tool" for c in capabilities):
-        schemas = (await asyncio.to_thread(bridge, "schemas", payload))["tools"]
+    schemas = [
+        {
+            "type": "function",
+            "function": {
+                "name": f"cap_{cap['id']}",
+                "description": f"{cap['connector']}/{cap['tool']} {cap.get('description', '')}".strip(),
+                "parameters": cap.get(
+                    "input_schema", {"type": "object", "additionalProperties": True}
+                ),
+            },
+        }
+        for cap in capabilities
+        if cap["kind"] == "tool" and payload["tool_result"] is None
+    ]
     prompt = "\n\n".join(
         [
             payload["manifest"]["prompt"],

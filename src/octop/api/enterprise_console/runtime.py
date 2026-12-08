@@ -315,6 +315,7 @@ async def save_connector_key(
 
 
 class ResourceSelection(Principal):
+    include_tool_schemas: bool = False
     refs: list[str] = Field(default_factory=list)
 
 
@@ -361,6 +362,11 @@ async def resource_choices(
                     "connector": name,
                     "tool": tool_name,
                     "connector_kind": row["kind"],
+                    **(
+                        {"description": row["description"], "input_schema": row["input_schema"]}
+                        if body.include_tool_schemas
+                        else {}
+                    ),
                     **(
                         {
                             "credential_owner": body.user_id,
