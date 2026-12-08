@@ -10,7 +10,7 @@ from uuid import UUID
 
 from django.conf import settings
 from langchain.agents.middleware import AgentMiddleware, hook_config
-from langchain_core.messages import AIMessage, HumanMessage
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from moss_harness import HarnessAgent, HarnessAgentConfig
 from octop.infra.agents.providers.store import ProviderStore
 from octop.infra.db.pool import PostgresPool
@@ -23,22 +23,35 @@ from psycopg.conninfo import make_conninfo
 from .expert_keys import apply_model_key
 from .identity import ServiceError
 
+WORKSPACE_TOOLS = frozenset(
+    {"ls", "glob", "grep", "read_file", "write_file", "edit_file", "delete"}
+)
+
 
 class PublishedTools(AgentMiddleware):
-    """Expose only the manifest's schemas and return proposals to Enterprise for approval."""
+    """Run file tools in the harness and hand individual connector calls to Enterprise."""
 
     def __init__(self, schemas: list[dict[str, Any]]) -> None:
         self.schemas = schemas
+        self.connectors = {schema["function"]["name"] for schema in schemas}
 
     async def awrap_model_call(self, request: Any, handler: Any) -> Any:
-        return await handler(request.override(tools=self.schemas))
+        files = [tool for tool in request.tools if getattr(tool, "name", None) in WORKSPACE_TOOLS]
+        return await handler(request.override(tools=[*files, *self.schemas]))
 
     @hook_config(can_jump_to=["end"])
-    def after_model(self, state: Any, runtime: Any) -> dict[str, str]:
-        return {"jump_to": "end"}
+    def after_model(self, state: Any, runtime: Any) -> dict[str, str] | None:
+        calls = state["messages"][-1].tool_calls
+        if len(calls) == 1 and calls[0]["name"] in self.connectors:
+            return {"jump_to": "end"}
+        return None
 
     async def awrap_tool_call(self, request: Any, handler: Any) -> Any:
-        raise RuntimeError("Enterprise tools require broker authorization")
+        call = request.tool_call
+        if call["name"] in WORKSPACE_TOOLS:
+            return await handler(request)
+        message = "请单独调用连接器工具。" if call["name"] in self.connectors else "工具未授权。"
+        return ToolMessage(content=message, tool_call_id=call["id"], status="error")
 
 
 def enterprise_turn(bridge, payload):
@@ -157,14 +170,21 @@ async def _run_graph(bridge, payload, provider):
         reply = state["messages"][-1]
     finally:
         await agent.aclose()
-    result = {"tokens": (reply.usage_metadata or {}).get("total_tokens", 0)}
+    result = {
+        "tokens": sum(
+            (message.usage_metadata or {}).get("total_tokens", 0)
+            for message in state["messages"]
+            if isinstance(message, AIMessage)
+        )
+    }
     if reply.tool_calls:
-        if len(reply.tool_calls) != 1 or reply.tool_calls[0]["name"] not in {
-            s["function"]["name"] for s in schemas
-        }:
-            raise ValueError("Invalid tool proposal")
+        if len(reply.tool_calls) != 1:
+            raise ValueError("Expected one connector tool call")
         call = reply.tool_calls[0]
-        return {**result, **await asyncio.to_thread(bridge, "proposal", {**payload, "call": call})}
+        tools = {f"cap_{c['id']}": c["id"] for c in capabilities if c["kind"] == "tool"}
+        if not schemas or call["name"] not in tools:
+            raise ServiceError("模型返回了未授权的工具。", 403)
+        return {**result, "call": {"capability_id": tools[call["name"]], "arguments": call["args"]}}
     from octop.infra.utils.llm_text import llm_text_content
 
     return {**result, "answer": llm_text_content(reply)}

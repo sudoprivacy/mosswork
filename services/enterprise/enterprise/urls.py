@@ -23,5 +23,4 @@ urlpatterns = [
     path("api/agents/<int:pk>/skill-library", views.skill_library),
     path("api/agents/<int:pk>/session", views.start),
     path("api/agents/<int:pk>/<slug:action>", views.change),
-    path("api/approvals/<uuid:pk>", views.approval),
 ]

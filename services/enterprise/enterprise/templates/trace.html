@@ -41,10 +41,6 @@
   <div class="mw-chat-messageBubble mw-chat-assistantBubble"><div class="mw-chat-avatarCol"><span data-expert-avatar></span></div><div class="mw-chat-bubbleContent">正在回复…</div></div>
 </div>
 {% endif %}
-{% if own_approval %}<p class="notice">此工具调用正在等待另一位管理员审批。审批完成后刷新会话即可查看结果并继续提问。</p>{% endif %}
-{% if review %}
-<section class="card"><h2>待审批的工具请求</h2><p>{{ pending_name }}</p><pre>{{ pending_args }}</pre><form method="post" action="/api/approvals/{{ run.id }}">{% csrf_token %}<button class="btn" name="decision" value="reject">拒绝</button><button class="btn primary" name="decision" value="approve">批准执行</button></form></section>
-{% endif %}
 </div></div>
 
 {% if can_reply %}

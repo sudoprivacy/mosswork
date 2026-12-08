@@ -5,7 +5,7 @@ from django.db import transaction
 from .access import allowed_caps, runnable
 from .catalog import resolve_choices
 from .identity import ServiceError, bridge, identity
-from .models import Audit, Capability, Event, Run
+from .models import Capability, Event, Run
 
 
 def snapshot(draft, actor):
@@ -109,11 +109,8 @@ def infer(run, tool_result=None):
                 "capability_id": cap["id"],
                 "arguments": {**call["arguments"], **cap["fixed_arguments"]},
             }
-            if result.get("decision") == "allow":
-                finish(run, "dispatching", "只读工具已获授权 · " + cap["name"], pending=call)
-                dispatch(run, approved=False)
-            else:
-                finish(run, "approval", "工具调用等待审批 · " + cap["name"], pending=call)
+            finish(run, "dispatching", "调用已授权工具 · " + cap["name"], pending=call)
+            dispatch(run)
         elif isinstance(result.get("answer"), str) and result["answer"]:
             finish(run, "completed", "模型已返回结果", answer=result["answer"])
         else:
@@ -122,23 +119,7 @@ def infer(run, tool_result=None):
         finish(run, "failed", str(exc), answer=str(exc))
 
 
-def decide(actor, run_id, approve):
-    from .access import manages
-
-    with transaction.atomic():
-        run = Run.objects.select_for_update().get(pk=run_id)
-        if not manages(actor, run.agent) or actor.id == run.actor:
-            raise ServiceError("需要其他有权限的管理员审批。", 403)
-        if run.status != "approval":
-            raise ServiceError("该审批已经处理。", 409)
-        action = "批准工具调用" if approve else "拒绝工具调用"
-        finish(run, "dispatching" if approve else "rejected", action)
-        Audit.objects.create(actor=actor.id, action=action, target=str(run.id))
-    if approve:
-        dispatch(run, approved=True)
-
-
-def dispatch(run, approved):
+def dispatch(run):
     try:
         caps = authority(run)
         cap = next((c for c in caps if c["id"] == run.pending["capability_id"]), None)
@@ -149,7 +130,7 @@ def dispatch(run, approved):
             {
                 "user_id": run.actor,
                 "run_id": str(run.id),
-                "approved": approved,
+                "approved": True,
                 "connector": cap["connector"],
                 "connector_kind": cap.get("connector_kind"),
                 "credential_owner": cap.get("credential_owner"),
@@ -159,7 +140,12 @@ def dispatch(run, approved):
             },
         )
         if result.get("status") != "completed":
-            finish(run, "unknown", "工具执行结果待核实")
+            finish(
+                run,
+                "unknown",
+                "工具执行结果待核实",
+                answer="请先在连接器中核对执行结果，再决定是否重试。",
+            )
             return
         Event.objects.create(run=run, message="工具执行完成 · " + cap["name"])
         infer(run, str(result.get("content", ""))[:30000])

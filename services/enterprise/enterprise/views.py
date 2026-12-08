@@ -1,5 +1,4 @@
 import base64
-import json
 import uuid
 from datetime import timedelta
 from pathlib import Path
@@ -94,7 +93,6 @@ def page(request, area):
         "resources": "资源库",
         "create": "创建企业智能体",
         "grants": "分发与授权",
-        "approvals": "策略与审批",
         "runs": "Session / Trace",
         "audit": "管理审计",
         "models": "模型与额度",
@@ -108,7 +106,6 @@ def page(request, area):
         "resources",
         "create",
         "grants",
-        "approvals",
         "audit",
         "models",
         "credentials",
@@ -126,13 +123,12 @@ def page(request, area):
         "count": agents.count(),
         "published": agents.filter(production__isnull=False, suspended=False).count(),
         "run_count": runs.values("session_id").distinct().count(),
-        "waiting": runs.filter(status="approval").count(),
         "agent_filter": run_agent,
     }
     if area == "grants" and not actor.admin:
         agents = agents.filter(department=actor.department)
     ctx["agents"] = agents.filter(name__icontains=needle)[:150]
-    ctx["runs"] = runs.filter(status="approval")[:100] if area == "approvals" else runs[:100]
+    ctx["runs"] = runs[:100]
     if area == "native":
         rows = bridge("native-agents", {"user_id": actor.id})["items"]
         imported = dict(
@@ -151,7 +147,6 @@ def page(request, area):
             calls=Count("pk"),
             sessions=Count("session_id", distinct=True),
             failed=Count("pk", filter=Q(status="failed")),
-            pending=Count("pk", filter=Q(status="approval")),
         )
         status = request.GET.get("status", "")
         ctx["statuses"] = Run._meta.get_field("status").choices
@@ -410,9 +405,9 @@ def change(request, pk, action):
     if action in ("archive", "restore"):
         if (
             action == "archive"
-            and agent.run_set.filter(status__in=("running", "approval", "dispatching")).exists()
+            and agent.run_set.filter(status__in=("running", "dispatching")).exists()
         ):
-            raise ServiceError("请先完成当前运行及审批。", 409)
+            raise ServiceError("请先完成当前运行。", 409)
         agent.archived = action == "archive"
         agent.revision += 1
         agent.save(update_fields=["archived", "revision", "updated_at"])
@@ -618,7 +613,7 @@ def run_turn(actor, pk, data):
                 .order_by("-created_at")
                 .first()
             )
-            if previous and previous.status not in {"completed", "failed", "rejected"}:
+            if previous and previous.status in {"running", "dispatching"}:
                 raise ServiceError("上一次请求尚未结束。", 409)
             if mode == "test" and not previous:
                 raise ServiceError("会话不存在。", 404)
@@ -648,14 +643,13 @@ def run_turn(actor, pk, data):
 def trace(request, pk):
     run = get_object_or_404(visible_runs(request.actor).select_related("agent", "version"), pk=pk)
     own = run.actor == request.actor.id
-    review = manages(request.actor, run.agent) and not own and run.status == "approval"
     turns = list(
         visible_runs(request.actor)
         .filter(session_id=run.session_id, agent=run.agent, actor=run.actor, mode=run.mode)
         .prefetch_related("events")
         .order_by("created_at")
     )
-    can_reply = own and turns[-1].status in {"completed", "failed", "rejected"}
+    can_reply = own and turns[-1].status not in {"running", "dispatching"}
     if can_reply:
         try:
             runnable(request.actor, run.agent, run.mode)
@@ -673,31 +667,5 @@ def trace(request, pk):
             "next_key": uuid.uuid4(),
             "turns": turns,
             "can_reply": can_reply,
-            "review": review,
-            "own_approval": own and turns[-1].status == "approval",
-            "pending_name": next(
-                (
-                    c["name"]
-                    for c in run.manifest["capabilities"]
-                    if c["id"] == run.pending.get("capability_id")
-                ),
-                "",
-            ),
-            "pending_args": json.dumps(
-                run.pending.get("arguments", {}), ensure_ascii=False, indent=2
-            )
-            if review
-            else "",
         },
     )
-
-
-@protected
-@require_POST
-def approval(request, pk):
-    get_object_or_404(visible_runs(request.actor), pk=pk)
-    decision = request.POST.get("decision")
-    if decision not in ("approve", "reject"):
-        raise ServiceError("审批结果无效。", 422)
-    runtime.decide(request.actor, pk, decision == "approve")
-    return go(f"/runs/{pk}")

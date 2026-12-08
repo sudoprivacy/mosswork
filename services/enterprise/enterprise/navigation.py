@@ -17,7 +17,7 @@ def navigation(request):
         groups.append(
             (
                 "平台治理",
-                [("approvals", "策略与审批", "⚖"), ("models", "模型与额度", "◈")],
+                [("models", "模型与额度", "◈")],
             )
         )
         if actor.admin:

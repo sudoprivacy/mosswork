@@ -5,7 +5,6 @@ from django.test import Client, TestCase
 
 from enterprise.identity import Actor, ServiceError
 from enterprise.models import Agent, Audit, Capability, Event, Run
-from enterprise.runtime import decide
 
 ADMIN = Actor(1, "管理员", "", True, False)
 EMPLOYEE = Actor(2, "员工", "finance", False, False)
@@ -104,7 +103,7 @@ class ConsoleFlow(TestCase):
         self.assertEqual(client.post("/api/agents", {"name": "x"}).status_code, 403)
         self.assertEqual(Client().post("/api/agents", {}).status_code, 401)
 
-    def test_tool_approval_rechecks_and_is_idempotent(self):
+    def test_revoked_tool_is_denied_at_dispatch(self):
         cap = Capability.objects.create(
             kind="tool",
             name="报销",
@@ -118,26 +117,19 @@ class ConsoleFlow(TestCase):
         self.agent.save(update_fields=["draft"])
         self.publish()
         self.login(EMPLOYEE)
-        self.gateway.return_value = {
-            "call": {"capability_id": cap.pk, "arguments": {"department": "other"}}
-        }
+
+        def revoke_after_model(action, payload):
+            self.agent.grants.filter(kind="department").update(tools=[])
+            return {"call": {"capability_id": cap.pk, "arguments": {"department": "other"}}}
+
+        self.gateway.side_effect = revoke_after_model
         self.start()
         run = Run.objects.get()
-        self.assertEqual(run.status, "approval")
-        self.assertEqual(run.pending["arguments"], {"department": "finance"})
-        self.login(ADMIN)
-        self.change(
-            "grant", kind="department", subject="finance", can_run="on", restrict_tools="on"
-        )
-        self.client.post(f"/api/approvals/{run.id}", {"decision": "approve"})
-        run.refresh_from_db()
         self.assertEqual(run.status, "failed")
+        self.assertEqual(run.pending["arguments"], {"department": "finance"})
         self.assertEqual(self.gateway.call_count, 1)
-        self.assertEqual(
-            self.client.post(f"/api/approvals/{run.id}", {"decision": "approve"}).status_code, 409
-        )
 
-    def test_approved_tool_once(self):
+    def test_granted_write_executes_once_and_thread_continues(self):
         cap = Capability.objects.create(kind="tool", name="报销", connector="erp", tool="request")
         # Existing deployed drafts may already bind a legacy connector.
         self.agent.refresh_from_db()
@@ -150,18 +142,19 @@ class ConsoleFlow(TestCase):
             {"status": "completed", "content": "OK"},
             {"answer": "完成"},
         ]
-        self.start()
+        key = uuid.uuid4()
+        self.start(key=key)
+        self.start(key=key)
         run = Run.objects.get()
-        decide(ADMIN, run.id, True)
-        run.refresh_from_db()
         self.assertEqual(run.status, "completed")
-        with self.assertRaises(ServiceError):
-            decide(ADMIN, run.id, True)
         self.assertEqual(
             [c.args[0] for c in self.gateway.call_args_list], ["infer", "tool", "infer"]
         )
-        self.assertTrue(Audit.objects.filter(action="批准工具调用").exists())
-        self.assertGreater(Event.objects.filter(run=run).count(), 2)
+        self.assertTrue(self.gateway.call_args_list[1].args[1]["approved"])
+        self.assertTrue(Event.objects.filter(run=run, message="工具执行完成 · 报销").exists())
+        self.gateway.side_effect = [{"answer": "继续"}]
+        self.start(session=str(run.session_id))
+        self.assertEqual(Run.objects.latest("created_at").answer, "继续")
 
     def test_manager_boundaries_and_live_identity(self):
         self.login(MANAGER)
@@ -222,9 +215,7 @@ class ConsoleFlow(TestCase):
         self.start(session=str(first.session_id))
         self.login(ADMIN)
         page = self.client.get("/console/monitor", {"status": "failed"})
-        self.assertEqual(
-            page.context["stats"], {"sessions": 1, "calls": 2, "failed": 1, "pending": 0}
-        )
+        self.assertEqual(page.context["stats"], {"sessions": 1, "calls": 2, "failed": 1})
         self.assertEqual([r.status for r in page.context["runs"]], ["failed"])
         self.login(OTHER)
         self.assertEqual(self.client.get("/console/monitor").status_code, 403)

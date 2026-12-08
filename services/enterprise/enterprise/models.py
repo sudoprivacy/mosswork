@@ -89,7 +89,6 @@ class Run(models.Model):
         default="running",
         choices=[
             ("running", "执行中"),
-            ("approval", "待审批"),
             ("dispatching", "执行工具中"),
             ("completed", "已完成"),
             ("failed", "失败"),
