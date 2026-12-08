@@ -88,6 +88,9 @@ type App struct {
 	updateContext  context.Context
 	updateGate     sync.RWMutex
 	updateClosing  atomic.Bool // Blocks work after restart is admitted.
+
+	errorLogsWindow *application.WebviewWindow
+	errorLogsMu     sync.Mutex
 }
 
 func (a *App) ServiceName() string { return "desktop" }

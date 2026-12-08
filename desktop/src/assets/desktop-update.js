@@ -20,6 +20,7 @@ async function refresh() {
     "restart",
     "confirm",
     "cancel",
+    "error-logs",
   ]) {
     element(id).textContent = copy[id];
   }
@@ -78,6 +79,13 @@ element("check").onclick = () => dispatchAction("check");
 element("download").onclick = () => dispatchAction("download");
 element("restart").onclick = () => restartDialog.showModal();
 element("cancel").onclick = () => restartDialog.close();
+element("error-logs").onclick = async () => {
+  try {
+    await Call.ByName("main.App.ShowErrorLogs");
+  } catch {
+    element("status").textContent = copy.error || "";
+  }
+};
 element("confirm-restart").onclick = () => {
   if (!restartDialog.open) return;
   restartDialog.close();
