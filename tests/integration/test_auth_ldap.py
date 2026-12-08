@@ -474,6 +474,7 @@ async def test_new_directory_user_gets_the_preset_role_template(
     assert sorted(row.permissions) == [
         "channels",
         "connectors",
+        "credentials",
         "experts",
         "knowledge_bases",
         "skill_packages",

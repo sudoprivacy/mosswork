@@ -57,7 +57,13 @@ def deploy(args: argparse.Namespace) -> None:
         prepare(install / "data", config, args.socket)
         values = read_config(config)
         values["MOSSWORK_BIND_ADDRESS"] = "0.0.0.0"
+    for key in ("SESSION", "OAUTH", "RUNTIME"):
+        setting = f"MOSSWORK_ENTERPRISE_{key}_SECRET"
+        if not values.get(setting):
+            values[setting] = secrets.token_hex(32)
+            write_config(config, values)
     values.update(
+        MOSSWORK_ENTERPRISE_IMAGE=f"moss-enterprise:{args.version[1:]}",
         MOSSWORK_APP_IMAGE=image,
         MOSSWORK_IM_IMAGE=f"moss-server-im:{args.version[1:]}",
     )
@@ -118,7 +124,7 @@ def deploy(args: argparse.Namespace) -> None:
         ["docker", "image", "inspect", *images.split()], check=True, stdout=subprocess.DEVNULL
     )
     if args.upgrade:
-        run("stop", "moss-server", "communication")
+        run("stop", "enterprise", "moss-server", "communication")
     run("up", "-d", "--no-build", "--wait", "--wait-timeout", "180", "postgres")
     run("run", "--rm", "-T", "--no-deps", "communication", "--migrate")
     has_users = query("SELECT to_regclass('public.users') IS NOT NULL") == "t"

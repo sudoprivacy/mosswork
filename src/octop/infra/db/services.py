@@ -15,6 +15,11 @@ from octop.infra.db.repos.channels import ChannelRepo
 from octop.infra.db.repos.communication_identity import CommunicationIdentityRepo
 from octop.infra.db.repos.company_runtime import CompanyRuntimeRepo
 from octop.infra.db.repos.connectors import ConnectorRepo
+from octop.infra.db.repos.credentials import (
+    CredentialBindingRepo,
+    CredentialRepo,
+    CredentialTemplateRepo,
+)
 from octop.infra.db.repos.cron import CronJobRepo
 from octop.infra.db.repos.devices import DeviceRepo
 from octop.infra.db.repos.employee_resources import EmployeeResourceRepo
@@ -96,6 +101,9 @@ class RepoBundle:
     care_push_repo: CarePushRepo
     proactive_care_config_repo: ProactiveCareConfigRepo
     sso_repo: SsoRepo
+    credential_template_repo: CredentialTemplateRepo
+    credential_repo: CredentialRepo
+    credential_binding_repo: CredentialBindingRepo
 
     @classmethod
     def from_pool(cls, db: DatabasePool) -> RepoBundle:
@@ -126,6 +134,9 @@ class RepoBundle:
             care_push_repo=CarePushRepo(db),
             proactive_care_config_repo=ProactiveCareConfigRepo(db),
             sso_repo=SsoRepo(db),
+            credential_template_repo=CredentialTemplateRepo(db),
+            credential_repo=CredentialRepo(db),
+            credential_binding_repo=CredentialBindingRepo(db),
         )
 
 
@@ -226,6 +237,18 @@ class SharedServices:
     @property
     def audit_repo(self) -> AuditRepo:
         return self.repos.audit_repo
+
+    @property
+    def credential_template_repo(self) -> CredentialTemplateRepo:
+        return self.repos.credential_template_repo
+
+    @property
+    def credential_repo(self) -> CredentialRepo:
+        return self.repos.credential_repo
+
+    @property
+    def credential_binding_repo(self) -> CredentialBindingRepo:
+        return self.repos.credential_binding_repo
 
     @property
     def usage_repo(self) -> UsageRepo:

@@ -13,4 +13,4 @@ CREATE TABLE IF NOT EXISTS execution_node_capacity (
     running_slots BIGINT NOT NULL CHECK(running_slots > 0),
     sandbox_slots BIGINT NOT NULL CHECK(sandbox_slots > 0)
 );
-UPDATE _schema_version SET version = 36;
+UPDATE _schema_version SET version = 37;

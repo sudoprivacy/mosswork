@@ -15,6 +15,7 @@ export const PERM = {
   departments: ["departments"],
   channels: ["channels"],
   connectors: ["connectors"],
+  credentials: ["credentials"],
   skillPackages: ["skill_packages"],
   resourceMarket: ["resource_market"],
   knowledgeBases: ["knowledge_bases"],
@@ -29,7 +30,7 @@ export const PERM = {
   modelsPage: ["providers", "ollama_models", "onnx_models", "voice", "search"],
   storage: ["storage_backends"],
   plugins: ["plugins"],
-  securityPage: ["security", "admin_console"],
+  securityPage: ["security", "admin_console", "credential_templates"],
   advancedPage: ["update", "envs", "tls", "observability", "backup", "captcha"],
   experts: ["experts"],
   tasks: ["tasks"],
@@ -45,6 +46,7 @@ export const NAV_PERMISSIONS = {
   "token-usage": PERM.tokenUsage,
   channels: PERM.channels,
   connectors: PERM.connectors,
+  credentials: PERM.credentials,
   "skill-packages": PERM.skillPackages,
   "resource-market": PERM.resourceMarket,
   "knowledge-bases": PERM.knowledgeBasesPage,
@@ -89,6 +91,7 @@ export const SECURITY_TAB_PERMISSIONS = {
   pii: "security",
   tool_guard: "security",
   skill_scan: "security",
+  credential_templates: "credential_templates",
   audit: "admin_console",
 } as const;
 
@@ -197,6 +200,9 @@ export function pathPermissionKeys(pathname: string): PermissionKeys | null {
   }
   if (pathname === "/connectors" || pathname.startsWith("/connectors/")) {
     return PERM.connectors;
+  }
+  if (pathname === "/credentials" || pathname.startsWith("/credentials/")) {
+    return PERM.credentials;
   }
   if (
     pathname === "/skill-packages" ||

@@ -48,6 +48,7 @@ export interface SsoIdentity {
 }
 
 export interface MossworkUser {
+  enterprise_agents_enabled?: boolean;
   expert_access_mode?: "legacy" | "assigned_only";
   id: number;
   username: string;

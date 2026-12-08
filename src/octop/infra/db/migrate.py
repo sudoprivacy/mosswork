@@ -2153,7 +2153,13 @@ def _run_migrations(db: DatabasePool) -> None:
     if db.dialect == "sqlite":
         _repair_legacy_schema(db)
     for version, path in _discover(db.dialect):
-        if version <= _current_version(db):
+        current = _current_version(db)
+        # Worker previews used 035 for placements instead of the vault. Replay
+        # canonical 035 on these databases, then advance through idempotent DDL.
+        replay_vault = (
+            version == 35 and 35 <= current <= 37 and _table_exists(db, "execution_placements")
+        )
+        if version <= current and not replay_vault:
             continue
         # v18 touches optional ``user_invites``; use the idempotent helper for both
         # dialects so restores from pre-invite physical schemas do not fail.

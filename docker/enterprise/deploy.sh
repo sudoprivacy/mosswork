@@ -108,6 +108,26 @@ set_env() {
   [ "$found" -eq 1 ] || printf '%s=%s\n' "$key" "$value" >> "$next_file"
   mv "$next_file" "$file"
 }
+# Persist newly introduced keys before starting any container that may encrypt data.
+# Existing installations retain each populated value, including after a failed upgrade.
+if [ "$fresh" -eq 0 ]; then
+  for key in MOSSWORK_ENTERPRISE_SESSION_SECRET MOSSWORK_ENTERPRISE_OAUTH_SECRET MOSSWORK_ENTERPRISE_RUNTIME_SECRET; do
+    if [ -z "${!key:-}" ]; then
+      value=$(od -An -N32 -tx1 /dev/urandom | tr -d '[:space:]')
+      set_env "$key" "$value" "$config"
+      set_env "$key" "$value" "$runtime_config"
+    fi
+  done
+else
+  # Retain the operator's public origins and port from the release template.
+  for key in MOSSWORK_ENTERPRISE_ORIGIN MOSSWORK_ENTERPRISE_PORT MOSSWORK_ENTERPRISE_CALLBACK MOSSWORK_ENTERPRISE_LAN_HOST; do
+    if [ -n "${!key:-}" ]; then
+      [[ "${!key}" =~ ^[a-zA-Z0-9.:/_-]+$ ]] || { echo "Invalid value for $key" >&2; exit 1; }
+      set_env "$key" "${!key}" "$runtime_config"
+    fi
+  done
+fi
+set_env MOSSWORK_ENTERPRISE_IMAGE "moss-enterprise:${version#v}" "$runtime_config"
 set_env MOSSWORK_RELEASE_TAG "$version" "$runtime_config"
 set_env MOSSWORK_APP_IMAGE "$image" "$runtime_config"
 set_env MOSSWORK_IM_IMAGE "$im_image" "$runtime_config"
@@ -168,7 +188,7 @@ while IFS= read -r image_name; do
 done <<< "$images"
 
 if [ "$upgrade" -eq 1 ]; then
-  "${compose[@]}" stop moss-server communication
+  "${compose[@]}" stop enterprise moss-server communication
 fi
 "${compose[@]}" up -d --no-build --wait --wait-timeout 180 postgres
 "${compose[@]}" run --rm -T --no-deps communication --migrate

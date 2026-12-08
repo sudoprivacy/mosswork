@@ -1,11 +1,12 @@
 {
   "name": "mosswork-dashboard",
   "private": true,
-  "version": "0.0.16",
+  "version": "0.0.17",
   "type": "module",
   "scripts": {
     "dev": "vite --host",
     "build": "tsc -b && vite build",
+    "build:enterprise": "vite build --config vite.enterprise.config.ts",
     "build:docker": "vite build",
     "build:prod": "tsc -b && vite build --mode production",
     "build:test": "tsc -b && vite build --mode test",

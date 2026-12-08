@@ -55,6 +55,7 @@ import type { TeamRecord } from "../../api/modules/teams";
 import { TeamCard } from "./components/TeamCard";
 import { PublishedExpertCard } from "./components/PublishedExpertCard";
 import AgentExpertsTable from "./components/AgentExpertsTable";
+import EnterpriseAgents from "./components/EnterpriseAgents";
 import LocalExpertMarketTab from "./components/LocalExpertMarketTab";
 import { MossworkEmptyMascot } from "../../components/EmptyState";
 import { pickLocale } from "../../utils/localizedText";
@@ -62,7 +63,7 @@ import { isOwnedExpert, ownedExperts } from "../../utils/sharedExpert";
 import { apiErrorMessage } from "../../utils/apiError";
 import styles from "./index.module.less";
 
-type TabKey = "my" | "teams" | "library" | "market";
+type TabKey = "enterprise" | "my" | "teams" | "library" | "market";
 type ViewMode = "card" | "table";
 const VIEW_STORAGE_KEY = "mosswork:experts-view";
 
@@ -821,6 +822,15 @@ export default function ExpertsPage() {
         activeKey={activeTab}
         onChange={(k) => setActiveTab(k as TabKey)}
         items={[
+          ...(currentUser?.enterprise_agents_enabled
+            ? [
+                {
+                  key: "enterprise",
+                  label: t("enterpriseAgents.title"),
+                  children: <EnterpriseAgents />,
+                },
+              ]
+            : []),
           {
             key: "my",
             label: (

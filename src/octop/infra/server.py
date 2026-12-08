@@ -39,6 +39,8 @@ if TYPE_CHECKING:
     from octop.infra.auth.ldap.throttle import LdapBindThrottle
     from octop.infra.auth.sso.service import SsoService
     from octop.infra.communication.bridge import CommunicationBridge
+    from octop.infra.credentials.broker import CredentialBroker as CredentialBrokerT
+    from octop.infra.credentials.service import CredentialService as CredentialServiceT
     from octop.infra.db.services import SharedServices
     from octop.infra.devices.manager import DeviceManager
     from octop.infra.execution.composition import (
@@ -48,6 +50,38 @@ if TYPE_CHECKING:
     from octop.infra.history.trajectory.service import TrajectoryService
 
 logger = logging.getLogger(__name__)
+
+
+def _backfill_baseline_permissions(services: SharedServices) -> None:
+    """Grant new baseline settings permissions to existing users and role templates.
+
+    ``BASELINE_PERMISSIONS`` only pre-checks newly created users; existing rows
+    store their permission list explicitly, and the non-admin ``user_role``
+    template seeds permissions for users created via POST /api/users — both
+    hold explicit lists, so without this backfill a new key like
+    ``credentials`` would stay invisible to everyone but admins. Only adds
+    missing baseline keys; never removes admin-customized entries.
+    """
+
+    from octop.infra.db.repos.user_roles import UserRoleRepo  # noqa: PLC0415
+    from octop.infra.users.permissions import BASELINE_PERMISSIONS  # noqa: PLC0415
+
+    for key in sorted(k for k in BASELINE_PERMISSIONS if k == "credentials"):
+        user_repo = services.user_repo
+        for user in user_repo.list():
+            if user.role == "admin" or key in (user.permissions or []):
+                continue
+            user_repo.set_permissions(user.id, [*(user.permissions or []), key])
+
+        role_repo = UserRoleRepo(services.db)
+        for role in role_repo.list_all():
+            if role.is_admin or key in (role.permissions or []):
+                continue
+            role_repo.update(
+                role.user_role_id,
+                permissions=[*(role.permissions or []), key],
+            )
+
 
 # Default 100 MiB per active log file before size-triggered rollover (in addition to daily).
 DEFAULT_LOG_MAX_BYTES = 100 * 1024 * 1024
@@ -293,6 +327,7 @@ class MossworkServer:
         self.plugin_manager: PluginManager | None = None
         self.wizard_tokens = WizardTokenStore(ttl_seconds=300)
         self.communication: CommunicationBridge | None = None
+        self._credential_broker: CredentialBrokerT | None = None
         self.employee_resources: Any = None
         self.devices: DeviceManager | None = None
         self._started = False
@@ -306,6 +341,72 @@ class MossworkServer:
     @property
     def user_manager(self) -> UserManager | None:
         return self.app_runtime.user_manager if self.app_runtime else None
+
+    @property
+    def credential_service(self) -> CredentialServiceT:
+        """Per-request credential orchestration (stateless; reads the live bridge)."""
+        from octop.infra.credentials.service import CredentialService  # noqa: PLC0415
+        from octop.infra.credentials.vault import LocalEncryptedAdapter  # noqa: PLC0415
+
+        services = self.services
+        assert services is not None
+        return CredentialService(
+            template_repo=services.credential_template_repo,
+            credential_repo=services.credential_repo,
+            binding_repo=services.credential_binding_repo,
+            vault=LocalEncryptedAdapter(services.db, services.secret_repo),
+            audit=services.audit_repo,
+            bridge=self.communication,
+        )
+
+    @property
+    def credential_broker(self) -> CredentialBrokerT:
+        """Process-singleton broker (holds oauth2 states and token caches)."""
+        if self._credential_broker is None:
+            from octop.infra.credentials.broker import CredentialBroker  # noqa: PLC0415
+            from octop.infra.credentials.requirements import (  # noqa: PLC0415
+                read_skill_metadata,
+                skill_requirement_info,
+            )
+            from octop.infra.credentials.vault import LocalEncryptedAdapter  # noqa: PLC0415
+
+            services = self.services
+            assert services is not None
+
+            async def skill_digest(
+                agent_id: str, slug: str, requirement_id: str | None
+            ) -> tuple[str | None, str]:
+                assert self.app_runtime is not None
+                workspace = self.app_runtime.agent_registry.workspace_for_agent(agent_id)
+                meta = await read_skill_metadata(workspace, slug)
+                template_ref, digest, _reqs = skill_requirement_info(
+                    meta, services.credential_template_repo, requirement_id
+                )
+                return template_ref, digest
+
+            self._credential_broker = CredentialBroker(
+                template_repo=services.credential_template_repo,
+                credential_repo=services.credential_repo,
+                binding_repo=services.credential_binding_repo,
+                vault=LocalEncryptedAdapter(services.db, services.secret_repo),
+                audit=services.audit_repo,
+                skill_digest=skill_digest,
+                public_origin=self._public_origin(),
+            )
+        return self._credential_broker
+
+    def _public_origin(self) -> str:
+        import os  # noqa: PLC0415
+
+        env_origin = os.environ.get("MOSSWORK_PUBLIC_ORIGIN", "").strip()
+        if env_origin:
+            return env_origin.rstrip("/")
+        config = self.config
+        if config is not None:
+            if config.tls.enabled and config.tls.domains:
+                return f"https://{config.tls.domains[0]}"
+            return f"http://{config.bind_host}:{config.port}"
+        return ""
 
     @property
     def sso_service(self) -> SsoService:
@@ -455,6 +556,7 @@ class MossworkServer:
         else:
             run_migrations(db)
         self.services = build_shared_services(db=db, paths=self.paths, config=config)
+        _backfill_baseline_permissions(self.services)
         if self.canonical_configuration is not None:
             self.canonical = self.canonical_configuration.build(self.services)
             self.execution = self.canonical.execution
@@ -574,6 +676,7 @@ class MossworkServer:
             db.close()
             raise
         self.services = build_shared_services(db=db, paths=self.paths, config=config)
+        _backfill_baseline_permissions(self.services)
         if self.role != "worker":
             from octop.infra.market.skillhub_defaults import seed_skillhub_market  # noqa: PLC0415
 
@@ -704,6 +807,7 @@ class MossworkServer:
             install_auto_backup_job(cron_mgr, server=self)
 
         registry.set_cron_manager(cron_mgr)
+        registry.set_credential_broker(self.credential_broker)
         registry.set_team_processor(gateway.processor.teams)
         hitl_session_store = gateway.processor.hitl_coordinator.session_policies
         hitl_session_store.replace_repo(self.services.repos.thread_repo)

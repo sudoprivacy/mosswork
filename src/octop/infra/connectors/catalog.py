@@ -43,6 +43,13 @@ class ConnectorCredentialField:
     secret: bool = False
 
 
+def _secret_field(key: str, label: str) -> ConnectorCredentialField:
+    return ConnectorCredentialField(key, label, field_type="password", secret=True)
+
+
+_API_KEY = _secret_field("api_key", "API Key")
+
+
 @dataclass(frozen=True)
 class ConnectorCatalogEntry:
     kind: str
@@ -76,6 +83,17 @@ class ConnectorCatalogEntry:
     mcp_user_agent: str | None = None
     credential_fields: tuple[ConnectorCredentialField, ...] = ()
     remote_transport: RemoteTransport = "raw_http"
+
+    @property
+    def manual_credential_fields(self) -> tuple[ConnectorCredentialField, ...]:
+        """Fields accepted when an administrator supplies credentials directly."""
+        if self.credential_fields:
+            return self.credential_fields
+        if self.auth_kind == "api_key":
+            return (_API_KEY,)
+        if self.auth_kind == "personal_token":
+            return (_secret_field("token", "访问令牌"),)
+        return ()
 
 
 def is_inprocess_gateway(entry: ConnectorCatalogEntry) -> bool:
@@ -155,6 +173,7 @@ _CATALOG: tuple[ConnectorCatalogEntry, ...] = (
     ),
     ConnectorCatalogEntry(
         kind="tencent-ima",
+        credential_fields=(ConnectorCredentialField("client_id", "Client ID"), _API_KEY),
         name="腾讯 IMA",
         description="笔记与知识库读写、检索与管理",
         auth_kind="api_key",
@@ -216,6 +235,10 @@ _CATALOG: tuple[ConnectorCatalogEntry, ...] = (
     ),
     ConnectorCatalogEntry(
         kind="tencent-lexiang",
+        credential_fields=(
+            ConnectorCredentialField("company_from", "企业标识（company_from）"),
+            _secret_field("api_key", "访问令牌"),
+        ),
         name="腾讯乐享",
         description="知识库检索、阅读、创建与文档管理",
         auth_kind="api_key",
@@ -262,6 +285,12 @@ _CATALOG: tuple[ConnectorCatalogEntry, ...] = (
     ),
     ConnectorCatalogEntry(
         kind="qq-mail",
+        credential_fields=(
+            ConnectorCredentialField("email", "邮箱地址"),
+            _secret_field("password", "邮箱授权码"),
+            ConnectorCredentialField("imap_host", "IMAP 服务器", required=False),
+            ConnectorCredentialField("smtp_host", "SMTP 服务器", required=False),
+        ),
         name="个人邮箱",
         description="通过 IMAP/SMTP 连接 QQ 邮箱、网易邮箱、Gmail 等",
         auth_kind="imap_app_password",
@@ -307,6 +336,7 @@ _CATALOG: tuple[ConnectorCatalogEntry, ...] = (
     ),
     ConnectorCatalogEntry(
         kind="baidu-map",
+        credential_fields=(_secret_field("api_key", "Agent Plan Token"),),
         name="百度地图",
         description="地点检索、路线规划与天气查询",
         auth_kind="api_key",
@@ -393,6 +423,7 @@ _CATALOG: tuple[ConnectorCatalogEntry, ...] = (
     ),
     ConnectorCatalogEntry(
         kind="qcc",
+        credential_fields=(_API_KEY,),
         name="企查查",
         description="一键 OAuth 或粘贴 API Key，接入企业、风险、知识产权、经营及董监高五类数据",
         auth_kind="oauth2",
@@ -502,6 +533,10 @@ _CATALOG: tuple[ConnectorCatalogEntry, ...] = (
     ),
     ConnectorCatalogEntry(
         kind="feishu-cli",
+        credential_fields=(
+            ConnectorCredentialField("app_id", "应用 App ID"),
+            _secret_field("app_secret", "App Secret"),
+        ),
         name="飞书 CLI",
         description="通过官方 lark-cli 操作文档、多维表格、日历与消息（需主机安装 CLI）",
         auth_kind="api_key",
@@ -517,6 +552,10 @@ _CATALOG: tuple[ConnectorCatalogEntry, ...] = (
     ),
     ConnectorCatalogEntry(
         kind="wecom-cli",
+        credential_fields=(
+            ConnectorCredentialField("bot_id", "机器人 Bot ID"),
+            _secret_field("bot_secret", "机器人 Secret"),
+        ),
         name="企业微信 CLI",
         description="通过官方 wecom-cli 操作文档、日程与消息（需主机安装 CLI）",
         auth_kind="api_key",
@@ -668,7 +707,7 @@ def catalog_entry_to_dict(
                 "help": field.help,
                 "secret": field.secret,
             }
-            for field in entry.credential_fields
+            for field in entry.manual_credential_fields
         ],
         "supports_quick_auth": entry.phase == "available" and entry.auth_kind != "api_credentials",
     }

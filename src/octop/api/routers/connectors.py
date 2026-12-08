@@ -292,6 +292,8 @@ def _connector_service(server: Any) -> ConnectorService:
         secret_repo=server.services.secret_repo,
         settings_repo=server.services.settings_repo,
         config=server.services.config,
+        credential_broker=server.credential_broker,
+        credential_store=server.credential_service,
     )
 
 
@@ -305,6 +307,7 @@ def _instance_to_dict(inst: Any) -> dict[str, Any]:
         "status": inst.status,
         "mcp_server_name": inst.mcp_server_name,
         "has_credentials": inst.has_credentials,
+        "credential_ref": inst.credential_ref,
         "default_open": read_default_open(config),
         "shared": bool(inst.shared),
         "owner_user_id": inst.user_id,
@@ -592,6 +595,62 @@ async def list_instances(
         )
         item["can_manage"] = owner_id == user.id or user.role == "admin"
     return rows
+
+
+@router.post(
+    "/connectors/{instance_id}/migrate-credential",
+    summary="Migrate this connector's legacy credential into the vault",
+)
+async def migrate_connector_credential(
+    instance_id: str,
+    user: Any = Depends(current_user),
+    server: Any = Depends(get_server),
+    _: Any = Depends(require_permission("connectors")),
+) -> dict[str, Any]:
+    """Explicit, idempotent, auditable E-pathway migration (plan §10).
+
+    Briefly decrypts the legacy blob server-side, stores it in the vault,
+    creates a connector binding and points the row at the new ref. The legacy
+    blob is kept as the rollback source; clearing the ref restores it.
+    """
+    import json as _json
+
+    repo = server.services.repos.connector_repo
+    row = repo.get(instance_id)
+    if row is None:
+        raise MossworkError(ErrorCode.NOT_FOUND, "connector instance not found")
+    if not (user.role == "admin" or row.user_id == user.id):
+        raise MossworkError(ErrorCode.FORBIDDEN, "not your connector")
+    if row.credential_ref:
+        raise MossworkError(
+            ErrorCode.CREDENTIAL_BINDING_INVALID,
+            "already migrated",
+            status=409,
+        )
+    if not row.credential_blob:
+        raise MossworkError(
+            ErrorCode.CREDENTIAL_BINDING_INVALID,
+            "no legacy credential to migrate",
+            status=409,
+        )
+    payload = _connector_service(server).decrypt(instance_id)
+    if not payload:
+        raise MossworkError(ErrorCode.CREDENTIAL_VAULT_UNAVAILABLE, "legacy credential unreadable")
+    ref = server.credential_service.store_connector_secret(
+        instance_id=instance_id,
+        owner_user_id=row.user_id,
+        payload=payload,
+        username=user.username,
+    )
+    repo.set_credential_ref(instance_id, ref)
+    verified = _connector_service(server).decrypt(instance_id) == payload
+    server.services.audit_repo.user_event(
+        user.username,
+        "credential.connector.migrate_legacy",
+        target=instance_id,
+        payload=_json.dumps({"credential_ref": ref, "verified": verified}),
+    )
+    return {"credential_ref": ref, "verified": verified}
 
 
 @router.get("/connectors/custom-mcp", summary="Get custom MCP servers")

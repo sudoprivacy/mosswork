@@ -68,6 +68,7 @@ gh release download "$TAG" --repo "$REPO" --dir "delivery-$TAG" \
   --pattern "moss-server-multihost-${TAG}.tar.gz" \
   --pattern "moss-server-multihost-images-${TAG}.env" \
   --pattern "moss-server-images-${TAG}-linux-amd64.tar.gz*" \
+  --pattern "moss-server-postgres-${TAG}-linux-amd64.tar.gz" \
   --pattern "moss-server-linux-amd64-images.json" --pattern SHA256SUMS.txt
 gh release view "$TAG" --repo "$REPO" --json tagName,isDraft,assets
 ```

@@ -19,5 +19,7 @@ mosswork 是独立维护的 mosswork 衍生项目。请向本项目维护者报�
 - 保管管理员密码、会话凭据、数据库密码和通信签名密钥，正式入口使用 HTTPS。
 - 备份可能包含凭据、会话和业务文件，需要访问控制及离机加密。
 - 自托管不等于推理均在内网，模型和外部服务由部署方配置。
+- 凭证库（用户/部门/公司凭证）的 Fernet 主密钥与密文同存于应用数据库（`secrets` 表的 `credential_fernet` 键，独立于连接器的 `connector_fernet`）。该边界可防止普通接口、界面与日志泄露密文，但不能防御同时取得完整数据库及其备份的攻击者；部署负责人应确认接受此边界，备份文件本身需要访问控制与离机加密。
+- 使用 OAuth2 类型凭证前，需在 OAuth 提供方登记回调地址 `{服务端 origin}/api/credentials/oauth2/callback`。
 
 详见[企业部署](docker/enterprise/README.md)和[员工隔离](docs/employee-isolation.md)（English）。

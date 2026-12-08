@@ -53,12 +53,13 @@ sudo bash docker/enterprise/prepare.sh --data /srv/mosswork --env /etc/mosswork.
 
 ### 2. 设置镜像与员工访问入口
 
-使用管理员编辑器修改 `/etc/mosswork.env`，保留已生成的密码与密钥，在原文件内将三个镜像值改为：
+使用管理员编辑器修改 `/etc/mosswork.env`，保留已生成的密码与密钥，在原文件内将四个镜像值改为：
 
 ```dotenv
 MOSSWORK_BASE_IMAGE="moss-server-base:enterprise-1.0.1b2"
 MOSSWORK_APP_IMAGE="moss-server:enterprise-1.0.1b2"
 MOSSWORK_IM_IMAGE="moss-server-im:enterprise-1.0.1b2"
+MOSSWORK_ENTERPRISE_IMAGE="moss-enterprise:enterprise-1.0.1b2"
 ```
 
 默认 `MOSSWORK_BIND_ADDRESS="127.0.0.1"`，8088 端口只供服务器本机或本机反向代理访问，员工电脑无法直接连接。按部署场景选择：
@@ -75,7 +76,8 @@ MOSSWORK_IM_IMAGE="moss-server-im:enterprise-1.0.1b2"
 ```sh
 sudo docker build -f docker/Dockerfile -t moss-server-base:enterprise-1.0.1b2 .
 sudo docker compose --env-file /etc/mosswork.env -f docker/enterprise/compose.yml config -q
-sudo docker compose --env-file /etc/mosswork.env -f docker/enterprise/compose.yml build
+sudo docker compose --env-file /etc/mosswork.env -f docker/enterprise/compose.yml build mosswork communication
+sudo docker compose --env-file /etc/mosswork.env -f docker/enterprise/compose.yml build enterprise
 sudo docker compose --env-file /etc/mosswork.env -f docker/enterprise/compose.yml up -d --wait postgres
 sudo docker compose --env-file /etc/mosswork.env -f docker/enterprise/compose.yml run --rm --no-deps communication --migrate
 sudo docker compose --env-file /etc/mosswork.env -f docker/enterprise/compose.yml run --rm --no-deps mosswork mosswork init

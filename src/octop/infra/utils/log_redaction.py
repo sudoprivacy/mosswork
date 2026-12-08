@@ -11,10 +11,13 @@ _QUERY_SECRET = re.compile(r"(?i)([?&](?:token|access_token|api_key|ticket)=)[^\
 
 _DIAGNOSTIC_SECRETS = re.compile(
     r"(?i)(\b(?:authorization|api[_-]?key|access_token|refresh_token|password|"
-    r"client_secret|credential|corpsecret|token)\b[\"']?\s*[:=]\s*[\"']?)"
+    r"client_secret|credential|corpsecret|token|secret_blob|vault_ref|basic_auth)"
+    r"\b[\"']?\s*[:=]\s*[\"']?)"
     r"(?:Bearer\s+)?[^\s,\"'}&]+"
 )
 _BEARER = re.compile(r"(?i)\bBearer\s+[^\s,\"']+")
+_BASIC_AUTH_HEADER = re.compile(r"(?i)\bBasic\s+[A-Za-z0-9+/=]{8,}")
+_SET_COOKIE = re.compile(r"(?i)\bSet-Cookie:\s*[^\r\n]+")
 _DEVICE_CREDENTIAL = re.compile(r"mosswork-device\.[A-Za-z0-9._-]+")
 
 
@@ -22,6 +25,8 @@ def redact_diagnostic(text: str) -> str:
     text = _QUERY_SECRET.sub(r"\1[redacted]", text)
     text = _DIAGNOSTIC_SECRETS.sub(r"\1[redacted]", text)
     text = _BEARER.sub("Bearer [redacted]", text)
+    text = _BASIC_AUTH_HEADER.sub("Basic [redacted]", text)
+    text = _SET_COOKIE.sub("Set-Cookie: [redacted]", text)
     return _DEVICE_CREDENTIAL.sub("mosswork-device.[redacted]", text)
 
 

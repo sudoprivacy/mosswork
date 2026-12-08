@@ -22,6 +22,7 @@ class ConnectorRow:
     credential_blob: bytes | None
     credential_expires_at: int | None
     credential_rotated_at: int | None
+    credential_ref: str | None
     config_json: str | None
     created_at: int
     updated_at: int
@@ -29,6 +30,10 @@ class ConnectorRow:
     @classmethod
     def from_row(cls, r: DbRow) -> ConnectorRow:
         blob = r["credential_blob"]
+        try:
+            credential_ref = r["credential_ref"]
+        except (KeyError, IndexError):
+            credential_ref = None
         return cls(
             id=r["id"],
             instance_id=r["instance_id"],
@@ -41,6 +46,7 @@ class ConnectorRow:
             credential_blob=bytes(blob) if blob is not None else None,
             credential_expires_at=r["credential_expires_at"],
             credential_rotated_at=r["credential_rotated_at"],
+            credential_ref=str(credential_ref) if credential_ref else None,
             config_json=r["config_json"],
             created_at=r["created_at"],
             updated_at=r["updated_at"],
@@ -48,7 +54,7 @@ class ConnectorRow:
 
     @property
     def has_credentials(self) -> bool:
-        return bool(self.credential_blob)
+        return bool(self.credential_blob or self.credential_ref)
 
 
 @dataclass(frozen=True)
@@ -223,6 +229,14 @@ class ConnectorRepo:
                 "UPDATE connectors SET credential_blob = ?, credential_expires_at = ?, "
                 "credential_rotated_at = ?, updated_at = ? WHERE instance_id = ?",
                 (blob, expires_at, ts, ts, instance_id),
+            )
+
+    def set_credential_ref(self, instance_id: str, credential_ref: str | None) -> None:
+        """Point the instance at a vault credential (E pathway); blob untouched."""
+        with self._db.transaction() as conn:
+            conn.execute(
+                "UPDATE connectors SET credential_ref = ?, updated_at = ? WHERE instance_id = ?",
+                (credential_ref, now_ts(), instance_id),
             )
 
     def delete(self, instance_id: str) -> None:

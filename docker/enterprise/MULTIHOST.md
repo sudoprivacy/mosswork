@@ -4,7 +4,7 @@ A 运行 Web、Control、一次性初始化、PostgreSQL 和通信服务。B、C
 
 ## 离线材料与网络
 
-从 GitHub Release 安装时，选择同一 tag 的 `moss-server-multihost-<tag>.tar.gz`、`moss-server-multihost-images-<tag>.env`、`moss-server-images-<tag>-linux-amd64.tar.gz*` 的全部附件和 `SHA256SUMS.txt`。镜像超过单附件上限时，`.parts` 保存总片数，编号从 `.part000` 开始。下面在三台 Linux 主机各自的下载目录用 Bash 执行，`TAG` 取自交付单。
+从 GitHub Release 安装时，选择同一 tag 的 `moss-server-multihost-<tag>.tar.gz`、`moss-server-multihost-images-<tag>.env`、`moss-server-images-<tag>-linux-amd64.tar.gz*` 的全部附件、独立的 `moss-server-postgres-<tag>-linux-amd64.tar.gz` 和 `SHA256SUMS.txt`。镜像超过单附件上限时，`.parts` 保存总片数，编号从 `.part000` 开始。下面在三台 Linux 主机各自的下载目录用 Bash 执行，`TAG` 取自交付单。
 
 ```bash
 set -euo pipefail
@@ -29,6 +29,12 @@ if [[ -f "$images.parts" ]]; then
 else
   verify "$images"
   sudo docker load -i "$images"
+fi
+database="moss-server-postgres-${TAG}-linux-amd64.tar.gz"
+# Older releases include PostgreSQL in the main image archive.
+if awk -v asset="$database" '$2 == asset { found=1 } END { exit !found }' SHA256SUMS.txt; then
+  verify "$database"
+  sudo docker load -i "$database"
 fi
 cat "moss-server-multihost-images-${TAG}.env"
 ```
@@ -137,7 +143,7 @@ sudo python3 multihost.py start worker /etc/mosswork-worker.env
 
 `node.token` 是分配给本机的 `<节点ID>.token`。把上面输出的组 ID 和随机值分别填入 `MOSSWORK_DOCKER_GID` 与 `MOSSWORK_WORKER_BOOT`。启动前，向各机分发 A 已初始化的应用配置及其引用的插件、知识文件、客户端文件，保留 UID 1000 的读写权限。Worker 预检要求 Docker 的 `MemoryLimit` 和 `SwapLimit` 均为真。先启动首节点，再启动第二台，两机应用镜像 ID 应与 A 一致。
 
-**发布来源对象默认复用 A 的 PostgreSQL 应用库。** schema v37 按 SHA-256 保存发布清单和它引用的不可变文件。将 `source_objects` 随应用库一起备份。各节点可从共享存储按摘要读回并校验对象。使用 S3 时，通过站点私有 Compose 覆盖文件向所有读写这些对象的服务注入同一个 `MOSSWORK_SOURCE_S3_BUCKET`、适用的 `MOSSWORK_SOURCE_S3_ENDPOINT` 和所需的 AWS 身份凭据。备份时保留库中的发布记录和桶内 `source/sha256/` 对象。已有发布切换后端前，先按摘要复制并校验历史对象。两种部署都需要按实例单独备份可写工作区卷、SQLite 记忆和任务检查点。
+**发布来源对象默认复用 A 的 PostgreSQL 应用库。** schema v38 按 SHA-256 保存发布清单和它引用的不可变文件。将 `source_objects` 随应用库一起备份。各节点可从共享存储按摘要读回并校验对象。使用 S3 时，通过站点私有 Compose 覆盖文件向所有读写这些对象的服务注入同一个 `MOSSWORK_SOURCE_S3_BUCKET`、适用的 `MOSSWORK_SOURCE_S3_ENDPOINT` 和所需的 AWS 身份凭据。备份时保留库中的发布记录和桶内 `source/sha256/` 对象。已有发布切换后端前，先按摘要复制并校验历史对象。两种部署都需要按实例单独备份可写工作区卷、SQLite 记忆和任务检查点。
 
 若 Worker 所在服务器报告 `SwapLimit=false`，本包的 `preflight` 和 `start worker` 会在启动服务前退出。直接用 Compose 启动本版本 Worker 时，应用在确认容器身份、注册和续租之前检查 Docker 能力，启动失败并记录 `Docker sandbox isolation requires MemoryLimit=true and SwapLimit=true`。该节点无法进入 `ready`，其本地工作区保持原位。A 单独运行 Web、Control、PostgreSQL 和通信服务时无需此能力。由宿主机运维启用内存与交换空间计量，重启后执行 `docker info --format 'MemoryLimit={{.MemoryLimit}} SwapLimit={{.SwapLimit}}'`，两项均为 `true` 后再重新运行预检和现场唤醒验收。
 

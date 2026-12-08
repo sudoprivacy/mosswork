@@ -2,7 +2,7 @@
 
 [中文](open-source-release.md)
 
-This document is for maintainers and describes source export, verification and release requirements for [mosswork](https://github.com/sudoprivacy/mosswork). The current source version is `0.0.16`; the main project and own communication module use MIT.
+This document is for maintainers and describes source export, verification and release requirements for [mosswork](https://github.com/sudoprivacy/mosswork). The current source version is `0.0.17`; the main project and own communication module use MIT.
 
 This repository provides source code; server images and Windows/macOS enterprise clients are generated according to the corresponding build documents. Release material is distributed through [this repository's Releases](https://github.com/sudoprivacy/mosswork/releases); binary installers require separate target-platform verification and records of signing and notarization status.
 
@@ -19,13 +19,13 @@ This repository provides source code; server images and Windows/macOS enterprise
 
 ## Tag releases
 
-Push a tag exactly matching `v<pyproject.toml version>` after exporting, checking and committing the complete public source. The current version corresponds to `v0.0.16`. The workflow never bumps versions or creates tags; manual runs must select an existing version tag.
+Push a tag exactly matching `v<pyproject.toml version>` after exporting, checking and committing the complete public source. The current version corresponds to `v0.0.17`. The workflow never bumps versions or creates tags; manual runs must select an existing version tag.
 
 For native package qualification before merging or tagging, dispatch the workflow with `qualify_clients_only` enabled. It accepts a current branch, builds both native clients from the complete exported source and invokes the actual executable's full-runtime verification. This mode skips server images and GitHub and COS publication and never creates or changes tags. Normal publication still requires the matching release tag.
 
 The release includes two client installers, a macOS 13+ ARM64 DMG and a Windows amd64 EXE. Both include the offline local runtime, document tools and checksum-pinned FFmpeg from the public Sudowork mirror. Windows includes Microsoft's signed offline WebView2 installer. For a release with the SudoCode bootstrap, qualify the macOS installer on the default branch with both `qualify_clients_only` and `sign_bootstrap_candidate`. The release environment needs read access to the pinned Stack input. Verify the Developer ID signature, Apple notarization ticket and Gatekeeper result from that build. Select its release tag with `MOSSWORK_SIGNED_BOOTSTRAP_RELEASE_TAG` for publication. The Windows client is unsigned.
 
-Server images are distributed as `moss-server-images-<tag>-linux-amd64.tar.gz`. The archive includes moss-server, moss-server-im and PostgreSQL. moss-server supports Linux amd64 only. The installer verifies checksums and imports the images with Docker, and Compose uses only local images. The separate `mosswork-client-updates-<tag>.tar.gz` carries one Windows EXE and one macOS DMG. The login page serves the native installers with the company origin encoded in their filenames. GitHub Release publication waits for both clients and the amd64 server image. Prereleases do not update `latest`, and published releases cannot be overwritten. Public source, deployment assets, build records, image IDs and SHA-256 checksums are attached to the same release.
+Server images are distributed as `moss-server-images-<tag>-linux-amd64.tar.gz`. The archive includes moss-server, moss-enterprise and moss-server-im. The matching moss-server-postgres archive supplies PostgreSQL. moss-server supports Linux amd64 only. The installer verifies checksums and imports the images with Docker, and Compose uses only local images. The separate `mosswork-client-updates-<tag>.tar.gz` carries one Windows EXE and one macOS DMG. The login page serves the native installers with the company origin encoded in their filenames. GitHub Release publication waits for both clients and the amd64 server image. Prereleases do not update `latest`, and published releases cannot be overwritten. Public source, deployment assets, build records, image IDs and SHA-256 checksums are attached to the same release.
 
 `moss-harness` is maintained in `packages/moss-harness` and built into both server and client runtimes. Its `moss_harness-<version>-py3-none-any.whl` is also attached to the release.
 

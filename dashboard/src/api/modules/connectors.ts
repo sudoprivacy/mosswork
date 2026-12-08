@@ -59,6 +59,8 @@ export interface ConnectorInstance {
   status: string;
   mcp_server_name: string;
   has_credentials: boolean;
+  /** Vault credential ref once the instance was migrated (E pathway). */
+  credential_ref?: string | null;
   /** When true, chat composer pre-selects this connector. */
   default_open?: boolean;
   shared: boolean;
@@ -364,6 +366,12 @@ export const connectorsApi = {
         method: "POST",
         body: JSON.stringify(body),
       },
+    ),
+
+  migrateCredential: (instanceId: string) =>
+    request<{ credential_ref: string; verified: boolean }>(
+      `/connectors/${encodeURIComponent(instanceId)}/migrate-credential`,
+      { method: "POST" },
     ),
 
   feishuUserAuthStartInstance: (instanceId: string) =>

@@ -37,6 +37,7 @@ users = data / '.fake-users'
 if args[-2:] == ['config', '--images']:
     print(os.environ['MOSSWORK_APP_IMAGE'])
     print(os.environ['MOSSWORK_IM_IMAGE'])
+    print(os.environ['MOSSWORK_ENTERPRISE_IMAGE'])
     print('postgres:17.11-bookworm')
 elif 'psql' in args:
     if 'to_regclass' in args[-1]:

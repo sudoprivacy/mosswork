@@ -1,3 +1,4 @@
+import { isEnterpriseAgentId } from "@/api/modules/enterpriseAgents";
 import { isCompanyDesktop } from "@/api/desktopRuntime";
 import { useChatDeviceSelection } from "./hooks/useChatDeviceSelection";
 import { useState, useCallback, useEffect, useRef, useMemo } from "react";
@@ -208,6 +209,7 @@ function ChatPageInner() {
     loading: agentsLoading,
   } = useAgent();
   const resolvedAgentId = routeAgentId || activeAgentId;
+  const enterpriseChat = isEnterpriseAgentId(resolvedAgentId);
   const activeAgent = useMemo(
     () => agents.find((a) => a.agent_id === resolvedAgentId) ?? null,
     [agents, resolvedAgentId],
@@ -610,6 +612,8 @@ function ChatPageInner() {
     composerSession?.hitlPolicy,
   );
 
+  const needsModelConfiguration =
+    !enterpriseChat && modelsReady && availableModels.length === 0;
   const { contextMaxTokens, contextUsedTokens, contextBreakdown } =
     useChatContextWindow(
       messages,
@@ -1628,7 +1632,7 @@ function ChatPageInner() {
                   noAgents={noAgents}
                   loading={agentsLoading}
                 />
-              ) : showWelcome && modelsReady && availableModels.length === 0 ? (
+              ) : showWelcome && needsModelConfiguration ? (
                 <ModelConfigEmpty canConfigure={canConfigureModels} />
               ) : showWelcome ? (
                 <WelcomeScreen
@@ -1885,7 +1889,7 @@ function ChatPageInner() {
                 </div>
               </div>
             ) : null}
-            {!showWelcome && modelsReady && availableModels.length === 0 ? (
+            {!showWelcome && needsModelConfiguration ? (
               <div className={styles.modelConfigDock}>
                 <div className={styles.modelConfigDockInner}>
                   <Alert
@@ -1979,7 +1983,7 @@ function ChatPageInner() {
               }}
               availableModels={availableModels}
               selectedModel={selectedModel}
-              onModelChange={setSelectedModel}
+              onModelChange={enterpriseChat ? undefined : setSelectedModel}
               reasoningMode={reasoningMode}
               reasoningEffort={reasoningEffort}
               onReasoningChange={handleReasoningChange}
@@ -1989,10 +1993,14 @@ function ChatPageInner() {
               onHitlPolicyChange={
                 hitlEnabled ? handleComposerHitlPolicyChange : undefined
               }
-              availableConnectors={isTeamChat ? undefined : chatConnectors}
+              availableConnectors={
+                isTeamChat || enterpriseChat ? undefined : chatConnectors
+              }
               selectedConnectors={isTeamChat ? [] : selectedConnectors}
               onConnectorsChange={
-                isTeamChat ? undefined : handleConnectorsChange
+                isTeamChat || enterpriseChat
+                  ? undefined
+                  : handleConnectorsChange
               }
               availableKnowledgeBases={
                 isTeamChat ? undefined : chatKnowledgeBases

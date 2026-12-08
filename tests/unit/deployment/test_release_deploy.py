@@ -51,6 +51,7 @@ def installation(tmp_path, monkeypatch):
                 [
                     kwargs["env"]["MOSSWORK_APP_IMAGE"],
                     kwargs["env"]["MOSSWORK_IM_IMAGE"],
+                    kwargs["env"]["MOSSWORK_ENTERPRISE_IMAGE"],
                     "postgres:17.11-bookworm",
                 ]
             )
@@ -96,6 +97,7 @@ def test_install_initializes_once_and_keeps_credentials_off_command_line(install
     assert inspected[3:] == [
         "moss-server:1.0.1b2",
         "moss-server-im:1.0.1b2",
+        "moss-enterprise:1.0.1b2",
         "postgres:17.11-bookworm",
     ]
 

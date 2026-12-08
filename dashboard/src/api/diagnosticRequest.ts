@@ -49,6 +49,17 @@ export function diagnosticHttpError(
       text ? ` - ${text}` : ""
     }`,
   );
+  // Surface the server's localized message (error envelope) without changing
+  // the legacy message format; consumers opt in via serverMessage.
+  try {
+    const parsed = JSON.parse(text) as { error?: { message?: string } };
+    if (parsed?.error?.message) {
+      (error as Error & { serverMessage?: string }).serverMessage =
+        parsed.error.message;
+    }
+  } catch {
+    /* non-JSON body — nothing to surface */
+  }
   const source = caller ?? callers.get(response);
   if (source) Object.defineProperty(error, "cause", { value: source });
   const requestId =

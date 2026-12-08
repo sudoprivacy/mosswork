@@ -447,14 +447,21 @@ jobs:
           set -euo pipefail
           app="moss-server:${RELEASE_VERSION}"
           im="moss-server-im:${RELEASE_VERSION}"
+          enterprise="moss-enterprise:${RELEASE_VERSION}"
+          docker build -f services/enterprise/Dockerfile --build-arg "MOSSWORK_APP_IMAGE=$app" \
+            --label "org.opencontainers.image.version=${RELEASE_VERSION}" \
+            --label "org.opencontainers.image.revision=${GITHUB_SHA}" \
+            --label org.opencontainers.image.title=moss-enterprise -t "$enterprise" .
+          test "$(docker image inspect --format '{{.Architecture}}' "$enterprise")" = "$IMAGE_ARCH"
           database=postgres:17.11-bookworm
           docker pull "$database"
           test "$(docker image inspect --format '{{.Architecture}}' "$database")" = "$IMAGE_ARCH"
           source_sha=$(sha256sum < "$RUNNER_TEMP/assets/mosswork-source-${RELEASE_TAG}.tar.gz" | cut -d' ' -f1)
           printf 'MOSSWORK_SOURCE_SHA256=%s\nMOSSWORK_APP_IMAGE=%s\nMOSSWORK_IM_IMAGE=%s\n' \
             "$source_sha" "$app" "$im" > "$RUNNER_TEMP/images/moss-server-multihost-images-${RELEASE_TAG}.env"
-          docker image inspect "$app" "$im" "$database" > "$RUNNER_TEMP/images/moss-server-linux-${IMAGE_ARCH}-images.json"
-          docker image save "$app" "$im" "$database" | gzip -1 > "$RUNNER_TEMP/images/moss-server-images-${RELEASE_TAG}-linux-${IMAGE_ARCH}.tar.gz"
+          docker image inspect "$app" "$enterprise" "$im" "$database" > "$RUNNER_TEMP/images/moss-server-linux-${IMAGE_ARCH}-images.json"
+          docker image save "$database" | gzip -1 > "$RUNNER_TEMP/images/moss-server-postgres-${RELEASE_TAG}-linux-${IMAGE_ARCH}.tar.gz"
+          docker image save "$app" "$enterprise" "$im" | gzip -6 > "$RUNNER_TEMP/images/moss-server-images-${RELEASE_TAG}-linux-${IMAGE_ARCH}.tar.gz"
           archive="$RUNNER_TEMP/images/moss-server-images-${RELEASE_TAG}-linux-${IMAGE_ARCH}.tar.gz"
           if (( $(stat -c %s "$archive") >= 2147483648 )); then
             bytes=$(stat -c %s "$archive")
@@ -617,9 +624,9 @@ jobs:
 
           Offline Compose for Linux amd64 includes application, communication, PostgreSQL and edge images. Download fetch-bundle.sh from this release and run \`bash fetch-bundle.sh --tag ${RELEASE_TAG} --output ./delivery\` to fetch and verify all parts. Alternatively download the [complete COS archive](${cos_url}/${bundle}) and its [SHA-256](${cos_url}/${bundle}.sha256). Verify against ${bundle}.sha256 from this release, extract the archive and follow README-运维.md.
 
-          Multi-host deployment: download moss-server-multihost-${RELEASE_TAG}.tar.gz, moss-server-multihost-images-${RELEASE_TAG}.env, every moss-server-images-${RELEASE_TAG}-linux-amd64.tar.gz* asset and SHA256SUMS.txt. Large archives have a .parts count and numbered parts starting at .part000. Follow MULTIHOST.md inside the multi-host archive on the control host and each worker.
+          Multi-host deployment: download moss-server-multihost-${RELEASE_TAG}.tar.gz, moss-server-multihost-images-${RELEASE_TAG}.env, every moss-server-images-${RELEASE_TAG}-linux-amd64.tar.gz* asset, moss-server-postgres-${RELEASE_TAG}-linux-amd64.tar.gz and SHA256SUMS.txt. Large archives have a .parts count and numbered parts starting at .part000. Follow MULTIHOST.md inside the multi-host archive on the control host and each worker.
 
-          Server: the separate client archive contains one native installer per platform. The enterprise login page serves native installers with the configured server address encoded in the filename. Desktop updates use ZIP archives. Download a fresh installer from the enterprise login page to apply the server’s configured address. The Linux amd64 image archive attached below includes moss-server, moss-server-im and PostgreSQL. The installer verifies SHA-256, imports the images with Docker and starts the stack with Compose. No container registry login is needed.
+          Server: the separate client archive contains one native installer per platform. The enterprise login page serves native installers with the configured server address encoded in the filename. Desktop updates use ZIP archives. Download a fresh installer from the enterprise login page to apply the server’s configured address. The Linux amd64 image archive attached below includes moss-server, moss-enterprise and moss-server-im. PostgreSQL is supplied in a second archive. The Enterprise console listens on port 8780 by default. The installer verifies SHA-256, imports the images with Docker and starts the stack with Compose. No container registry login is needed.
 
           Install on a Linux Docker host with shell tools, curl and Compose v2; Python is not required:
 
@@ -627,13 +634,13 @@ jobs:
           curl -fsSL https://github.com/${GITHUB_REPOSITORY}/releases/download/${RELEASE_TAG}/install-moss-server.sh | sudo bash
           \`\`\`
 
-          Offline installation: download install-moss-server.sh, moss-server-deploy-${RELEASE_TAG}.tar.gz, the matching Linux image archive, mosswork-client-updates-${RELEASE_TAG}.tar.gz (both native installers), and SHA256SUMS.txt into the same directory. Run the following there; curl and GitHub access are not required:
+          Offline installation: download install-moss-server.sh, moss-server-deploy-${RELEASE_TAG}.tar.gz, both matching Linux image archives, mosswork-client-updates-${RELEASE_TAG}.tar.gz (both native installers), and SHA256SUMS.txt into the same directory. Run the following there; curl and GitHub access are not required:
 
           \`\`\`sh
           sudo bash install-moss-server.sh --offline
           \`\`\`
 
-          Use --offline-dir /path/to/downloads to select another asset directory. If all three images are already loaded in Docker, the image archive can be omitted. Local archives are verified in place and retained. Installation starts the services in /opt/moss-server by default; --install-dir selects another installation directory. Start or stop later with sudo bash /opt/moss-server/start.sh or stop.sh. Missing files or invalid checksums fail without downloading.
+          Use --offline-dir /path/to/downloads to select another asset directory. If all four images are already loaded in Docker, the image archives can be omitted. Local archives are verified in place and retained. Installation starts the services in /opt/moss-server by default; --install-dir selects another installation directory. Start or stop later with sudo bash /opt/moss-server/start.sh or stop.sh. Missing files or invalid checksums fail without downloading.
 
           Initial credentials: /opt/moss-server/initial-admin.json (root only). Configure HTTPS for the server's public address. See moss-server-linux-*-images.json for image IDs and architecture, and SHA256SUMS.txt for download checksums. Use the attached mosswork-source archive for the verified public source.
           EOF

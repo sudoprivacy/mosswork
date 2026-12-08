@@ -1,0 +1,13 @@
+.app:has(#run-chat) { height: 100dvh; min-height: 0; }
+.app:has(#run-chat) .rail { overflow-y: auto; }
+.page:has(#run-chat) { padding: 0; overflow: hidden; }
+#run-chat { font-family: var(--fn-font-family); }
+.trace-back { padding: 2px 6px; font-size: 22px; line-height: 1; }
+.run-details { margin-top: 6px; font-size: 12px; color: var(--fn-text-secondary); }
+.run-details summary { cursor: pointer; width: fit-content; }
+.run-details ol { padding-inline-start: 20px; }
+[data-user-avatar] > span { background: #e8f1ff; color: #175cd3; }
+[data-answer] { overflow-wrap: anywhere; }
+[data-answer] pre { white-space: pre; overflow-x: auto; }
+.outgoing-turn { display: none; }
+#run-chat:has([data-run-composer][data-sending]) .outgoing-turn { display: block; }

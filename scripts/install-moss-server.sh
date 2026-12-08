@@ -82,6 +82,7 @@ download_dir="$(mktemp -d)"
 trap 'rm -rf "$download_dir"' EXIT
 asset="moss-server-deploy-${release_tag}.tar.gz"
 images="moss-server-images-${release_tag}-linux-${image_arch}.tar.gz"
+database_image="moss-server-postgres-${release_tag}-linux-${image_arch}.tar.gz"
 client_updates="mosswork-client-updates-${release_tag}.tar.gz"
 asset_dir=$download_dir
 if [ -n "$offline_dir" ]; then
@@ -149,6 +150,17 @@ if [ -n "$(expected_checksum "$images.parts")" ] && { [ -z "$offline_dir" ] || c
   docker image load --input "$download_dir/joined-images.tar.gz"
 elif [ -f "$asset_dir/$images" ]; then
   verify_checksum "$images"
+fi
+if [ -n "$(expected_checksum "$database_image")" ]; then
+  if [ -z "$offline_dir" ]; then
+    curl --fail --silent --show-error --location --retry 3 "$base/$database_image" -o "$asset_dir/$database_image"
+  fi
+  if [ -f "$asset_dir/$database_image" ]; then
+    verify_checksum "$database_image"
+    docker image load --input "$asset_dir/$database_image"
+  fi
+fi
+if [ -f "$asset_dir/$images" ]; then
   docker image load --input "$asset_dir/$images"
 fi
 tar -xzf "$asset_dir/$asset" -C "$download_dir"

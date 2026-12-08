@@ -54,6 +54,12 @@ services:
     ports: ['${MOSSWORK_BIND_ADDRESS:-0.0.0.0}:${MOSSWORK_PORT:-8088}:8088']
     environment:
       HOME: /data
+      MOSSWORK_ENTERPRISE_RUNTIME_SECRET: ${MOSSWORK_ENTERPRISE_RUNTIME_SECRET:?Enterprise key missing}
+      MOSSWORK_ENTERPRISE_OAUTH_SECRET: ${MOSSWORK_ENTERPRISE_OAUTH_SECRET:?Enterprise key missing}
+      MOSSWORK_ENTERPRISE_CALLBACK: ${MOSSWORK_ENTERPRISE_CALLBACK:-${MOSSWORK_ENTERPRISE_ORIGIN:-http://${MOSSWORK_ENTERPRISE_LAN_HOST:-localhost}:${MOSSWORK_ENTERPRISE_PORT:-8780}}/auth/callback}
+      MOSSWORK_ENTERPRISE_LAN_HOST: ${MOSSWORK_ENTERPRISE_LAN_HOST:-}
+      MOSSWORK_ENTERPRISE_URL: ${MOSSWORK_ENTERPRISE_URL:-http://enterprise:8000}
+      MOSSWORK_ENTERPRISE_MANAGERS: ${MOSSWORK_ENTERPRISE_MANAGERS:-}
       MOSSWORK_HOME: /data/.mosswork
       MOSSWORK_DATABASE_URL: postgresql://mosswork_app:${MOSSWORK_APP_PASSWORD}@postgres:5432/mosswork?sslmode=disable
       MOSSWORK_DEVICE_CHANNEL_ENABLED: 'true'
@@ -83,8 +89,37 @@ services:
       retries: 12
     pids_limit: 512
     mem_limit: 2g
+  enterprise:
+    <<: *hardening
+    image: ${MOSSWORK_ENTERPRISE_IMAGE:?Run installer}
+    ports: ['${MOSSWORK_BIND_ADDRESS:-127.0.0.1}:${MOSSWORK_ENTERPRISE_PORT:-8780}:8000']
+    volumes:
+      - enterprise_workspaces:/data/enterprise-workspaces
+    environment:
+      ENTERPRISE_WORKSPACE_ROOT: /data/enterprise-workspaces
+      ENTERPRISE_ORIGIN: ${MOSSWORK_ENTERPRISE_ORIGIN:-http://${MOSSWORK_ENTERPRISE_LAN_HOST:-localhost}:${MOSSWORK_ENTERPRISE_PORT:-8780}}
+      ENTERPRISE_SECRET: ${MOSSWORK_ENTERPRISE_SESSION_SECRET:?Enterprise key missing}
+      ENTERPRISE_LAN_HOST: ${MOSSWORK_ENTERPRISE_LAN_HOST:-}
+      MOSS_RUNTIME_SECRET: ${MOSSWORK_ENTERPRISE_RUNTIME_SECRET:?Enterprise key missing}
+      MOSS_OAUTH_SECRET: ${MOSSWORK_ENTERPRISE_OAUTH_SECRET:?Enterprise key missing}
+      MOSS_LOGIN_URL: ${MOSSWORK_COMPANY_URL:-http://${MOSSWORK_ENTERPRISE_LAN_HOST:-localhost}:${MOSSWORK_PORT:-8088}}
+      MOSS_BACKCHANNEL_URL: http://moss-server:8088
+      MOSS_RUNTIME_URL: http://moss-server:8088/internal/enterprise
+      POSTGRES_HOST: postgres
+      POSTGRES_DB: mosswork
+      POSTGRES_USER: mosswork_app
+      POSTGRES_PASSWORD: ${MOSSWORK_APP_PASSWORD}
+      ENTERPRISE_TIMEZONE: ${MOSSWORK_DEFAULT_TIMEZONE:-Asia/Shanghai}
+    networks: [default, internal]
+    init: true
+    depends_on:
+      moss-server: {condition: service_healthy}
+
 networks:
   internal: {internal: true}
 secrets:
   im_identity: {file: '${MOSSWORK_DATA_ROOT}/secrets/im_identity'}
   im_cursor: {file: '${MOSSWORK_DATA_ROOT}/secrets/im_cursor'}
+
+volumes:
+  enterprise_workspaces:

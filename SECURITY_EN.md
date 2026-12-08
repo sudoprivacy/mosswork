@@ -19,5 +19,7 @@ This project sets no fixed response or fix deadline; supported versions and main
 - Protect administrator passwords, session credentials, database passwords and communication signing keys; use HTTPS for production entry points.
 - Backups may contain credentials, sessions and business files; require access control and encryption off-host.
 - Self-hosting does not mean all inference is on the intranet; models and external services are configured by the deployer.
+- The credential vault (user/department/company credentials) stores its Fernet master key alongside the ciphertext in the application database (the `credential_fernet` key in the `secrets` table, separate from the connector `connector_fernet`). This boundary prevents disclosure through ordinary APIs, UI and logs, but cannot defend against an attacker who obtains the full database plus its backups; the deployment owner must accept this boundary, and backup files themselves require access control and off-host encryption.
+- Before using OAuth2 credentials, register the callback URL `{server origin}/api/credentials/oauth2/callback` with the OAuth provider.
 
 See [Enterprise deployment](docker/enterprise/README_EN.md) and [Employee and expert isolation](docs/employee-isolation.md).

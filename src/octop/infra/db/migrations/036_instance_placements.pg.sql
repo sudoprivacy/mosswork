@@ -13,4 +13,4 @@ CREATE TABLE IF NOT EXISTS execution_run_placements (
     instance_id BIGINT NOT NULL,
     placement_version BIGINT NOT NULL
 );
-UPDATE _schema_version SET version = 35;
+UPDATE _schema_version SET version = 36;

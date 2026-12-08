@@ -26,4 +26,4 @@ CREATE TABLE IF NOT EXISTS source_draft_editors (
 UPDATE resource_source_heads SET dirty_revision=dirty_revision+1
 WHERE NOT EXISTS (SELECT 1 FROM source_object_budget WHERE id=1);
 INSERT INTO source_object_budget(id) VALUES(1) ON CONFLICT(id) DO NOTHING;
-UPDATE _schema_version SET version = 37;
+UPDATE _schema_version SET version = 38;

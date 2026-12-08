@@ -1,3 +1,4 @@
+import { isEnterpriseAgentId } from "./enterpriseAgents";
 import type { HitlPendingPayload, HitlSessionPolicy } from "../types/hitl";
 import { createRuntimeTaskId, isCompanyDesktop } from "../desktopRuntime";
 import {
@@ -206,6 +207,7 @@ export const mossworkThreadsApi = {
     wait?: DesktopDeviceWait,
     retryIntent?: string,
   ) => {
+    if (isEnterpriseAgentId(agentId)) cloudTask = true;
     const runtime = window.__mossworkRuntime;
     if (!cloudTask && isCompanyDesktop() && runtime?.createThread) {
       const create = runtime.createThread;

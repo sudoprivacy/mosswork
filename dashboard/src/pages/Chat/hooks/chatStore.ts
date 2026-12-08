@@ -1252,7 +1252,11 @@ export function renameSessionKey(oldId: string, newId: string) {
   if (state && oldId !== newId) {
     // A newly created thread has no earlier page. Its optimistic first turn
     // is already in this state when the server confirms the thread ID.
-    if (oldId === PENDING_THREAD_ID) state.historyHydrated = true;
+    if (oldId === PENDING_THREAD_ID) {
+      state.historyHydrated = true;
+      // Thread creation records server execution before replacing the optimistic state.
+      if (sessionStates.get(newId)?.cloudTask) state.cloudTask = true;
+    }
     sessionStates.set(newId, state);
     // Move live socket + resume bookkeeping to the canonical thread id so
     // loadHistory / attachThread for *newId* still see the open stream.

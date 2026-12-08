@@ -1,0 +1,67 @@
+name: Enterprise Console
+on:
+  push:
+    branches: [main]
+    paths: &enterprise_paths
+      - 'services/enterprise/**'
+      - 'src/octop/api/enterprise_console/**'
+      - 'src/octop/infra/skills/enterprise_catalog.py'
+      - 'dashboard/src/**'
+      - 'dashboard/package*.json'
+      - 'dashboard/vite.enterprise.config.ts'
+      - 'docker/enterprise/**'
+      - 'scripts/install-moss-server.sh'
+      - '.github/workflows/mosswork-enterprise-ci.yml'
+      - '.github/workflows/mosswork-release.yml'
+  pull_request:
+    paths: *enterprise_paths
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  console:
+    runs-on: ubuntu-24.04
+    services:
+      postgres:
+        image: postgres:17.11-bookworm
+        env:
+          POSTGRES_PASSWORD: ci
+        ports: ['5432:5432']
+        options: --health-cmd pg_isready --health-interval 5s --health-timeout 3s --health-retries 20
+    env:
+      ENTERPRISE_ORIGIN: http://localhost:8780
+      ENTERPRISE_SECRET: ci-only
+      POSTGRES_HOST: localhost
+      POSTGRES_DB: postgres
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ci
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: dashboard/package-lock.json
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: '3.12'
+      - name: Build console assets
+        working-directory: dashboard
+        run: |
+          npm ci --no-audit --replace-registry-host=never
+          npx tsc -b
+          npm run build:enterprise
+      - name: Check migrations and exercise the console against PostgreSQL
+        working-directory: services/enterprise
+        run: |
+          uv run --locked python manage.py makemigrations --check --dry-run
+          uv run --locked python manage.py migrate --noinput
+          uv run --locked python manage.py collectstatic --noinput
+          uv run --locked python manage.py shell -c 'from django.test import Client; assert Client(HTTP_HOST="localhost").get("/health/ready").status_code == 200'
+      - name: Check the four default services and release image selection
+        run: |
+          bash docker/enterprise/prepare.sh --data "$RUNNER_TEMP/data" --env "$RUNNER_TEMP/enterprise.env"
+          export MOSSWORK_ENTERPRISE_IMAGE=moss-enterprise:ci
+          compose=(docker compose --env-file "$RUNNER_TEMP/enterprise.env" -f docker/enterprise/compose.release.yml)
+          "${compose[@]}" config --images | grep -Fx moss-enterprise:ci
+          diff <(printf '%s\n' communication enterprise moss-server postgres) <("${compose[@]}" config --services | sort)
