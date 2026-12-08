@@ -100,6 +100,9 @@ def test_package_contents_identity_and_failure_cleanup(tmp_path, fault):
             archive.extractall(out, filter="data")
         bundle = out / NAME.removesuffix(".tar.gz")
         success(run(["sha256sum", "-c", "SHA256SUMS"], bundle))
+        for handbook in ("README-运维.md", "架构说明.md"):
+            source = ROOT / "docker/enterprise/offline" / handbook
+            assert (bundle / handbook).read_bytes() == source.read_bytes()
         manifest = json.loads((bundle / "manifest.json").read_bytes())
         assert (manifest["revision"], manifest["source_sha256"]) == ("a" * 40, "b" * 64)
         assert set(manifest["images"]) == {"app", "im", "pg", "edge"}

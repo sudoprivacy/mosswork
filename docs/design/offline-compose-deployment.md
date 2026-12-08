@@ -36,6 +36,7 @@ sudo ./deploy.sh --role worker --node worker-b
 ```text
 moss-server-<version>-linux-amd64/
   README-运维.md
+  架构说明.md
   deploy.sh                   安装、启动、验证及状态查询
   init.sh                     单独执行对应角色的初始化
   config/site.env.example     运维复制并修改的入口

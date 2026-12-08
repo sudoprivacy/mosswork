@@ -1,6 +1,6 @@
 # 在 GitHub 发布多机部署包
 
-本手册供 mosswork 发行维护者使用。全容器安装交付一个 Linux amd64 归档和整包 SHA-256，包内的 `README-运维.md` 涵盖单机、按角色拆机和原地扩容。
+本手册供 mosswork 发行维护者使用。全容器安装交付一个 Linux amd64 归档和整包 SHA-256，包内附[架构说明](../docker/enterprise/offline/架构说明.md)和[离线部署操作手册](../docker/enterprise/offline/README-运维.md)，涵盖单机首装、多机首装与上线后扩容。
 
 ## 从分支构建离线 Compose 候选包
 

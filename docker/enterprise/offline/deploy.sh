@@ -47,7 +47,7 @@ if [[ $base != "$release" ]]; then
   (cd "$base" && sha256sum -c --quiet SHA256SUMS)
   if [[ -e $release ]]; then cmp "$base/SHA256SUMS" "$release/SHA256SUMS" || die 'Version already installed with different content'; else
     install -d "$prefix/releases"; stage=$(mktemp -d "$prefix/releases/.install.XXXXXX")
-    cp -a "$base"/{compose,manifest.json,images.tsv,VERSION,deploy.sh,init.sh,SHA256SUMS,README-运维.md} "$stage"; mkdir "$stage/config"; cp "$base/config/site.env.example" "$stage/config/"; mv "$stage" "$release"
+    cp -a "$base"/{compose,manifest.json,images.tsv,VERSION,deploy.sh,init.sh,SHA256SUMS,README-运维.md,架构说明.md} "$stage"; mkdir "$stage/config"; cp "$base/config/site.env.example" "$stage/config/"; mv "$stage" "$release"
   fi
 fi
 free_kib() { df -Pk -- "$1" | awk 'END { print $4 }'; }

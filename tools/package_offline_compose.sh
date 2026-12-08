@@ -15,7 +15,7 @@ scratch=$(mktemp -d "$output/.pack.XXXXXX")
 trap 'rm -rf -- "$scratch"' EXIT
 dest=$scratch/$name
 mkdir -p "$dest"/{images,compose,config}
-cp "$source_dir/offline/"{deploy.sh,init.sh,README-运维.md} "$dest/"
+cp "$source_dir/offline/"{deploy.sh,init.sh,README-运维.md,架构说明.md} "$dest/"
 cp "$source_dir/offline/config/site.env.example" "$dest/config/"
 cp "$source_dir/offline/"*.py "$source_dir/init-databases.sh" "$dest/compose/"
 chmod 755 "$dest/"*.sh "$dest/compose/init-databases.sh"
