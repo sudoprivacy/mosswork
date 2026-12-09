@@ -20,7 +20,10 @@ import { useKeepInVisualViewport } from "../../../hooks/useKeepInVisualViewport"
 import { useSlashCommands } from "../../../hooks/useSlashCommands";
 import SlashCommandMenu from "./SlashCommandMenu";
 import { agentChatApi } from "../../../api/modules/agentChat";
+import { isCompanyDesktop } from "../../../api/desktopRuntime";
+import { discardDraftConnection, prepareDraftConnection } from "../../../api/modules/wsChat";
 import type { ChatAttachment } from "../hooks/useChat";
+import { isPendingThread } from "../hooks/useSessions";
 import type { ResolvedModel } from "../../../api/types";
 import type { KnowledgeBase } from "../../../api/modules/knowledgeBases";
 import type { SkillSpec } from "../../Agent/Skills/useSkills";
@@ -371,6 +374,10 @@ const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
         clearAttachments();
       }
     }, [agentId, threadId, initialText, clearAttachments, restoreAttachments]);
+
+    useEffect(() => () => {
+      if (threadId) discardDraftConnection(threadId);
+    }, [agentId, threadId]);
 
     useEffect(() => {
       return onSteerRestore((event) => {
@@ -895,6 +902,13 @@ const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
               onChange={(e) => {
                 userHasEditedRef.current = true;
                 handleTextChange(e.target.value);
+                if (
+                  !text && e.target.value.trim() && agentId && threadId &&
+                  threadId !== "__empty__" && !isPendingThread(threadId) &&
+                  !isStreaming && !holdSend && !isCompanyDesktop()
+                ) {
+                  prepareDraftConnection(agentId, threadId);
+                }
               }}
               onKeyDown={handleKeyDown}
               onPaste={handlePaste}

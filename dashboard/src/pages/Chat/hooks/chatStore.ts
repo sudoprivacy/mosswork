@@ -36,7 +36,7 @@ import { isPendingThread } from "./useSessions";
 import { PENDING_THREAD_ID } from "../constants";
 import type { ProcessErrorInfo, TokenUsage } from "../../../api/types";
 import { contextUsageFromState } from "../utils/contextUsage";
-import { buildDashboardChatWsUrl } from "../../../api/modules/wsChat";
+import { buildDashboardChatWsUrl, takeDraftConnection } from "../../../api/modules/wsChat";
 import { rewritePeerSpeakerId } from "../../../utils/remoteExpert";
 import { generateId } from "../../../utils/messageParser";
 import type {
@@ -3171,7 +3171,7 @@ async function sendTurnWebSocket(
   }
 
   return new Promise((resolve) => {
-    const ws = tryOpenDashboardWs(agentId);
+    const ws = takeDraftConnection(agentId, resolvedThreadId) ?? tryOpenDashboardWs(agentId);
     if (!ws) {
       resolve(false);
       return;
@@ -3198,7 +3198,7 @@ async function sendTurnWebSocket(
     const onAbort = () => {
       live.intentionalClose = true;
       live.userCancelled = true;
-      sendCancelFrame(ws, resolvedThreadId);
+      if (openedForTurn) sendCancelFrame(ws, resolvedThreadId);
       try {
         ws.close();
       } catch {
@@ -3209,7 +3209,12 @@ async function sendTurnWebSocket(
     };
     controller.signal.addEventListener("abort", onAbort, { once: true });
 
-    ws.onopen = () => {
+    const sendWhenOpen = () => {
+      if (openedForTurn || settled) return;
+      if (controller.signal.aborted) {
+        onAbort();
+        return;
+      }
       openedForTurn = true;
       startSocketPing(live);
       const payload: Record<string, unknown> = {
@@ -3246,6 +3251,7 @@ async function sendTurnWebSocket(
       if (device) payload.device = device;
       ws.send(JSON.stringify(payload));
     };
+    ws.onopen = sendWhenOpen;
 
     ws.onmessage = (event) => {
       try {
@@ -3416,6 +3422,8 @@ async function sendTurnWebSocket(
         void attachThread(sessionId, agentId, resolvedThreadId, onStreamEnd);
       }
     };
+    // A socket created while editing may already have finished its handshake.
+    if (ws.readyState === WebSocket.OPEN) sendWhenOpen();
   });
 }
 
