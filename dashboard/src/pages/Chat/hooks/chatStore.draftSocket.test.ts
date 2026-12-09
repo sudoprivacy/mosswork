@@ -95,3 +95,15 @@ it("discards abandoned drafts, changed credentials and mismatched thread or agen
   expect(takeDraftConnection("agent", thread)).toBeNull();
   expect(Socket.sockets.at(-1)!.sent).toEqual([]);
 });
+
+it("keeps a slowly opened unused socket for 30 seconds after the handshake", () => {
+  prepareDraftConnection("agent", thread);
+  const socket = Socket.sockets[0];
+  vi.advanceTimersByTime(28_000);
+  socket.open();
+  vi.advanceTimersByTime(29_000);
+  expect(socket.readyState).toBe(Socket.OPEN);
+  vi.advanceTimersByTime(1_001);
+  expect(socket.readyState).toBe(3);
+  expect(socket.sent).toEqual([]);
+});

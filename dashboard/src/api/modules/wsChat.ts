@@ -43,6 +43,12 @@ export function prepareDraftConnection(agentId: string, thread: string): void {
     const socket = new WebSocket(url);
     const timer = setTimeout(() => discardDraftConnection(thread), 30_000);
     draftConnection = { socket, thread, timer };
+    socket.onopen = () => {
+      if (draftConnection?.socket !== socket) return;
+      // A slow handshake should not consume the time available to use the connection.
+      clearTimeout(draftConnection.timer);
+      draftConnection.timer = setTimeout(() => discardDraftConnection(thread), 30_000);
+    };
   } catch {
     // Sending the turn still uses the existing WebSocket connection flow.
   }

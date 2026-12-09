@@ -379,6 +379,27 @@ const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
       if (threadId) discardDraftConnection(threadId);
     }, [agentId, threadId]);
 
+    const prepareVisibleChat = useCallback(() => {
+      if (
+        agentId && threadId && threadId !== "__empty__" && !isPendingThread(threadId) &&
+        !disabled && !isStreaming && !holdSend && !isCompanyDesktop() &&
+        document.visibilityState === "visible"
+      ) {
+        prepareDraftConnection(agentId, threadId);
+      }
+    }, [agentId, threadId, disabled, isStreaming, holdSend]);
+
+    useEffect(() => {
+      if (!threadId) return;
+      const visibilityChanged = () => {
+        if (document.visibilityState === "hidden") discardDraftConnection(threadId);
+        else prepareVisibleChat();
+      };
+      prepareVisibleChat();
+      document.addEventListener("visibilitychange", visibilityChanged);
+      return () => document.removeEventListener("visibilitychange", visibilityChanged);
+    }, [threadId, prepareVisibleChat]);
+
     useEffect(() => {
       return onSteerRestore((event) => {
         if (threadId && event.sessionId && event.sessionId !== threadId) {
@@ -902,14 +923,9 @@ const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
               onChange={(e) => {
                 userHasEditedRef.current = true;
                 handleTextChange(e.target.value);
-                if (
-                  !text && e.target.value.trim() && agentId && threadId &&
-                  threadId !== "__empty__" && !isPendingThread(threadId) &&
-                  !isStreaming && !holdSend && !isCompanyDesktop()
-                ) {
-                  prepareDraftConnection(agentId, threadId);
-                }
+                if (!text && e.target.value.trim()) prepareVisibleChat();
               }}
+              onFocus={prepareVisibleChat}
               onKeyDown={handleKeyDown}
               onPaste={handlePaste}
               placeholder={

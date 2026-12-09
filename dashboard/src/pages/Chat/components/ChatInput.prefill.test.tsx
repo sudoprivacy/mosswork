@@ -4,6 +4,7 @@ import { createRef } from "react";
 import type { ChatAttachment } from "../hooks/useChat";
 import { BEFORE_CLIENT_CONFIG_REFRESH_EVENT } from "../../../utils/clientConfigUpdate";
 import { writeInputDraft } from "../hooks/chatStore";
+import * as wsChat from "../../../api/modules/wsChat";
 
 const guardState = vi.hoisted(() => ({
   attachments: [] as ChatAttachment[],
@@ -136,6 +137,34 @@ vi.mock("../hooks/useSlashMentionInput", () => ({
 }));
 
 import ChatInput, { type ChatInputHandle } from "./ChatInput";
+
+it("prepares an editable visible conversation ahead of input and releases hidden drafts", () => {
+  const prepare = vi.spyOn(wsChat, "prepareDraftConnection").mockImplementation(() => {});
+  const discard = vi.spyOn(wsChat, "discardDraftConnection").mockImplementation(() => {});
+  const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+  const props = { onSend: vi.fn(), onCancel: vi.fn(), onNewChat: vi.fn(), agentId: "expert", threadId: "thread" };
+  try {
+    const { rerender, unmount } = render(<ChatInput {...props} isStreaming={true} />);
+    expect(prepare).not.toHaveBeenCalled();
+    rerender(<ChatInput {...props} isStreaming={false} />);
+    expect(prepare).toHaveBeenCalledWith("expert", "thread");
+    expect(props.onSend).not.toHaveBeenCalled();
+    prepare.mockClear();
+    visibility.mockReturnValue("hidden");
+    fireEvent(document, new Event("visibilitychange"));
+    expect(discard).toHaveBeenCalledWith("thread");
+    expect(prepare).not.toHaveBeenCalled();
+    visibility.mockReturnValue("visible");
+    fireEvent(document, new Event("visibilitychange"));
+    expect(prepare).toHaveBeenCalledTimes(1);
+    unmount();
+    expect(discard).toHaveBeenLastCalledWith("thread");
+  } finally {
+    prepare.mockRestore();
+    discard.mockRestore();
+    visibility.mockRestore();
+  }
+});
 
 beforeEach(() => {
   vi.clearAllMocks();
