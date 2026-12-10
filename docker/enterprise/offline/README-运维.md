@@ -1,6 +1,8 @@
 # moss-server 离线部署操作手册
 
-本手册使用 Bash。示例站点为 `office`，A（`192.168.10.10`）运行控制面和 `worker-a`，B（`192.168.10.11`）可作为另一台执行机。请换成实际地址、版本标签和 SSH 账号。架构图、四个镜像的用途、网络方向及 Compose 查询命令见[架构说明](架构说明.md)。
+运维收到 Linux amd64 离线包后，先在每台目标机核验并解压归档，再准备站点配置，最后在对应主机运行安装命令。本手册使用 Bash 和 Docker Compose v2。单机和双机示例中，A 为 `192.168.10.10`，B 为 `192.168.10.11`。三机示例另列各机地址。请替换为现场的地址、节点名和安装目录。[架构说明](架构说明.md)
+
+**首次接包**依次阅读[交付文件清单](#package-files)、[安装目录和配置](#site-config)、[本机角色选择](#role-selection)，再按下表进入对应流程。
 
 | 当前要做什么 | 从哪里开始 | 在哪台机器执行部署 |
 | --- | --- | --- |
@@ -11,6 +13,73 @@
 | PG、通信、Control、Web、Edge 各有指定主机 | [首装与角色拆分](#首装与角色拆分) | 先在签发机准备材料，各主机按依赖顺序安装自己的角色。 |
 | DBA 提供既有 PostgreSQL 实例供新站使用 | [外部 PostgreSQL 首装](#external-pg) | 签发机生成 SQL，DBA 创建两个专用空库，应用机显式选择不含 `pg` 的角色。 |
 | 已有服务，需要换包或从旧单体迁入 | [识别安装](#installation-layout) → [升级备份](#upgrade-backup) 或 [旧单体迁移](#monolith) | 先核对原编排和数据归属，再选择维护流程。 |
+
+<a id="package-files"></a>
+
+## 收到包后先核对哪些文件
+
+GitHub Actions 的 `offline-compose-v0.0.18-linux-amd64.zip` 是下载外包装。打开后将同一批的 `moss-server-v0.0.18-linux-amd64.tar.gz` 和 `.tar.gz.sha256` 一同交给运维。每台主机先在归档所在目录校验整包摘要，再解压进入 `moss-server-v0.0.18-linux-amd64/`。外层的 `fetch-bundle.sh` 供联网交付机从正式 Release 取回分片，已拿到完整归档时直接校验即可。[核验和解压命令](#unpack)
+
+| 解包后的文件 | 用途 |
+| --- | --- |
+| `README-运维.md`、`架构说明.md` | 本手册列操作步骤，架构说明列网络方向、数据归属和依赖关系。 |
+| `VERSION`、`manifest.json` | 查看版本、平台、四个镜像身份、源码归档 SHA-256 和 Git 提交。交接分支候选包时，将 `manifest.json` 的 `revision` 与本次 Actions 运行的提交对照。 |
+| `SHA256SUMS`、`images.tsv`、`clients.sha256` | 分别用于校验包内文件、将四类镜像对应到 Docker 引用和完整 ID、校验两份桌面安装程序。在解包根目录可运行 `sha256sum -c SHA256SUMS`。 |
+| `config/site.env.example` | 首装模板。运维复制为同目录的 `site.env`，填写站点地址、资源档位和 Worker 清单。 |
+| `deploy.sh`、`init.sh` | 部署本机指定角色，检查连通性或登记新节点。分步部署时用 `init.sh` 签发站点材料、运行迁移和初始化。 |
+| `start.sh`、`stop.sh`、`status.sh`、`upgrade.sh` | 安装后从安装目录调用，分别用于启动、排空并停止、查询、按新包升级本机已登记角色。 |
+| `lifecycle.sh` | 上述四个运维脚本共用的实现，由脚本加载。 |
+| `images/app.tar.gz`、`images/im.tar.gz`、`images/pg.tar.gz`、`images/edge.tar.gz` | 四个离线镜像依次用于应用（Web、Control、Worker、初始化与专家沙箱）、通信服务、PostgreSQL 和 Nginx。安装器按本机角色导入所需镜像。 |
+| `desktop-clients/mosswork-company-macos-arm64-0.0.18.dmg`、`desktop-clients/mosswork-company-windows-amd64-0.0.18.exe` | 随版本交付的两个完整桌面安装程序。Web 安装时校验并复制到本机 `DATA_ROOT/desktop-clients/`，供员工从登录页下载。 |
+| `compose/manage.py`、`compose/provisioning.py`、`compose/render.py`、`compose/checks.py` | 安装器分别用它们协调安装操作、签发与校验角色材料、生成本机编排、检查监听端口和跨机连接。 |
+| `compose/init-databases.sh`、`compose/initialize.py` | 前者在包内 PG 首次初始化时建库和账号，后者在 Control 的一次性作业中检查站点身份并初始化业务。 |
+| `compose/lifecycle_package.py`、`compose/lifecycle_worker.py` | 运维脚本分别用它们校验升级包和原角色记录、排空 Worker 并取得停止证明。 |
+| `compose/external_pg.py`、`compose/restore_monolith.py` | 仅在对应流程使用。前者为外部 PostgreSQL 的 DBA 生成建库 SQL，后者用于把旧单体备份迁入多角色站点。 |
+
+每台机器的 `docker-compose.yml`、`installed.json`、`releases/`、`current` 和站点凭据在安装过程中生成。保留原交付归档及摘要，以便在新增角色或恢复主机时重新导入镜像。
+
+<a id="site-config"></a>
+
+## 首装改哪份配置，装好以后改哪里
+
+| 位置 | 什么时候用 | 运维操作 |
+| --- | --- | --- |
+| 解包目录的 `config/site.env.example` | 新机准备阶段 | 保留样例，从这里复制首装配置。 |
+| 解包目录的 `config/site.env` | 该机首次签发或安装 | 填写本站拓扑。安装目录尚无配置时，安装器将它以 `0600` 复制为安装目录的 `.env`。 |
+| 安装目录的 `.env` | 从首次签发或安装起 | 这是该机持续使用的配置。已有此文件时安装器直接读取它。后续从新解包目录重跑也沿用原配置。 |
+
+例如，选择安装到 `/srv/moss-server` 后，配置路径为 `/srv/moss-server/.env`。默认安装到 `/data/moss-server` 时，对应路径就是 `/data/moss-server/.env`。运维也可以在首装前直接准备好安装目录的 `.env`。如果交付方还在**解包目录顶层**放了 `.env`，并且安装目录尚无配置，安装器优先从这份顶层文件复制，其次读取 `config/site.env`。标准交付包只带模板。
+
+在新机的解包目录运行以下两行，再按选定拓扑填入实际值。多机使用相同的 `SITE_ID`、入口、服务地址和 Worker 清单，每台机器可有自己的数据路径。上线后在各相关主机用 `sudoedit /实际安装目录/.env` 维护配置，按相应部署或扩容步骤重新生成编排、应用变更。安装器创建的 `docker-compose.yml` 供 Compose 使用，重新部署会刷新它。
+
+```bash
+cp config/site.env.example config/site.env
+vi config/site.env
+```
+
+**安装目录和数据目录分别指定。** `--install-dir` 选择本机管理目录，里面有 `.env`、编排、脚本、版本和身份材料。使用规范的专用绝对路径，目录名可用字母、数字、下划线和短横线，例如 `/srv/moss-server`。新站首次将样例的默认数据路径用于自定义安装根时，也会随安装根调整。配置中 `DATA_ROOT=` 留空，安装器会把 `/srv/moss-server/data` 写入该机的持久配置。若数据单独挂盘，可填写另一条专用路径，例如 `DATA_ROOT=/mnt/moss-data/site-a`。Docker 管理的专家卷另在本机 Docker 数据目录。已有数据的站点沿用原根目录和原卷，变更存储位置按迁移流程操作。
+
+<a id="role-selection"></a>
+
+## 在命令中指定安装目录和本机角色
+
+在每台新机的**解包目录**执行安装命令。在每台机器的 Bash 中给 `ROOT` 赋值，重新登录时再设置一次。下面示范自定义路径，使用默认路径时将它改成 `/data/moss-server`。表中是不同主机或拓扑的选项。省略 `--install-dir` 时，新站默认使用 `/data/moss-server`；省略 `--role` 时，默认组合为 `control-host`。
+
+```bash
+ROOT=/srv/moss-server
+```
+
+| 本机分工 | 从解包目录执行 | 本机常驻服务 |
+| --- | --- | --- |
+| 单机全套 | `sudo ./deploy.sh --install-dir "$ROOT" --role all-in-one --node worker-a` | pg、communication、control、web、edge、worker-a |
+| 控制面和数据库合机，Worker 独立 | `sudo ./deploy.sh --install-dir "$ROOT" --role control-host` | pg、communication、control、web、edge |
+| 独立数据库机 | `sudo ./deploy.sh --install-dir "$ROOT" --role pg` | pg |
+| 数据库在别处，应用四角色合机 | `sudo ./deploy.sh --install-dir "$ROOT" --role communication,control,web,edge` | communication、control、web、edge |
+| 独立执行机 | `sudo ./deploy.sh --install-dir "$ROOT" --role worker --node worker-a` | worker-a |
+
+单个角色可选 `pg`、`communication`、`control`、`web`、`edge`、`worker`。同机的多个角色用英文逗号连接。凡含 Worker，都要用 `--node` 指定 `WORKERS` 内属于本机的 ID，例如 `worker-a`。独立部署各角色前须签发并交接材料。采用数据库机、应用机、执行机三台时，在应用机先执行 `sudo ./init.sh --install-dir "$ROOT" --role communication,control,web,edge --prepare-site`，按顺序交付材料、启动数据库、启动应用、最后启动 Worker。[三机首装与验收](#three-hosts)
+
+本机安装成功后，可以从任意工作目录执行 `sudo "$ROOT/status.sh"` 和 `sudo docker compose --project-directory "$ROOT" ps`，核对本机实际运行的角色。后续章节以默认目录演示，自定义安装时把命令及凭据交接路径中的 `/data/moss-server` 一并替换为本机的 `ROOT`。从解包目录运行 `deploy.sh` 或 `init.sh` 时，每次都传入选定的 `--install-dir`。
 
 <a id="installation-layout"></a>
 
@@ -26,12 +95,12 @@
 
 以下示例均以新装默认目录为准。自定义安装在部署时传 `--install-dir /绝对路径`，后续在对应目录操作。历史多角色包若只交付 `deploy.sh`、`init.sh`，按原版手册操作。已适配新入口的历史多角色站点可在原安装目录执行脚本，核对链接解析到原来的配置、编排与数据。
 
-| 在已安装的 `/data/moss-server` 下执行 | 时机 |
+| 从任意目录执行（默认安装根） | 时机 |
 | --- | --- |
-| `sudo ./status.sh` | 列出本机角色及容器状态。若本机 Control 运行中，同时列出全站节点、租约与代次。 |
-| `sudo ./stop.sh` | 先关闭员工流量。脚本排空本机 Worker、核对代次和停止证明后停止本机常驻服务。多机时先处理各 Worker，保持 PG、Control 和节点入口可达。 |
-| `sudo ./start.sh` | 按 PG、通信与 Control、Web 与 Edge、Worker 的依赖关系恢复，在原节点读回验收文件。 |
-| `sudo ./upgrade.sh --bundle "/交付目录/moss-server-${TAG}-linux-amd64.tar.gz"` | 先将 `TAG` 设为目标版本；也可传入已解压的同版本包目录。脚本只处理本机已安装的角色。运行前完成[升级备份](#upgrade-backup)。 |
+| `sudo /data/moss-server/status.sh` | 列出本机角色及容器状态。若本机 Control 运行中，同时列出全站节点、租约与代次。 |
+| `sudo /data/moss-server/stop.sh` | 先关闭员工流量。脚本排空本机 Worker、核对代次和停止证明后停止本机常驻服务。多机时先处理各 Worker，保持 PG、Control 和节点入口可达。 |
+| `sudo /data/moss-server/start.sh` | 按 PG、通信与 Control、Web 与 Edge、Worker 的依赖关系恢复，在原节点读回验收文件。 |
+| `sudo /data/moss-server/upgrade.sh --bundle "/交付目录/moss-server-${TAG}-linux-amd64.tar.gz"` | 先将 `TAG` 设为目标版本；也可传入已解压的同版本包目录。脚本只处理本机已安装的角色。运行前完成[升级备份](#upgrade-backup)。 |
 
 <a id="first-install"></a>
 
@@ -75,15 +144,16 @@ unzip offline-compose-v0.0.18-linux-amd64.zip -d delivery
 
 若使用正式 GitHub Release 的分片发布，交付方可先在联网机设置 `TAG=v0.0.18`（按实际版本替换），再运行该 Release 的 `bash fetch-bundle.sh --tag "$TAG" --output ./delivery`。`--tag` 选择与下载器配套的完整发布标签，`--output` 指定生成整包和校验文件的目录。离线目标机只需接收这两个文件。
 
-在 **每台目标机的文件交接目录**打开 Bash，执行下面一段。`TAG` 取实际文件名中 `moss-server-` 与 `-linux-amd64` 之间的全部字符。例如版本为 0.0.18 的包用 `v0.0.18`，收到 `moss-server-v0.0.16-offline.3-linux-amd64.tar.gz` 则用 `v0.0.16-offline.3`。
+在 **每台目标机可写的文件交接目录**打开 Bash，执行下面一段。每次建一个新的解包目录，避免同版本候选包混入上次填写的配置。`TAG` 取实际文件名中 `moss-server-` 与 `-linux-amd64` 之间的全部字符。例如版本为 0.0.18 的包用 `v0.0.18`，收到 `moss-server-v0.0.16-offline.3-linux-amd64.tar.gz` 则用 `v0.0.16-offline.3`。
 
 ```bash
 set -e
 TAG=v0.0.18
 BUNDLE="moss-server-${TAG}-linux-amd64"
 sha256sum -c "${BUNDLE}.tar.gz.sha256"
-tar -xzf "${BUNDLE}.tar.gz"
-cd "$BUNDLE"
+STAGING=$(mktemp -d "$PWD/moss-delivery-XXXXXXXX")
+tar -xzf "${BUNDLE}.tar.gz" -C "$STAGING"
+cd "$STAGING/$BUNDLE"
 cat VERSION images.tsv
 ```
 
@@ -94,16 +164,11 @@ cat VERSION images.tsv
 | `tar -xzf`、`cd` | `-x` 解包，`-z` 解 gzip，`-f` 指定归档。解包后进入同名目录，应能看到 `deploy.sh`、`init.sh`、`images/`、`compose/`、`config/` 和手册。 |
 | `cat VERSION images.tsv` | 第一项是本包版本，其后四行依次按列显示镜像种类、Docker 引用和完整镜像 ID。 |
 
-单独收到的新版手册可与旧版归档并排保存。解包目录里的发行文件会由 `SHA256SUMS` 校验。
+同一版本号可能有多个分支候选包。交接时同时记录 Actions 运行号、提交和本次整包摘要。同一安装目录已装同版本但包内清单不同时，安装器会停止。平行验收使用独立的站点 ID、安装目录、数据、端口和数据库。
 
 ### 1.3 在 A 填写站点配置，选择单机或多机
 
-在 **A 的解包目录**执行以下命令。第一条将样例复制成安装器会读取的文件，第二条用编辑器打开它。使用 vi 时按 `i` 编辑，按 Esc 后输入 `:wq` 保存退出。
-
-```bash
-cp config/site.env.example config/site.env
-vi config/site.env
-```
+在 **A 的解包目录**按[配置文件的读取顺序](#site-config)准备 `config/site.env`。以下示例给出可替换地址的完整配置。
 
 **可直接改地址的单机 HTTP 配置。** 假定 A 的私网地址为 `192.168.10.10`，数据盘挂在 `/data`。把下面整段作为 `config/site.env`，逐处换成客户现场的值。配置文件每行一个键，`WORKERS` 的完整 JSON 放在同一行。
 
@@ -167,8 +232,9 @@ sudo install -m 0600 internal-ca.pem /data/moss-server/tls/control-ca.pem
 在 **A 的解包目录**执行以下命令。部署前核对 `config/site.env`，首次运行会将它安装为 `/data/moss-server/.env`，后续操作读取这份持久配置。
 
 ```bash
-sudo ./deploy.sh --role all-in-one --node worker-a
-sudo /data/moss-server/status.sh
+ROOT=${ROOT:-/data/moss-server}
+sudo ./deploy.sh --install-dir "$ROOT" --role all-in-one --node worker-a
+sudo "$ROOT/status.sh"
 ```
 
 | 命令或参数 | 作用和预期结果 |
@@ -217,13 +283,16 @@ cat "$HANDOFF/site.fingerprint"
 
 ```bash
 install -m 0600 "$HANDOFF/.env" config/site.env
-sudo install -d -m 0700 /data/moss-server /data/moss-server/enrollment/inbox
-sudo install -m 0600 "$HANDOFF/site.fingerprint" /data/moss-server/site.fingerprint
-sudo install -m 0600 "$HANDOFF/enrollment/outbox/worker-b.tar" /data/moss-server/enrollment/inbox/worker-b.tar
-sudo ./deploy.sh --role worker --node worker-b
+# 将 DATA_ROOT 改为 B 的专用数据路径，或填 DATA_ROOT= 以使用 B 安装根下的 data/
+vi config/site.env
+ROOT=${ROOT:-/data/moss-server}
+sudo install -d -m 0700 "$ROOT" "$ROOT/enrollment/inbox"
+sudo install -m 0600 "$HANDOFF/site.fingerprint" "$ROOT/site.fingerprint"
+sudo install -m 0600 "$HANDOFF/enrollment/outbox/worker-b.tar" "$ROOT/enrollment/inbox/worker-b.tar"
+sudo ./deploy.sh --install-dir "${ROOT:-/data/moss-server}" --role worker --node worker-b
 ```
 
-`install -d -m 0700` 创建仅管理员可访问的目录，`install -m 0600` 限制文件读取。第一条复制站点配置，第二条创建接收目录，接着两条将指纹和节点材料放到 B 的持久目录。`--role worker` 仅安装执行服务，`--node worker-b` 对应站点配置中的 ID 和同名签名包。安装器加载应用镜像，校验节点身份和依赖，启动本机 Worker 并等待 Control 租约生效。成功标志是 `Ready: worker worker-b`。重试时保持原节点 ID、原数据盘和原节点材料。
+`install -d -m 0700` 创建仅管理员可访问的目录，`install -m 0600` 限制文件读取。核对 B 的数据路径后，将指纹和专属节点材料放到 B 的持久安装目录。`--role worker` 仅安装执行服务，`--node worker-b` 对应站点配置中的 ID 和同名签名包。安装器加载应用镜像，校验节点身份和依赖，启动本机 Worker 并等待 Control 租约生效。成功标志是 `Ready: worker worker-b`。重试时保持原节点 ID、原数据盘和原节点材料。
 
 <a id="verify-nodes"></a>
 
@@ -286,7 +355,7 @@ sudo cat /data/moss-server/site.fingerprint
 
 1. **在 B 准备环境和离线包。** 按 [1.1](#prerequisites) 检查 Docker 能力，按 [1.2](#unpack) 核验并解压与 A 相同的版本。
 2. **在 A 发出三个文件，在 B 安装到位。** 按 [1.5 的路径表和复制命令](#worker-install) 交付已更新的配置、已核对的指纹、B 专属的 tar。B 的 `inbox/` 中应有 `worker-b.tar`。
-3. **在 B 的解包目录启动。** 执行 `sudo ./deploy.sh --role worker --node worker-b`。安装器选择 B 的凭据、加载应用镜像并启动本机 Worker。出现 `Ready: worker worker-b` 后，执行 `sudo /data/moss-server/deploy.sh check --role worker --node worker-b`，确认连接检查通过。
+3. **在 B 的解包目录启动。** 执行 `sudo ./deploy.sh --install-dir "${ROOT:-/data/moss-server}" --role worker --node worker-b`。安装器选择 B 的凭据、加载应用镜像并启动本机 Worker。出现 `Ready: worker worker-b` 后，执行 `sudo /data/moss-server/deploy.sh check --role worker --node worker-b`，确认连接检查通过。
 4. **在 A 验收。** 执行 `sudo /data/moss-server/deploy.sh check --role web` 验证 Web 到 B 的访问，再执行 `sudo /data/moss-server/status.sh` 查看全站租约。应同时看到 `worker-a` 和 `worker-b` 为 `ready`。
 5. **用员工账号复核。** 从原专家读回扩容前写入的文件，再创建新专家、运行任务并核对实际分配节点。新专家按归属与可用容量选择节点。[员工任务验收](#用员工账号验收首笔任务)
 
@@ -319,9 +388,9 @@ sudo docker compose --env-file /data/moss-server/.env -p moss-office -f /data/mo
 
 本节适用于分开初始化、控制机不运行 Worker，或数据库、通信等角色使用独立主机的站点。
 
-需要分步初始化时，首次执行 `sudo ./deploy.sh --role all-in-one --node worker-a --defer-init`，看到 `waiting_init` 后在原解包目录执行 `sudo ./init.sh --role all-in-one --node worker-a`。控制面集中、Worker 分机时，控制机执行 `sudo ./deploy.sh --role control-host`，就绪后向每个 Worker 分发材料。
+需要分步初始化时，首次执行 `sudo ./deploy.sh --install-dir "${ROOT:-/data/moss-server}" --role all-in-one --node worker-a --defer-init`，看到 `waiting_init` 后在原解包目录执行 `sudo ./init.sh --install-dir "${ROOT:-/data/moss-server}" --role all-in-one --node worker-a`。控制面集中、Worker 分机时，控制机执行 `sudo ./deploy.sh --install-dir "${ROOT:-/data/moss-server}" --role control-host`，就绪后向每个 Worker 分发材料。
 
-分角色部署时，在唯一签发机执行 `sudo ./init.sh --prepare-site`。通过受保护渠道将 `/data/moss-server/enrollment/outbox/` 下对应角色或节点的 tar 交给接收机。以 worker-b 为例，在接收机的交接目录执行下列命令。先通过独立可信渠道核对 `site.fingerprint` 的内容。
+分角色部署时，在唯一签发机执行 `sudo ./init.sh --install-dir "${ROOT:-/data/moss-server}" --prepare-site`。通过受保护渠道将 `/data/moss-server/enrollment/outbox/` 下对应角色或节点的 tar 交给接收机。以 worker-b 为例，在接收机的交接目录执行下列命令。先通过独立可信渠道核对 `site.fingerprint` 的内容。
 
 ```sh
 sudo install -d -m 0700 /data/moss-server /data/moss-server/enrollment/inbox
@@ -335,18 +404,18 @@ sudo install -m 0600 worker-b.tar /data/moss-server/enrollment/inbox/worker-b.ta
 
 | 顺序 | 主机 | 包内命令 |
 | --- | --- | --- |
-| 1 | PG | `sudo ./deploy.sh --role pg` |
-| 2 | Control | `sudo ./deploy.sh --role control --defer-init`，随后 `sudo ./init.sh --role control --migrate-only` 完成两库迁移 |
-| 3 | 通信 | `sudo ./deploy.sh --role communication` |
-| 4 | Control | `sudo ./init.sh --role control` 完成初始化并启动 Control |
-| 5 | Web、Edge | 分别执行 `sudo ./deploy.sh --role web` 和 `sudo ./deploy.sh --role edge` |
-| 6 | 各 Worker | `sudo ./deploy.sh --role worker --node worker-b`，节点名按本机材料填写 |
+| 1 | PG | `sudo ./deploy.sh --install-dir "${ROOT:-/data/moss-server}" --role pg` |
+| 2 | Control | `sudo ./deploy.sh --install-dir "${ROOT:-/data/moss-server}" --role control --defer-init`，随后 `sudo ./init.sh --install-dir "${ROOT:-/data/moss-server}" --role control --migrate-only` 完成两库迁移 |
+| 3 | 通信 | `sudo ./deploy.sh --install-dir "${ROOT:-/data/moss-server}" --role communication` |
+| 4 | Control | `sudo ./init.sh --install-dir "${ROOT:-/data/moss-server}" --role control` 完成初始化并启动 Control |
+| 5 | Web、Edge | 分别执行 `sudo ./deploy.sh --install-dir "${ROOT:-/data/moss-server}" --role web` 和 `sudo ./deploy.sh --install-dir "${ROOT:-/data/moss-server}" --role edge` |
+| 6 | 各 Worker | `sudo ./deploy.sh --install-dir "${ROOT:-/data/moss-server}" --role worker --node worker-b`，节点名按本机材料填写 |
 
 `--defer-init` 在准备本机角色后返回 `waiting_init`。角色包含 PG 时会先启动并等待 PG。随后运行的 `init.sh` 复用站点配置和角色材料。`--migrate-only` 仅完成通信库与业务库迁移，之后仍要执行表中第 3、4 步。每个常驻角色应出现对应的 `Ready` 输出，再推进下一步。
 
 例如新站只把 PG 部署到 B，其余角色都在 A，则 `PG_ENDPOINT` 使用 B 的私网地址。先在 A 签发并向 B 交付 `pg.tar`。第 1 步在 B 执行，第 2 至 6 步依次在 A 的同一个解包目录执行，Worker 的 `--node` 填 A 的节点 ID。对已上线站点迁出既有 PG，需要另行安排两库备份、停写和数据切换。
 
-如果 Edge 单独部署，在 B 开始注册前，先在 Edge 机更新 `/data/moss-server/.env` 和 `/data/moss-server/enrollment/inbox/edge.tar`，重新执行 `sudo ./deploy.sh --role edge`。在该机执行以下命令，让运行中的代理载入新 Worker 的来源地址。项目名按 `SITE_ID` 替换。独立 Web 机也要同步持久配置，以便其连接检查覆盖 B。
+如果 Edge 单独部署，在 B 开始注册前，先在 Edge 机更新 `/data/moss-server/.env` 和 `/data/moss-server/enrollment/inbox/edge.tar`，重新执行 `sudo ./deploy.sh --install-dir "${ROOT:-/data/moss-server}" --role edge`。在该机执行以下命令，让运行中的代理载入新 Worker 的来源地址。项目名按 `SITE_ID` 替换。独立 Web 机也要同步持久配置，以便其连接检查覆盖 B。
 
 ```sh
 sudo docker compose --env-file /data/moss-server/.env -p moss-office -f /data/moss-server/docker-compose.yml exec -T edge nginx -t
@@ -359,7 +428,7 @@ sudo docker compose --env-file /data/moss-server/.env -p moss-office -f /data/mo
 
 ### 三机首装：数据库机、应用机、执行机
 
-这个例子使用三台 Linux amd64 主机。数据库机为 `192.168.10.20`，应用机为 `192.168.10.10`，执行机为 `192.168.10.30`。每台机器都解压同一份经过 SHA-256 校验的包。下列命令从各自的解包目录执行。三台的安装目录都选 `/data/moss-server`，各机的 `data/` 属于本机。
+这个例子使用三台 Linux amd64 主机。数据库机为 `192.168.10.20`，应用机为 `192.168.10.10`，执行机为 `192.168.10.30`。每台机器都解压同一份经过 SHA-256 校验的包。下列命令从各自的解包目录执行。在三台机器的 Bash 中分别设定 `ROOT=/data/moss-server`（或各自的自定义安装目录），各机的 `data/` 属于本机。两台接收机各自核对并填写本机的 `DATA_ROOT`。
 
 在应用机写入 `config/site.env` 并把同一份站点配置交给另外两台机器。下面的 HTTP 地址用于受控内网。HTTPS 的证书、域名和 CA 配置见第 1.3 节。
 
@@ -379,10 +448,10 @@ WORKERS='[{"id":"worker-a","ip":"192.168.10.30","port":18088,"slots":2}]'
 
 | 顺序 | 在哪里执行 | 操作和放行条件 |
 | --- | --- | --- |
-| 1 | 应用机 | `sudo ./init.sh --install-dir /data/moss-server --prepare-site`。保留签发私钥。用前述交接步骤把 `pg.tar` 交给数据库机，把 `worker-a.tar` 交给执行机。各接收机独立核对指纹，将角色包放到安装目录的 `enrollment/inbox/`。 |
-| 2 | 数据库机 | `sudo ./deploy.sh --install-dir /data/moss-server --role pg`。看到 `Ready: pg` 后，执行 `sudo docker compose --project-directory /data/moss-server ps`，确认 `pg` 健康。 |
-| 3 | 应用机 | `sudo ./deploy.sh --install-dir /data/moss-server --role communication,control,web,edge`。本次调用完成两库迁移并启动四个常驻服务。确认员工入口的 `/api/health/ready` 返回 200。 |
-| 4 | 执行机 | `sudo ./deploy.sh --install-dir /data/moss-server --role worker --node worker-a`。看到 `Ready: worker worker-a` 后，在应用机执行 `sudo /data/moss-server/status.sh`，确认同一节点为 `ready`。 |
+| 1 | 应用机 | `sudo ./init.sh --install-dir "$ROOT" --role communication,control,web,edge --prepare-site`。保留签发私钥。用前述交接步骤把 `pg.tar` 交给数据库机，把 `worker-a.tar` 交给执行机。各接收机独立核对指纹，将角色包放到安装目录的 `enrollment/inbox/`。 |
+| 2 | 数据库机 | `sudo ./deploy.sh --install-dir "$ROOT" --role pg`。看到 `Ready: pg` 后，执行 `sudo docker compose --project-directory /data/moss-server ps`，确认 `pg` 健康。 |
+| 3 | 应用机 | `sudo ./deploy.sh --install-dir "$ROOT" --role communication,control,web,edge`。本次调用完成两库迁移并启动四个常驻服务。确认员工入口的 `/api/health/ready` 返回 200。 |
+| 4 | 执行机 | `sudo ./deploy.sh --install-dir "$ROOT" --role worker --node worker-a`。看到 `Ready: worker worker-a` 后，在应用机执行 `sudo /data/moss-server/status.sh`，确认同一节点为 `ready`。 |
 | 5 | 员工浏览器 | 从 `PUBLIC_URL` 登录，核对两个平台的下载，按[首笔任务](#用员工账号验收首笔任务)创建专家、读写文件、提交任务。用执行编号在 Control 对照实际承接节点。 |
 
 `--role` 可接逗号分隔的角色。再次安装一个角色时，安装器读取本机 `installed.json`，将已安装角色与本次角色合并生成 YAML。运行 `sudo docker compose --project-directory /data/moss-server config --services` 可检查本机结果。应用机的常驻服务应当恰好是 `communication control web edge`，加上 `--profile bootstrap` 还会列出两个一次性迁移作业。
@@ -396,7 +465,7 @@ WORKERS='[{"id":"worker-a","ip":"192.168.10.30","port":18088,"slots":2}]'
 **1. 在签发机生成交付文件。** 在包的 `config/site.env` 填好实际私网 `PG_ENDPOINT=IP:端口`、其他角色地址及 Worker 清单。在解包目录执行以下命令。示例采用默认安装目录；包内 Python 通过无网络容器读取签发机上的 `authority.json`。DBA 只领取 `bootstrap.sql`。
 
 ```bash
-sudo ./init.sh --prepare-site --role communication,control,web,edge
+sudo ./init.sh --install-dir "${ROOT:-/data/moss-server}" --prepare-site --role communication,control,web,edge
 sudo install -d -m 0700 /data/moss-server/dba
 APP_ID=$(awk '$1 == "app" {print $3}' images.tsv)
 sudo docker run --rm --pull never --network none --read-only --cap-drop ALL --user 0 \
@@ -431,9 +500,9 @@ host    all         mosswork_app,im_app  ::/0       reject
 **4. 启动所选角色。** 下面以签发机兼作应用机、Worker 单独部署为例。两库就绪后，在应用机解包目录依次执行。分机时只在 Control 机运行迁移，在各机安装对应材料并选择本机角色。
 
 ```bash
-sudo ./init.sh --role control --migrate-only
-sudo ./deploy.sh --role communication
-sudo ./deploy.sh --role communication,control,web,edge
+sudo ./init.sh --install-dir "${ROOT:-/data/moss-server}" --role control --migrate-only
+sudo ./deploy.sh --install-dir "${ROOT:-/data/moss-server}" --role communication
+sudo ./deploy.sh --install-dir "${ROOT:-/data/moss-server}" --role communication,control,web,edge
 sudo /data/moss-server/status.sh
 sudo docker compose --env-file /data/moss-server/.env -p moss-office \
   -f /data/moss-server/docker-compose.yml --profile bootstrap config --services
@@ -488,8 +557,8 @@ sudo docker ps -a --no-trunc --filter "label=org.mosswork.node=$node" --filter "
 从本次要运行的版本包目录执行恢复命令。脚本调用 `confirm-stop` 核对旧 Worker 与子容器的 Docker 停止证据，通过后再替换代次、启动并检查就绪。若原容器缺失或证据不符，保留现状并核对原机备份。对于状态为 `unknown` 的任务，在同一 Compose 环境执行 `mosswork execution inspect RUN_ID`，按原操作号核对外部结果。
 
 ```bash
-sudo ./deploy.sh recover-worker --node "$node" --incarnation "$generation"
-sudo ./deploy.sh check --role worker --node "$node"
+sudo ./deploy.sh recover-worker --install-dir "${ROOT:-/data/moss-server}" --node "$node" --incarnation "$generation"
+sudo ./deploy.sh check --install-dir "${ROOT:-/data/moss-server}" --role worker --node "$node"
 ```
 
 恢复成功应看到 `Ready: worker worker-b` 和 `Checks passed`，再到 A 查询该节点的新代次与 `ready` 状态，读回原专家文件。
@@ -581,7 +650,7 @@ sha256sum source-volumes.json volumes.list > workspaces.sha256
 for volume in "${volumes[@]}"; do sha256sum "$volume.tar" >> workspaces.sha256; done
 ```
 
-**2. 在目标机准备空站。** 按[三机首装](#three-hosts)准备配置、指纹与签名包。启动目标 PG。在应用机从目标解包目录执行 `sudo ./deploy.sh --role communication,control,web,edge --defer-init`，在执行机执行 `sudo ./deploy.sh --role worker --node worker-a --defer-init`。`waiting_init` 表示本机已生成编排及目录，可进行数据恢复。下面的 `dc` 数组指定目标安装目录。示例使用 `/data/moss-server`；自定义安装根时，在以下所有应用、PG 和 Worker 命令中替换实际路径。
+**2. 在目标机准备空站。** 按[三机首装](#three-hosts)准备配置、指纹与签名包。启动目标 PG。在应用机从目标解包目录执行 `sudo ./deploy.sh --install-dir "${ROOT:-/data/moss-server}" --role communication,control,web,edge --defer-init`，在执行机执行 `sudo ./deploy.sh --install-dir "${ROOT:-/data/moss-server}" --role worker --node worker-a --defer-init`。`waiting_init` 表示本机已生成编排及目录，可进行数据恢复。下面的 `dc` 数组指定目标安装目录。示例使用 `/data/moss-server`；自定义安装根时，在以下所有应用、PG 和 Worker 命令中替换实际路径。
 
 ```bash
 dc=(sudo docker compose --project-directory /data/moss-server --profile bootstrap)
@@ -656,4 +725,4 @@ dc=(sudo docker compose --project-directory /data/moss-server --profile bootstra
   --source-volumes /source.json --restored-volumes /restored.json
 ```
 
-在应用机从**原目标解包目录**重跑 `sudo ./deploy.sh --role communication,control,web,edge`，等待两库迁移及常驻服务就绪。在执行机重跑 `sudo ./deploy.sh --role worker --node worker-a`。用原员工凭据登录，检查专家 ID、原会话回答、附件和文件 SHA-256，再在同一专家上执行新任务。核对 Control 的节点、执行回执及目标沙箱。通过前保留源站备份及停写状态。切换后回退时，先冻结新写入并核对新增数据，再用配套备份和原版本恢复入口。
+在应用机从**原目标解包目录**重跑 `sudo ./deploy.sh --install-dir "${ROOT:-/data/moss-server}" --role communication,control,web,edge`，等待两库迁移及常驻服务就绪。在执行机重跑 `sudo ./deploy.sh --install-dir "${ROOT:-/data/moss-server}" --role worker --node worker-a`。用原员工凭据登录，检查专家 ID、原会话回答、附件和文件 SHA-256，再在同一专家上执行新任务。核对 Control 的节点、执行回执及目标沙箱。通过前保留源站备份及停写状态。切换后回退时，先冻结新写入并核对新增数据，再用配套备份和原版本恢复入口。
