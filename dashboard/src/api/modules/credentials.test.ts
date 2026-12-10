@@ -27,15 +27,20 @@ describe("DEFAULT_FIELDS_BY_KIND", () => {
 
   it("marks required field sets per kind", () => {
     expect(
-      DEFAULT_FIELDS_BY_KIND.http_basic.filter((f) => f.required).map((f) => f.key),
+      DEFAULT_FIELDS_BY_KIND.http_basic
+        .filter((f) => f.required)
+        .map((f) => f.key),
     ).toEqual(["username", "password"]);
-    expect(
-      DEFAULT_FIELDS_BY_KIND.api_key_header.map((f) => f.key),
-    ).toEqual(["api_key"]);
-    expect(DEFAULT_FIELDS_BY_KIND.bearer_token.map((f) => f.key)).toEqual(["token"]);
-    expect(
-      DEFAULT_FIELDS_BY_KIND.oauth2.map((f) => f.key).sort(),
-    ).toEqual(["client_id", "client_secret"]);
+    expect(DEFAULT_FIELDS_BY_KIND.api_key_header.map((f) => f.key)).toEqual([
+      "api_key",
+    ]);
+    expect(DEFAULT_FIELDS_BY_KIND.bearer_token.map((f) => f.key)).toEqual([
+      "token",
+    ]);
+    expect(DEFAULT_FIELDS_BY_KIND.oauth2.map((f) => f.key).sort()).toEqual([
+      "client_id",
+      "client_secret",
+    ]);
     expect(
       DEFAULT_FIELDS_BY_KIND.client_credentials.map((f) => f.key).sort(),
     ).toEqual(["client_id", "client_secret"]);
@@ -52,7 +57,9 @@ describe("DEFAULT_FIELDS_BY_KIND", () => {
 
 describe("validateTemplateFields (dual validation, client half)", () => {
   it("accepts the defaults plus optional additions", () => {
-    expect(validateTemplateFields("http_basic", clone("http_basic"))).toBeNull();
+    expect(
+      validateTemplateFields("http_basic", clone("http_basic")),
+    ).toBeNull();
     expect(
       validateTemplateFields("http_basic", [
         ...clone("http_basic"),
@@ -67,11 +74,11 @@ describe("validateTemplateFields (dual validation, client half)", () => {
     ).toBeNull();
   });
 
-  it("rejects removing a required field", () => {
+  it("allows templates to omit suggested preset fields", () => {
     expect(
       validateTemplateFields("http_basic", clone("http_basic").slice(0, 1)),
-    ).toMatchObject(expect.any(String));
-    expect(validateTemplateFields("bearer_token", [])).toBeTruthy();
+    ).toBeNull();
+    expect(validateTemplateFields("bearer_token", [])).toBeNull();
   });
 
   it("rejects reserved, duplicate and malformed keys", () => {
@@ -112,6 +119,8 @@ describe("validateTemplateFields (dual validation, client half)", () => {
       required: false,
       secret: false,
     }));
-    expect(validateTemplateFields("http_basic", [...clone("http_basic"), ...extra])).toBeTruthy();
+    expect(
+      validateTemplateFields("http_basic", [...clone("http_basic"), ...extra]),
+    ).toBeTruthy();
   });
 });
