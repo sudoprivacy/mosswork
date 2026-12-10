@@ -5,7 +5,7 @@ import os
 import secrets
 from urllib.parse import urlsplit
 
-from provisioning import STATE, atomic, encode, material, require
+from provisioning import STATE, atomic, encode, fingerprint, material, require
 
 
 def health(url):
@@ -78,7 +78,29 @@ def proxy(settings, role_root):
     atomic(role_root / "nginx" / "site.conf", ("\n".join(blocks) + "\n").encode(), 0o644)
 
 
-def render(settings, targets, root, bundle, images, gid):
+def pg_connection(settings, value, files, purpose):
+    business = purpose == "business"
+    variable = "MOSSWORK_DATABASE_URL" if business else "MOSSWORK_IM_DATABASE_URL"
+    if settings["PG_MODE"] == "issued":
+        user, secret, db = (
+            ("mosswork_app", "db", "mosswork") if business else ("im_app", "im_db", "mosswork_im")
+        )
+        return {variable: f"postgresql://{user}:{value[secret]}@{settings['PG_ENDPOINT']}/{db}"}, []
+    connection = value[purpose + "_pg"]
+    name = purpose + "-pg.url"
+    atomic(files / name, connection["url"].encode(), 0o400, 1000)
+    volumes = [f"{files / name}:/run/secrets/{name}:ro"]
+    if "ca" in connection:
+        ca = purpose + "-pg-ca.pem"
+        atomic(files / ca, connection["ca"].encode(), 0o400, 1000)
+        volumes.append(f"{files / ca}:/run/secrets/{ca}:ro")
+    return {
+        variable + "_FILE": "/run/secrets/" + name,
+        "MOSSWORK_OFFLINE_PG_FINGERPRINT": fingerprint(value["issuer"]),
+    }, volumes
+
+
+def render(settings, targets, root, bundle, images, gid, *, check_only=False):
     services = {}
     for target in targets:
         value = material(settings, target)
@@ -113,10 +135,12 @@ def render(settings, targets, root, bundle, images, gid):
                 atomic(app / "config.json", b"{}\n", 0o600, 1000)
             volumes.append(f"{app}:/data/.mosswork" + (":ro" if role == "web" else ""))
             mount("identity", "im_identity", "MOSSWORK_IM_IDENTITY_KEY_FILE")
+            business_env, business_volumes = pg_connection(settings, value, files, "business")
+            volumes.extend(business_volumes)
             env.update(
+                **business_env,
                 HOME="/data",
                 MOSSWORK_HOME="/data/.mosswork",
-                MOSSWORK_DATABASE_URL=f"postgresql://mosswork_app:{value['db']}@{settings['PG_ENDPOINT']}/mosswork",
                 MOSSWORK_DATABASE_POOL_MIN="1",
                 MOSSWORK_DATABASE_POOL_MAX="4",
                 MOSSWORK_IM_URL="http://" + settings["IM_ENDPOINT"],
@@ -219,6 +243,7 @@ def render(settings, targets, root, bundle, images, gid):
                     "user": "1000:1000",
                     "environment": init_env,
                     "volumes": [
+                        *business_volumes,
                         str(app) + ":/data/.mosswork",
                         f"{bundle}/compose/initialize.py:/initialize.py:ro",
                         f"{bundle}/compose/restore_monolith.py:/restore_monolith.py:ro",
@@ -226,19 +251,35 @@ def render(settings, targets, root, bundle, images, gid):
                     "command": ["python", "/initialize.py"],
                     "profiles": ["bootstrap"],
                 }
+                im_env, im_volumes = pg_connection(settings, value, files, "communication")
+                if settings["PG_MODE"] == "customer":
+                    services["pg-preflight"] = {
+                        "image": service["image"],
+                        "pull_policy": "never",
+                        "user": "1000:1000",
+                        "environment": {**business_env, **im_env},
+                        "volumes": [
+                            *business_volumes,
+                            *im_volumes,
+                            f"{bundle}/compose/check_customer_pg.py:/check_customer_pg.py:ro",
+                        ],
+                        "command": ["python", "/check_customer_pg.py", "--check"],
+                        "profiles": ["bootstrap"],
+                    }
                 services["im-migrate"] = {
                     "image": images["im"]["ref"],
                     "pull_policy": "never",
                     "environment": {
-                        "MOSSWORK_IM_DATABASE_URL": f"postgresql://im_app:{value['im_db']}@{settings['PG_ENDPOINT']}/mosswork_im",
+                        **im_env,
                         "MOSSWORK_IM_IDENTITY_KEY_FILE": "/run/migration-key",
                         "MOSSWORK_IM_CURSOR_KEY_FILE": "/run/migration-key",
                     },
-                    "volumes": [f"{files}/im_identity:/run/migration-key:ro"],
+                    "volumes": [*im_volumes, f"{files}/im_identity:/run/migration-key:ro"],
                     "command": ["--migrate"],
                     "profiles": ["bootstrap"],
                 }
-                atomic(STATE / "initial-admin", ("admin\n" + value["admin"] + "\n").encode())
+                if not check_only:
+                    atomic(STATE / "initial-admin", ("admin\n" + value["admin"] + "\n").encode())
         elif role == "pg":
             pgdata = folder / "data"
             pgdata.mkdir(exist_ok=True)
@@ -268,8 +309,10 @@ def render(settings, targets, root, bundle, images, gid):
             volumes.append(f"{media}:/data/media")
             mount("identity", "identity", "MOSSWORK_IM_IDENTITY_KEY_FILE")
             mount("cursor", "cursor", "MOSSWORK_IM_CURSOR_KEY_FILE")
+            im_env, im_volumes = pg_connection(settings, value, files, "communication")
+            volumes.extend(im_volumes)
             env.update(
-                MOSSWORK_IM_DATABASE_URL=f"postgresql://im_app:{value['im_db']}@{settings['PG_ENDPOINT']}/mosswork_im",
+                **im_env,
                 MOSSWORK_IM_MEDIA_ROOT="/data/media",
             )
             service["ports"] = [settings["IM_ENDPOINT"] + ":8090"]

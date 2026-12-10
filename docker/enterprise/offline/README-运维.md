@@ -11,6 +11,7 @@
 | A 已上线，现在接入新执行机 | [第 2 节](#expand) | 先在 A 登记一个新节点，再在新机安装 Worker。首装已预登记的节点直接使用原凭据。 |
 | PG 独占一机、应用四角色一机、Worker 独占一机 | [三机首装](#three-hosts) | 在应用机签发，依次启动数据库机、应用机、执行机。 |
 | PG、通信、Control、Web、Edge 各有指定主机 | [首装与角色拆分](#首装与角色拆分) | 先在签发机准备材料，各主机按依赖顺序安装自己的角色。 |
+| 客户直接交付两个库及各自账号或连接串 | [接入客户给定的两个库](#customer-pg) | 在签发机录入两套连接，由 Control 核对归属并迁移表结构。 |
 | DBA 提供既有 PostgreSQL 实例供新站使用 | [外部 PostgreSQL 首装](#external-pg) | 签发机生成 SQL，DBA 创建两个专用空库，应用机显式选择不含 `pg` 的角色。 |
 | 已有服务，需要换包或从旧单体迁入 | [识别安装](#installation-layout) → [升级备份](#upgrade-backup) 或 [旧单体迁移](#monolith) | 先核对原编排和数据归属，再选择维护流程。 |
 
@@ -34,6 +35,7 @@ GitHub Actions 的 `offline-compose-v0.0.18-linux-amd64.zip` 是下载外包装�
 | `compose/manage.py`、`compose/provisioning.py`、`compose/render.py`、`compose/checks.py` | 安装器分别用它们协调安装操作、签发与校验角色材料、生成本机编排、检查监听端口和跨机连接。 |
 | `compose/init-databases.sh`、`compose/initialize.py` | 前者在包内 PG 首次初始化时建库和账号，后者在 Control 的一次性作业中检查站点身份并初始化业务。 |
 | `compose/lifecycle_package.py`、`compose/lifecycle_worker.py` | 运维脚本分别用它们校验升级包和原角色记录、排空 Worker 并取得停止证明。 |
+| `config/customer-pg.json.example`、`compose/customer_pg.py`、`compose/check_customer_pg.py` | 客户供库配置示例。签发机读取两套连接，Control 用独立作业核对数据库归属和迁移权限。 |
 | `compose/external_pg.py`、`compose/restore_monolith.py` | 仅在对应流程使用。前者为外部 PostgreSQL 的 DBA 生成建库 SQL，后者用于把旧单体备份迁入多角色站点。 |
 
 每台机器的 `docker-compose.yml`、`installed.json`、`releases/`、`current` 和站点凭据在安装过程中生成。保留原交付归档及摘要，以便在新增角色或恢复主机时重新导入镜像。
@@ -46,6 +48,7 @@ GitHub Actions 的 `offline-compose-v0.0.18-linux-amd64.zip` 是下载外包装�
 | --- | --- | --- |
 | 解包目录的 `config/site.env.example` | 新机准备阶段 | 保留样例，从这里复制首装配置。 |
 | 解包目录的 `config/site.env` | 该机首次签发或安装 | 填写本站拓扑。安装目录尚无配置时，安装器将它以 `0600` 复制为安装目录的 `.env`。 |
+| 签发机安装目录的 `customer-pg.json` | 选择 `PG_MODE=customer` 时 | 用包内 `config/customer-pg.json.example` 填写两个数据库的连接，权限为 `0600`。其他机器只领取本角色的签名包。 |
 | 安装目录的 `.env` | 从首次签发或安装起 | 这是该机持续使用的配置。已有此文件时安装器直接读取它。后续从新解包目录重跑也沿用原配置。 |
 
 例如，选择安装到 `/srv/moss-server` 后，配置路径为 `/srv/moss-server/.env`。默认安装到 `/data/moss-server` 时，对应路径就是 `/data/moss-server/.env`。运维也可以在首装前直接准备好安装目录的 `.env`。如果交付方还在**解包目录顶层**放了 `.env`，并且安装目录尚无配置，安装器优先从这份顶层文件复制，其次读取 `config/site.env`。标准交付包只带模板。
@@ -508,7 +511,64 @@ sudo docker compose --env-file /data/moss-server/.env -p moss-office \
   -f /data/moss-server/docker-compose.yml --profile bootstrap config --services
 ```
 
-更换 `moss-office` 为本站项目名。上述新装应用机应有四个常驻角色和 `im-migrate`、`initialize` 两个作业，列表中应无 `pg`。Worker 按节点包部署后，从 Web 与 Worker 各执行对应的 `deploy.sh check`，核对租约、登录、员工任务和通信读写。外部 PG 由 DBA 启停与备份。`all-in-one`、`control-host` 会选入本地 PG；对已有包内 PG 的站点，改变选角不会迁出原库。[升级备份](#upgrade-backup)
+更换 `moss-office` 为本站项目名。上述新装应用机应有四个常驻角色和 `im-migrate`、`initialize` 两个作业，列表中应无 `pg`。Worker 按节点包部署后，从 Web 与 Worker 各执行对应的 `deploy.sh check`，核对租约、登录、员工任务和通信读写。外部 PG 由 DBA 启停与备份。在默认 `PG_MODE=issued` 下，`all-in-one`、`control-host` 会选入本地 PG；对已有包内 PG 的站点，改变选角不会迁出原库。[升级备份](#upgrade-backup)
+
+<a id="customer-pg"></a>
+
+### 接入客户给定的两个库
+
+业务库保存员工账号、任务和节点状态，通信库保存同事聊天记录。客户的一台 PostgreSQL 服务器可以同时放这两个库，也可以将它们放在不同服务器上。
+
+可将下面这段发给客户的数据库管理员（DBA）。
+
+> 请为 mosswork 准备业务、通信两个专用空库。请分别提供服务器地址、端口、库名、账号和密码，或提供两条完整的 PostgreSQL 连接串，并标明各自用途。账号需要能创建和更新各自库里的表。如需使用贵方的数据库证书，请一并提供。密码请通过约定的私密渠道交付。
+
+首次安装要求两库的 `public` 为空，账号默认使用 `public`，有 `USAGE`、`CREATE` 权限，后续能修改本应用创建的对象。请使用可写且支持会话级 advisory lock 的连接。运行账号无需实例管理员、建库或建角色权限。
+
+1. **准备站点配置。** 在每台主机使用的站点配置里设置 `PG_MODE=customer` 并删除 `PG_ENDPOINT` 行。地址、端口、角色和安装目录仍按前文填写。这个模式会从 `control-host` 和 `all-in-one` 自动去掉包内 PG。显式选择 `--role pg` 会报错。
+2. **在唯一签发机录入连接。** 在解包目录执行以下命令。将 `ROOT` 改为实际安装目录。旧路径布局中，私密文件应放在签发机持久 `.env` 所在的实际站点目录。每个库独立选择分字段或 `url` 形式。分字段密码按原文填写，JSON 转义遵循 JSON 规则。URL 内用户名、密码、库名中的特殊字符应百分号编码，例如 `@` 写作 `%40`。每条 URL 指向一个主机和一个数据库。
+
+```bash
+ROOT=/data/moss-server
+sudo install -d -m 0700 "$ROOT"
+sudo install -m 0600 config/customer-pg.json.example "$ROOT/customer-pg.json"
+sudoedit "$ROOT/customer-pg.json"
+```
+
+**实际填写示例**（默认位置为签发机的 `/data/moss-server/customer-pg.json`）。示例中，客户给了业务库的五项信息，运维逐项填在 `business` 中。通信库拿到的是一整条连接串，填在 `communication.url` 中。两个库也可以都逐项填，或都填连接串。
+
+```json
+{
+  "business": {
+    "host": "pg-app.customer.example",
+    "port": 5432,
+    "database": "assistant_data",
+    "user": "assistant_owner",
+    "password": "REPLACE_WITH_CUSTOMER_PASSWORD",
+    "sslmode": "verify-full"
+  },
+  "communication": {
+    "url": "postgresql://chat_owner:REPLACE_WITH_ENCODED_PASSWORD@pg-chat.customer.example:5433/chat_data?sslmode=verify-full"
+  }
+}
+```
+
+`host` 是数据库服务器地址，`port` 是端口，`database` 是要进入的库名，`user` 和 `password` 是该库的账号和密码。将示例里的地址、库名、账号和密码占位符替换成客户给的值。如果两个库在同一服务器的同一端口，两处填写相同的地址和端口，各自使用对应的库名与凭据。`sslmode=verify-full` 表示连接时核对服务器证书和主机名，证书放置见下一步。
+
+3. **配置数据库 TLS。** 推荐两个连接都用 `sslmode=verify-full`，主机名与服务端证书 SAN 匹配。使用内部 CA 或客户提供 CA 文件时，在签发机安装相应的 PEM 公共证书链，业务库放 `$ROOT/pg-ca/business.pem`，通信库放 `$ROOT/pg-ca/communication.pem`。两库共用 CA 时将同一份证书分别安装到这两个路径。签发时会将证书随相应角色交付，生成连接指向容器内证书路径。使用系统 CA 的 PostgreSQL URL 可显式填写 `sslmode=verify-full&sslrootcert=system`，需两个运行镜像都信任该 CA。DBA 放行业务库来自 Web、Control 和各 Worker 的连接，通信库放行 Control 迁移作业和通信服务的连接。
+4. **签发、检查并启动。** 以下以应用机兼任签发机、Worker 独立为例。在应用机的解包目录执行以下命令。
+
+```bash
+sudo ./init.sh --install-dir "$ROOT" --role control-host --prepare-site
+sudo ./deploy.sh check --install-dir "$ROOT" --role control
+sudo ./deploy.sh --install-dir "$ROOT" --role control-host
+```
+
+`check --role control` 从 Control 的容器网络用两套账号做只读检查。部署时 `pg-preflight` 再次核对两库，记录本站签发指纹与数据库用途，随后 `im-migrate`、`initialize` 各迁移自己的库。两条连接指到同库、权限不足、库已有其他站点的数据或证书不符时，先按业务库或通信库的报错核对。部署后请保留 Control 站点目录的 `customer-pg.bound`。分机部署时先在 Control 机完成检查及迁移，再启动通信、Control、Web 和 Edge，见[首装与角色拆分](#首装与角色拆分)。
+
+5. **部署 Worker 并验收。** 按前文交接站点 `.env`、指纹与该 Worker 的签名包。在执行机运行 `sudo ./deploy.sh --install-dir "$ROOT" --role worker --node worker-b`，将节点名改为实际值。按第 1 节复验员工登录、任务完成和通信读写。扩容沿用 `add-worker`。常驻 Web、Control、Worker 只取得业务连接，通信服务只取得通信连接，Edge 无数据库凭据。完整 `customer-pg.json` 留在签发机，随签发状态私密备份。
+
+重启、重跑和升级都沿用客户凭据。DBA 轮换同一目标库的密码时，应在维护窗口停写并停止相关角色，更新签发机私密文件，重新运行 `--prepare-site`，交接更新的签名包，再按原顺序启动。已有站点切换数据库模式或更换实例、库名时，需要另行停写、备份、恢复与验收。备份业务库与通信库时分别使用客户给定的主机、端口和实际库名，并保留两库的站点绑定记录。
 
 ## 中断与 Worker 恢复
 

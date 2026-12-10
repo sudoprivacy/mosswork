@@ -22,6 +22,7 @@ _VALID_DRIVERS = frozenset({"sqlite", "postgresql"})
 
 _DATABASE_ENV_KEYS = (
     "MOSSWORK_DATABASE_URL",
+    "MOSSWORK_DATABASE_URL_FILE",
     "MOSSWORK_DATABASE_DRIVER",
     "MOSSWORK_DATABASE_SQLITE_PATH",
     "MOSSWORK_DATABASE_HOST",
@@ -320,6 +321,19 @@ def _coerce_bool(name: str, value: str, default: bool) -> bool:
     return default
 
 
+def database_url_from_env() -> str:
+    """Read the business database URL, including the offline role's mounted secret."""
+    url = os.environ.get("MOSSWORK_DATABASE_URL", "")
+    path = os.environ.get("MOSSWORK_DATABASE_URL_FILE")
+    if path:
+        if url:
+            raise ValueError("Set only one of MOSSWORK_DATABASE_URL and MOSSWORK_DATABASE_URL_FILE")
+        url = Path(path).read_text(encoding="utf-8").rstrip("\r\n")
+        if not url:
+            raise ValueError("Empty MOSSWORK_DATABASE_URL_FILE")
+    return url
+
+
 def _parse_database_url(url: str) -> dict[str, Any]:
     parsed = urlparse(url)
     if parsed.scheme not in ("postgresql", "postgres"):
@@ -406,8 +420,8 @@ def parse_database_config(merged: dict[str, Any]) -> DatabaseConfig:
 
 def _apply_database_env(merged_db: dict[str, Any]) -> dict[str, Any]:
     out = dict(merged_db)
-    if v := os.environ.get("MOSSWORK_DATABASE_URL"):
-        out.update(_parse_database_url(v))
+    if url := database_url_from_env():
+        out.update(_parse_database_url(url))
     if v := os.environ.get("MOSSWORK_DATABASE_DRIVER"):
         out["driver"] = v.strip().lower()
     if v := os.environ.get("MOSSWORK_DATABASE_SQLITE_PATH"):

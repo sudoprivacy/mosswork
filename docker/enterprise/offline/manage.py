@@ -150,6 +150,10 @@ def main():
         require(node in workers, "Choose a configured --node")
         selected.remove("worker")
         selected.append(node)
+    require(
+        settings["PG_MODE"] != "customer" or "pg" not in selected,
+        "Customer PG cannot run a local pg role",
+    )
     if action == "ports":
         host_ports(settings, selected)
         return
@@ -159,6 +163,10 @@ def main():
     prior = json.loads(record.read_bytes()) if record.exists() else []
     pending = json.loads(journal.read_bytes()) if journal.exists() else []
     targets = list(dict.fromkeys([*prior, *selected]))
+    require(
+        settings["PG_MODE"] != "customer" or "pg" not in targets,
+        "Existing pg role requires a database migration",
+    )
     require(
         set(prior) <= set(ROLES) | workers.keys(),
         "Missing original role definition; restore site.env",
@@ -176,7 +184,7 @@ def main():
         "Restore original installed.json",
     )
     saved = storage(root, prior, targets, pending, identity, bool(os.environ.get("PG_SEEN")))
-    if action in ("issue", "add-worker"):
+    if action in ("issue", "prepare", "add-worker"):
         require(
             (STATE / "authority.json").is_file() or not (prior or pending or identity),
             "Missing original site authority; restore site backup",
@@ -213,12 +221,16 @@ def main():
         # Only the source roles need a probe container. Keep generated files transient.
         scratch = Path(args[0])
         sources = [target for target in selected if target == "web" or target in workers]
+        if settings["PG_MODE"] == "customer" and "control" in selected:
+            sources.append("control")
         for target in sources:
             if target in prior and target in workers:
                 atomic(
                     scratch / target / "incarnation", (root / target / "incarnation").read_bytes()
                 )
-        model = render(settings, sources, scratch, Path(release), manifest["images"], gid)
+        model = render(
+            settings, sources, scratch, Path(release), manifest["images"], gid, check_only=True
+        )
         write_model(scratch / "docker-compose.yml", settings["SITE_ID"], model)
         return
     require(action == "render", "Unknown management action")

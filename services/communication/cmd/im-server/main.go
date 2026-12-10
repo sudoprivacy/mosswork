@@ -32,10 +32,22 @@ func main() {
 	defer cancel()
 	st, e := store.Open(ctx, cfg.DatabaseURL, cfg.Resource.PoolMaxConns)
 	if e != nil {
-		log.Error("database unavailable", "error", e)
+		if os.Getenv("MOSSWORK_IM_DATABASE_URL_FILE") != "" {
+			log.Error("communication database connection failed; check credentials, network and TLS")
+		} else {
+			log.Error("database unavailable", "error", e)
+		}
 		os.Exit(2)
 	}
 	defer st.Close()
+	if expected := os.Getenv("MOSSWORK_OFFLINE_PG_FINGERPRINT"); expected != "" {
+		var fingerprint string
+		e = st.Pool.QueryRow(ctx, "SELECT fingerprint FROM public.mosswork_offline_binding WHERE purpose='communication'").Scan(&fingerprint)
+		if e != nil || fingerprint != expected {
+			log.Error("communication database binding missing or belongs to another site")
+			os.Exit(2)
+		}
+	}
 	if *migrate {
 		if _, e = st.Migrate(ctx); e != nil {
 			log.Error("migration failed", "error", e)

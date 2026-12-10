@@ -80,11 +80,18 @@ def config(path):
     )
     settings["EDGE_IP"] = private_ip(settings["EDGE_IP"])
     ports = set()
-    for key in ("PG_ENDPOINT", "IM_ENDPOINT", "WEB_ENDPOINT", "CONTROL_ENDPOINT"):
+    pg_mode = settings.setdefault("PG_MODE", "issued")
+    require(pg_mode in ("issued", "customer"), "PG_MODE must be issued or customer")
+    endpoints = ["IM_ENDPOINT", "WEB_ENDPOINT", "CONTROL_ENDPOINT"]
+    if pg_mode == "issued":
+        endpoints.append("PG_ENDPOINT")
+    else:
+        require(not settings.get("PG_ENDPOINT"), "Remove PG_ENDPOINT when PG_MODE=customer")
+    for key in endpoints:
         addr = endpoint(settings[key])
         ports.add(addr)
         settings[key] = addr
-    require(len(ports) == 4, "Conflicting backend ports")
+    require(len(ports) == len(endpoints), "Conflicting backend ports")
     for key in ("PUBLIC_URL", "CONTROL_URL"):
         value = site_origin(settings[key], key, settings["EDGE_IP"])
         parsed = urlsplit(value)
@@ -110,6 +117,7 @@ def config(path):
             and NODE.fullmatch(name)
             and name not in workers
             and name not in (*ROLES, "initialize", "im-migrate")
+            and not (pg_mode == "customer" and name == "pg-preflight")
             and addr not in ports
             and type(item["slots"]) is int
             and 1 <= item["slots"] <= 4096,
@@ -245,6 +253,8 @@ def signed_routes(settings, target):
             "WORKERS",
         ),
     }.get(target, ("PUBLIC_URL",))
+    if settings["PG_MODE"] == "customer":
+        keys = ("PG_MODE", *(key for key in keys if key != "PG_ENDPOINT"))
     routes = {key: settings[key] for key in keys}
     if target == "web":
         routes["primary_worker"] = next(iter(settings["WORKERS"].values()))
@@ -254,9 +264,28 @@ def signed_routes(settings, target):
 def issue(settings, action, selected):
     store = STATE / "authority.json"
     pin = STATE / "site.fingerprint"
+    customer = settings["PG_MODE"] == "customer"
+    if customer:
+        from customer_pg import read_connections
+
+        db_targets, connections = read_connections(STATE)
+        connection_hash = hashlib.sha256(encode(connections)).hexdigest()
     if store.exists():
         authority = json.loads(store.read_bytes())
         require(authority["site"] == settings["SITE_ID"], "Site identity mismatch")
+        require(
+            customer == ("customer_targets" in authority),
+            "Changing database mode requires migration",
+        )
+        if customer:
+            require(
+                authority["customer_targets"] == db_targets,
+                "Customer database target changed; use a reviewed migration",
+            )
+            require(
+                action == "prepare" or authority["customer_connection_hash"] == connection_hash,
+                "Customer credentials or TLS settings changed; reissue with --prepare-site",
+            )
         require(
             "grant_key" in authority,
             "Legacy shared signing key; migrate the enrollment authority and independently verify the new site fingerprint",
@@ -277,8 +306,14 @@ def issue(settings, action, selected):
         )
         authority = {
             key: secrets.token_hex(32)
-            for key in ("db", "im_db", "pg", "identity", "cursor", "admin")
+            for key in (
+                ("identity", "cursor", "admin")
+                if customer
+                else ("db", "im_db", "pg", "identity", "cursor", "admin")
+            )
         }
+        if customer:
+            authority["customer_targets"] = db_targets
         authority.update(
             site=settings["SITE_ID"],
             tokens={},
@@ -286,6 +321,8 @@ def issue(settings, action, selected):
             key=new_private_key(),
             grant_key=new_private_key(),
         )
+    if customer:
+        authority["customer_connection_hash"] = connection_hash
     key = serialization.load_pem_private_key(authority["key"].encode(), password=None)
     public = pem(key)
     require(
@@ -328,6 +365,8 @@ def issue(settings, action, selected):
         if name not in revoked
     }
     for target in (*ROLES, *workers):
+        if customer and target == "pg":
+            continue
         fields = {
             "site": settings["SITE_ID"],
             "target": target,
@@ -343,8 +382,13 @@ def issue(settings, action, selected):
             "cursor": ("communication",),
             "admin": ("control",),
         }.items():
-            if target in recipients:
+            if target in recipients and not (customer and field in ("db", "im_db", "pg")):
                 fields[field] = authority[field]
+        if customer:
+            if target in ("control", "web", *workers):
+                fields["business_pg"] = connections["business"]
+            if target in ("control", "communication"):
+                fields["communication_pg"] = connections["communication"]
         if target == "control":
             fields["key"] = authority["grant_key"]
             fields["registry"] = registry
@@ -354,9 +398,10 @@ def issue(settings, action, selected):
                 worker=workers[target],
                 control=settings["CONTROL_URL"],
                 edge=settings["EDGE_IP"],
-                pg_endpoint=settings["PG_ENDPOINT"],
                 im_endpoint=settings["IM_ENDPOINT"],
             )
+            if not customer:
+                fields["pg_endpoint"] = settings["PG_ENDPOINT"]
             if ca is not None:
                 fields["ca"] = ca
         payload = encode(fields)
@@ -408,14 +453,14 @@ def material(settings, target):
                 value["worker"],
                 value["control"],
                 value["edge"],
-                value["pg_endpoint"],
+                value.get("pg_endpoint"),
                 value["im_endpoint"],
             )
             == (
                 settings["WORKERS"][target],
                 settings["CONTROL_URL"],
                 settings["EDGE_IP"],
-                settings["PG_ENDPOINT"],
+                settings.get("PG_ENDPOINT") or None,
                 settings["IM_ENDPOINT"],
             ),
             "Signed worker configuration differs",

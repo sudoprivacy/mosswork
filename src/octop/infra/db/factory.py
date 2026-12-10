@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
+from typing import Any
 
 from octop.config import MossworkConfig, database_env_configured
 from octop.infra.db.pool import DatabasePool, PostgresPool, SqlitePool
@@ -31,6 +33,15 @@ def should_defer_control_plane_db(config: MossworkConfig, paths: PathLayout) -> 
     return not resolve_sqlite_db_path(config, paths).exists()
 
 
+def require_business_binding(conn: Any, fingerprint: str) -> None:
+    """Verify a customer database before running application or maintenance SQL."""
+    row = conn.execute(
+        "SELECT fingerprint FROM public.mosswork_offline_binding WHERE purpose='business'"
+    ).fetchone()
+    if not row or row[0] != fingerprint:
+        raise ValueError("Business database belongs to another site or purpose")
+
+
 def open_database(config: MossworkConfig, paths: PathLayout) -> DatabasePool:
     """Return a DB pool for the configured driver.
 
@@ -39,8 +50,16 @@ def open_database(config: MossworkConfig, paths: PathLayout) -> DatabasePool:
     """
     db_cfg = config.database
     if db_cfg.is_postgresql:
-        return PostgresPool(
+        pool = PostgresPool(
             db_cfg.postgresql_conninfo(), min_size=db_cfg.pool_min, max_size=db_cfg.pool_max
         )
+        if fingerprint := os.environ.get("MOSSWORK_OFFLINE_PG_FINGERPRINT"):
+            try:
+                with pool.connect() as conn:
+                    require_business_binding(conn, fingerprint)
+            except Exception:
+                pool.close()
+                raise
+        return pool
 
     return SqlitePool(resolve_sqlite_db_path(config, paths))

@@ -585,3 +585,123 @@ def test_interrupted_reauthorization_keeps_new_token_and_other_recipient(site, m
         site.material(enabled, "control")["registry"][NODE]
         == hashlib.sha256(token.encode()).hexdigest()
     )
+
+
+def test_customer_pg_material_and_worker_expansion(site, monkeypatch):
+    from urllib.parse import parse_qs, unquote, urlsplit
+
+    monkeypatch.syspath_prepend(str(OFFLINE))
+    config = settings(site, PG_MODE="customer", PG_ENDPOINT="")
+    path = site.STATE / "customer-pg.json"
+    entries = json.loads((OFFLINE / "config/customer-pg.json.example").read_bytes())
+    password = "p:@ /?$%+#汉字"
+    entries["business"]["password"] = password
+    entries["communication"]["url"] += "&application_name=customer-im"
+    path.write_text(json.dumps(entries))
+    path.chmod(0o600)
+    ca_dir = site.STATE / "pg-ca"
+    ca_dir.mkdir()
+    ca_bytes = certificate("customer-pg")[0].public_bytes(serialization.Encoding.PEM)
+    (ca_dir / "business.pem").write_bytes(ca_bytes)
+    site.issue(config, "issue", "")
+    assert not (site.STATE / "enrollment/outbox/pg.tar").exists()
+    assert (
+        not {"db", "im_db", "pg"} & json.loads((site.STATE / "authority.json").read_bytes()).keys()
+    )
+    for role in ("control", "web", NODE, "communication", "edge"):
+        packet = site.material(config, role)
+        assert ("business_pg" in packet) == (role in ("control", "web", NODE))
+        assert ("communication_pg" in packet) == (role in ("control", "communication"))
+    model = render(site, config, ["control", "web", NODE, "edge", "communication"], monkeypatch)
+    assert entries["communication"]["url"] not in json.dumps(model) and password not in json.dumps(
+        model
+    )
+    for role in (
+        "control",
+        "web",
+        NODE,
+        "initialize",
+        "im-migrate",
+        "communication",
+        "pg-preflight",
+    ):
+        svc = model[role]
+        mounts = {v.split(":")[1]: Path(v.split(":")[0]) for v in svc["volumes"]}
+        for purpose, key in (
+            ("business", "MOSSWORK_DATABASE_URL"),
+            ("communication", "MOSSWORK_IM_DATABASE_URL"),
+        ):
+            allowed = role == "pg-preflight" or (role in ("im-migrate", "communication")) == (
+                purpose == "communication"
+            )
+            assert (key + "_FILE" in svc["environment"]) == allowed
+            assert key not in svc["environment"]
+            if not allowed:
+                assert f"/run/secrets/{purpose}-pg.url" not in mounts
+                continue
+            secret = mounts[svc["environment"][key + "_FILE"]]
+            assert stat.S_IMODE(secret.stat().st_mode) == 0o400
+            if purpose == "business":
+                url = urlsplit(secret.read_text())
+                assert unquote(url.password) == password
+                assert mounts[parse_qs(url.query)["sslrootcert"][0]].read_bytes() == ca_bytes
+            else:
+                assert secret.read_text() == entries[purpose]["url"]
+    old = (site.STATE / "enrollment/outbox/worker-a.tar").read_bytes()
+    config["WORKERS"]["worker-b"] = {"id": "worker-b", "ip": "10.2.0.7", "port": 8444, "slots": 2}
+    site.issue(config, "add-worker", "worker-b")
+    assert (site.STATE / "enrollment/outbox/worker-a.tar").read_bytes() == old
+    assert (
+        site.material(config, "worker-b")["business_pg"]
+        == site.material(config, NODE)["business_pg"]
+    )
+    node_before = site.material(config, NODE)["business_pg"]
+    entries["business"]["password"] += "-rotated"
+    path.write_text(json.dumps(entries))
+    with pytest.raises(ValueError, match="prepare-site"):
+        site.issue(config, "add-worker", "worker-b")
+    site.issue(config, "prepare", "")
+    assert site.material(config, NODE)["business_pg"] != node_before
+    entries["business"]["host"] = "wrong.example"
+    path.write_text(json.dumps(entries))
+    with pytest.raises(ValueError, match="target changed"):
+        site.issue(config, "issue", "")
+    with pytest.raises(ValueError, match="mode requires migration"):
+        site.issue(settings(site), "issue", "")
+
+
+def test_invalid_customer_connections_hide_credentials(site, monkeypatch):
+    monkeypatch.syspath_prepend(str(OFFLINE))
+    config = settings(site, PG_MODE="customer", PG_ENDPOINT="")
+    path = site.STATE / "customer-pg.json"
+    url = "postgresql://user:private-fixture@db.example:5432/app"
+    for other in (
+        {"url": url},
+        {"url": url.replace("/app", "/im?host=other.example")},
+        {"url": url.replace(":5432", ":bad")},
+        {"url": url.replace("5432/app", "5432/im"), "password": "private-fixture"},
+    ):
+        path.write_text(json.dumps({"business": {"url": url}, "communication": other}))
+        path.chmod(0o600)
+        with pytest.raises(ValueError) as exc:
+            site.issue(config, "issue", "")
+        assert "private-fixture" not in str(exc.value)
+        assert not (site.STATE / "authority.json").exists()
+    path.chmod(0o644)
+    with pytest.raises(ValueError, match="0600"):
+        site.issue(config, "issue", "")
+
+
+def test_legacy_site_without_pg_mode(site):
+    cfg = settings(site)
+    site.issue(cfg, "issue", "")
+    original = (site.STATE / "enrollment/outbox/worker-a.tar").read_bytes()
+    path = site.STATE / "site.env"
+    path.write_text(
+        "\n".join(line for line in path.read_text().splitlines() if not line.startswith("PG_MODE="))
+    )
+    legacy = site.config(path)
+    assert legacy["PG_MODE"] == "issued"
+    assert site.material(legacy, NODE)["pg_endpoint"] == legacy["PG_ENDPOINT"]
+    site.issue(legacy, "issue", "")
+    assert original == (site.STATE / "enrollment/outbox/worker-a.tar").read_bytes()

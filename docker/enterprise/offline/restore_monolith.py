@@ -8,7 +8,9 @@ from pathlib import Path
 
 import psycopg
 
+from octop.config import database_url_from_env
 from octop.infra.backend.isolation import workspace_volume_name
+from octop.infra.db.factory import require_business_binding
 from octop.infra.execution.roles import initialize
 from octop.infra.execution.shards import worker_topology
 from octop.infra.utils.paths import PathLayout
@@ -50,6 +52,8 @@ def prepare(conn, site):
     tables = {
         row[0] for row in conn.execute("SELECT tablename FROM pg_tables WHERE schemaname='public'")
     }
+    if os.environ.get("MOSSWORK_OFFLINE_PG_FINGERPRINT"):
+        tables.discard("mosswork_offline_binding")
     if "offline_monolith_restore" in tables:
         row = conn.execute("SELECT site,complete FROM offline_monolith_restore").fetchone()
         require(row == (site, False), "Target already adopted or belongs to a different site")
@@ -136,7 +140,9 @@ def main():
     adopt.add_argument("--restored-volumes", required=True, type=Path)
     args = parser.parse_args()
     site = os.environ["MOSSWORK_OFFLINE_SITE"]
-    with psycopg.connect(os.environ["MOSSWORK_DATABASE_URL"], autocommit=True) as conn:
+    with psycopg.connect(database_url_from_env(), autocommit=True) as conn:
+        if fingerprint := os.environ.get("MOSSWORK_OFFLINE_PG_FINGERPRINT"):
+            require_business_binding(conn, fingerprint)
         conn.execute("SELECT pg_advisory_lock(1719071021)")
         if args.action == "prepare":
             prepare(conn, site)

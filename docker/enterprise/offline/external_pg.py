@@ -27,6 +27,8 @@ def scram_verifier(password):
 
 def write_bootstrap(authority, output):
     issued = json.loads(authority.read_bytes())
+    if "customer_targets" in issued:
+        raise ValueError("Customer-provided databases do not require bootstrap SQL")
     if issued["db"] == issued["im_db"]:
         raise ValueError("The two issued database credentials must be distinct")
     app, im = (scram_verifier(issued[key]) for key in ("db", "im_db"))

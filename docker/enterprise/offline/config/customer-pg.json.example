@@ -1,0 +1,13 @@
+{
+  "business": {
+    "host": "pg-app.customer.example",
+    "port": 5432,
+    "database": "assistant_data",
+    "user": "assistant_owner",
+    "password": "REPLACE_WITH_CUSTOMER_PASSWORD",
+    "sslmode": "verify-full"
+  },
+  "communication": {
+    "url": "postgresql://chat_owner:REPLACE_WITH_ENCODED_PASSWORD@pg-chat.customer.example:5433/chat_data?sslmode=verify-full"
+  }
+}

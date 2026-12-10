@@ -6,8 +6,8 @@ from pathlib import Path
 
 import psycopg
 
-from octop.config import load_config
-from octop.infra.db.factory import open_database
+from octop.config import database_url_from_env, load_config
+from octop.infra.db.factory import open_database, require_business_binding
 from octop.infra.db.migrate import run_migrations
 from octop.infra.db.services import build_shared_services
 from octop.infra.execution.roles import initialize, require_initialized
@@ -15,7 +15,9 @@ from octop.infra.users.password import hash_password
 from octop.infra.utils.paths import PathLayout
 
 paths = PathLayout.from_env()
-with psycopg.connect(os.environ["MOSSWORK_DATABASE_URL"], autocommit=True) as guard:
+with psycopg.connect(database_url_from_env(), autocommit=True) as guard:
+    if fingerprint := os.environ.get("MOSSWORK_OFFLINE_PG_FINGERPRINT"):
+        require_business_binding(guard, fingerprint)
     guard.execute("SELECT pg_advisory_lock(1719071021)")
     if (
         guard.execute("SELECT to_regclass('public.offline_monolith_restore')").fetchone()[0]

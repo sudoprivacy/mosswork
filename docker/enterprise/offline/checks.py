@@ -84,11 +84,19 @@ def host_ports(settings, targets):
     )
 
 
+def business_url():
+    if os.getenv("MOSSWORK_DATABASE_URL_FILE"):
+        from octop.config import database_url_from_env
+
+        return database_url_from_env()
+    return os.environ["MOSSWORK_DATABASE_URL"]
+
+
 def database():
     import psycopg
 
     return psycopg.connect(
-        os.environ["MOSSWORK_DATABASE_URL"],
+        business_url(),
         connect_timeout=5,
         options="-c default_transaction_read_only=on -c statement_timeout=5000",
     )
@@ -114,8 +122,8 @@ def connections(role, workers):
         with database() as db:
             db.execute("SELECT 1").fetchone()
 
-    db_url = urlsplit(os.environ["MOSSWORK_DATABASE_URL"])
-    probe(role + " PG_ENDPOINT", f"{db_url.hostname}:{db_url.port}", pg)
+    db_url = urlsplit(business_url())
+    probe(role + " PG_ENDPOINT", f"{db_url.hostname}:{db_url.port or 5432}", pg)
     with httpx.Client(trust_env=False, follow_redirects=False, timeout=5) as client:
 
         def health(url):

@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/pkg/errors"
@@ -49,6 +50,16 @@ func Load() (Config, error) {
 			return c, errors.Errorf("invalid group capacity")
 		}
 		c.Limits.GroupMaxMembers = n
+	}
+	if path := os.Getenv("MOSSWORK_IM_DATABASE_URL_FILE"); path != "" {
+		if c.DatabaseURL != "" {
+			return c, errors.New("set only one of MOSSWORK_IM_DATABASE_URL and MOSSWORK_IM_DATABASE_URL_FILE")
+		}
+		b, err := os.ReadFile(path)
+		if err != nil {
+			return c, errors.New("cannot read MOSSWORK_IM_DATABASE_URL_FILE")
+		}
+		c.DatabaseURL = strings.TrimRight(string(b), "\r\n")
 	}
 	if c.DatabaseURL == "" {
 		return c, errors.Errorf("MOSSWORK_IM_DATABASE_URL is required")

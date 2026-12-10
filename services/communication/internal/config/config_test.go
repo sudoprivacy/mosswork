@@ -26,3 +26,23 @@ func TestDatabasePoolLimit(t *testing.T) {
 		}
 	}
 }
+
+func TestDatabaseURLFile(t *testing.T) {
+	secret := filepath.Join(t.TempDir(), "secret")
+	url := "postgresql://user:fixture@db.example:5555/chat?sslmode=verify-full"
+	if err := os.WriteFile(secret, []byte(url+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("MOSSWORK_IM_IDENTITY_KEY_FILE", secret)
+	t.Setenv("MOSSWORK_IM_CURSOR_KEY_FILE", secret)
+	t.Setenv("MOSSWORK_IM_DATABASE_URL_FILE", secret)
+	t.Setenv("MOSSWORK_IM_DATABASE_URL", "")
+	cfg, err := Load()
+	if err != nil || cfg.DatabaseURL != url {
+		t.Fatal("file-backed database connection failed")
+	}
+	t.Setenv("MOSSWORK_IM_DATABASE_URL", url)
+	if _, err = Load(); err == nil {
+		t.Fatal("accepted ambiguous database URL sources")
+	}
+}

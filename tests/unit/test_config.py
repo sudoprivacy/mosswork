@@ -498,3 +498,18 @@ def test_invalid_company_url_rejected(tmp_path, monkeypatch, value):
     monkeypatch.setenv("MOSSWORK_COMPANY_URL", value)
     with pytest.raises(ValueError, match="MOSSWORK_COMPANY_URL"):
         load_config(tmp_path / "config.json")
+
+
+def test_database_url_from_role_secret(tmp_path, monkeypatch):
+    from octop.config import database_env_configured, load_config
+
+    path = tmp_path / "database.url"
+    url = "postgresql://tenant:p%40ss@db.example:5444/assistant?sslmode=verify-full"
+    path.write_text(url + "\n")
+    monkeypatch.delenv("MOSSWORK_DATABASE_URL", raising=False)
+    monkeypatch.setenv("MOSSWORK_DATABASE_URL_FILE", str(path))
+    assert database_env_configured()
+    assert load_config(tmp_path / "config.json").database.postgresql_conninfo() == url
+    monkeypatch.setenv("MOSSWORK_DATABASE_URL", url)
+    with pytest.raises(ValueError, match="only one"):
+        load_config(tmp_path / "config.json")

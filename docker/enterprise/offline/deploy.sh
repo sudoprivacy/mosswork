@@ -25,16 +25,6 @@ fi
 role=${role:-control-host}
 [[ $role != *, && $role != ,* && $role != *,,* ]] || die 'Empty role'
 IFS=, read -ra requested <<< "$role"
-roles=, issue_site=false
-for entry in "${requested[@]}"; do
-  case $entry in
-    all-in-one) roles+='pg,communication,control,web,edge,worker,'; issue_site=true;;
-    control-host) roles+='pg,communication,control,web,edge,'; issue_site=true;;
-    pg|communication|control|web|edge|worker) roles+="$entry,";;
-    *) die "Unknown role $entry";;
-  esac
-done
-selected() { [[ $roles == *",$1,"* ]]; }
 if [[ -z $install_dir && $base == */releases/* && -f $base/VERSION && ${base##*/} == "$(cat "$base/VERSION")" ]]; then
   install_dir=${base%/releases/*}
 fi
@@ -72,6 +62,26 @@ if [[ ! -e $envfile ]]; then
 fi
 setting() { sed -n "s/^$1=//p" "$envfile"; }
 project=$(setting SITE_ID); data=$(setting DATA_ROOT)
+pg_mode=$(setting PG_MODE)
+pg_mode=${pg_mode#\'}; pg_mode=${pg_mode%\'}
+case ${pg_mode:-issued} in
+  issued) bundled_pg=pg,;;
+  customer) bundled_pg='';;
+  *) die 'PG_MODE must be issued or customer';;
+esac
+roles=, issue_site=false
+for entry in "${requested[@]}"; do
+  case $entry in
+    all-in-one) roles+="${bundled_pg}communication,control,web,edge,worker,"; issue_site=true;;
+    control-host) roles+="${bundled_pg}communication,control,web,edge,"; issue_site=true;;
+    pg)
+      [[ $pg_mode != customer ]] || die 'PG_MODE=customer uses customer-owned databases; remove --role pg'
+      roles+='pg,';;
+    communication|control|web|edge|worker) roles+="$entry,";;
+    *) die "Unknown role $entry";;
+  esac
+done
+selected() { [[ $roles == *",$1,"* ]]; }
 if [[ -z $data || ( $data == /data/moss-server/data && $prefix != /data/moss-server &&
       ! -e $site/site.env && ! -e $site/installed.json && ! -e $site/pending-render.json ) ]]; then
   data=$prefix/data
@@ -103,7 +113,7 @@ if [[ $base != "$release" ]]; then
     install -d "$prefix/releases"; stage=$(mktemp -d "$prefix/releases/.install.XXXXXX")
     cp -a "$base"/{compose,manifest.json,images.tsv,VERSION,clients.sha256,SHA256SUMS,README-运维.md,架构说明.md} "$base/"*.sh "$stage/"
     if [[ -d $base/scripts ]]; then cp -a "$base/scripts" "$stage/"; fi
-    mkdir "$stage/config"; cp "$base/config/site.env.example" "$stage/config/"
+    mkdir "$stage/config"; cp "$base/config/"{site.env.example,customer-pg.json.example} "$stage/config/"
     mv -T "$stage" "$release"
   fi
 fi
@@ -200,7 +210,7 @@ port_inventory() {
     done
   done
 }
-if [[ $action == prepare ]]; then manage issue; [[ -e $prefix/current ]] || activate; exit; fi
+if [[ $action == prepare ]]; then manage prepare; [[ -e $prefix/current ]] || activate; exit; fi
 trap 'echo "Deployment check failed on $(hostname) for $role $node. Inspect: sudo docker compose -p moss-$project -f $model logs --tail 100 ${node:-$role}" >&2' ERR
 port_inventory | manage ports
 if [[ $action == recover-worker ]]; then
@@ -224,12 +234,18 @@ worker_state() {
   old=$(service_ids -aq "$node") || return 1
   role_probe "$node" worker-state "moss-$project" "$model" "$old"
 }
+pg_preflight() {
+  local -a args=(python /check_customer_pg.py "$1")
+  if [[ -e $site/customer-pg.bound ]]; then args+=(--bound); fi
+  "${probe_compose[@]}" --profile bootstrap run --rm --no-deps -T pg-preflight "${args[@]}"
+}
 if [[ $action == check ]]; then
   scratch=$(mktemp -d "$site/.check.XXXXXX")
   trap 'rm -rf -- "$scratch"' EXIT
   manage check-model "$scratch"
   probe_compose=(docker compose --env-file "$envfile" -p "moss-$project" -f "$scratch/docker-compose.yml")
   if [[ -s $model ]]; then "${compose[@]}" --profile bootstrap config --quiet; fi
+  if [[ $pg_mode == customer ]] && selected control; then pg_preflight --check; fi
   if selected web; then
     urls=$(manage worker-urls)
     role_probe web connections web "$urls"
@@ -269,6 +285,11 @@ if [[ $action == add-worker ]]; then
   echo "Registered $node. Transfer $site/enrollment/outbox/$node.tar and verify the site fingerprint."; exit
 fi
 if selected pg; then up pg; manage pg-ready; fi
+if [[ $pg_mode == customer ]] && selected control; then
+  probe_compose=("${compose[@]}")
+  pg_preflight --bind
+  touch "$site/customer-pg.bound"
+fi
 if $defer; then [[ -e $prefix/current ]] || activate; echo waiting_init; exit; fi
 if selected control; then
   "${compose[@]}" --profile bootstrap run --rm --no-deps -T initialize python /initialize.py --check-site

@@ -10,6 +10,14 @@ import time
 from contextlib import closing
 
 
+def business_url():
+    if os.getenv("MOSSWORK_DATABASE_URL_FILE"):
+        from octop.config import database_url_from_env
+
+        return database_url_from_env()
+    return os.environ["MOSSWORK_DATABASE_URL"]
+
+
 def require(condition, message):
     if not condition:
         raise ValueError(message)
@@ -148,7 +156,7 @@ def main():
 
     def connect():
         return psycopg.connect(
-            os.environ["MOSSWORK_DATABASE_URL"],
+            business_url(),
             autocommit=True,
             connect_timeout=5,
             options="-c default_transaction_read_only=on -c statement_timeout=5000",
