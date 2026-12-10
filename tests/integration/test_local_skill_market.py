@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from pathlib import Path
 from unittest.mock import patch
 
 import pytest
@@ -374,3 +375,81 @@ async def test_consumer_install_reinstall_update_rollback_and_unlist_flow(env):
         f"/api/skill-packages/{production}/skills/root-skill", headers=peer
     )
     assert still_available.status_code == 200
+
+
+async def test_shipped_skills_installed_by_choice_on_fresh_setup_and_restart(
+    tmp_mosswork_home, monkeypatch
+):
+    from octop.infra.market import packaged_skills
+    from octop.infra.market.packages import parse_package
+    from tests.support.app import mosswork_client
+    from tests.support.auth import auth_header, bootstrap_admin
+
+    archives = Path(packaged_skills.__file__).with_name("bundled_skills")
+    packages = {
+        pkg.manifest.slug: pkg
+        for path in archives.glob("*.zip")
+        if (pkg := parse_package(path.read_bytes()))
+    }
+    assert set(packages) == {
+        "baoyu-infographic",
+        "baoyu-xhs-images",
+        "chinese-writing",
+        "content-research-writer",
+        "farui",
+        "official-doc-writer",
+        "ppt-assistant",
+        "remotion-best-practices",
+        "research-analyst",
+        "shareone",
+        "wechat-poster",
+        "zentao-cli",
+    }
+    monkeypatch.setattr(packaged_skills, "PACKAGES", archives)
+    async with mosswork_client(tmp_mosswork_home) as (client, server):
+        await bootstrap_admin(client, tmp_mosswork_home)
+        peer = await create_user(client, await auth_header(client), username="catalog_reader")
+        assert not server.services.skill_package_repo.list_all()
+        response = await client.get("/api/skill-packages/market", headers=peer)
+        response.raise_for_status()
+        catalog = response.json()["items"]
+        assert len(catalog) == len(packages)
+        target = await client.post("/api/skill-packages", headers=peer, json={"name": "My skills"})
+        target.raise_for_status()
+        package_id = target.json()["id"]
+        store = SkillPackageStore(
+            repo=server.services.skill_package_repo, root=server.paths.skill_packages_dir
+        )
+        for item in catalog:
+            route = "/api/skill-packages/market/" + item["version_id"]
+            details = await client.get(route, headers=peer)
+            details.raise_for_status()
+            detail = details.json()
+            source = packages[detail["slug"]]
+            actual = next(
+                f["content"]
+                for f in detail["file_contents"]
+                if f["name"] == detail["document_path"]
+            )
+            assert actual.encode() == source.files["skill/SKILL.md"]
+            plan = await client.post(
+                route + "/preview", headers=peer, json={"package_id": package_id}
+            )
+            plan.raise_for_status()
+            installed = await client.post(
+                route + "/install",
+                headers=peer,
+                json={"package_id": package_id, "token": plan.json()["token"]},
+            )
+            assert installed.status_code == 201, installed.text
+            directory = store.package_skills_dir(package_id) / detail["slug"]
+            for relative, data in source.skill_files().items():
+                assert (directory / relative).read_bytes() == data
+        assert len(store.list_skill_summaries(package_id)) == 12
+
+    async with mosswork_client(tmp_mosswork_home) as (client, server):
+        peer = await auth_header(client, username="catalog_reader")
+        result = await client.get("/api/skill-packages/market", headers=peer)
+        result.raise_for_status()
+        assert result.json()["items"] == catalog
+        assert [p.id for p in server.services.skill_package_repo.list_all()] == [package_id]

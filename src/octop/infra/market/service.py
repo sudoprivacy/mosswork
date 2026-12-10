@@ -8,7 +8,14 @@ from typing import Any, Literal
 from octop.infra.db.repos.resource_market import MarketConflict, MarketDependencyConflict
 from octop.infra.db.services import SharedServices
 from octop.infra.errors import ErrorCode, MossworkError
-from octop.infra.market.packages import MAX_BYTES, invalid, parse_package, semver_key
+from octop.infra.market.packages import (
+    MAX_BYTES,
+    add_latest_versions,
+    invalid,
+    parse_package,
+    semver_key,
+)
+from octop.infra.skills.documents import distribution_source_path
 from octop.infra.users.identity import User
 from octop.infra.users.permissions import user_has_permission
 from octop.infra.utils.immutable_files import read_object, store_object
@@ -78,10 +85,29 @@ class ResourceMarket:
         return icon_path, package.files[icon_path]
 
     def list(self, offset: int = 0) -> list[dict[str, Any]]:
-        return [
+        items = [
             self._item(row)
             for row in self.repo.resources(self.user.id, admin=self.user.is_admin, offset=offset)
         ]
+
+        add_latest_versions(
+            items, self.repo.catalog_versions([item["resource_id"] for item in items])
+        )
+        return items
+
+    def skill_document(self, version_id: str) -> dict[str, str]:
+        version = self.repo.version(version_id)
+        if version is None:
+            raise MossworkError.localized(ErrorCode.NOT_FOUND)
+        resource = self._resource(version["resource_id"])
+        if resource["kind"] != "skill":
+            raise MossworkError.localized(ErrorCode.NOT_FOUND)
+        package = parse_package(self._read(version["object_sha256"]))
+        files = package.skill_files()
+        raw = files["SKILL.md"].decode("utf-8")
+        source = distribution_source_path(resource["slug"], raw)
+        path = source if source and source in files else "SKILL.md"
+        return {"path": path, "content": files[path].decode("utf-8")}
 
     def detail(self, resource_id: str) -> dict[str, Any]:
         resource = self._resource(resource_id)

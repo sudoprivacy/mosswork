@@ -56,6 +56,7 @@ from octop.infra.company_runtime.local import (
 from octop.infra.company_runtime.memory_middleware import CompanyMemoryMiddleware
 from octop.infra.company_runtime.model_context import company_model_profile
 from octop.infra.company_runtime.model_retry import EmittingModelRetryMiddleware
+from octop.infra.company_runtime.skill_services import desktop_skill_services
 from octop.infra.company_runtime.steer import CompanySteering
 from octop.infra.company_runtime.ui_stream import project_ui_chunk
 from octop.infra.error_diagnostics import (
@@ -1007,6 +1008,8 @@ class EnterpriseRuntime:
             @tool
             async def load_company_skill(name: str) -> str:
                 """Load a granted company skill and its pinned scripts into the local cache before following it."""
+                if "/" in name or "\\" in name or name in {"", ".", ".."}:
+                    raise ValueError("skill_not_granted")
                 entries = [
                     item
                     for item in snapshot["skills"]
@@ -1053,7 +1056,10 @@ class EnterpriseRuntime:
 
             instructions += "\nAvailable company skills (call load_company_skill to read instructions and download pinned dependencies before use):\n"
             for item in snapshot["skills"]:
-                if item["path"].endswith("/SKILL.md"):
+                if (
+                    PurePosixPath(item["path"]).match("skills/*/SKILL.md")
+                    and len(PurePosixPath(item["path"]).parts) == 3
+                ):
                     instructions += f"- {PurePosixPath(item['path']).parent.name}: {item.get('description', '')}\n"
             factory = CompanyModelFactory(
                 client,
@@ -1125,6 +1131,11 @@ class EnterpriseRuntime:
                 middleware=[
                     CompanyCapabilitiesMiddleware(capabilities=snapshot.get("capabilities", {})),
                     CompanyToolGuard(self.steering.approvals, thread, self.emit),
+                    *(
+                        [desktop_skill_services(client, task_id, cache, snapshot["skills"])]
+                        if "skill_services" in (self.task_features or set())
+                        else []
+                    ),
                     CompanyMemoryMiddleware(client, task_id),
                     EmittingModelRetryMiddleware(
                         max_retries=3,

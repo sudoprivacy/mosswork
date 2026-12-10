@@ -29,8 +29,12 @@ describe("parseSkillPreviewFromMarkdown", () => {
 
 describe("isSkillManifestPath", () => {
   it("matches SKILL.md paths", () => {
-    expect(isSkillManifestPath("/skills/foo/SKILL.md")).toBe(true);
-    expect(isSkillManifestPath("notes.txt")).toBe(false);
+    const root = "/skills/foo";
+    expect(isSkillManifestPath("/skills/foo/SKILL.md", root)).toBe(true);
+    expect(isSkillManifestPath("/skills/foo/assets/foo/SKILL.md", root)).toBe(
+      false,
+    );
+    expect(isSkillManifestPath("notes.txt", root)).toBe(false);
   });
 });
 

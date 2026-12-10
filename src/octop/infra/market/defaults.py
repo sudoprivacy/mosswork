@@ -269,6 +269,36 @@ def build_bundled_releases(library_root: Path | None = None) -> list[DefaultRele
     return [*skills.values(), *experts]
 
 
+def publish_packaged_release(
+    services: SharedServices,
+    release: DefaultRelease,
+    payload: bytes,
+    *,
+    recommend_update: bool = True,
+) -> bool:
+    """Register one offline market archive without installing it into a skill package."""
+    package = release.package
+    manifest = package.manifest
+    objects = services.paths.root / "resource-market" / "objects"
+    digest = store_object(objects, payload)
+    return services.resource_market_repo.seed_release(
+        resource_id=release.resource_id,
+        slug=release.slug,
+        kind=release.kind,
+        name=manifest.name,
+        description=manifest.description,
+        version_id=f"{release.resource_id}-v{manifest.version}",
+        draft_id=f"{release.resource_id}-draft-{manifest.version}",
+        version=manifest.version,
+        digest=digest,
+        manifest=manifest.model_dump_json(),
+        inventory=json.dumps(package.inventory()),
+        file_count=len(package.files),
+        total_bytes=sum(map(len, package.files.values())),
+        recommend_update=recommend_update,
+    )
+
+
 def seed_bundled_market(services: SharedServices, library_root: Path | None = None) -> int:
     """Publish bundled releases and return the number newly inserted."""
     objects = services.paths.root / "resource-market" / "objects"

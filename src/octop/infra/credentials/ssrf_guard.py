@@ -11,6 +11,7 @@ stay on ``public_https``.
 from __future__ import annotations
 
 import ipaddress
+import re
 import socket
 from urllib.parse import urljoin, urlsplit
 
@@ -32,7 +33,8 @@ def _ip_is_blocked(ip_str: str) -> bool:
     if addr.version == 6 and addr.ipv4_mapped is not None:
         addr = addr.ipv4_mapped
     return (
-        addr.is_private
+        not addr.is_global
+        or addr.is_private
         or addr.is_loopback
         or addr.is_link_local
         or addr.is_reserved
@@ -71,6 +73,10 @@ def normalize_path(path: str) -> str:
     text = (path or "").strip()
     if not text.startswith("/"):
         raise UnsafeBrokerUrlError("path must start with /")
+    if re.search(r"%(?:2e|2f|5c|25|3f|23|0[0-9a-f]|1[0-9a-f]|7f)", text, re.I) or any(
+        ord(c) < 32 or c in "?#;" for c in text
+    ):
+        raise UnsafeBrokerUrlError("ambiguous request path")
     if ".." in text or "\\" in text or "//" in text:
         raise UnsafeBrokerUrlError("path must not contain traversal sequences")
     return text
@@ -115,16 +121,23 @@ def validate_brokered_url(base_url: str, path: str, *, network_scope: str) -> st
 
 def validate_redirect(location: str, base_url: str, *, network_scope: str) -> str | None:
     """Resolve a redirect target; None when it must be refused."""
-    allow_loopback = network_scope == LOOPBACK_TEST
-    target = urljoin(base_url, location)
-    parsed = urlsplit(target)
-    base = urlsplit(base_url)
-    if (parsed.hostname or "").lower().rstrip(".") != (base.hostname or "").lower().rstrip("."):
+    if not location:
         return None
-    if parsed.scheme != base.scheme and not (
-        allow_loopback and {parsed.scheme, base.scheme} <= {"http", "https"}
+    target = urljoin(base_url, location)
+    parsed, base = urlsplit(target), urlsplit(base_url)
+    if (
+        parsed.scheme != base.scheme
+        or parsed.hostname != base.hostname
+        or parsed.username is not None
+        or parsed.password is not None
+        or parsed.fragment
     ):
         return None
-    if parsed.port and base.port and parsed.port != base.port:
+    try:
+        default_port = 443 if base.scheme == "https" else 80
+        if (parsed.port or default_port) != (base.port or default_port):
+            return None
+        normalize_path(parsed.path)
+    except ValueError:
         return None
     return target

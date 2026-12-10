@@ -19,7 +19,20 @@ async def test_openapi_has_bearer_security_and_descriptions(tmp_mosswork_home: P
     try:
         app = build_app(srv)
         with TestClient(app) as c:
+            assert c.get("/api/docs").status_code == 200
             spec = c.get("/api/openapi.json").json()
+        for suffix, method in (
+            ("/skill-document", "get"),
+            ("/skill-services/{slug}", "get"),
+            ("/skill-services/{slug}", "post"),
+        ):
+            operation = next(
+                methods[method] for path, methods in spec["paths"].items() if path.endswith(suffix)
+            )
+            assert (
+                operation["summary"]
+                and operation["responses"]["200"]["content"]["application/json"]["schema"]
+            )
         assert spec["info"]["description"]
         assert "BearerAuth" in spec["components"]["securitySchemes"]
         login = spec["paths"]["/api/auth/login"]["post"]

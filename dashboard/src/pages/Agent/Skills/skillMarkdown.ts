@@ -36,13 +36,12 @@ export function skillDirectoryPath(
     : `/skills/${detail.slug}`;
 }
 
-export function isSkillManifestPath(path: string): boolean {
-  const normalized = path.replace(/\\/g, "/");
-  return (
-    normalized.endsWith("/SKILL.md") ||
-    normalized === "SKILL.md" ||
-    normalized.endsWith("/skill.md") ||
-    normalized === "skill.md"
+export function isSkillManifestPath(
+  path: string,
+  skillRoot: string | null,
+): boolean {
+  return Boolean(
+    skillRoot && path.replace(/\\/g, "/") === `${skillRoot}/SKILL.md`,
   );
 }
 

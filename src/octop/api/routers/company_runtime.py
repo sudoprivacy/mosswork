@@ -26,7 +26,9 @@ from octop.infra.company_runtime.service import (
     denied,
     model_failure,
 )
+from octop.infra.company_runtime.skill_services import SkillRequest, call_task_service, task_grants
 from octop.infra.connectors.service import ConnectorService
+from octop.infra.credentials.broker import ScriptGrant, ServiceReply
 from octop.infra.db.repos.company_runtime import RuntimeConflict
 from octop.infra.error_diagnostics import log_exception
 from octop.infra.utils.asyncio import offload
@@ -56,7 +58,7 @@ class Capabilities(Document):
     protocol_version: int = PROTOCOL_VERSION
     checkpoint_format: str = CHECKPOINT_FORMAT
     execution: str = "desktop"
-    task_features: list[str] = ["connector_tools"]
+    task_features: list[str] = ["connector_tools", "skill_services"]
     features: list[str] = [
         "model_stream",
         "remote_checkpoints",
@@ -157,6 +159,30 @@ class ConnectorCall(Document):
     tool_call_id: str = Field(min_length=1, max_length=256)
     idempotency_key: str = Field(min_length=1, max_length=512)
     confirmed: bool = False
+
+
+@router.get(
+    "/tasks/{task_id}/skill-services/{slug}",
+    response_model=list[ScriptGrant],
+    summary="List external services granted to a desktop task skill",
+)
+async def skill_services(
+    task_id: str, slug: str, svc: CompanyRuntimeService = Depends(service)
+) -> list[ScriptGrant]:
+    _, grants = await task_grants(svc, task_id, slug)
+    return grants
+
+
+@router.post(
+    "/tasks/{task_id}/skill-services/{slug}",
+    response_model=ServiceReply,
+    summary="Call one bound service for a desktop skill",
+    description="Rechecks the device, running task, granted skill and live credential policy. The reply carries the upstream HTTP status.",
+)
+async def skill_service_call(
+    task_id: str, slug: str, body: SkillRequest, svc: CompanyRuntimeService = Depends(service)
+) -> ServiceReply:
+    return await call_task_service(svc, task_id, slug, body)
 
 
 @router.get(

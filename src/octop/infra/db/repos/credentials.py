@@ -581,16 +581,13 @@ class CredentialBindingRepo:
         with self._db.connect() as conn:
             return conn.execute(sql, tuple(params)).fetchone() is not None
 
-    def mark_needs_review_where_digest_differs(
-        self, *, consumer_type: str, consumer_id: str, agent_id: str, digest: str
-    ) -> int:
+    def mark_needs_review_if_unchanged(self, binding_id: str, previous_digest: str) -> int:
         with self._db.transaction() as conn:
             cur = conn.execute(
                 "UPDATE credential_bindings SET status = 'needs_review',"
                 " updated_at = ?"
-                " WHERE status = 'active' AND requirement_digest != ?"
-                "   AND consumer_type = ? AND consumer_id = ? AND agent_id = ?",
-                (now_ts(), digest, consumer_type, consumer_id, agent_id),
+                " WHERE status = 'active' AND binding_id = ? AND requirement_digest = ?",
+                (now_ts(), binding_id, previous_digest),
             )
             return int(cur.rowcount or 0)
 

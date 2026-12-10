@@ -53,6 +53,7 @@ from octop.infra.agents.manager import (
     skills_disabled_set as _disabled_set,
 )
 from octop.infra.errors import ErrorCode, MossworkError
+from octop.infra.skills.documents import agent_skill_document
 from octop.infra.skills.presentation import apply_skill_presentation
 from octop.infra.skills.skill_package_store import SkillPackageStore, normalize_copy_policy
 from octop.infra.skills.skill_packages import (
@@ -69,6 +70,7 @@ from octop.infra.skills.skill_transfer import (
     copy_workspace_skill_to_package,
     copy_workspace_skill_to_workspace,
 )
+from octop.infra.utils.asyncio import offload
 from octop.infra.utils.locale import Locale, resolve_request_locale
 
 logger = logging.getLogger(__name__)
@@ -175,7 +177,12 @@ def _summary_dict(
             "enabled": enabled,
             "kind": kind,
             "credential_requirements": [
-                {"id": r.id, "template_ref": r.template_ref, "required": r.required}
+                {
+                    "id": r.id,
+                    "template_ref": r.template_ref,
+                    "required": r.required,
+                    **({"script_service": True} if r.service else {}),
+                }
                 for r in parse_credential_requirements(meta)
             ],
         },
@@ -193,16 +200,20 @@ async def _refresh_skill_requirements(
 
     from octop.infra.credentials.requirements import (
         read_skill_metadata,
-        skill_requirement_info,
+        refresh_skill_bindings,
     )
 
     services = getattr(server, "services", None)
     if services is None:
         return
     meta = await read_skill_metadata(workspace, slug)
-    _ref, digest, _reqs = skill_requirement_info(meta, services.credential_template_repo, None)
-    count = services.credential_binding_repo.mark_needs_review_where_digest_differs(
-        consumer_type="agent_skill", consumer_id=slug, agent_id=agent_id, digest=digest
+    count = await offload(
+        refresh_skill_bindings,
+        meta,
+        services.credential_binding_repo,
+        services.credential_template_repo,
+        agent_id,
+        slug,
     )
     if count:
         services.audit_repo.system_event(
@@ -758,47 +769,19 @@ async def get_skill(
     user: Any = Depends(current_user),
     server: Any = Depends(get_server),
 ) -> dict[str, Any]:
-    resources = getattr(server, "employee_resources", None)
-    row = require_agent_row(agent_id, user=user, as_user=as_user, server=server)
-    if resources is not None and resources.access.repo.instance(agent_id) is not None:
-        manifest = await resources.skill_manifest(row.user_id, agent_id, name)
-        meta, body = _parse_frontmatter(manifest)
-        return {
-            **_summary_dict(
-                name, meta, enabled=True, kind="workspace", locale=resolve_request_locale(request)
-            ),
-            "frontmatter": meta,
-            "body": body,
-            "raw": manifest,
-        }
-    ctx = await _ctx(
-        agent_id,
-        user=user,
-        as_user=as_user,
-        server=server,
-        owner_only=False,
-    )
-    if resources is not None:
-        await resources.assert_skill_read(user.id, agent_id, name)
-    resolved = await _resolve_skill(ctx.workspace, name)
-    if resolved is None:
+    require_agent_row(agent_id, user=user, as_user=as_user, server=server)
+    document = await agent_skill_document(server, agent_id, name)
+    if document is None:
         raise MossworkError(ErrorCode.NOT_FOUND, f"skill {name!r} not found")
-    manifest_path, kind, _body = resolved
-    manifest = await _aread_text(ctx.workspace, manifest_path)
-    assert manifest is not None
-    meta, body = _parse_frontmatter(manifest)
-    disabled = _disabled_set(ctx.config)
     return {
         **_summary_dict(
             name,
-            meta,
-            enabled=name not in disabled,
-            kind=kind,
+            document.pop("service_metadata", document["frontmatter"]),
+            enabled=document["enabled"],
+            kind=document["kind"],
             locale=resolve_request_locale(request),
         ),
-        "frontmatter": meta,
-        "body": body,
-        "raw": manifest,
+        **document,
     }
 
 

@@ -84,7 +84,7 @@ describe("<SkillCredentialBindings />", () => {
   }, 30_000);
 
   it("reflects the active binding state and offers unbind", async () => {
-    mockedApi.listBindings.mockResolvedValue([binding()]);
+    mockedApi.listBindings.mockResolvedValue([binding({binding_alias: "e2e-basic-skill:basic-user"})]);
     renderPanel();
     const unbind = await screen.findByRole("button", { name: /解绑/ });
     expect(unbind).toBeVisible();

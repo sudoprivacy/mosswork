@@ -112,14 +112,13 @@ class LocalExpertMarket:
                 if not resource or not resource["listed"] or resource["kind"] != "skill" or not dep:
                     raise MossworkError.localized(ErrorCode.MARKET_DEPENDENCY_UNAVAILABLE)
                 visit(dep, "skill")
-            for path, data in package.files.items():
+            contents = package.skill_files() if kind == "skill" else package.files
+            for path, data in contents.items():
                 if kind == "expert":
                     if path == "market.json":
                         continue
                     target = WORKSPACE_MANIFEST_PATH if path == "manifest.json" else path
                 else:
-                    if path == "market.json":
-                        continue
                     target = f"skills/{manifest.slug}/{path}"
                 if target.casefold() in paths:
                     raise invalid("dependency_file_collision", target)

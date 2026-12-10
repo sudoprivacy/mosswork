@@ -1,6 +1,8 @@
 import { request, requestBlob } from "../request";
 
 export type LocalSkillRelease = {
+  latest_version?: string;
+  latest_version_id?: string;
   resource_id: string;
   version_id: string;
   version: string;
@@ -20,6 +22,7 @@ export type LocalSkillSource = LocalSkillRelease & {
 };
 export type LocalSkillDetail = LocalSkillSource & {
   slug: string;
+  document_path?: string;
   changelog: string;
   versions: LocalSkillRelease[];
   file_contents: { name: string; content: string }[];

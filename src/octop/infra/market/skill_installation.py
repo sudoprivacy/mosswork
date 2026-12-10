@@ -11,7 +11,8 @@ from typing import Any
 
 from octop.infra.db.services import SharedServices
 from octop.infra.market.expert_installation import LocalExpertMarket
-from octop.infra.market.packages import invalid
+from octop.infra.market.packages import add_latest_versions, invalid
+from octop.infra.skills.documents import distribution_source_path
 from octop.infra.skills.skill_package_store import (
     SkillPackageStore,
     is_skill_package_name_conflict,
@@ -31,6 +32,9 @@ class LocalSkillMarket:
     def catalog(self, offset: int = 0, limit: int = 60) -> dict[str, Any]:
         rows = self.releases.repo.catalog("skill", offset=offset, limit=limit)
         items = [self.releases.card(row, kind="skill") for row in rows]
+        add_latest_versions(
+            items, self.releases.repo.catalog_versions([row["resource_id"] for row in rows])
+        )
         return {
             "items": items,
             "next_offset": offset + len(items) if len(items) == limit else None,
@@ -39,6 +43,12 @@ class LocalSkillMarket:
     def detail(self, version_id: str) -> dict[str, Any]:
         root, lock, files = self.releases.resolve(version_id, kind="skill")
         manifest = json.loads(root["manifest_json"])
+        slug = manifest["slug"]
+        prefix = f"skills/{slug}/"
+        document_path = prefix + "SKILL.md"
+        original = distribution_source_path(slug, files[document_path].decode("utf-8"))
+        if original and prefix + original in files:
+            document_path = prefix + original
         return {
             **self.releases.card(root, kind="skill"),
             "slug": manifest["slug"],
@@ -50,10 +60,11 @@ class LocalSkillMarket:
                 for v in self.releases.repo.versions(root["resource_id"])
             ],
             "lock": lock,
+            "document_path": document_path,
             "file_contents": [
                 {"name": path, "content": data.decode("utf-8", errors="replace")}
                 for path, data in files.items()
-                if path.endswith(".md") and len(data) <= 256 * 1024
+                if path == document_path or (path.endswith(".md") and len(data) <= 256 * 1024)
             ],
         }
 

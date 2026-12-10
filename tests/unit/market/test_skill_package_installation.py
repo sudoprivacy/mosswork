@@ -12,6 +12,7 @@ from tests.unit.market.test_expert_installation import named_skill
 from tests.unit.market.test_resource_market import market_env, release, rewrite  # noqa: F401
 
 from octop.infra.errors import MossworkError
+from octop.infra.market.packages import parse_package
 from octop.infra.market.service import ResourceMarket
 from octop.infra.market.skill_installation import LocalSkillMarket
 from octop.infra.market.skill_package_installation import PackageSkillInstaller, hashes
@@ -39,6 +40,70 @@ def setup(market_env):  # noqa: F811
 def install(installer, user, version, package):
     plan = installer.preview(user, version["version_id"], package.id)
     return installer.install(user, version["version_id"], package.id, plan["token"])
+
+
+def test_original_layout_keeps_author_name_source_bytes_and_relative_paths(setup):
+    market, local, installer, package, users = setup
+    archive = parse_package(named_skill("sample-skill"))
+    archive.files.pop("SKILL.md")
+    source = "---\r\nname: 作者原名\r\ndescription: 示例\r\n---\r\n# 原版文档\r\n".encode()
+    archive.files.update({"skill/SKILL.md": source, "skill/rules/custom.txt": b"sample"})
+    _, version = release(market, archive.archive())
+    detail = local.detail(version["version_id"])
+    assert detail["document_path"] == "skills/sample-skill/SKILL.md"
+    assert detail["file_contents"] == [
+        {"name": detail["document_path"], "content": source.decode()}
+    ]
+    install(installer, users["developer"], version, package)
+    root = local.store.package_skills_dir(package.id) / "sample-skill"
+    assert (root / "SKILL.md").read_bytes() == source
+    assert (root / "rules/custom.txt").read_bytes() == b"sample"
+    assert local.store.skill_document(package.id, "sample-skill")["raw"].encode() == source
+    archive.files["SKILL.md"] = source
+    with raises_code("MARKET_PACKAGE_INVALID"):
+        parse_package(archive.archive())
+
+
+@pytest.mark.parametrize(
+    "conflict",
+    [
+        "skill/Mosswork-Services.json/data",
+        "skill/mosswork-services.json/",
+        "skill/scripts/run.py/",
+        "skill/Scripts/other.py",
+    ],
+)
+def test_original_layout_rejects_reserved_and_colliding_directories(conflict):
+    package = parse_package(named_skill("meter"))
+    package.files["skill/SKILL.md"] = package.files.pop("SKILL.md")
+    package.files["skill/scripts/run.py"] = b"pass"
+    with pytest.raises(MossworkError):
+        parse_package(rewrite(package.archive(), files={conflict: b""}))
+
+
+def test_legacy_distribution_displays_its_original_without_replacing_editor_content(setup):
+    market, local, installer, package, users = setup
+    archive = parse_package(named_skill("sample-skill"))
+    root_manifest = archive.files["SKILL.md"].split(b"---\n", 2)
+    path = "assets/sample-skill/SKILL.md"
+    wrapper = (
+        "---\n"
+        + root_manifest[1].decode()
+        + "---\n"
+        + (
+            f"本资源的原版技能入口是 [SKILL.md]({path})。见 [运行条件](references/mosswork-distribution.md)。"
+        )
+    )
+    archive.files.update({"SKILL.md": wrapper.encode(), path: b"# Author document\n"})
+    _, version = release(market, archive.archive())
+    assert local.detail(version["version_id"])["document_path"] == f"skills/sample-skill/{path}"
+    install(installer, users["developer"], version, package)
+    detail = local.store.skill_document(package.id, "sample-skill")
+    assert detail["original_document"]["body"] == "# Author document\n"
+    assert detail["raw"] == wrapper
+    root = local.store.package_skills_dir(package.id) / "sample-skill"
+    (root / "SKILL.md").write_text(f"# Author's guide\nRead [another skill]({path})")
+    assert "original_document" not in local.store.skill_document(package.id, "sample-skill")
 
 
 def test_multiple_skills_reinstall_updates_and_rollback_keep_same_package(setup):
@@ -252,3 +317,17 @@ def test_manual_create_rechecks_overwrite_under_the_same_package_lock(setup):
     with raises_code("SKILL_PACKAGE_NOT_FOUND"):
         local.store.write_skill(package.id, "alpha", [("SKILL.md", b"manual")])
     assert not (local.store.root / package.id).exists()
+
+
+def test_catalog_distinguishes_recommended_from_numeric_latest(setup):
+    market, local, _, _, _ = setup
+    resource, first = release(market, named_skill("versions"))
+    rid = resource["resource_id"]
+    _, newest = release(market, rewrite(named_skill("versions"), version="1.10.0"), rid)
+    release(market, rewrite(named_skill("versions"), version="1.2.0"), rid)
+    card = local.catalog()["items"][0]
+    assert (card["version_id"], card["latest_version_id"], card["latest_version"]) == (
+        first["version_id"],
+        newest["version_id"],
+        "1.10.0",
+    )

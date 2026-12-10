@@ -1104,6 +1104,7 @@ export default function SkillPackagesPage() {
                 frontmatter: editingSkill.frontmatter,
                 body: editingSkill.body,
                 raw: editingSkill.raw,
+                original_document: editingSkill.original_document,
               }
             : null
         }

@@ -28,6 +28,12 @@ Octop Enterprise 基于 [TencentCloud/Octop](https://github.com/TencentCloud/Oct
 - `packages/moss-browser/`: TencentCloud/octop-browser 1.0.0; [SOURCE.json](packages/moss-browser/SOURCE.json), [MIT License](packages/moss-browser/LICENSE).
 - `packages/moss-gateway/`: TencentCloud/octop-gateway 1.0.2; [SOURCE.json](packages/moss-gateway/SOURCE.json), [MIT License](packages/moss-gateway/LICENSE).
 
+## 随附的资源市场技能
+
+`src/octop/infra/market/bundled_skills/` 中的市场归档保留作者提供的技能文件。两个宝玉技能（baoyu-infographic、baoyu-xhs-images）、禅道 CLI 技能及 ShareOne 随包提供 MIT 许可正文。content-research-writer 随包提供 Apache-2.0 许可正文。来源包括 [baoyu-skills](https://github.com/JimLiu/baoyu-skills)、[zentao-cli](https://github.com/easysoft/zentao-cli)、[shareone-skill](https://github.com/sudoprivacy/shareone-skill) 和 [awesome-claude-skills](https://github.com/ComposioHQ/awesome-claude-skills)。
+
+中文写作润色、合同审查助手、公文写作、PPT 助手及随附配图、Remotion 视频开发指南、智能研究分析和微信公众号内容管理经权利人授权随 mosswork 公开再分发。各原作保留其版权及适用条款。
+
 ## 第三方组件
 
 根目录 MIT 许可不替代第三方许可证。以下是主要来源及随附许可的索引，不是完整依赖 SBOM：
