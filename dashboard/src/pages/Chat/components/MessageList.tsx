@@ -23,7 +23,10 @@ import TurnTimelineRail from "./TurnTimelineRail";
 import { isLiveAssistantTurn } from "./liveAssistantTurn";
 import { chatGeneratingPhase } from "./generatingGate";
 import { useAutoScroll } from "../hooks/useAutoScroll";
-import { findLastBrowserTurnGroupIndex } from "../utils/messageContent";
+import {
+  deriveMessageContent,
+  findLastBrowserTurnGroupIndex,
+} from "../utils/messageContent";
 import {
   groupConsecutiveAssistantMessages,
   type MessageGroup,
@@ -481,6 +484,7 @@ export default function MessageList(props: MessageListProps) {
 
   const {
     showScrollBtn,
+    isFollowMode,
     scrollToBottom,
     armProgrammaticGuard,
     handleAtBottomChange,
@@ -498,6 +502,48 @@ export default function MessageList(props: MessageListProps) {
     deps: [scrollFollowToken],
     skipNextDepsScrollRef,
   });
+
+  const latestReplies = useMemo(() => {
+    const replies = new Map<string, string>();
+    for (let i = messages.length - 1; i >= 0; i--) {
+      const message = messages[i];
+      if (message.role === "user") break;
+      if (message.role !== "assistant" || message.toolData) continue;
+      const { textContent } = deriveMessageContent(message);
+      const attachments = message.attachments?.map((item) => item.url) ?? [];
+      const files =
+        message.localArtifacts?.map(({ path, sha256 }) => [path, sha256]) ?? [];
+      if (textContent || attachments.length || files.length) {
+        replies.set(
+          message.id,
+          JSON.stringify([textContent, attachments, files]),
+        );
+      }
+    }
+    return replies;
+  }, [messages]);
+  const seenRepliesRef = useRef({
+    sessionKey: stableSessionKey,
+    replies: latestReplies,
+  });
+  useLayoutEffect(() => {
+    if (
+      isFollowMode ||
+      seenRepliesRef.current.sessionKey !== stableSessionKey
+    ) {
+      seenRepliesRef.current = {
+        sessionKey: stableSessionKey,
+        replies: latestReplies,
+      };
+    }
+  }, [isFollowMode, latestReplies, stableSessionKey]);
+  const seenReplies = seenRepliesRef.current;
+  const hasNewReplies =
+    showScrollBtn &&
+    seenReplies.sessionKey === stableSessionKey &&
+    Array.from(latestReplies).some(
+      ([id, content]) => seenReplies.replies.get(id) !== content,
+    );
 
   const handleAtTopStateChange = useCallback(
     (atTop: boolean) => {
@@ -620,6 +666,8 @@ export default function MessageList(props: MessageListProps) {
     }
     return -1;
   }, [messageGroups]);
+  const lastUserMessageId =
+    messageGroups[lastUserGroupIndex]?.messages[0]?.id ?? null;
 
   const registerBubbleRef = useCallback(
     (messageId: string, el: HTMLDivElement | null) => {
@@ -643,7 +691,9 @@ export default function MessageList(props: MessageListProps) {
       messageCount: messages.length,
     });
     atTopRef.current = false;
-    lastSmoothScrolledUserIdRef.current = null;
+    lastSmoothScrolledUserIdRef.current = isStreaming
+      ? lastUserMessageId
+      : null;
     scrollHeightBeforePrependRef.current = null;
     prependAnchorIdRef.current = null;
     setFirstItemIndex(VIRTUOSO_START_INDEX);
@@ -728,14 +778,13 @@ export default function MessageList(props: MessageListProps) {
       return;
     }
 
-    const lastUserMsg = [...messages].reverse().find((m) => m.role === "user");
-    if (!lastUserMsg) return;
-    if (lastSmoothScrolledUserIdRef.current === lastUserMsg.id) return;
-    lastSmoothScrolledUserIdRef.current = lastUserMsg.id;
+    if (!lastUserMessageId) return;
+    if (lastSmoothScrolledUserIdRef.current === lastUserMessageId) return;
+    lastSmoothScrolledUserIdRef.current = lastUserMessageId;
 
     skipNextDepsScrollRef.current = true;
     scrollToBottom(true, true);
-  }, [isStreaming, messages, scrollToBottom]);
+  }, [isStreaming, lastUserMessageId, scrollToBottom]);
 
   const groupContext = useMemo<GroupRenderContext>(
     () => ({
@@ -861,7 +910,7 @@ export default function MessageList(props: MessageListProps) {
         messages={messages}
         messageGroups={messageGroups}
         isStreaming={isStreaming}
-        following={!showScrollBtn}
+        following={isFollowMode}
         useVirtual={useVirtual}
         firstItemIndex={firstItemIndex}
         scrollerRef={scrollerRef}
@@ -918,7 +967,7 @@ export default function MessageList(props: MessageListProps) {
 
       <ScrollToBottomButton
         visible={showScrollBtn}
-        hasNewActivity={Boolean(isStreaming || hasLiveSpeakers)}
+        hasNewActivity={hasNewReplies}
         onClick={() => scrollToBottom()}
       />
     </div>

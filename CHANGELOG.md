@@ -13,6 +13,7 @@
 
 ### Fixed
 
+- Show the chat's back-to-bottom button only when scrolled away, and clear the new-reply hint after returning to the bottom.
 - Restore readable Chinese text in the error diagnostics panel.
 - Preserve Python exception chains and Go error stacks in private diagnostics while keeping public error codes unchanged.
 - Apply staged model stream timeouts so inner failures remain visible before client deadlines expire.
