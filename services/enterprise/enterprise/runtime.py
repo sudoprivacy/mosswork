@@ -28,7 +28,14 @@ def snapshot(draft, actor):
     )
     if len(records) != len(ids):
         raise ServiceError("资源已停用，请更新草稿。", 409)
-    records.extend(resolve_choices(actor, draft.get("resource_refs", []), for_runtime=True))
+    records.extend(
+        resolve_choices(
+            actor,
+            draft.get("resource_refs", []),
+            for_runtime=True,
+            legacy_tools=[c for c in records if c["kind"] == "tool"],
+        )
+    )
     return {
         "prompt": draft["prompt"],
         "model": draft["model"],
@@ -63,7 +70,7 @@ def invoke(payload):
     from .harness import enterprise_turn
 
     try:
-        return enterprise_turn(bridge, payload)
+        return enterprise_turn(payload)
     except ServiceError:
         raise
     except Exception as exc:

@@ -58,6 +58,7 @@ def _make_manager(*, existing_agent_ids: set[str]):
         raise WorkspaceReached(agent_id)
 
     mgr = object.__new__(manager_mod.AgentManager)
+    mgr.runtime_shards = None
     mgr._repos = SimpleNamespace(
         agent_repo=SimpleNamespace(get=repo_get),
         user_repo=SimpleNamespace(get=lambda _: SimpleNamespace(role="admin")),

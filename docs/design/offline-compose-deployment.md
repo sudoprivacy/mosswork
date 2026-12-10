@@ -25,11 +25,17 @@ sudo ./deploy.sh --role worker --node worker-a
 sudo ./deploy.sh --role worker --node worker-b
 ```
 
-首次安装前需确定员工入口、Control 私网地址和数据盘。HTTP 内网站点可直接填写私网 IP，选择 HTTPS 的入口需提供与域名或 IP 匹配的证书。控制机首次部署把每台 Worker 的专属安装材料写入 `/etc/mosswork/enrollment/outbox/<节点ID>.tar`。运维经站点已有的受保护渠道将对应文件放入目标机 `/etc/mosswork/enrollment/inbox/`，目录限 root 访问。`--node worker-a` 自动选取 `worker-a.tar`，核对站点、节点和签发方后安装。站点管理员从首次初始化的控制机读取站点身份指纹，通过独立可信渠道交给执行机运维核对。单机安装时脚本直接在本机完成首节点材料交接。公共离线包可整包分发。
+首次安装前需确定员工入口、Control 私网地址和数据盘。HTTP 内网站点可直接填写私网 IP，选择 HTTPS 的入口需提供与域名或 IP 匹配的证书。控制机首次部署把每台 Worker 的专属安装材料写入 `/data/moss-server/enrollment/outbox/<节点ID>.tar`。运维经站点已有的受保护渠道将对应文件放入目标机 `/data/moss-server/enrollment/inbox/`，目录限 root 访问。`--node worker-a` 自动选取 `worker-a.tar`，核对站点、节点和签发方后安装。站点管理员从首次初始化的控制机读取站点身份指纹，通过独立可信渠道交给执行机运维核对。单机安装时脚本直接在本机完成首节点材料交接。公共离线包可整包分发。
 
 ## 2. 安装器职责
 
 宿主机脚本核验包、检查 Docker 和磁盘、按角色加载镜像。管理容器负责解析站点配置、签发和校验角色材料、生成本机 Compose 项目。数据库迁移、连接探测和执行节点核验均使用包内工具。[部署入口](../../docker/enterprise/offline/deploy.sh) · [角色渲染](../../docker/enterprise/offline/render.py) · [离线打包器](../../tools/package_offline_compose.sh)
+
+### 运维目录与兼容范围
+
+新装默认在每台主机的 `/data/moss-server` 保存 `.env`、本机的 `docker-compose.yml` 和四个日常入口。由 `status.sh` 查看本机角色，`stop.sh`、`start.sh` 在维护窗口停启，`upgrade.sh --bundle` 接收与站点兼容的离线交付物。签收需从交付归档和安装目录分别核对脚本、参数、受管角色、实际挂载与缺失备份时的行为。
+
+历史多角色布局在 `/etc/mosswork` 保存站点配置、角色记录、指纹、签发材料和本机编排，在 `/opt/moss-server/current` 保留活动版本，角色数据位于原 `DATA_ROOT`。路径兼容的验收对象是同一个站点及其原有角色、代次与卷。用旧布局 fixture 核对升级前后的项目名、站点指纹、用户配置、数据挂载与工作区归属；同时存在多套记录或身份冲突时不得自动选站。旧包继续按其版本手册使用 `deploy.sh`、`init.sh`。
 
 ## 3. 包结构与 GitHub 发包
 
@@ -39,16 +45,21 @@ moss-server-<version>-linux-amd64/
   架构说明.md
   deploy.sh                   安装、启动、验证及状态查询
   init.sh                     单独执行对应角色的初始化
+  start.sh / stop.sh          启停本机已安装角色
+  status.sh                   本机状态，Control 机可查询节点
+  upgrade.sh                  --bundle 接收离线归档或解包目录
   config/site.env.example     运维复制并修改的入口
   compose/                    签发、渲染、迁移和探测脚本
   VERSION                     含 v 前缀的发行标签
   images.tsv                  镜像角色、标签和镜像 ID
   images/                     应用、通信、PostgreSQL 和代理的离线镜像
+  desktop-clients/            同版本客户端安装器
+  clients.sha256              客户端文件摘要
   manifest.json               版本、Git 提交、架构、源码摘要、各镜像 ID
   SHA256SUMS                  包内文件摘要
 ```
 
-安装器将脚本、样例和镜像清单保存到 `/opt/moss-server/releases/<version>`，本机运行配置写入 `/etc/mosswork/compose.json`。部署完成后，`/opt/moss-server/current` 指向生效版本。镜像归档仅在原包内，再次加载缺失镜像时需要原包。站点配置与密钥、数据盘上的数据库和应用文件、Docker 工作区卷须配套备份。
+安装器将脚本、样例和镜像清单保存到 `/data/moss-server/releases/<version>`，本机运行配置写入 `/data/moss-server/docker-compose.yml`。部署完成后，`/data/moss-server/current` 指向生效版本。镜像归档仅在原包内，再次加载缺失镜像时需要原包。站点配置与密钥、数据盘上的数据库和应用文件、Docker 工作区卷须配套备份。
 
 GitHub Release 的单附件必须小于 2 GiB。本次验收镜像的三个分片合计约 2.67 GiB，仅镜像就已超过上限。建议 CI 先生成并校验**完整归档**，再按分发渠道交付同一份字节内容。
 
@@ -60,7 +71,7 @@ GitHub Release 的单附件必须小于 2 GiB。本次验收镜像的三个分�
 
 交付人员在联网机取得 Release 中的 `fetch-bundle.sh` 后执行 `bash fetch-bundle.sh --tag "$TAG" --output ./delivery`。目标机收到完整包后执行 `tar -xzf "moss-server-${TAG}-linux-amd64.tar.gz"`，进入同名目录即可操作。下载脚本、包名与展开目录均使用含 `v` 前缀的完整发行标签。
 
-CI 复用同一个源码导出构建镜像，固定第三方镜像 digest，写入 manifest。镜像按角色分别归档，Worker 主机只加载应用镜像，避免改动同机其他业务的 PostgreSQL 标签。发现同名标签指向不同镜像时，在修改前报告差异。候选构建提供仅生成和验证包的手工入口，供 PR 验收。正式版本再由发行流程发布 Release 和 COS。仓库现有客户端发行流程可继续供客户端下载；如站点要求登录页离线分发桌面客户端，由交付方在组包时选入同版本客户端材料并写入 manifest。
+CI 复用同一个源码导出构建镜像，固定第三方镜像 digest，写入 manifest。镜像按角色分别归档，Worker 主机只加载应用镜像，避免改动同机其他业务的 PostgreSQL 标签。发现同名标签指向不同镜像时，在修改前报告差异。候选构建提供仅生成和验证包的手工入口，供 PR 验收。正式版本再由发行流程发布 Release 和 COS。仓库现有客户端发行流程可继续供客户端下载；离线包随附同版本的 Windows 与 macOS 客户端，校验值见 `clients.sha256`。
 
 ## 4. 角色、配置与连接
 
@@ -74,7 +85,7 @@ CI 复用同一个源码导出构建镜像，固定第三方镜像 digest，写�
 | `web` / `edge` | Web / 入口代理，可各自安装 | 要求配置可达的 Control、数据库及通信地址。Web 检查站点配置，代理检查监听地址与上游，启用 HTTPS 的监听器额外验证证书 |
 | `worker --node ID` | 一个 Worker，后续由它启动沙箱 | 接收本站分配的凭据，校验 Docker、工作区及容量，注册并续租至就绪 |
 
-每次命令只操作本机。控制机组合是默认入口。分机部署时同一包支持 `./deploy.sh --role pg`、`--role control`、`--role web` 等单独调用。Compose 中的服务名只用于同机容器。跨机连接使用 `site.env` 中的显式地址、端口及协议。有多台控制面主机时，先在指定站点管理机执行一次 `./init.sh --prepare-site`，向每台机器分发按角色裁剪的材料。具体顺序为 `pg` 就绪 → `control --defer-init` 准备 → `init.sh --role control --migrate-only` 完成两库迁移 → `communication` 就绪 → `init.sh --role control` 完成初始化并开放 Control → `web`、`edge`、`worker`。迁移作业只依赖数据库可达，通信服务启动不必等待 Control 提供 HTTP 服务。
+每次命令只操作本机。控制机组合是默认入口。分机部署时同一包支持 `./deploy.sh --role pg`、`--role control`、`--role web` 等单独调用。Compose 中的服务名只用于同机容器。跨机连接使用安装目录的 `.env` 中的显式地址、端口及协议。有多台控制面主机时，先在指定站点管理机执行一次 `./init.sh --prepare-site`，向每台机器分发按角色裁剪的材料。具体顺序为 `pg` 就绪 → `control --defer-init` 准备 → `init.sh --role control --migrate-only` 完成两库迁移 → `communication` 就绪 → `init.sh --role control` 完成初始化并开放 Control → `web`、`edge`、`worker`。迁移作业只依赖数据库可达，通信服务启动不必等待 Control 提供 HTTP 服务。
 
 Edge 与 Worker 使用 Linux host 网络。Edge 直接在本机 `EDGE_IP` 上监听两个 URL 指定的端口，按私网 `WEB_ENDPOINT`、`CONTROL_ENDPOINT` 转发。Worker 进程和就绪探针使用 `WORKERS` 内的同一个 IP 和端口。Web 直接访问该地址。Web、Control 将各自的宿主私网端口映射到容器的 `8088`，PG 和通信分别映射到容器的 `5432`、`8090`。地址必须属于对应宿主机，同一 IP 上的监听端口必须互异。
 
@@ -82,7 +93,7 @@ Edge 与 Worker 使用 Linux host 网络。Edge 直接在本机 `EDGE_IP` 上监
 
 ```dotenv
 SITE_ID=office
-DATA_ROOT=/srv/mosswork
+DATA_ROOT=
 EDGE_IP=10.20.0.10
 PUBLIC_URL=https://moss.example.com
 CONTROL_URL=https://control.internal.example.com:8091
@@ -118,9 +129,9 @@ CONTROL_URL=http://10.20.0.10:8091
 ### 4.2 从一台服务器扩为多台 Worker
 
 1. **保留首台服务器的站点和节点身份。** 单机模式从第一天就使用原站点的 PostgreSQL、控制机私网地址和独立节点 ID。安装器为控制面和 Worker 生成各自的应用目录、凭据挂载以及可达的运行时端口。只有 Worker 容器可读本机 Docker socket。预检从容器验证地址，逐个检查员工入口、Control、Worker 的宿主绑定是否冲突。注册表、公钥和节点身份持久化到站点目录。
-2. **在控制机登记新机。** 运维在持久配置 `/etc/mosswork/site.env` 的 `WORKERS` 中追加 `worker-b` 的地址、端口和容量，执行 `sudo /opt/moss-server/current/deploy.sh add-worker --node worker-b`。安装器调用现有 `mosswork execution add-worker` 增量写入数据库拓扑，复用站点签名密钥，追加新节点 token 摘要和代理来源规则。脚本验证配置实际生效后，输出节点材料路径和待验证状态。`add-worker` 只对新增项执行变更。ID、地址冲突或超出现有 16 个 Worker 的上限时，在写入前报错。[节点登记](../../src/octop/infra/db/repos/execution.py)
+2. **在控制机登记新机。** 运维在持久配置 `/data/moss-server/.env` 的 `WORKERS` 中追加 `worker-b` 的地址、端口和容量，执行 `sudo /data/moss-server/current/deploy.sh add-worker --node worker-b`。安装器调用现有 `mosswork execution add-worker` 增量写入数据库拓扑，复用站点签名密钥，追加新节点 token 摘要和代理来源规则。脚本验证配置实际生效后，输出节点材料路径和待验证状态。`add-worker` 只对新增项执行变更。ID、地址冲突或超出现有 16 个 Worker 的上限时，在写入前报错。[节点登记](../../src/octop/infra/db/repos/execution.py)
 3. **在新机安装。** 上传相同版本的离线包，将第 2 步签发的 `worker-b.tar` 放入新机的受限 `inbox`，再执行 `sudo ./deploy.sh --role worker --node worker-b`。新增节点所需的站点地址、协议、容量和运行时公钥随已签发材料传递。已有 Worker 继续按各自的节点 ID 续租。相同参数重跑可补齐未完成步骤并复用已签发材料。
-4. **验证扩容完成。** 在控制机执行 `sudo /opt/moss-server/current/deploy.sh status`，应同时看到两个 `ready` 的节点。先让原员工读回 `worker-a` 上的标记文件，再在验收配置中使原节点的可用槽位占满，让另一测试员工创建专家，检查其归属为 `worker-b` 并完成文件写入、读回。新节点可以承接新建专家，已有专家与其卷继续按原归属访问。[实例选点](../../src/octop/infra/db/repos/execution.py)
+4. **验证扩容完成。** 在控制机执行 `sudo /data/moss-server/status.sh`，应同时看到两个 `ready` 的节点。先让原员工读回 `worker-a` 上的标记文件，再在验收配置中使原节点的可用槽位占满，让另一测试员工创建专家，检查其归属为 `worker-b` 并完成文件写入、读回。新节点可以承接新建专家，已有专家与其卷继续按原归属访问。[实例选点](../../src/octop/infra/db/repos/execution.py)
 
 上述 `add-worker` 组合操作适用于签发机与运行中的 Control 同机，自动重载限本机运行中的 Edge。若 Edge 拆机，须另行交接新 `edge.tar` 并同步站点配置，在 Edge 机重新渲染后对运行中的 Nginx 执行 `nginx -t` 和 `nginx -s reload`。每台机器使用自己的部署锁。Web 使用 `WORKERS` 数组首项作为默认节点，扩容时保留原顺序并在末尾追加。
 
@@ -157,6 +168,21 @@ sudo ./deploy.sh check --role worker --node "$NODE"
 
 ## 6. 实施与签收
 
+### 数据库模式与升级备份
+
+包内 PG 由该机的 `pg` 角色托管，即使单独部署在数据库主机，也要按同一站点核对 PGDATA、两库和账号。外部 PG 使用站点签发的 `db`、`im_db`，固定匹配 `mosswork_app/mosswork` 与 `im_app/mosswork_im`。签发机生成独占的 `0600` SQL 文件，DBA 用 `psql -X` 建立两套新对象。四个名称在修改前须全部空闲。SQL 只在新库收紧 PUBLIC 授权，应用账号只在各自库有迁移权限。共享实例的其他库连接权限由 DBA 的接入规则控制。应用机以 `--role communication,control,web,edge` 或各单角色运行，本地编排省去 PG 服务和数据挂载。签收覆盖原口令登录、异库拒绝、共享库 ACL、新角色限制和重名拒绝。两库真实业务迁移、跨机 TLS 及备份恢复另行验收。[DBA 操作步骤](../../docker/enterprise/offline/README-运维.md#external-pg) · [SQL 生成器](../../docker/enterprise/offline/external_pg.py)
+
+升级前在同一停写窗口备份两库、各角色文件、媒体、站点密钥、执行节点代次和全部专家卷。包内 PG 留存逻辑备份或可恢复的一致快照，外部 PG 留存 DBA 交付的备份编号和恢复验证。业务库与通信库迁移为两次独立操作。任一阶段失败都要核对两库的实际版本，连同已写入的新数据决定恢复点。以原镜像、两库和同批次卷在隔离环境完整还原，并由原员工验证登录、会话、附件、专家文件及新任务，才可签收回退。[升级前备份清单](../../docker/enterprise/offline/README-运维.md#upgrade-backup)
+
+### 旧单体迁移的支持边界
+
+1. 识别源拓扑。Release 单体的 `moss-server` 或源码单体的 `mosswork` 承担原应用与执行，同一 `.env` 文件名也会出现在这两类布局。核对服务、挂载、原版本和凭据来源。即使在一台主机，多角色 `all-in-one` 也有独立的 Control 和 Worker。
+2. 冻结旧站全部写入。备份两库、环境文件、密钥、媒体、应用数据、专家卷和 `enterprise_workspaces` 等实际使用的额外挂载。恢复旧版本副本验证数据基线。使用独立站点、空库和空目录可走新站安装；旧数据继续保留在原备份。
+3. 若业务要求沿用旧数据，必须在隔离副本演练用户及专家 ID 映射、原卷与节点归属、通信密钥和媒体、Enterprise 工作区的承接，以及回退。旧单体没有离线签发身份和原分布式执行者的停止证明。`initialize.py` 会拒绝有用户表但缺少匹配站点记录的库；在这项检查之前，安装入口可能已经运行通信迁移。`stage-legacy` 只登记有旧拓扑和停止证明的实例，无法导入单体身份或复制内容。
+4. 以原账号验证权限、历史消息和附件，逐卷比对旧文件摘要，再执行新任务，核对回执和实际 Worker。记录源/目标版本、两库版本、恢复点和差异。当前可确认的范围是识别、备份准备及独立新站路径。生产单体原地转换、无损数据接管和数据库回退效果仍需对应版本的完整演练。[操作步骤](../../docker/enterprise/offline/README-运维.md#monolith) · [单体 Release 编排](../../docker/enterprise/compose.release.yml) · [业务库初始化](../../docker/enterprise/offline/initialize.py)
+
+### 交付验收
+
 | 交付步骤 | 验收条件 |
 | --- | --- |
 | 组包与候选 CI | 从指定提交生成归档。GitHub 分片重组后的文件与 CI 原包摘要一致。缺片、乱序或损坏在安装前报错，候选流程可独立取包验证 |
@@ -167,4 +193,4 @@ sudo ./deploy.sh check --role worker --node "$NODE"
 | 真正的分角色部署 | 把 PG 或 Web 移到单独机器，用同一个包按角色启动。验证使用私网地址、角色专属凭据和文件授权，单角色操作只创建所选服务 |
 | 存量保护及故障恢复 | 在测试数据副本上覆盖端口冲突、镜像标签冲突、Docker 能力缺失、控制机重启、Worker 失联与恢复。重跑后原管理员、密钥、卷和历史可核对，其他 Compose 项目不受影响 |
 
-首期签收覆盖单机、首次多机、单机原地扩容和按角色拆机。最后由一名未参与研发的运维人员，仅凭交付包内 README、站点配置及对应凭据材料，在目标机断网时从校验包到执行首笔任务；记录所用命令、节点就绪和工作区读回结果。下载渠道和是否随包提供离线桌面安装器，由发行交付单标明。
+首期签收覆盖单机、首次多机、单机原地扩容和按角色拆机。最后由一名未参与研发的运维人员，仅凭交付包内 README、站点配置及对应凭据材料，在目标机断网时从校验包到执行首笔任务；记录所用命令、节点就绪和工作区读回结果。下载渠道和客户端安装器版本由发行交付单标明。

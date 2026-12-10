@@ -1,12 +1,15 @@
 import hashlib
 import importlib
 import json
+import os
 import socket
+import sys
 from pathlib import Path
 from unittest.mock import MagicMock
 
 import httpx
 import pytest
+import yaml
 
 OFFLINE = Path(__file__).resolve().parents[3] / "docker/enterprise/offline"
 NODE = "worker-a"
@@ -208,3 +211,101 @@ def test_role_connections(helpers, tmp_path, monkeypatch, role, control_status):
         ]
     else:
         assert [r.url.path for r in seen] == ["/healthz", "/_cluster/worker/check"]
+
+
+@pytest.mark.skipif(os.name != "posix", reason="Installer uses POSIX ownership and modes")
+def test_combined_and_incremental_roles_keep_existing_site(helpers, tmp_path, monkeypatch):
+    _, manage = helpers
+    provision = importlib.import_module("provisioning")
+    renderer = importlib.import_module("render")
+    site, data, bundle = (tmp_path / name for name in ("site", "data", "bundle"))
+    for folder in (site, data, bundle):
+        folder.mkdir()
+    for module in (manage, provision, renderer):
+        monkeypatch.setattr(module, "STATE", site)
+    monkeypatch.setattr(manage, "BUNDLE", bundle)
+    monkeypatch.setenv("HOST_DATA", str(data))
+    monkeypatch.setenv("HOST_SITE", str(site))
+    monkeypatch.delenv("PG_SEEN", raising=False)
+    monkeypatch.setattr(os, "fchown", lambda *_: None)
+    monkeypatch.setattr(os, "chown", lambda *_: None)
+    settings = (
+        (OFFLINE / "config/site.env.example")
+        .read_text()
+        .replace("DATA_ROOT=/data/moss-server/data", f"DATA_ROOT={data}")
+    )
+    (site / "site.env").write_text(settings)
+    (site / ".env").symlink_to("site.env")
+    images = {role: {"ref": f"offline/{role}:test"} for role in ("app", "pg", "im", "edge")}
+    (bundle / "manifest.json").write_text(json.dumps({"images": images}))
+
+    def run(action, roles, node=""):
+        monkeypatch.setattr(sys, "argv", ["manage", action, roles, node, str(bundle), "21"])
+        manage.main()
+
+    with pytest.raises(ValueError, match="fingerprint"):
+        run("render", "pg")
+    run("issue", "pg")
+    run("render", "pg")
+    model_path = site / "docker-compose.yml"
+    assert model_path.read_text().startswith("name: moss-office\nservices:\n")
+    pg_model = yaml.safe_load(model_path.read_bytes())
+    assert list(pg_model["services"]) == ["pg"]
+    assert model_path.stat().st_mode & 0o777 == 0o600
+    # Simulate the source layout of a previous JSON-only installation.
+    (site / "compose.json").write_text(json.dumps({"services": pg_model["services"]}))
+    model_path.unlink()
+    original_pin = (site / "site.fingerprint").read_bytes()
+    run("render", "control,web,worker", NODE)
+    boot = (data / NODE / "incarnation").read_bytes()
+    run("render", "worker", NODE)
+    assert (data / NODE / "incarnation").read_bytes() == boot
+    assert (site / "site.fingerprint").read_bytes() == original_pin
+    services = yaml.safe_load(model_path.read_bytes())["services"]
+    assert services == json.loads((site / "compose.json").read_bytes())["services"]
+    assert services["pg"] == pg_model["services"]["pg"]
+    assert set(services) == {"pg", "initialize", "im-migrate", "control", "web", NODE}
+    assert json.loads((site / "installed.json").read_bytes()) == ["pg", "control", "web", NODE]
+    assert [
+        name for name, svc in services.items() if any("docker.sock:" in v for v in svc["volumes"])
+    ] == [NODE]
+
+
+def test_install_clients_checks_both_before_publication_and_reuses_verified_files(
+    helpers, tmp_path
+):
+    _, manage = helpers
+    bundle, source, dest = (tmp_path / name for name in ("bundle", "source", "installed"))
+    bundle.mkdir()
+    source.mkdir()
+    (bundle / "VERSION").write_text("v1.2.3\n")
+    dmg = "mosswork-company-macos-arm64-1.2.3.dmg"
+    exe = "mosswork-company-windows-amd64-1.2.3.exe"
+    manifest = bundle / "clients.sha256"
+    for name in (dmg, exe):
+        (source / name).write_text(name)
+    hashes = "".join(
+        f"{hashlib.sha256(name.encode()).hexdigest()}  {name}\n" for name in (dmg, exe)
+    )
+    manifest.write_text(hashes)
+    (source / exe).write_text("broken")
+    with pytest.raises(ValueError, match="Bad SHA-256"):
+        manage.install_clients(bundle, source, dest)
+    assert list(dest.iterdir()) == []
+    (source / exe).write_text(exe)
+    manage.install_clients(bundle, source, dest)
+    assert (dest / dmg).read_text() == dmg and (dest / exe).read_text() == exe
+    info = (dest / exe).stat()
+    source.rename(tmp_path / "unpacked-bundle-removed")
+    manage.install_clients(bundle, source, dest)
+    assert (dest / exe).stat().st_ino == info.st_ino
+    assert (dest / exe).stat().st_mtime_ns == info.st_mtime_ns
+    (dest / exe).write_text("corrupt")
+    with pytest.raises(ValueError, match="Missing original"):
+        manage.install_clients(bundle, source, dest)
+    manifest.write_text(hashes.replace(dmg, "../invalid.dmg"))
+    with pytest.raises(ValueError, match="Invalid clients.sha256"):
+        manage.install_clients(bundle, source, dest)
+    manifest.write_text(hashes.splitlines()[0])
+    with pytest.raises(ValueError, match="Incomplete clients.sha256"):
+        manage.install_clients(bundle, source, dest)

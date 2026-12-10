@@ -29,7 +29,7 @@ from octop.api.common.runtime_routing import (
     runtime_owner,
 )
 from octop.api.control import management_path
-from octop.api.deps import extract_raw_token, resolve_user_from_token
+from octop.api.deps import extract_raw_token, is_desktop_update_path, resolve_user_from_token
 from octop.api.middleware.jwt_auth import install as install_jwt_auth
 from octop.api.routers import communication, executions, users
 from octop.branding import SERVER_NAME
@@ -90,6 +90,13 @@ def build_web_app(
     app.include_router(users.router, prefix="/api/users")
     app.include_router(executions.router, prefix="/api/executions")
     app.include_router(communication.router, prefix="/api/im")
+    local_clients = server.services.config.desktop_update_source == "local"
+    if local_clients:
+        from octop.api.routers.auth import client_download_router
+        from octop.api.routers.update import desktop_router
+
+        app.include_router(client_download_router, prefix="/api/auth")
+        app.include_router(desktop_router, prefix="/api/update")
 
     async def route(
         path: str,
@@ -209,6 +216,15 @@ def build_web_app(
             return JSONResponse(status_code=404, content={"detail": "Not Found"})
         local = (
             path in {"/api/health", "/api/health/ready"}
+            or (
+                local_clients
+                and request.method == "GET"
+                and (
+                    path == "/api/auth/client-downloads"
+                    or path.startswith("/api/auth/client-downloads/")
+                    or is_desktop_update_path(path)
+                )
+            )
             or path.startswith("/api/im/")
             or (not control and path.startswith("/api/executions/"))
             or (not control and request.method == "GET" and _LOCAL_USERS.fullmatch(path))

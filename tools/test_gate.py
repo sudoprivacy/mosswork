@@ -535,6 +535,9 @@ def run(
     root = root.resolve()
     runner = [sys.executable, "-m"]
     child_environment = {k: v for k, v in os.environ.items() if k not in GIT_CONTEXT}
+    # testmon switches coverage contexts for every test. The sys.monitoring
+    # tracer can miss a shared function after its first caller on Python 3.14.
+    child_environment["COVERAGE_CORE"] = "ctrace"
     child_environment.pop("MOSSWORK_TEST_REQUIRE_REUSE", None)
     _pytest_options(root)
 

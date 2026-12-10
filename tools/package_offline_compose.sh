@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
 set -euo pipefail
-[[ $# == 5 ]] || { echo 'Usage: package_offline_compose.sh TAG COMMIT SOURCE_SHA256 IMAGE_CACHE OUTPUT_DIR' >&2; exit 2; }
+[[ $# == 5 || $# == 6 ]] || { echo 'Usage: package_offline_compose.sh TAG COMMIT SOURCE_SHA256 IMAGE_CACHE OUTPUT_DIR [CLIENT_DIR (default IMAGE_CACHE/desktop-clients)]' >&2; exit 2; }
 version=$1 revision=$2 digest=$3
 [[ $version =~ ^v[0-9A-Za-z._-]+$ && $revision =~ ^[0-9a-f]{40}$ && $digest =~ ^[0-9a-f]{64}$ ]] || {
   echo 'Expected a release tag, a full Git commit and a source archive SHA-256' >&2
   exit 2
 }
 cache=$(cd -- "$4" && pwd -P)
+clients=$(cd -- "${6:-$cache/desktop-clients}" && pwd -P)
 mkdir -p -- "$5"
 output=$(cd -- "$5" && pwd -P)
 source_dir=$(cd -- "$(dirname -- "$0")/../docker/enterprise" && pwd -P)
@@ -14,15 +15,20 @@ name=moss-server-$version-linux-amd64
 scratch=$(mktemp -d "$output/.pack.XXXXXX")
 trap 'rm -rf -- "$scratch"' EXIT
 dest=$scratch/$name
-mkdir -p "$dest"/{images,compose,config}
-cp "$source_dir/offline/"{deploy.sh,init.sh,README-运维.md,架构说明.md} "$dest/"
+mkdir -p "$dest"/{images,compose,config,desktop-clients}
+cp "$source_dir/offline/"*.sh "$source_dir/offline/"{README-运维.md,架构说明.md} "$dest/"
 cp "$source_dir/offline/config/site.env.example" "$dest/config/"
 cp "$source_dir/offline/"*.py "$source_dir/init-databases.sh" "$dest/compose/"
 chmod 755 "$dest/"*.sh "$dest/compose/init-databases.sh"
 printf '%s\n' "$version" > "$dest/VERSION"
 cp "$cache/images.tsv" "$dest/"
-# Only these four input links are staged. Dereference them when writing the tar,
-# including when the image cache and output live on different filesystems.
+# Stage large inputs by reference even when the cache and output are on different filesystems.
+installers=("mosswork-company-macos-arm64-${version#v}.dmg" "mosswork-company-windows-amd64-${version#v}.exe")
+for installer in "${installers[@]}"; do
+  [[ -f "$clients/$installer" && -s "$clients/$installer" ]] || { echo "Missing or empty desktop installer: $clients/$installer" >&2; exit 1; }
+  ln -s "$clients/$installer" "$dest/desktop-clients/$installer"
+done
+(cd "$dest/desktop-clients" && sha256sum "${installers[@]}") > "$dest/clients.sha256"
 for role in app im pg edge; do
   ln -s "$cache/$role.tar.gz" "$dest/images/$role.tar.gz"
 done
@@ -76,12 +82,24 @@ for role, image in images.items():
                             metadata[path] = saved.extractfile(member).read()
             while stream.read(1024**2):  # Consume the gzip trailer and validate its CRC.
                 pass
-        entry, = json.loads(metadata["manifest.json"])
+        entries = json.loads(metadata["manifest.json"])
+        candidates = [entry for entry in entries if image["ref"] in entry.get("RepoTags", [])]
+        if len(candidates) != 1:
+            raise ValueError("archive does not contain exactly one matching image tag")
+        entry = candidates[0]
         config_name = entry["Config"]
+        if config_name not in metadata:
+            with gzip.open(archive, "rb") as stream:
+                with tarfile.open(fileobj=stream, mode="r|") as saved:
+                    for member in saved:
+                        path = member.name[2:] if member.name.startswith("./") else member.name
+                        if path == config_name and member.isfile():
+                            metadata[path] = saved.extractfile(member).read()
+                            break
         config = metadata[config_name]
         platform = json.loads(config)
         if (config_name not in config_names or hashlib.sha256(config).hexdigest() != config_id
-                or entry["RepoTags"] != [image["ref"]] or not set(entry["Layers"]) <= members
+                or not set(entry["Layers"]) <= members
                 or (platform["os"], platform["architecture"]) != ("linux", "amd64")):
             raise ValueError("tag, image ID, layers or platform mismatch")
     except (OSError, EOFError, ValueError, KeyError, TypeError, tarfile.TarError) as exc:

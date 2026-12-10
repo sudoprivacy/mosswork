@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>mosswork</title>
+    <style>
+      :root {
+        color-scheme: light dark;
+        font:
+          14px -apple-system,
+          BlinkMacSystemFont,
+          "Segoe UI",
+          sans-serif;
+      }
+      body {
+        margin: 0;
+        padding: 28px;
+        background: rgb(245, 246, 248);
+        color: rgb(28, 28, 30);
+      }
+      h1 {
+        font-size: 20px;
+      }
+      p {
+        line-height: 1.6;
+      }
+      article {
+        border-top: 1px solid #8886;
+        padding: 16px 0;
+      }
+      code {
+        display: block;
+        overflow-wrap: anywhere;
+        user-select: text;
+        margin: 12px 0;
+      }
+      button {
+        padding: 8px 14px;
+        border: 1px solid #8886;
+        border-radius: 8px;
+        background: white;
+        color: rgb(28, 28, 30);
+        cursor: pointer;
+      }
+      button:disabled {
+        cursor: default;
+        opacity: 0.5;
+      }
+      @media (prefers-color-scheme: dark) {
+        body {
+          background: rgb(14, 14, 14);
+          color: rgb(240, 240, 240);
+        }
+        button {
+          background: rgb(38, 38, 38);
+          color: rgb(240, 240, 240);
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <h1 id="title"></h1>
+    <p id="hint"></p>
+    <button id="refresh" type="button"></button>
+    <p id="status" role="status" aria-live="polite"></p>
+    <div id="locations"></div>
+    <script type="module" src="/error-logs.js"></script>
+  </body>
+</html>

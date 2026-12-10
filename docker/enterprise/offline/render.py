@@ -3,20 +3,19 @@
 import json
 import os
 import secrets
-from pathlib import Path
 from urllib.parse import urlsplit
 
-from provisioning import ROLES, STATE, atomic, encode, material, require
+from provisioning import STATE, atomic, encode, material, require
 
 
 def health(url):
-    return dict(
-        test=["CMD", "curl", "-fsS", url + "/api/health/ready"],
-        interval="5s",
-        timeout="4s",
-        retries=36,
-        start_period="20s",
-    )
+    return {
+        "test": ["CMD", "curl", "-fsS", url + "/api/health/ready"],
+        "interval": "5s",
+        "timeout": "4s",
+        "retries": 36,
+        "start_period": "20s",
+    }
 
 
 def proxy(settings, role_root):
@@ -91,20 +90,20 @@ def render(settings, targets, root, bundle, images, gid):
         volumes = []
         env = {}
 
-        def mount(field, name, variable):
+        def mount(field, name, variable, files=files, value=value, volumes=volumes, env=env):
             atomic(files / name, value[field].encode(), 0o400, 1000)
             path = "/run/secrets/" + name
             volumes.append(f"{files / name}:{path}:ro")
             env[variable] = path
 
-        service = dict(
-            image=images[{"pg": "pg", "communication": "im", "edge": "edge"}.get(role, "app")][
+        service = {
+            "image": images[{"pg": "pg", "communication": "im", "edge": "edge"}.get(role, "app")][
                 "ref"
             ],
-            pull_policy="never",
-            platform="linux/amd64",
-            restart="unless-stopped",
-        )
+            "pull_policy": "never",
+            "platform": "linux/amd64",
+            "restart": "unless-stopped",
+        }
         services[target] = service
         if role in ("control", "web", "worker"):
             app = folder / "app"
@@ -182,7 +181,13 @@ def render(settings, targets, root, bundle, images, gid):
                 service["ports"] = [address + ":8088"]
                 if role == "web":
                     first = next(iter(settings["WORKERS"].values()))
+                    clients = "/data/.mosswork/desktop-clients"
+                    # root is DATA_ROOT for deployment and a scratch directory for check-model.
+                    (app / "desktop-clients").mkdir(exist_ok=True)
+                    volumes.append(f"{root}/desktop-clients:{clients}:ro")
                     env.update(
+                        MOSSWORK_ENTERPRISE_RELEASE_SOURCE=clients,
+                        MOSSWORK_DESKTOP_UPDATE_SOURCE="local",
                         MOSSWORK_CONTROL_URL="http://" + settings["CONTROL_ENDPOINT"],
                         MOSSWORK_WORKER_URL=f"http://{first['ip']}:{first['port']}",
                     )
@@ -208,42 +213,43 @@ def render(settings, targets, root, bundle, images, gid):
                     ),
                     "MOSSWORK_OFFLINE_SITE": settings["SITE_ID"],
                 }
-                services["initialize"] = dict(
-                    image=service["image"],
-                    pull_policy="never",
-                    user="1000:1000",
-                    environment=init_env,
-                    volumes=[
+                services["initialize"] = {
+                    "image": service["image"],
+                    "pull_policy": "never",
+                    "user": "1000:1000",
+                    "environment": init_env,
+                    "volumes": [
                         str(app) + ":/data/.mosswork",
                         f"{bundle}/compose/initialize.py:/initialize.py:ro",
+                        f"{bundle}/compose/restore_monolith.py:/restore_monolith.py:ro",
                     ],
-                    command=["python", "/initialize.py"],
-                    profiles=["bootstrap"],
-                )
-                services["im-migrate"] = dict(
-                    image=images["im"]["ref"],
-                    pull_policy="never",
-                    environment={
+                    "command": ["python", "/initialize.py"],
+                    "profiles": ["bootstrap"],
+                }
+                services["im-migrate"] = {
+                    "image": images["im"]["ref"],
+                    "pull_policy": "never",
+                    "environment": {
                         "MOSSWORK_IM_DATABASE_URL": f"postgresql://im_app:{value['im_db']}@{settings['PG_ENDPOINT']}/mosswork_im",
                         "MOSSWORK_IM_IDENTITY_KEY_FILE": "/run/migration-key",
                         "MOSSWORK_IM_CURSOR_KEY_FILE": "/run/migration-key",
                     },
-                    volumes=[f"{files}/im_identity:/run/migration-key:ro"],
-                    command=["--migrate"],
-                    profiles=["bootstrap"],
-                )
+                    "volumes": [f"{files}/im_identity:/run/migration-key:ro"],
+                    "command": ["--migrate"],
+                    "profiles": ["bootstrap"],
+                }
                 atomic(STATE / "initial-admin", ("admin\n" + value["admin"] + "\n").encode())
         elif role == "pg":
             pgdata = folder / "data"
             pgdata.mkdir(exist_ok=True)
             service.update(
                 ports=[settings["PG_ENDPOINT"] + ":5432"],
-                healthcheck=dict(
-                    test=["CMD", "pg_isready", "-U", "mosswork_bootstrap", "-d", "postgres"],
-                    interval="3s",
-                    timeout="3s",
-                    retries=40,
-                ),
+                healthcheck={
+                    "test": ["CMD", "pg_isready", "-U", "mosswork_bootstrap", "-d", "postgres"],
+                    "interval": "3s",
+                    "timeout": "3s",
+                    "retries": 40,
+                },
             )
             env.update(
                 POSTGRES_USER="mosswork_bootstrap",

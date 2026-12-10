@@ -10,8 +10,17 @@ import {
 } from "../../../../api/modules/credentials";
 
 export type DrawerMode =
-  | { kind: "create"; scope: "user" | "department" | "company"; template: CredentialTemplate }
-  | { kind: "rotate"; scope: "user" | "department" | "company"; template: CredentialTemplate; credential: CredentialRow };
+  | {
+      kind: "create";
+      scope: "user" | "department" | "company";
+      template: CredentialTemplate;
+    }
+  | {
+      kind: "rotate";
+      scope: "user" | "department" | "company";
+      template: CredentialTemplate;
+      credential: CredentialRow;
+    };
 
 interface Props {
   mode: DrawerMode | null;
@@ -83,7 +92,7 @@ export function NewCredentialDrawer({ mode, onClose, onSaved }: Props) {
             display_name: values.display_name,
             field_values: fieldValues,
             department_ids:
-              mode.scope === "department" ? (values.department_ids ?? []) : [],
+              mode.scope === "department" ? values.department_ids ?? [] : [],
           });
         }
       } else {
@@ -130,7 +139,9 @@ export function NewCredentialDrawer({ mode, onClose, onSaved }: Props) {
           : credentialAdminApi.testCredential;
       const res = await call(mode.credential.credential_id, fieldValues);
       setTestInfo(
-        `${t("credentials.testResultLabel", "测试结果")}：HTTP ${res.status}\n${res.result}`,
+        `${t("credentials.testResultLabel", "测试结果")}：HTTP ${res.status}\n${
+          res.result
+        }`,
       );
     } catch (exc) {
       const server = (exc as Error & { serverMessage?: string }).serverMessage;
@@ -215,8 +226,12 @@ export function NewCredentialDrawer({ mode, onClose, onSaved }: Props) {
           <Form.Item
             key={f.key}
             name={`f_${f.key}`}
-            label={`${f.label[locale] || f.label.zh || f.key}${f.required ? " *" : ""}`}
-            extra={f.help ? (f.help[locale] || f.help.zh) || undefined : undefined}
+            label={`${f.label[locale] || f.label.zh || f.key}${
+              f.required ? " *" : ""
+            }`}
+            extra={
+              f.help ? f.help[locale] || f.help.zh || undefined : undefined
+            }
             rules={f.required ? [{ required: true }] : undefined}
           >
             {f.input_type === "password" ? (
@@ -231,7 +246,12 @@ export function NewCredentialDrawer({ mode, onClose, onSaved }: Props) {
         ))}
       </Form>
       {error ? (
-        <Alert type="error" showIcon message={error} style={{ marginTop: 12 }} />
+        <Alert
+          type="error"
+          showIcon
+          message={error}
+          style={{ marginTop: 12 }}
+        />
       ) : null}
       {testInfo ? (
         <Alert

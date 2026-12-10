@@ -10,6 +10,7 @@ mosswork 的普通界面继续显示错误码和本地化提示。管理员可�
 - Python 服务端：所有服务角色均接入 `MOSSWORK_HOME/logs/mosswork.log`，沿用现有大小、日期及保留策略。后台已有的 ERROR 日志和带异常信息的 WARNING 日志也进入诊断列表。
 - 桌面运行时：私有运行时状态目录的 `logs/octop-*.log` 保留任务、RPC 和模型异常；`logs/runtime-stderr.log` 保留进程启动阶段和第三方 stderr，按 5 MiB 轮转并保留上一份。普通桌面事件只返回错误类别和诊断编号。
 - 桌面 Go 壳：`MOSSWORK_HOME/company-runtime/diagnostics/runtime.log` 保存原生请求的错误链、堆栈和关联的远端诊断编号；未设置 `MOSSWORK_HOME` 时默认根目录为 `~/.mosswork`。
+- 桌面日志入口：在账号菜单或系统托盘设置中打开「关于 mosswork / 客户端更新」，选择「错误日志」。日志详情在独立桌面窗口中显示，无需管理员账号，可查看 Go 诊断、各账号 Python 运行时和独立本地服务的实际日志目录，并打开文件夹查看日志及轮转历史。尚未生成的目录会明确标注；此入口列出本机日志，远端服务日志仍由服务管理员查看。
 - Go 通信服务和桌面客户端使用 `github.com/pkg/errors`：`New`、`Errorf`、`Wrap`、`Wrapf` 在创建或包装处采集堆栈，外部调用返回的错误通过 `WithStack` 保留首次接收位置。私有日志使用 `%+v` 输出错误链及堆栈，普通界面仍使用稳定错误码。通信服务的 `stack_kind=error_origin` 表示错误携带的堆栈；少数没有携带堆栈的预定义 HTTP 错误保留 `response_boundary` 作为返回位置，panic 保留发生时的堆栈。
 
 页面列表在服务重启或标签页刷新后清空。多进程部署时列表属于处理该请求的进程；历史和其他进程的记录从各进程日志查看。查看桌面日志需要使用该客户端的本地状态目录。

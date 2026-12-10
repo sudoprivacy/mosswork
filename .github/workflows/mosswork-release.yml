@@ -384,9 +384,10 @@ jobs:
           retention-days: 1
 
   image:
-    if: ${{ !inputs.qualify_clients_only }}
+    # Offline-only candidates use the official published installers for this version.
+    if: ${{ !cancelled() && needs.source.result == 'success' && !inputs.qualify_clients_only && (needs.client.result == 'success' || (inputs.offline_bundle_only && needs.client.result == 'skipped')) }}
     name: Server images (${{ matrix.arch }})
-    needs: source
+    needs: [source, client]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 120
     strategy:
@@ -483,6 +484,56 @@ jobs:
           sed "s/@@MOSSWORK_RELEASE_TAG@@/${RELEASE_TAG}/g" "$RUNNER_TEMP/source/docker/enterprise/.env.example" > "$RUNNER_TEMP/deploy/moss-server/.env"
           tar -cf - -C "$RUNNER_TEMP/deploy" moss-server |
             gzip -1 > "$RUNNER_TEMP/images/moss-server-deploy-${RELEASE_TAG}.tar.gz"
+      - name: Stage native installers from this release build
+        if: ${{ !inputs.offline_bundle_only }}
+        uses: actions/download-artifact@v4
+        with:
+          pattern: 'client-*'
+          merge-multiple: true
+          path: ${{ runner.temp }}/clients
+      - name: Verify matching official installers for the offline candidate
+        if: ${{ inputs.offline_bundle_only }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/clients"
+          cd "$RUNNER_TEMP/clients"
+          dmg="mosswork-company-macos-arm64-${RELEASE_VERSION}.dmg"
+          exe="mosswork-company-windows-amd64-${RELEASE_VERSION}.exe"
+          gh release download "$RELEASE_TAG" --repo sudoprivacy/mosswork \
+            --pattern "$dmg" --pattern "$exe" --pattern SHA256SUMS.txt
+          for installer in "$dmg" "$exe"; do
+            test -s "$installer"
+            sum=$(sha256sum "$installer")
+            grep -Fx -- "$sum" SHA256SUMS.txt
+          done
+      - name: Check local client delivery in the offline image
+        run: |
+          set -euo pipefail
+          docker run --rm -i --pull=never --network=none --entrypoint python \
+            -v "$RUNNER_TEMP/clients:/clients:ro" -e RELEASE_VERSION -e PRERELEASE \
+            -e MOSSWORK_ENTERPRISE_RELEASE_SOURCE=/clients -e MOSSWORK_DESKTOP_UPDATE_SOURCE=local \
+            -e MOSSWORK_COMPANY_URL=https://offline.example.test \
+            "moss-server:$RELEASE_VERSION" -B - <<'PY'
+          import os
+          from pathlib import Path
+          from octop import __version__
+          from octop.config import load_config
+          from octop.infra.setup.desktop_release import installer_path, update_manifest
+          home = Path("/data/.mosswork")
+          config = load_config(home / "config.json")
+          assert __version__ == os.environ["RELEASE_VERSION"]
+          for platform in ("macos", "windows"):
+              with installer_path(config, home, __version__, platform).open("rb") as installer:
+                  assert installer.read(1)
+          if os.environ["PRERELEASE"] == "false":
+              manifest = update_manifest(config, home, __version__)
+              assert manifest["version"] == __version__
+              assert {a["platform"] for a in manifest["artifacts"]} == {"darwin", "windows"}
+          PY
+        env:
+          PRERELEASE: ${{ needs.source.outputs.prerelease }}
       - name: Assemble and verify the complete offline Compose bundle
         working-directory: ${{ runner.temp }}/source
         run: |
@@ -504,7 +555,7 @@ jobs:
             echo "$role $ref $id" >> "$cache/images.tsv"
           done
           digest=$(sha256sum < "$RUNNER_TEMP/assets/mosswork-source-${RELEASE_TAG}.tar.gz" | cut -d' ' -f1)
-          bash tools/package_offline_compose.sh "$RELEASE_TAG" "$GITHUB_SHA" "$digest" "$cache" "$output"
+          bash tools/package_offline_compose.sh "$RELEASE_TAG" "$GITHUB_SHA" "$digest" "$cache" "$output" "$RUNNER_TEMP/clients"
           cp tools/fetch-bundle.sh "$output/"
           (cd "$output" && sha256sum -c "moss-server-$RELEASE_TAG-linux-amd64.tar.gz.sha256")
       - uses: actions/upload-artifact@v4
@@ -622,7 +673,7 @@ jobs:
 
           Components: moss-harness, moss-memory, moss-browser and moss-gateway ${RELEASE_VERSION} are built from packages/ in the attached source; all four wheels are included below.
 
-          Offline Compose for Linux amd64 includes application, communication, PostgreSQL and edge images. Download fetch-bundle.sh from this release and run \`bash fetch-bundle.sh --tag ${RELEASE_TAG} --output ./delivery\` to fetch and verify all parts. Alternatively download the [complete COS archive](${cos_url}/${bundle}) and its [SHA-256](${cos_url}/${bundle}.sha256). Verify against ${bundle}.sha256 from this release, extract the archive and follow README-运维.md.
+          Offline Compose for Linux amd64 includes application, communication, PostgreSQL and edge images and both native desktop installers. Download fetch-bundle.sh from this release and run \`bash fetch-bundle.sh --tag ${RELEASE_TAG} --output ./delivery\` to fetch and verify all parts. Alternatively download the [complete COS archive](${cos_url}/${bundle}) and its [SHA-256](${cos_url}/${bundle}.sha256). Verify against ${bundle}.sha256 from this release, extract the archive and follow README-运维.md.
 
           Multi-host deployment: download moss-server-multihost-${RELEASE_TAG}.tar.gz, moss-server-multihost-images-${RELEASE_TAG}.env, every moss-server-images-${RELEASE_TAG}-linux-amd64.tar.gz* asset, moss-server-postgres-${RELEASE_TAG}-linux-amd64.tar.gz and SHA256SUMS.txt. Large archives have a .parts count and numbered parts starting at .part000. Follow MULTIHOST.md inside the multi-host archive on the control host and each worker.
 

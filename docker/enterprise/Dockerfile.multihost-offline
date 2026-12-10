@@ -28,7 +28,7 @@ RUN rm -rf /app
 COPY --from=application /app/ /app/
 COPY docker/docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 COPY docker/enterprise/verify_runtime.py /usr/local/libexec/mosswork/verify_runtime.py
-ENV PATH="/app/.venv/bin:${PATH}" PLAYWRIGHT_BROWSERS_PATH=/opt/moss-browser
+ENV PATH="/app/.venv/bin:${PATH}" PLAYWRIGHT_BROWSERS_PATH=/opt/moss-browser BROWSER_USE_LAUNCH_RETRIES=120
 WORKDIR /app
 USER 1000:1000
 RUN test -s src/octop/dashboard/index.html && test -s src/octop/infra/db/migrations/037_workspace_recovery.pg.sql && python -c 'from octop.infra.execution import recovery, runtime_grants' && python /usr/local/libexec/mosswork/verify_runtime.py

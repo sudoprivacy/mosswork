@@ -51,6 +51,7 @@ from octop.infra.setup.service import (
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/update", tags=["update"])
+desktop_router = APIRouter(prefix="/desktop")
 
 _STABLE_ONLY_KEY = "update.stable_only"
 _CACHE_INTERNAL = frozenset({"latest_any", "latest_stable", "description"})
@@ -76,8 +77,8 @@ class DesktopUpdateManifest(BaseModel):
     artifacts: list[DesktopUpdateArtifact]
 
 
-@router.get(
-    "/desktop/latest/desktop-update.json",
+@desktop_router.get(
+    "/latest/desktop-update.json",
     summary="Check native client releases",
     description="Public stable client manifest. All artifact URLs point back to this server; no server upgrade permission is required.",
     response_class=JSONResponse,
@@ -128,8 +129,8 @@ async def desktop_update_manifest(server: MossworkServer = Depends(get_server)) 
         ) from exc
 
 
-@router.get(
-    "/desktop/releases/v{version}/{filename}",
+@desktop_router.get(
+    "/releases/v{version}/{filename}",
     summary="Download a complete native client update",
     description="Public streaming download from the server's configured desktop release source.",
     response_class=StreamingResponse,
@@ -184,6 +185,9 @@ async def desktop_update_artifact(
         media_type="application/octet-stream",
         headers=headers,
     )
+
+
+router.include_router(desktop_router)
 
 
 class UpdateSettingsBody(BaseModel):

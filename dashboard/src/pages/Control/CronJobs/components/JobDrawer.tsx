@@ -249,7 +249,9 @@ export function JobDrawer({
             .filter((b) => b.status === "active")
             .map((b) => ({
               value: b.binding_id,
-              label: `${b.binding_alias} (${b.consumer_type === "cron_job" ? "Cron" : "Skill"})`,
+              label: `${b.binding_alias} (${
+                b.consumer_type === "cron_job" ? "Cron" : "Skill"
+              })`,
             })),
         );
       })

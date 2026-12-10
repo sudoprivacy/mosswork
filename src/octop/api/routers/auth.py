@@ -26,6 +26,7 @@ from octop.infra.utils.locale import normalize_locale
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
+client_download_router = APIRouter()
 
 
 def _user_json(user: Any, *, locale: str | None = None) -> dict[str, Any]:
@@ -94,7 +95,7 @@ class ClientDownloadsResponse(BaseModel):
     macos_url: str = Field(description="macOS 13+ Apple Silicon installer for this server version.")
 
 
-@router.get(
+@client_download_router.get(
     "/client-downloads",
     summary="Download desktop clients matching this server",
     description="Public installer links for the running server version. Files are served by this server from its configured enterprise release source.",
@@ -111,7 +112,7 @@ def client_downloads(server: Any = Depends(get_server)) -> ClientDownloadsRespon
     )
 
 
-@router.get(
+@client_download_router.get(
     "/client-downloads/{platform}",
     summary="Download a matching desktop installer",
     description="Public complete installer download from this server's configured enterprise release source.",
@@ -145,6 +146,9 @@ def client_download(
         else "application/octet-stream",
         headers={"Cache-Control": "no-store"},
     )
+
+
+router.include_router(client_download_router)
 
 
 @router.get(

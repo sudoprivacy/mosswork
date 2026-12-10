@@ -5,8 +5,11 @@ from hashlib import sha256
 from .identity import ServiceError, bridge
 
 
-def catalog(actor, refs=()):
-    result = bridge("resource-choices", {"user_id": actor.id, "refs": list(refs)})
+def catalog(actor, refs=(), *, include_tool_schemas=False):
+    result = bridge(
+        "resource-choices",
+        {"user_id": actor.id, "refs": list(refs), "include_tool_schemas": include_tool_schemas},
+    )
     result["items"] = sorted(
         result["items"],
         key=lambda item: (item["group"], "" if item["ref"].startswith("market-") else item["name"]),
@@ -27,10 +30,32 @@ def catalog(actor, refs=()):
     return result
 
 
-def resolve_choices(actor, refs, *, for_runtime=False):
-    if not refs:
+def fill_tool_definitions(caps, items):
+    """Enrich old bindings without changing their instance, owner, tool ID or arguments."""
+    definitions = {
+        (item["connector"], item["tool"], item.get("instance_id")): item
+        for item in items
+        if item["kind"] == "tool" and isinstance(item.get("input_schema"), dict)
+    }
+    for cap in caps:
+        if cap["kind"] != "tool" or "input_schema" in cap:
+            continue
+        item = definitions.get((cap["connector"], cap["tool"], cap.get("instance_id")))
+        if item is None or (
+            cap.get("connector_kind") and cap["connector_kind"] != item.get("connector_kind")
+        ):
+            continue
+        if cap.get("instance_id") and cap.get("credential_owner") != item.get("credential_owner"):
+            continue
+        cap.update(input_schema=item["input_schema"], description=item.get("description", ""))
+
+
+def resolve_choices(actor, refs, *, for_runtime=False, legacy_tools=()):
+    if not refs and not legacy_tools:
         return []
-    response = catalog(actor, refs)
+    response = catalog(actor, refs, include_tool_schemas=for_runtime)
+    if legacy_tools:
+        fill_tool_definitions(legacy_tools, response["items"])
     available = {c["ref"]: c for c in response["items"]}
     choices = {}
     for ref in dict.fromkeys(refs):

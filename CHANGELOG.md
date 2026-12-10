@@ -9,9 +9,11 @@
 ### Added
 
 - Let administrators inspect local server and browser error stacks from Advanced Settings without configuring telemetry.
+- Open a separate desktop error-log window from About mosswork, with shortcuts to native, per-account runtime and local server log folders.
 
 ### Fixed
 
+- Restore readable Chinese text in the error diagnostics panel.
 - Preserve Python exception chains and Go error stacks in private diagnostics while keeping public error codes unchanged.
 - Apply staged model stream timeouts so inner failures remain visible before client deadlines expire.
 

@@ -50,7 +50,11 @@ const TABS: TabBarItem<SecurityTabKey>[] = [
   { key: "pii", labelKey: "security.tabPii", icon: EyeOff },
   { key: "tool_guard", labelKey: "security.tabToolGuard", icon: ShieldAlert },
   { key: "skill_scan", labelKey: "security.tabSkillScan", icon: FileSearch },
-  { key: "credential_templates", labelKey: "security.tabCredentialTemplates", icon: KeyRound },
+  {
+    key: "credential_templates",
+    labelKey: "security.tabCredentialTemplates",
+    icon: KeyRound,
+  },
   { key: "audit", labelKey: "security.tabAudit", icon: ScrollText },
 ];
 

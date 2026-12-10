@@ -2,43 +2,97 @@
 set -euo pipefail
 umask 077
 die() { echo "$*" >&2; exit 1; }
-base=$(cd -- "$(dirname -- "$0")" && pwd -P)
-site=${MOSS_SITE_DIR:-/etc/mosswork}
-prefix=${MOSS_RELEASE_DIR:-/opt/moss-server}
-action=deploy role=control-host node='' generation='' defer=false migrate=false
+base=$(dirname -- "$(realpath -- "$0")")
+install_dir='' role=''
+action=deploy node='' generation='' defer=false migrate=false
 if [[ ${1:-} != -* && -n ${1:-} ]]; then action=$1; shift; fi
 while (($#)); do
   case $1 in
-    --role) role=${2:?}; shift 2;; --node) node=${2:?}; shift 2;;
+    --install-dir) install_dir=${2:?}; shift 2;;
+    --role) role+=${role:+,}${2:?}; shift 2;; --node) node=${2:?}; shift 2;;
     --incarnation) generation=${2:?}; shift 2;;
     --defer-init) defer=true; shift;; --migrate-only) migrate=true; shift;;
     --prepare-site) action=prepare; shift;; *) die "Unknown argument $1";;
   esac
 done
 case $action in deploy|init|prepare|check|status|add-worker|recover-worker) ;; *) die "Unknown action $action";; esac
-case $role in all-in-one|control-host|pg|communication|control|web|edge|worker) ;; *) die "Unknown role $role";; esac
 [[ $EUID == 0 && $(uname -s) == Linux ]] || die 'Run with sudo on Linux amd64'
 [[ -z $node || $node =~ ^[a-z][a-z0-9-]{0,47}$ ]] || die 'Invalid node ID'
 if [[ $action == recover-worker ]]; then
   role=worker
   [[ -n $node && -n $generation && $defer == false && $migrate == false ]] || die 'Use recover-worker --node ID --incarnation FULL_REGISTERED_GENERATION'
 fi
+role=${role:-control-host}
+[[ $role != *, && $role != ,* && $role != *,,* ]] || die 'Empty role'
+IFS=, read -ra requested <<< "$role"
+roles=, issue_site=false
+for entry in "${requested[@]}"; do
+  case $entry in
+    all-in-one) roles+='pg,communication,control,web,edge,worker,'; issue_site=true;;
+    control-host) roles+='pg,communication,control,web,edge,'; issue_site=true;;
+    pg|communication|control|web|edge|worker) roles+="$entry,";;
+    *) die "Unknown role $entry";;
+  esac
+done
+selected() { [[ $roles == *",$1,"* ]]; }
+if [[ -z $install_dir && $base == */releases/* && -f $base/VERSION && ${base##*/} == "$(cat "$base/VERSION")" ]]; then
+  install_dir=${base%/releases/*}
+fi
+prefix=${install_dir:-${MOSS_RELEASE_DIR:-/data/moss-server}}
+site=${MOSS_SITE_DIR:-$prefix}
+if [[ -z ${MOSS_SITE_DIR:-} && -L $prefix/deploy.lock ]]; then
+  site=$(dirname -- "$(realpath -e -- "$prefix/deploy.lock")")
+elif [[ -z ${MOSS_SITE_DIR:-} && -f /etc/mosswork/site.env &&
+        ( $prefix == /opt/moss-server || ( -z $install_dir && ! -e $prefix/.env ) ) ]]; then
+  site=/etc/mosswork
+  prefix=${install_dir:-${MOSS_RELEASE_DIR:-/opt/moss-server}}
+elif [[ -n ${MOSS_SITE_DIR:-} && -z $install_dir && -z ${MOSS_RELEASE_DIR:-} ]]; then
+  prefix=/opt/moss-server
+fi
+valid_path() { [[ $1 =~ ^/([a-zA-Z0-9_-]+/)*[a-zA-Z0-9_-]+$ && $(realpath -m -- "$1") == "$1" ]]; }
+valid_path "$prefix" && valid_path "$site" || die 'Use a dedicated absolute installation directory'
 unset DOCKER_CONTEXT DOCKER_TLS_VERIFY DOCKER_CERT_PATH COMPOSE_PROFILES COMPOSE_FILE
 export DOCKER_HOST=unix:///var/run/docker.sock
 docker compose version >/dev/null
-install -d -m 0700 "$site"; exec 9>"$site/deploy.lock"; flock -x 9
-if [[ ! -e $site/site.env ]]; then install -m 0600 "$base/config/site.env" "$site/site.env"; fi
-setting() { sed -n "s/^$1=//p" "$site/site.env"; }
+install -d -m 0700 "$site" "$prefix"
+if [[ ${MOSS_DEPLOY_LOCK_HELD:-} == 1 ]]; then
+  [[ /proc/self/fd/9 -ef $site/deploy.lock ]] || die 'Incorrect inherited deploy.lock'
+else
+  exec 9>>"$site/deploy.lock"
+fi
+flock -x 9
+
+envfile=$site/.env
+if [[ -f $site/site.env && ! -e $envfile ]]; then ln -s site.env "$envfile"; fi
+if [[ ! -e $envfile ]]; then
+  source_env=$base/config/site.env
+  [[ ! -f $base/.env ]] || source_env=$base/.env
+  [[ -f $source_env ]] || die "Configure $envfile or copy config/site.env.example to config/site.env"
+  install -m 0600 "$source_env" "$envfile"
+fi
+setting() { sed -n "s/^$1=//p" "$envfile"; }
 project=$(setting SITE_ID); data=$(setting DATA_ROOT)
-[[ $project =~ ^[a-z][a-z0-9-]{0,47}$ && $data =~ ^/([a-zA-Z0-9_-]+/)+[a-zA-Z0-9_-]+$ && $(realpath -m "$data") == "$data" ]] || die 'Invalid SITE_ID or DATA_ROOT'
-compose=(docker compose -p "moss-$project" -f "$site/compose.json")
+if [[ -z $data || ( $data == /data/moss-server/data && $prefix != /data/moss-server &&
+      ! -e $site/site.env && ! -e $site/installed.json && ! -e $site/pending-render.json ) ]]; then
+  data=$prefix/data
+  # Materialize the per-host default so lifecycle tools and Compose see the same path.
+  resolved_env=$(realpath -e -- "$envfile")
+  tmp_env=$(mktemp "$site/.env.XXXXXX")
+  awk -v root="$data" '/^DATA_ROOT=/{print "DATA_ROOT="root; found=1; next} {print} END{if(!found) print "DATA_ROOT="root}' "$resolved_env" > "$tmp_env"
+  mv -fT -- "$tmp_env" "$resolved_env"
+fi
+[[ $project =~ ^[a-z][a-z0-9-]{0,47}$ ]] && valid_path "$data" && [[ $data != "$prefix" && $data != "$site" ]] || die 'Invalid SITE_ID or DATA_ROOT'
+model=$site/docker-compose.yml
+# Old containers and recovery commands may still refer to the original JSON path.
+if [[ ! -e $model && -e $site/compose.json ]]; then model=$site/compose.json; fi
+compose=(docker compose --env-file "$envfile" -p "moss-$project" -f "$model")
 if [[ $action == status ]]; then
   "${compose[@]}" ps -a
   if [[ -n $("${compose[@]}" ps -q control 2>/dev/null) ]]; then "${compose[@]}" exec -T control mosswork execution nodes; fi
   exit
 fi
 [[ $(docker info -f '{{.OSType}}/{{.Architecture}}') =~ ^linux/(x86_64|amd64)$ ]] || die 'Linux amd64 Docker required'
-if [[ $role == worker || $role == all-in-one ]]; then
+if selected worker; then
   [[ -n $node && $(docker info -f '{{.MemoryLimit}} {{.SwapLimit}}') == 'true true' ]] || die 'Worker needs --node, Docker MemoryLimit and SwapLimit'
 fi
 version=$(cat "$base/VERSION"); [[ $version =~ ^v[0-9A-Za-z._-]+$ ]] || die 'Invalid package version'
@@ -47,9 +101,24 @@ if [[ $base != "$release" ]]; then
   (cd "$base" && sha256sum -c --quiet SHA256SUMS)
   if [[ -e $release ]]; then cmp "$base/SHA256SUMS" "$release/SHA256SUMS" || die 'Version already installed with different content'; else
     install -d "$prefix/releases"; stage=$(mktemp -d "$prefix/releases/.install.XXXXXX")
-    cp -a "$base"/{compose,manifest.json,images.tsv,VERSION,deploy.sh,init.sh,SHA256SUMS,README-运维.md,架构说明.md} "$stage"; mkdir "$stage/config"; cp "$base/config/site.env.example" "$stage/config/"; mv "$stage" "$release"
+    cp -a "$base"/{compose,manifest.json,images.tsv,VERSION,clients.sha256,SHA256SUMS,README-运维.md,架构说明.md} "$base/"*.sh "$stage/"
+    if [[ -d $base/scripts ]]; then cp -a "$base/scripts" "$stage/"; fi
+    mkdir "$stage/config"; cp "$base/config/site.env.example" "$stage/config/"
+    mv -T "$stage" "$release"
   fi
 fi
+activate() {
+  if [[ $prefix != "$site" ]]; then
+    for item in .env docker-compose.yml installed.json deploy.lock; do
+      ln -sfnT "$site/$item" "$prefix/$item"
+    done
+  fi
+  for item in deploy.sh init.sh start.sh stop.sh status.sh upgrade.sh; do
+    [[ -x $release/$item ]] || die "Missing management script $item"
+    ln -sfnT "current/$item" "$prefix/$item"
+  done
+  ln -sfnT "$release" "$prefix/current"
+}
 free_kib() { df -Pk -- "$1" | awk 'END { print $4 }'; }
 need_space() {
   local available
@@ -65,7 +134,12 @@ app='' image_kib=0
 declare -a missing=()
 while read -r kind ref ident; do
   [[ $kind == app ]] && app=$ref
-  case "$kind:$role:$action" in app:*|*:all-in-one:*|*:control-host:*|im:control:*|im:communication:*|pg:pg:*|edge:edge:*) ;; *) continue;; esac
+  case $kind in
+    app) ;;
+    im) selected control || selected communication || continue;;
+    pg|edge) selected "$kind" || continue;;
+    *) continue;;
+  esac
   current=$(docker image inspect -f '{{.Id}}' "$ref" 2>/dev/null || true)
   [[ -z $current || $current == "$ident" ]] || die "Image tag collision $ref"
   if [[ -z $current ]]; then
@@ -101,10 +175,11 @@ manage() {
   local -a extra=()
   if [[ $op == ports ]]; then network=host; extra+=(--cap-add NET_BIND_SERVICE); fi
   if [[ -n $scratch ]]; then extra+=(-v "$scratch:$scratch"); fi
+  if [[ $op == clients && -d $base/desktop-clients ]]; then extra+=(-v "$base/desktop-clients:/client-source:ro"); fi
   docker run --rm -i --pull never --network "$network" --user 0 --cap-drop ALL --cap-add CHOWN --cap-add DAC_OVERRIDE \
     -e HOST_SITE="$site" -e HOST_DATA="$data" -e PG_SEEN="$pg_seen" -e PYTHONDONTWRITEBYTECODE=1 \
     -v "$site:/site" -v "$data:$data" -v "$release:/bundle:ro" "${extra[@]}" \
-    --entrypoint python "$app" /bundle/compose/manage.py "$op" "$role" "$node" "$release" "$gid" "$@"
+    --entrypoint python "$app" /bundle/compose/manage.py "$op" "${roles:1:-1}" "$node" "$release" "$gid" "$@"
 }
 port_inventory() {
   local ids cid pid link pids
@@ -125,11 +200,11 @@ port_inventory() {
     done
   done
 }
-if [[ $action == prepare ]]; then manage issue; exit; fi
-trap 'echo "Deployment check failed on $(hostname) for $role $node. Inspect: sudo docker compose -p moss-$project -f $site/compose.json logs --tail 100 ${node:-$role}" >&2' ERR
+if [[ $action == prepare ]]; then manage issue; [[ -e $prefix/current ]] || activate; exit; fi
+trap 'echo "Deployment check failed on $(hostname) for $role $node. Inspect: sudo docker compose -p moss-$project -f $model logs --tail 100 ${node:-$role}" >&2' ERR
 port_inventory | manage ports
 if [[ $action == recover-worker ]]; then
-  [[ -s $site/compose.json ]] || die 'Recovery requires the original installed project'
+  [[ -s $model ]] || die 'Recovery requires the original installed project'
   manage validate
   "${compose[@]}" run --rm --no-deps -T "$node" mosswork execution confirm-stop --node "$node" --incarnation "$generation"
 fi
@@ -147,46 +222,65 @@ role_probe() {
 worker_state() {
   local old
   old=$(service_ids -aq "$node") || return 1
-  role_probe "$node" worker-state "moss-$project" "$site/compose.json" "$old"
+  role_probe "$node" worker-state "moss-$project" "$model" "$old"
 }
 if [[ $action == check ]]; then
   scratch=$(mktemp -d "$site/.check.XXXXXX")
   trap 'rm -rf -- "$scratch"' EXIT
   manage check-model "$scratch"
-  probe_compose=(docker compose -p "moss-$project" -f "$scratch/compose.json")
-  if [[ -s $site/compose.json ]]; then "${compose[@]}" --profile bootstrap config --quiet; fi
-  case $role in web|control-host|all-in-one)
+  probe_compose=(docker compose --env-file "$envfile" -p "moss-$project" -f "$scratch/docker-compose.yml")
+  if [[ -s $model ]]; then "${compose[@]}" --profile bootstrap config --quiet; fi
+  if selected web; then
     urls=$(manage worker-urls)
-    role_probe web connections web "$urls";;
-  esac
-  case $role in worker|all-in-one)
+    role_probe web connections web "$urls"
+  fi
+  if selected worker; then
     worker_state
-    role_probe "$node" connections "$node" '{}';;
-  esac
+    role_probe "$node" connections "$node" '{}'
+  fi
   echo "Checks passed on $(hostname) for $role $node"; exit
 fi
 if [[ $action == add-worker ]]; then [[ -n $node ]] || die 'Specify --node'; manage add-worker
-elif [[ $role == all-in-one || $role == control-host ]]; then manage issue; fi
+elif $issue_site; then manage issue; fi
 manage render
+model=$site/docker-compose.yml
+compose=(docker compose --env-file "$envfile" -p "moss-$project" -f "$model")
 "${compose[@]}" --profile bootstrap config --quiet
-up() { "${compose[@]}" up --no-deps --no-build -d --wait "$1"; }
+if selected web; then manage clients; fi
+up() {
+  # Older Compose releases can wait for unrelated services of this project.
+  local target=$1 cid state deadline=$((SECONDS + 240))
+  "${compose[@]}" up --no-deps --no-build -d "$target"
+  cid=$(service_ids -aq "$target")
+  [[ -n $cid ]] || die "Missing $target container after compose up"
+  while ((SECONDS < deadline)); do
+    state=$(docker inspect -f '{{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' "$cid")
+    case $state in
+      'running healthy'|'running none') return;;
+      'running starting'|'created none'|'created starting') sleep 2;;
+      *) die "$target failed readiness: $state";;
+    esac
+  done
+  die "$target did not become ready within 240 seconds"
+}
 if [[ $action == add-worker ]]; then
   origin=$(manage origin); "${compose[@]}" exec -T control mosswork execution add-worker --node "$node" --origin "$origin"
   if [[ -n $("${compose[@]}" ps -q edge 2>/dev/null) ]]; then "${compose[@]}" exec -T edge nginx -t; "${compose[@]}" exec -T edge nginx -s reload; fi
   echo "Registered $node. Transfer $site/enrollment/outbox/$node.tar and verify the site fingerprint."; exit
 fi
-case $role in all-in-one|control-host|pg) up pg; manage pg-ready;; esac
-if $defer; then echo waiting_init; exit; fi
-case $role in all-in-one|control-host|control)
-  "${compose[@]}" run --rm --no-deps -T im-migrate
+if selected pg; then up pg; manage pg-ready; fi
+if $defer; then [[ -e $prefix/current ]] || activate; echo waiting_init; exit; fi
+if selected control; then
+  "${compose[@]}" --profile bootstrap run --rm --no-deps -T initialize python /initialize.py --check-site
+  "${compose[@]}" --profile bootstrap run --rm --no-deps -T im-migrate
   args=(python /initialize.py); if $migrate; then args+=(--migrate-only); fi
-  "${compose[@]}" run --rm --no-deps -T initialize "${args[@]}"; if $migrate; then exit; fi;;
-esac
-case $role in all-in-one|control-host|communication) up communication;; esac
-case $role in all-in-one|control-host|control) up control;; esac
-case $role in all-in-one|control-host|web) up web;; esac
-case $role in all-in-one|control-host|edge) up edge;; esac
-if [[ $role == all-in-one || $role == worker ]]; then
+  "${compose[@]}" --profile bootstrap run --rm --no-deps -T initialize "${args[@]}"
+  if $migrate; then [[ -e $prefix/current ]] || activate; exit; fi
+fi
+for target in communication control web edge; do
+  if selected "$target"; then up "$target"; fi
+done
+if selected worker; then
   plan=$(worker_state)
   role_probe "$node" connections "$node" '{}'
   case $plan in
@@ -205,5 +299,5 @@ if [[ $role == all-in-one || $role == worker ]]; then
   esac
   [[ $(worker_state) == running ]] || die "Worker $node is not ready in Control"
 fi
-ln -sfnT "$release" "$prefix/current"
+activate
 echo "Ready: $role $node ($version)"

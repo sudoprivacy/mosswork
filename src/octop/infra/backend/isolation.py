@@ -75,6 +75,13 @@ def isolated_config(cfg: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+def workspace_volume_name(workspace: Path, instance_key: str) -> str:
+    return (
+        "mosswork_workspace_"
+        + hashlib.sha256(f"{workspace.absolute()}:{instance_key}".encode()).hexdigest()[:24]
+    )
+
+
 def isolated_spec(
     paths: PathLayout, agent_id: str, workspace: Path, *, instance_key: str = ""
 ) -> dict[str, Any]:
@@ -98,8 +105,7 @@ def isolated_spec(
         "workspace_path": str(expected.absolute()),
         # The database row identity prevents a deleted custom agent ID from
         # reopening a previous owner's volume when that ID is reused.
-        "volume": "mosswork_workspace_"
-        + hashlib.sha256(f"{expected.absolute()}:{instance_key}".encode()).hexdigest()[:24],
+        "volume": workspace_volume_name(expected, instance_key),
     }
 
 

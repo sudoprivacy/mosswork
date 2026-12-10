@@ -33,6 +33,7 @@ class ConsoleFlow(TestCase):
                 side_effect=lambda payload: self.gateway("infer", payload),
             )
         )
+        self.enterContext(patch("enterprise.catalog.bridge", return_value={"items": []}))
         self.login(ADMIN)
         self.client.post("/api/agents", {"name": "预算", "department": "finance"})
         self.agent = Agent.objects.get()
@@ -319,6 +320,7 @@ class ConsoleFlow(TestCase):
             "group": "预算",
             "name": "查询",
             "tool": "lookup",
+            "input_schema": {"type": "object", "required": ["account"]},
             "connector": "budget",
             "credential_owner": ADMIN.id,
             "instance_id": "private-budget",
@@ -351,6 +353,7 @@ class ConsoleFlow(TestCase):
             caps = self.agent.production.manifest["capabilities"]
             self.assertEqual([item["kind"] for item in caps], ["skill", "expert", "tool"])
             self.assertEqual([item["instruction"] for item in caps[:2]], ["核对", "审核"])
+            self.assertEqual(caps[2]["input_schema"], tool["input_schema"])
             self.assertEqual(caps[2]["connector"], "budget")
             self.assertEqual(caps[2]["credential_owner"], ADMIN.id)
             self.assertEqual(caps[2]["instance_id"], "private-budget")

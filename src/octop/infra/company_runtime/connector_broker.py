@@ -53,6 +53,8 @@ class ConnectorBroker:
     @staticmethod
     def _schema(tool: Any) -> dict[str, Any]:
         schema = getattr(tool, "args_schema", None)
+        if isinstance(schema, dict):
+            return schema
         if schema is None:
             return {"type": "object", "properties": {}}
         if hasattr(schema, "model_json_schema"):

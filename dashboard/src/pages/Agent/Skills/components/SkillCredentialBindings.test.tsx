@@ -29,9 +29,15 @@ const mockedApi = vi.mocked(credentialApi);
  * faithfully drive antd Select dropdowns here.
  */
 
-const REQ = { id: "basic-user", template_ref: "e2e-basic-user-v1", required: true };
+const REQ = {
+  id: "basic-user",
+  template_ref: "e2e-basic-user-v1",
+  required: true,
+};
 
-function binding(overrides: Partial<CredentialBinding> = {}): CredentialBinding {
+function binding(
+  overrides: Partial<CredentialBinding> = {},
+): CredentialBinding {
   return {
     binding_id: "bnd-1",
     credential_id: 11,
@@ -47,7 +53,7 @@ function binding(overrides: Partial<CredentialBinding> = {}): CredentialBinding 
   };
 }
 
-function renderPanel(overrides: { requirements?: typeof REQ[] } = {}) {
+function renderPanel(overrides: { requirements?: (typeof REQ)[] } = {}) {
   return render(
     <SkillCredentialBindings
       agentId="agent-1"

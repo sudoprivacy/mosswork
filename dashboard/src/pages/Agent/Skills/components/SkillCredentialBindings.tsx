@@ -33,12 +33,18 @@ type OptionsPayload = {
   };
 };
 
-export function SkillCredentialBindings({ agentId, slug, requirements }: Props) {
+export function SkillCredentialBindings({
+  agentId,
+  slug,
+  requirements,
+}: Props) {
   const { t } = useTranslation();
   const [bindings, setBindings] = useState<CredentialBinding[]>([]);
   const [loading, setLoading] = useState(false);
   /** requirement id → grouped candidate credentials */
-  const [candidates, setCandidates] = useState<Record<string, OptionsPayload>>({});
+  const [candidates, setCandidates] = useState<Record<string, OptionsPayload>>(
+    {},
+  );
   const [savingReq, setSavingReq] = useState<string | null>(null);
 
   const reload = useCallback(async () => {
@@ -85,7 +91,10 @@ export function SkillCredentialBindings({ agentId, slug, requirements }: Props) 
     [t],
   );
 
-  const bind = async (req: SkillCredentialRequirement, credentialId: string) => {
+  const bind = async (
+    req: SkillCredentialRequirement,
+    credentialId: string,
+  ) => {
     setSavingReq(req.id);
     try {
       // The server keeps one active binding per (agent, alias) and rejects a
@@ -109,7 +118,10 @@ export function SkillCredentialBindings({ agentId, slug, requirements }: Props) 
     } catch (exc) {
       const server = (exc as Error & { serverMessage?: string }).serverMessage;
       message.error(
-        server ?? (exc instanceof Error ? exc.message : t("skills.credentialBindFailed", "绑定失败")),
+        server ??
+          (exc instanceof Error
+            ? exc.message
+            : t("skills.credentialBindFailed", "绑定失败")),
       );
       await reload();
     } finally {
@@ -129,9 +141,16 @@ export function SkillCredentialBindings({ agentId, slug, requirements }: Props) 
 
   const statusTag = (b: CredentialBinding | undefined) => {
     if (!b) return <Tag>{t("skills.credentialUnbound", "未绑定")}</Tag>;
-    if (b.status === "active") return <Tag color="green">{t("skills.credentialBoundTag", "已绑定")}</Tag>;
+    if (b.status === "active")
+      return (
+        <Tag color="green">{t("skills.credentialBoundTag", "已绑定")}</Tag>
+      );
     if (b.status === "needs_review")
-      return <Tag color="orange">{t("skills.credentialNeedsReview", "需要重新确认")}</Tag>;
+      return (
+        <Tag color="orange">
+          {t("skills.credentialNeedsReview", "需要重新确认")}
+        </Tag>
+      );
     return <Tag color="red">{t("skills.credentialRevoked", "已撤销")}</Tag>;
   };
 
@@ -144,9 +163,18 @@ export function SkillCredentialBindings({ agentId, slug, requirements }: Props) 
           label: `${label} · ${r.display_name}`,
         }));
       return [
-        ...toOpts(payload.options.mine, t("skills.credentialGroupMine", "我的")),
-        ...toOpts(payload.options.department, t("skills.credentialGroupDepartment", "部门")),
-        ...toOpts(payload.options.company, t("skills.credentialGroupCompany", "公司")),
+        ...toOpts(
+          payload.options.mine,
+          t("skills.credentialGroupMine", "我的"),
+        ),
+        ...toOpts(
+          payload.options.department,
+          t("skills.credentialGroupDepartment", "部门"),
+        ),
+        ...toOpts(
+          payload.options.company,
+          t("skills.credentialGroupCompany", "公司"),
+        ),
       ];
     },
     [t],
@@ -156,12 +184,21 @@ export function SkillCredentialBindings({ agentId, slug, requirements }: Props) 
 
   return (
     <section style={{ marginTop: 16 }}>
-      <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 8 }}>
+      <div
+        style={{
+          display: "flex",
+          alignItems: "center",
+          gap: 8,
+          marginBottom: 8,
+        }}
+      >
         <h4 style={{ margin: 0 }}>{t("skills.credentialSection", "凭证")}</h4>
         <Button
           type="text"
           size="small"
-          icon={<RefreshCw size={13} className={loading ? "spinning" : undefined} />}
+          icon={
+            <RefreshCw size={13} className={loading ? "spinning" : undefined} />
+          }
           onClick={() => void reload()}
         />
       </div>
@@ -183,7 +220,9 @@ export function SkillCredentialBindings({ agentId, slug, requirements }: Props) 
               {req.id}
               {req.required ? " *" : ""}
             </span>
-            <span style={{ color: "var(--ant-color-text-tertiary)", fontSize: 12 }}>
+            <span
+              style={{ color: "var(--ant-color-text-tertiary)", fontSize: 12 }}
+            >
               {req.template_ref}
             </span>
             {statusTag(binding)}

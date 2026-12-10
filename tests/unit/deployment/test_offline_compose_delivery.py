@@ -1,5 +1,6 @@
 """Exercise the release shell steps with local archives and a loopback release server."""
 
+import base64
 import functools
 import hashlib
 import http.server
@@ -10,14 +11,20 @@ import shutil
 import subprocess
 import tarfile
 import threading
+import zipfile
 from pathlib import Path
+from types import SimpleNamespace
+from urllib.parse import urljoin
 
+import httpx
 import pytest
 import yaml
 
 pytestmark = pytest.mark.skipif(os.name != "posix", reason="Release scripts require Bash")
 ROOT = Path(__file__).resolve().parents[3]
 TAG = "v1.2.3"
+DMG = f"mosswork-company-macos-arm64-{TAG[1:]}.dmg"
+EXE = f"mosswork-company-windows-amd64-{TAG[1:]}.exe"
 NAME = f"moss-server-{TAG}-linux-amd64.tar.gz"
 FETCH = ROOT / "tools/fetch-bundle.sh"
 JOBS = yaml.safe_load((ROOT / ".github/workflows/mosswork-release.yml").read_bytes())["jobs"]
@@ -60,10 +67,18 @@ def docker_save(path, ref, arch="amd64", *, oci=True):
     return "sha256:" + ident
 
 
-@pytest.mark.parametrize("fault", ["", "tag", "arch", "crc", "missing", "duplicate"])
+@pytest.mark.parametrize(
+    "fault", ["", "tag", "arch", "crc", "missing", "duplicate", "foreign-version", "empty-exe"]
+)
 def test_package_contents_identity_and_failure_cleanup(tmp_path, fault):
     cache = tmp_path / "docker saves"
     cache.mkdir()
+    clients = cache / "desktop-clients"
+    clients.mkdir()
+    (clients / DMG.replace("1.2.3", "1.2.2")).write_bytes(b"older installer")
+    if fault != "foreign-version":
+        (clients / DMG).write_bytes(b"macOS")
+    (clients / EXE).write_bytes(b"" if fault == "empty-exe" else b"Windows")
     out = tmp_path / "candidate"
     out.mkdir()
     # A failed candidate refresh must preserve both files from the last success.
@@ -107,8 +122,151 @@ def test_package_contents_identity_and_failure_cleanup(tmp_path, fault):
         assert (manifest["revision"], manifest["source_sha256"]) == ("a" * 40, "b" * 64)
         assert set(manifest["images"]) == {"app", "im", "pg", "edge"}
         assert (bundle / "images/app.tar.gz").read_bytes() == (cache / "app.tar.gz").read_bytes()
-        assert (bundle / "deploy.sh").stat().st_mode & 0o111
+        for script in (ROOT / "docker/enterprise/offline").glob("*.sh"):
+            packaged = bundle / script.name
+            assert packaged.stat().st_mode & 0o111
+            assert packaged.read_bytes() == script.read_bytes()
+        packaged_clients = bundle / "desktop-clients"
+        assert {f.name for f in packaged_clients.iterdir()} == {DMG, EXE}
+        assert {
+            line.split("  ")[1] for line in (bundle / "clients.sha256").read_text().splitlines()
+        } == {DMG, EXE}
+        success(run(["sha256sum", "-c", "../clients.sha256"], packaged_clients))
+        for name in (DMG, EXE):
+            assert (packaged_clients / name).read_bytes() == (clients / name).read_bytes()
     success(run(["sha256sum", "-c", NAME + ".sha256"], out))
+
+
+@pytest.mark.parametrize("damaged", [False, True])
+def test_candidate_requires_official_version_matched_checksums(tmp_path, damaged):
+    official = tmp_path / "official"
+    official.mkdir()
+    for name in (DMG, EXE):
+        (official / name).write_bytes(name.encode())
+    sums = run(["sha256sum", DMG, EXE], official)
+    success(sums)
+    (official / "SHA256SUMS.txt").write_text(sums.stdout)
+    if damaged:
+        (official / DMG).write_bytes(b"modified")
+    gh = tmp_path / "gh"
+    gh.write_text(
+        "#!/bin/bash\nset -eu\n"
+        f'[[ "$*" == "release download {TAG} --repo sudoprivacy/mosswork --pattern {DMG} '
+        f'--pattern {EXE} --pattern SHA256SUMS.txt" ]]\n'
+        'cp "$OFFICIAL"/* .\n'
+    )
+    gh.chmod(0o755)
+    verify = step("image", "Verify matching official installers for the offline candidate")
+    result = run(
+        ["bash", "-c", verify["run"]],
+        tmp_path,
+        RUNNER_TEMP=str(tmp_path),
+        OFFICIAL=str(official),
+        RELEASE_TAG=TAG,
+        RELEASE_VERSION=TAG[1:],
+        PATH=str(tmp_path) + os.pathsep + os.environ["PATH"],
+    )
+    assert (result.returncode == 0) == (not damaged), result.stderr
+
+
+@pytest.mark.parametrize("probe", [False, True])
+def test_render_web_mounts_installed_clients_read_only(tmp_path, monkeypatch, probe):
+    scripts = ROOT / "docker/enterprise/offline"
+    monkeypatch.syspath_prepend(str(scripts))
+    import provisioning
+    import render
+
+    example = (scripts / "config/site.env.example").read_text()
+    site = tmp_path / "site.env"
+    site.write_text(
+        "\n".join(
+            f"DATA_ROOT={tmp_path}/data" if line.startswith("DATA_ROOT=") else line
+            for line in example.splitlines()
+        )
+    )
+    settings = provisioning.config(site)
+    monkeypatch.setattr(render, "material", lambda *_: {"identity": "im", "db": "db"})
+    monkeypatch.setattr(os, "chown", lambda *_: None)
+    monkeypatch.setattr(os, "fchown", lambda *_: None)
+    root = tmp_path / "scratch" if probe else Path(settings["DATA_ROOT"])
+    web = render.render(
+        settings,
+        ["web"],
+        root,
+        tmp_path / "release",
+        {"app": {"ref": "test"}},
+        "1000",
+    )["services"]["web"]
+    source = web["environment"]["MOSSWORK_ENTERPRISE_RELEASE_SOURCE"]
+    assert source == "/data/.mosswork/desktop-clients"
+    assert f"{root}/desktop-clients:{source}:ro" in web["volumes"]
+    assert (root / "web" / "app" / "desktop-clients").is_dir()
+    assert web["environment"]["MOSSWORK_DESKTOP_UPDATE_SOURCE"] == "local"
+
+
+async def test_web_serves_native_downloads_and_updates_from_release(tmp_path, monkeypatch):
+    from octop.api.enterprise import build_web_app
+    from octop.api.routers import auth, update
+    from octop.config import MossworkConfig
+
+    monkeypatch.setattr(auth, "__version__", TAG[1:])
+    monkeypatch.setattr(update, "__version__", TAG[1:])
+    origin = "http://company.test:8080"
+    config = MossworkConfig(company_url=origin, desktop_update_source="local")
+    clients = tmp_path / config.enterprise_release_source
+    clients.mkdir()
+    for name in (DMG, EXE):
+        (clients / name).write_bytes(name.encode())
+    server = SimpleNamespace(
+        _started=True,
+        paths=SimpleNamespace(root=tmp_path),
+        config=config,
+        services=SimpleNamespace(config=config),
+    )
+
+    def unexpected_upstream(request):
+        pytest.fail(f"Forwarded desktop request to {request.url}")
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(unexpected_upstream)) as upstream:
+        app = build_web_app(
+            server, "http://worker", control_url="http://control", runtime_client=upstream
+        )
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url=origin
+        ) as web:
+            listing = await web.get("/api/auth/client-downloads")
+            assert listing.status_code == 200
+            for platform, name in (("macos", DMG), ("windows", EXE)):
+                download = await web.get(listing.json()[f"{platform}_url"])
+                assert download.status_code == 200
+                assert download.content == name.encode()
+            assert (
+                await web.get("/api/auth/client-downloads/windows?version=0.0.0")
+            ).status_code == 404
+            feed = await web.get("/api/update/desktop/latest/desktop-update.json")
+            assert feed.status_code == 200
+            assert feed.json()["version"] == TAG[1:]
+            artifacts = {a["platform"]: a for a in feed.json()["artifacts"]}
+            for platform, name in (("darwin", DMG), ("windows", EXE)):
+                artifact = artifacts[platform]
+                payload = await web.get(urljoin(str(feed.url), artifact["url"]))
+                assert payload.status_code == 200
+                assert len(payload.content) == artifact["size"]
+                assert hashlib.sha256(payload.content).digest() == base64.b64decode(
+                    artifact["digest"]
+                )
+                with zipfile.ZipFile(io.BytesIO(payload.content)) as archive:
+                    assert (
+                        archive.read("mosswork-install/payload/server-url.txt")
+                        == (origin + "\n").encode()
+                    )
+                    assert (
+                        archive.read("mosswork-install/payload/mosswork" + Path(name).suffix)
+                        == name.encode()
+                    )
+            (clients / DMG).unlink()
+            assert (await web.get("/api/auth/client-downloads")).status_code == 404
+            assert (await web.get(feed.url)).status_code == 404
 
 
 @pytest.fixture

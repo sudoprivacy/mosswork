@@ -25,6 +25,7 @@ async function panel(status, server = "https://company.example") {
   const dom = new JSDOM(html, { runScripts: "outside-only" });
   const { window } = dom;
   const emitted = [];
+  const nativeCalls = [];
   let listener;
   let current = status;
   // jsdom exposes the dialog element but does not implement its modal methods.
@@ -51,6 +52,7 @@ async function panel(status, server = "https://company.example") {
     note: "Keep work",
     confirm: "Restart?",
     cancel: "Cancel",
+    "error-logs": "Error logs",
     server: "Update server",
     platform: "Platform",
     development: "Development builds do not support online updates.",
@@ -61,6 +63,10 @@ async function panel(status, server = "https://company.example") {
   window.native = {
     Call: {
       ByName: async (method) => {
+        if (method === "main.App.ShowErrorLogs") {
+          nativeCalls.push(method);
+          return;
+        }
         assert.equal(method, "main.App.GetDesktopUpdate");
         return {
           locale: "en",
@@ -86,6 +92,7 @@ async function panel(status, server = "https://company.example") {
   return {
     dom,
     emitted,
+    nativeCalls,
     byId: (id) => window.document.getElementById(id),
     close() {
       window.dispatchEvent(new window.Event("pagehide"));
@@ -98,6 +105,16 @@ async function panel(status, server = "https://company.example") {
     },
   };
 }
+
+test("About opens error log details without an update action or administrator permission", async () => {
+  const p = await panel({ state: "unconfigured", current_version: "dev" });
+  assert.equal(p.byId("error-logs").textContent, "Error logs");
+  p.byId("error-logs").click();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(p.nativeCalls, ["main.App.ShowErrorLogs"]);
+  assert.deepEqual(p.emitted, []);
+  p.close();
+});
 
 test("available update requires an explicit download and a separate confirmed restart", async () => {
   const p = await panel({

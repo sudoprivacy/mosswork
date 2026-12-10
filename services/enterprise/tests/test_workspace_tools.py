@@ -1,6 +1,6 @@
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 from uuid import uuid4
 
 from django.test import SimpleTestCase
@@ -74,15 +74,13 @@ class WorkspaceToolsTest(SimpleTestCase):
             question="Review",
             history=[],
         )
-        bridge = Mock()
         with (
             TemporaryDirectory() as temp,
             self.settings(ENTERPRISE_WORKSPACE_ROOT=temp),
             patch.object(ChatModelFactory, "get_chat_model", return_value=model),
         ):
-            result = await _run_graph(bridge, payload, provider)
+            result = await _run_graph(payload, provider)
             self.assertEqual(result["answer"], "done")
-            bridge.assert_not_called()
             self.assertEqual(
                 (Path(temp) / "1" / "live" / "1" / session / "report.txt").read_text(), "verified"
             )
@@ -94,20 +92,17 @@ class WorkspaceToolsTest(SimpleTestCase):
             self.assertNotIn("execute", advertised)
             model.responses = [call("read_file", file_path="/report.txt"), call("cap_example")]
             model.i = 0
-            manifest["capabilities"].append({"kind": "tool", "id": "example"})
-            bridge.return_value = {
-                "tools": [
-                    {
-                        "type": "function",
-                        "function": {
-                            "name": "cap_example",
-                            "description": "Example connector",
-                            "parameters": {"type": "object", "properties": {}},
-                        },
-                    }
-                ]
-            }
-            result = await _run_graph(bridge, {**payload, "run_id": str(uuid4())}, provider)
+            manifest["capabilities"].append(
+                {
+                    "kind": "tool",
+                    "id": "example",
+                    "connector": "notes",
+                    "tool": "search",
+                    "description": "Search notes",
+                    "input_schema": {"type": "object", "properties": {}},
+                }
+            )
+            with patch("enterprise.identity.bridge", side_effect=AssertionError("unexpected call")):
+                result = await _run_graph({**payload, "run_id": str(uuid4())}, provider)
             self.assertIn("verified", str(seen["read_file"].content))
             self.assertEqual(result["call"], {"capability_id": "example", "arguments": {}})
-            bridge.assert_called_once()

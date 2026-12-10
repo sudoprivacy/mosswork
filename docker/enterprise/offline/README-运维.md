@@ -7,6 +7,31 @@
 | 只有 A，首次上线整套服务 | [第 1 节](#first-install)，完成 1.1–1.4 和 1.6 | A 使用 `all-in-one --node worker-a`。 |
 | A、B 都已规划，首次上线 | [第 1 节](#first-install)，完成 1.1–1.6 | 先在 A 首装，再将已签发的节点包交给 B，在 B 安装 `worker-b`。 |
 | A 已上线，现在接入新执行机 | [第 2 节](#expand) | 先在 A 登记一个新节点，再在新机安装 Worker。首装已预登记的节点直接使用原凭据。 |
+| PG 独占一机、应用四角色一机、Worker 独占一机 | [三机首装](#three-hosts) | 在应用机签发，依次启动数据库机、应用机、执行机。 |
+| PG、通信、Control、Web、Edge 各有指定主机 | [首装与角色拆分](#首装与角色拆分) | 先在签发机准备材料，各主机按依赖顺序安装自己的角色。 |
+| DBA 提供既有 PostgreSQL 实例供新站使用 | [外部 PostgreSQL 首装](#external-pg) | 签发机生成 SQL，DBA 创建两个专用空库，应用机显式选择不含 `pg` 的角色。 |
+| 已有服务，需要换包或从旧单体迁入 | [识别安装](#installation-layout) → [升级备份](#upgrade-backup) 或 [旧单体迁移](#monolith) | 先核对原编排和数据归属，再选择维护流程。 |
+
+<a id="installation-layout"></a>
+
+## 先识别安装，再选择运维入口
+
+在交付包或原安装的副本中查看 Compose 服务名、站点配置和安装记录。两种产品布局都可能有 `.env` 和 `docker-compose.yml`。
+
+| 安装形态 | 识别依据 | 使用入口 |
+| --- | --- | --- |
+| 多角色统一目录 | 默认运维目录为 `/data/moss-server`。本机 `.env` 保存站点配置，`docker-compose.yml` 显示本机角色。核对安装记录中的站点、角色和 Worker ID。 | 该布局的运维入口见下表。 |
+| 历史多角色离线包 | 签发机或角色机有 `/etc/mosswork/site.env`、`site.fingerprint`、`installed.json`、`compose.json`，对应 `/opt/moss-server/current/deploy.sh`。单台 Worker 机的编排可以只有一个节点。 | 升级前保留原 `SITE_ID`、项目名、各机数据根和原卷。在原目录运行原版 `current/deploy.sh status` 核对服务。 |
+| 旧单体企业部署 | Release 编排 `compose.release.yml` 的应用服务名为 `moss-server`，源码编排 `compose.yml` 为 `mosswork`。常见配套服务为 `postgres`、`communication`、`enterprise`。应用容器同时挂载旧应用目录和 Docker socket。 | 进入[旧单体迁移](#monolith)。即使路径也叫 `/opt/moss-server/current`，仍需按单体流程盘点。 |
+
+以下示例均以新装默认目录为准。自定义安装在部署时传 `--install-dir /绝对路径`，后续在对应目录操作。历史多角色包若只交付 `deploy.sh`、`init.sh`，按原版手册操作。已适配新入口的历史多角色站点可在原安装目录执行脚本，核对链接解析到原来的配置、编排与数据。
+
+| 在已安装的 `/data/moss-server` 下执行 | 时机 |
+| --- | --- |
+| `sudo ./status.sh` | 列出本机角色及容器状态。若本机 Control 运行中，同时列出全站节点、租约与代次。 |
+| `sudo ./stop.sh` | 先关闭员工流量。脚本排空本机 Worker、核对代次和停止证明后停止本机常驻服务。多机时先处理各 Worker，保持 PG、Control 和节点入口可达。 |
+| `sudo ./start.sh` | 按 PG、通信与 Control、Web 与 Edge、Worker 的依赖关系恢复，在原节点读回验收文件。 |
+| `sudo ./upgrade.sh --bundle "/交付目录/moss-server-${TAG}-linux-amd64.tar.gz"` | 先将 `TAG` 设为目标版本；也可传入已解压的同版本包目录。脚本只处理本机已安装的角色。运行前完成[升级备份](#upgrade-backup)。 |
 
 <a id="first-install"></a>
 
@@ -18,12 +43,12 @@
 
 ### 1.1 在 A 和每台执行机检查环境
 
-目标机使用 Linux amd64、Docker Engine、Docker Compose v2，以及 Bash、tar、gzip、sha256sum、flock 和 GNU coreutils。Worker 使用本机 Docker socket，要求 Docker 支持内存及 swap 限额。在每台目标机检查平台、Compose 和数据盘挂载。下面约定有管理员权限的账号用 sudo 运行 Docker，示例数据盘挂载点为 /srv。
+目标机使用 Linux amd64、Docker Engine、Docker Compose v2，以及 Bash、tar、gzip、sha256sum、flock 和 GNU coreutils。Worker 使用本机 Docker socket，要求 Docker 支持内存及 swap 限额。在每台目标机检查平台、Compose 和数据盘挂载。下面约定有管理员权限的账号用 sudo 运行 Docker，示例数据盘挂载点为 /data。
 
 ```sh
 sudo docker info --format '{{.OSType}}/{{.Architecture}} memory={{.MemoryLimit}} swap={{.SwapLimit}}'
 sudo docker compose version
-df -h /srv
+df -h /data
 ip -4 addr show
 sudo docker info --format '{{.DockerRootDir}}'
 sudo ss -lnt
@@ -35,26 +60,26 @@ sudo ss -lnt
 | --- | --- |
 | `docker info --format` | 按给定模板只显示需要的 Docker 字段。第一次读平台和限额能力，第二次读 Docker 镜像与卷所在的数据目录。 |
 | `docker compose version` | 应打印 Compose v2 的版本号。缺少插件时先为目标机安装 Compose v2。 |
-| `df -h /srv` | `-h` 用易读单位显示容量。将路径换成实际数据盘、上传目录以及上一步查出的 Docker 数据目录，核对各自的 `Avail`。 |
+| `df -h /data` | `-h` 用易读单位显示容量。将路径换成实际数据盘、上传目录以及上一步查出的 Docker 数据目录，核对各自的 `Avail`。 |
 | `ip -4 addr show`、`ss -lnt` | `-4` 只列 IPv4。对 `ss`，`-l` 表示监听，`-n` 显示数字端口，`-t` 只看 TCP。新站预留的 IP 必须属于该机，预留端口应可绑定。 |
 
 <a id="unpack"></a>
 
 ### 1.2 在各机核验并解压同一版本
 
-若下载的是 GitHub Actions 的 `offline-compose-v0.0.16-linux-amd64.zip`，先解开外层 ZIP。下面这条在放有 ZIP 的交付机执行。`-d delivery` 将内容解到 `delivery/`，其中有服务器归档 `.tar.gz`、同名校验文件 `.tar.gz.sha256` 和下载辅助脚本。将归档和校验文件一起上传到每台本次要安装的主机。若拿到的已经是归档与校验文件，直接从下一段开始。
+若下载的是 GitHub Actions 的 `offline-compose-v0.0.18-linux-amd64.zip`，先解开外层 ZIP。下面这条在放有 ZIP 的交付机执行。`-d delivery` 将内容解到 `delivery/`，其中有服务器归档 `.tar.gz`、同名校验文件 `.tar.gz.sha256` 和下载辅助脚本。将归档和校验文件一起上传到每台本次要安装的主机。若拿到的已经是归档与校验文件，直接从下一段开始。
 
 ```bash
-unzip offline-compose-v0.0.16-linux-amd64.zip -d delivery
+unzip offline-compose-v0.0.18-linux-amd64.zip -d delivery
 ```
 
-若使用正式 GitHub Release 的分片发布，交付方可先在联网机设置 `TAG=v0.0.16`（按实际版本替换），再运行该 Release 的 `bash fetch-bundle.sh --tag "$TAG" --output ./delivery`。`--tag` 选择与下载器配套的完整发布标签，`--output` 指定生成整包和校验文件的目录。离线目标机只需接收这两个文件。
+若使用正式 GitHub Release 的分片发布，交付方可先在联网机设置 `TAG=v0.0.18`（按实际版本替换），再运行该 Release 的 `bash fetch-bundle.sh --tag "$TAG" --output ./delivery`。`--tag` 选择与下载器配套的完整发布标签，`--output` 指定生成整包和校验文件的目录。离线目标机只需接收这两个文件。
 
-在 **每台目标机的文件交接目录**打开 Bash，执行下面一段。`TAG` 取实际文件名中 `moss-server-` 与 `-linux-amd64` 之间的全部字符。比如正式包用 `v0.0.16`，收到 `moss-server-v0.0.16-offline.3-linux-amd64.tar.gz` 则用 `v0.0.16-offline.3`。
+在 **每台目标机的文件交接目录**打开 Bash，执行下面一段。`TAG` 取实际文件名中 `moss-server-` 与 `-linux-amd64` 之间的全部字符。例如版本为 0.0.18 的包用 `v0.0.18`，收到 `moss-server-v0.0.16-offline.3-linux-amd64.tar.gz` 则用 `v0.0.16-offline.3`。
 
 ```bash
 set -e
-TAG=v0.0.16
+TAG=v0.0.18
 BUNDLE="moss-server-${TAG}-linux-amd64"
 sha256sum -c "${BUNDLE}.tar.gz.sha256"
 tar -xzf "${BUNDLE}.tar.gz"
@@ -80,11 +105,11 @@ cp config/site.env.example config/site.env
 vi config/site.env
 ```
 
-**可直接改地址的单机 HTTP 配置。** 假定 A 的私网地址为 `192.168.10.10`，数据盘挂在 `/srv`。把下面整段作为 `config/site.env`，逐处换成客户现场的值。配置文件每行一个键，`WORKERS` 的完整 JSON 放在同一行。
+**可直接改地址的单机 HTTP 配置。** 假定 A 的私网地址为 `192.168.10.10`，数据盘挂在 `/data`。把下面整段作为 `config/site.env`，逐处换成客户现场的值。配置文件每行一个键，`WORKERS` 的完整 JSON 放在同一行。
 
 ```dotenv
 SITE_ID=office
-DATA_ROOT=/srv/mosswork
+DATA_ROOT=
 PUBLIC_URL=http://192.168.10.10:8080
 CONTROL_URL=http://192.168.10.10:8091
 EDGE_IP=192.168.10.10
@@ -104,7 +129,7 @@ WORKERS='[{"id":"worker-a","ip":"192.168.10.10","port":18088,"slots":2},{"id":"w
 
 | 配置 | 本例如何填写及核对 |
 | --- | --- |
-| `SITE_ID`、`DATA_ROOT` | 全站使用同一站点 ID。各机的 `/srv/mosswork` 是本机数据盘上的专用目录，新站从空目录开始。 |
+| `SITE_ID`、`DATA_ROOT` | 全站使用同一站点 ID。`DATA_ROOT=` 留空时解析为各机安装目录下的 `data/`，默认 `/data/moss-server/data`。自定义数据盘填写专用绝对路径，新站从空目录开始。 |
 | `PUBLIC_URL`、`CONTROL_URL`、`EDGE_IP` | PUBLIC_URL 供员工登录，CONTROL_URL 供 Worker 注册，两者都到 A 的 `EDGE_IP`，分别使用 8080、8091。B 必须能访问 A 的节点入口。 |
 | `PG_ENDPOINT`、`IM_ENDPOINT` | 本例都在 A，分别监听 5432、8090。允许执行机连接。 |
 | `WEB_ENDPOINT`、`CONTROL_ENDPOINT` | 本例都在 A，分别监听 18080、18081，由 Edge 转发。Web 也直接连接 Control。四个端点都写私网 IPv4 和端口。 |
@@ -117,46 +142,46 @@ WORKERS='[{"id":"worker-a","ip":"192.168.10.10","port":18088,"slots":2},{"id":"w
 
 员工和 Control 入口可独立选 HTTP 或 HTTPS。受控内网可设 `PUBLIC_URL=http://192.168.10.10:8080`、`CONTROL_URL=http://192.168.10.10:8091`，两个入口均无需证书。HTTP 明文传输凭据。Control 使用 HTTP 域名时，Worker 固定连接已签发的 `EDGE_IP` 并保留 URL 的 Host。
 
-每个 HTTPS 入口都要在 Edge 机安装对应的证书链和私钥。先运行 `sudo install -d -m 0700 /etc/mosswork/tls`，再用 `sudo install -m 0600` 将文件安装为 `public-cert.pem`、`public-key.pem` 或 `control-cert.pem`、`control-key.pem`。证书 SAN 应匹配 URL 的域名或 IP。Control 使用内部 CA 时，签发前还要在**签发机**的同一目录放入 `control-ca.pem`，Worker 从自己的签名材料取得 CA。员工设备需信任员工入口的证书链。
+每个 HTTPS 入口都要在 Edge 机安装对应的证书链和私钥。先运行 `sudo install -d -m 0700 /data/moss-server/tls`，再用 `sudo install -m 0600` 将文件安装为 `public-cert.pem`、`public-key.pem` 或 `control-cert.pem`、`control-key.pem`。证书 SAN 应匹配 URL 的域名或 IP。Control 使用内部 CA 时，签发前还要在**签发机**的同一目录放入 `control-ca.pem`，Worker 从自己的签名材料取得 CA。员工设备需信任员工入口的证书链。
 
 例如仅员工入口使用 HTTPS 时，把 `PUBLIC_URL` 改为 `https://employees.example.com`，在 Edge 的私网 IP 预留 443，保留原 `CONTROL_URL`。在 Edge 机执行以下示例，源文件名换成证书交付方提供的文件。
 
 ```bash
-sudo install -d -m 0700 /etc/mosswork/tls
-sudo install -m 0600 employees-fullchain.pem /etc/mosswork/tls/public-cert.pem
-sudo install -m 0600 employees-key.pem /etc/mosswork/tls/public-key.pem
+sudo install -d -m 0700 /data/moss-server/tls
+sudo install -m 0600 employees-fullchain.pem /data/moss-server/tls/public-cert.pem
+sudo install -m 0600 employees-key.pem /data/moss-server/tls/public-key.pem
 ```
 
 `install -d` 创建目录，`-m 0700` 允许属主进入和读写目录，`-m 0600` 使文件仅属主可读写。若节点入口也选 HTTPS，例如 `https://control.example.com:8091`，在首次签发和部署前，按下例把对应文件放到 A。内网 CA 颁发时额外执行最后一行，提供 CA 公共证书链，CA 私钥由颁发机构保管。
 
 ```bash
-sudo install -d -m 0700 /etc/mosswork/tls
-sudo install -m 0600 control-fullchain.pem /etc/mosswork/tls/control-cert.pem
-sudo install -m 0600 control-key.pem /etc/mosswork/tls/control-key.pem
+sudo install -d -m 0700 /data/moss-server/tls
+sudo install -m 0600 control-fullchain.pem /data/moss-server/tls/control-cert.pem
+sudo install -m 0600 control-key.pem /data/moss-server/tls/control-key.pem
 # 仅在节点入口使用内部 CA 时执行
-sudo install -m 0600 internal-ca.pem /etc/mosswork/tls/control-ca.pem
+sudo install -m 0600 internal-ca.pem /data/moss-server/tls/control-ca.pem
 ```
 
 ### 1.4 在 A 启动整套服务
 
-在 **A 的解包目录**执行以下命令。部署前核对 `config/site.env`，首次运行会将它安装为 `/etc/mosswork/site.env`，后续操作读取这份持久配置。
+在 **A 的解包目录**执行以下命令。部署前核对 `config/site.env`，首次运行会将它安装为 `/data/moss-server/.env`，后续操作读取这份持久配置。
 
 ```bash
 sudo ./deploy.sh --role all-in-one --node worker-a
-sudo /opt/moss-server/current/deploy.sh status
+sudo /data/moss-server/status.sh
 ```
 
 | 命令或参数 | 作用和预期结果 |
 | --- | --- |
 | `sudo ./deploy.sh` | 用管理员权限运行解包目录的安装器。它校验并加载本机镜像，生成 Compose 配置，启动 PG，运行两库迁移，初始化站点并依次启动服务。 |
 | `--role all-in-one --node worker-a` | 选择 A 的六个常驻服务，并从 `WORKERS` 中选定本机执行节点。成功时输出 `Ready: all-in-one worker-a`。 |
-| `/opt/moss-server/current/deploy.sh status` | 用已安装版本列出 A 的容器，并向本机 Control 查询全站节点。此时应看到 A 的六个常驻服务和就绪的 `worker-a`。其他预配节点将在各自启动后就绪。 |
+| `/data/moss-server/status.sh` | 用已安装版本列出 A 的容器，并向本机 Control 查询全站节点。此时应看到 A 的六个常驻服务和就绪的 `worker-a`。其他预配节点将在各自启动后就绪。 |
 
 **单机首装**接下来执行 1.6。**多机首装**继续 1.5。在 A 检查 B 的专属材料已经生成，并通过独立可信渠道将指纹值交给 B 的运维人员。
 
 ```bash
-sudo ls -l /etc/mosswork/enrollment/outbox/worker-b.tar
-sudo cat /etc/mosswork/site.fingerprint
+sudo ls -l /data/moss-server/enrollment/outbox/worker-b.tar
+sudo cat /data/moss-server/site.fingerprint
 ```
 
 `ls -l` 显示包的权限、大小和文件名，`cat` 打印站点公钥指纹。此时可直接分发凭据，跳过 `add-worker`。
@@ -169,19 +194,19 @@ B 先按 1.1、1.2 检查主机并进入解包目录。下表列的是公共离�
 
 | 文件 | 从 A 取得 | 安装到 B |
 | --- | --- | --- |
-| 站点配置 | `/etc/mosswork/site.env` | 解包目录的 `config/site.env`，首次安装时脚本复制到 `/etc/mosswork/site.env`。 |
-| 站点指纹 | `/etc/mosswork/site.fingerprint` | `/etc/mosswork/site.fingerprint` |
-| B 的签名凭据包，保留 tar 原样 | `/etc/mosswork/enrollment/outbox/worker-b.tar` | `/etc/mosswork/enrollment/inbox/worker-b.tar` |
+| 站点配置 | `/data/moss-server/.env` | 解包目录的 `config/site.env`，首次安装时脚本复制到 `/data/moss-server/.env`。 |
+| 站点指纹 | `/data/moss-server/site.fingerprint` | `/data/moss-server/site.fingerprint` |
+| B 的签名凭据包，保留 tar 原样 | `/data/moss-server/enrollment/outbox/worker-b.tar` | `/data/moss-server/enrollment/inbox/worker-b.tar` |
 
 **在 A 发送文件。** 以下命令在 **A** 的 Bash 中执行，假定 B 上的接收账号为 `ops`，已允许 SSH 登录并核实主机身份。替换为现场账号和 B 地址。
 
 ```bash
 set -o pipefail
-sudo tar -C /etc/mosswork -cf - site.env site.fingerprint enrollment/outbox/worker-b.tar |
+sudo tar -C /data/moss-server -cf - .env site.fingerprint enrollment/outbox/worker-b.tar |
   ssh -T ops@192.168.10.11 'set -e; umask 077; install -d -m 0700 "$HOME/moss-enrollment"; tar -xf - -C "$HOME/moss-enrollment"'
 ```
 
-`-C /etc/mosswork` 让 tar 从该目录读取三个相对路径，`-c` 创建归档，`-f -` 把归档写到标准输出。管道把内容直接送入 SSH。`ssh -T` 禁用伪终端，保留二进制数据。`set -o pipefail` 使任一侧失败都会反映在命令结果里。接收端 `set -e` 遇错退出，`umask 077` 限制新建文件权限，`install -d -m 0700` 创建账号独占目录，`tar -xf - -C` 从标准输入解包到指定目录。成功时命令退出码为 0，B 的交接目录中有配置、指纹及 `enrollment/outbox/worker-b.tar`。使用受保护介质时交付相同三项，保留相对路径。站点签发私钥留在 A。
+`-C /data/moss-server` 让 tar 从该目录读取三个相对路径，`-c` 创建归档，`-f -` 把归档写到标准输出。管道把内容直接送入 SSH。`ssh -T` 禁用伪终端，保留二进制数据。`set -o pipefail` 使任一侧失败都会反映在命令结果里。接收端 `set -e` 遇错退出，`umask 077` 限制新建文件权限，`install -d -m 0700` 创建账号独占目录，`tar -xf - -C` 从标准输入解包到指定目录。成功时命令退出码为 0，B 的交接目录中有配置、指纹及 `enrollment/outbox/worker-b.tar`。使用受保护介质时交付相同三项，保留相对路径。站点签发私钥留在 A。
 
 **在 B 安装文件并启动 Worker。** 登录 **B**，在刚解压的版本目录执行。先按独立可信渠道从 A 运维取得指纹值，运行前两行核对，匹配后再安装材料。
 
@@ -191,10 +216,10 @@ cat "$HANDOFF/site.fingerprint"
 ```
 
 ```bash
-install -m 0600 "$HANDOFF/site.env" config/site.env
-sudo install -d -m 0700 /etc/mosswork /etc/mosswork/enrollment/inbox
-sudo install -m 0600 "$HANDOFF/site.fingerprint" /etc/mosswork/site.fingerprint
-sudo install -m 0600 "$HANDOFF/enrollment/outbox/worker-b.tar" /etc/mosswork/enrollment/inbox/worker-b.tar
+install -m 0600 "$HANDOFF/.env" config/site.env
+sudo install -d -m 0700 /data/moss-server /data/moss-server/enrollment/inbox
+sudo install -m 0600 "$HANDOFF/site.fingerprint" /data/moss-server/site.fingerprint
+sudo install -m 0600 "$HANDOFF/enrollment/outbox/worker-b.tar" /data/moss-server/enrollment/inbox/worker-b.tar
 sudo ./deploy.sh --role worker --node worker-b
 ```
 
@@ -207,8 +232,8 @@ sudo ./deploy.sh --role worker --node worker-b
 **单机**在 A 执行以下命令。`check` 检查所选角色的监听和依赖，`--node` 指向本机 Worker。两条检查应分别以 `Checks passed` 结束。多机首装请等各远端 Worker 启动后再检查 Web，它会探测配置内的全部节点。
 
 ```bash
-sudo /opt/moss-server/current/deploy.sh check --role worker --node worker-a
-sudo /opt/moss-server/current/deploy.sh check --role web
+sudo /data/moss-server/deploy.sh check --role worker --node worker-a
+sudo /data/moss-server/deploy.sh check --role web
 ```
 
 **多机**逐台检查远端 Worker，最后在 A 检查全站。
@@ -216,7 +241,7 @@ sudo /opt/moss-server/current/deploy.sh check --role web
 在 **B** 检查本节点。使用 `current` 表示检查已经安装并启用的版本。
 
 ```bash
-sudo /opt/moss-server/current/deploy.sh check --role worker --node worker-b
+sudo /data/moss-server/deploy.sh check --role worker --node worker-b
 ```
 
 `check` 检查本机配置和依赖，`--role worker --node worker-b` 选择 B 的监听地址、运行代次、卷及连接目标。现场应看到到 PG、IM、Control 的连接检查通过，末行含 `Checks passed`。该命令也可用于排障。确认已注册且可接任务，还要看 A 上的租约和业务结果。
@@ -224,13 +249,13 @@ sudo /opt/moss-server/current/deploy.sh check --role worker --node worker-b
 在 **A** 检查 Web 能看到新节点，然后从 Control 查询实际节点状态。
 
 ```bash
-sudo /opt/moss-server/current/deploy.sh check --role web
-sudo /opt/moss-server/current/deploy.sh status
+sudo /data/moss-server/deploy.sh check --role web
+sudo /data/moss-server/status.sh
 ```
 
 第一条从 Web 的网络环境探测 PG、IM、Control 及当前配置里的每个 Worker，核对 `web WORKERS.worker-b` 显示 `OK` 并以 `Checks passed` 收尾。第二条先列出 A 的 Compose 容器，再由 Control 返回全站节点。应看到 `worker-a`、`worker-b` 两行均为 `ready`。在 B 上运行同一条 `status` 只能列出 B 的本地容器。
 
-在 A 的受控终端用 `sudo less /etc/mosswork/initial-admin` 读取首次管理员凭据，按 `q` 退出。用浏览器或客户端打开配置的 `PUBLIC_URL`（本例为 `http://192.168.10.10:8080`），首次登录后修改密码。按[员工任务验收](#用员工账号验收首笔任务)配置模型、创建专家、发送任务并读回工作区文件。记录任务号、专家 ID 和所在节点。
+在 A 的受控终端用 `sudo less /data/moss-server/initial-admin` 读取首次管理员凭据，按 `q` 退出。用浏览器或客户端打开配置的 `PUBLIC_URL`（本例为 `http://192.168.10.10:8080`），首次登录后修改密码。按[员工任务验收](#用员工账号验收首笔任务)配置模型、创建专家、发送任务并读回工作区文件。记录任务号、专家 ID 和所在节点。
 
 <a id="expand"></a>
 <a id="扩容与就绪检查"></a>
@@ -241,7 +266,7 @@ sudo /opt/moss-server/current/deploy.sh status
 
 ### 2.1 在 A 追加配置并登记新节点
 
-在同时承担签发和 Control 的 **A** 执行 `sudoedit /etc/mosswork/site.env`。用管理员权限打开持久配置，只在原有 `WORKERS` 数组末尾追加 B。原站点只有 A 时，更新后的整行如下。
+在同时承担签发和 Control 的 **A** 执行 `sudoedit /data/moss-server/.env`。用管理员权限打开持久配置，只在原有 `WORKERS` 数组末尾追加 B。原站点只有 A 时，更新后的整行如下。
 
 ```dotenv
 WORKERS='[{"id":"worker-a","ip":"192.168.10.10","port":18088,"slots":2},{"id":"worker-b","ip":"192.168.10.11","port":18088,"slots":2}]'
@@ -250,9 +275,9 @@ WORKERS='[{"id":"worker-a","ip":"192.168.10.10","port":18088,"slots":2},{"id":"w
 保存后在 **A** 执行以下命令。
 
 ```bash
-sudo /opt/moss-server/current/deploy.sh add-worker --role control --node worker-b
-sudo ls -l /etc/mosswork/enrollment/outbox/worker-b.tar
-sudo cat /etc/mosswork/site.fingerprint
+sudo /data/moss-server/deploy.sh add-worker --role control --node worker-b
+sudo ls -l /data/moss-server/enrollment/outbox/worker-b.tar
+sudo cat /data/moss-server/site.fingerprint
 ```
 
 `add-worker` 将节点写入站点拓扑并签发凭据。`--role control` 使用本机控制服务，`--node worker-b` 精确选择刚追加的节点。成功标志是 `Registered worker-b`，并且第二条命令能列出新包，第三条显示可独立核对的指纹。脚本会校验并平滑重载 A 上的 Edge，已有服务可继续运行，无需重启 A。Edge 单独部署的站点按[角色拆分说明](#首装与角色拆分)在 Edge 机同步并重载。
@@ -261,8 +286,8 @@ sudo cat /etc/mosswork/site.fingerprint
 
 1. **在 B 准备环境和离线包。** 按 [1.1](#prerequisites) 检查 Docker 能力，按 [1.2](#unpack) 核验并解压与 A 相同的版本。
 2. **在 A 发出三个文件，在 B 安装到位。** 按 [1.5 的路径表和复制命令](#worker-install) 交付已更新的配置、已核对的指纹、B 专属的 tar。B 的 `inbox/` 中应有 `worker-b.tar`。
-3. **在 B 的解包目录启动。** 执行 `sudo ./deploy.sh --role worker --node worker-b`。安装器选择 B 的凭据、加载应用镜像并启动本机 Worker。出现 `Ready: worker worker-b` 后，执行 `sudo /opt/moss-server/current/deploy.sh check --role worker --node worker-b`，确认连接检查通过。
-4. **在 A 验收。** 执行 `sudo /opt/moss-server/current/deploy.sh check --role web` 验证 Web 到 B 的访问，再执行 `sudo /opt/moss-server/current/deploy.sh status` 查看全站租约。应同时看到 `worker-a` 和 `worker-b` 为 `ready`。
+3. **在 B 的解包目录启动。** 执行 `sudo ./deploy.sh --role worker --node worker-b`。安装器选择 B 的凭据、加载应用镜像并启动本机 Worker。出现 `Ready: worker worker-b` 后，执行 `sudo /data/moss-server/deploy.sh check --role worker --node worker-b`，确认连接检查通过。
+4. **在 A 验收。** 执行 `sudo /data/moss-server/deploy.sh check --role web` 验证 Web 到 B 的访问，再执行 `sudo /data/moss-server/status.sh` 查看全站租约。应同时看到 `worker-a` 和 `worker-b` 为 `ready`。
 5. **用员工账号复核。** 从原专家读回扩容前写入的文件，再创建新专家、运行任务并核对实际分配节点。新专家按归属与可用容量选择节点。[员工任务验收](#用员工账号验收首笔任务)
 
 ## 用员工账号验收首笔任务
@@ -274,10 +299,10 @@ sudo cat /etc/mosswork/site.fingerprint
 
 ```bash
 # 在 A 执行。替换 RUN_ID 为实际任务号。仅在已部署 B 时查询 worker-b。
-sudo docker compose -p moss-office -f /etc/mosswork/compose.json exec -T control mosswork execution workspaces --node worker-a
-sudo docker compose -p moss-office -f /etc/mosswork/compose.json exec -T control mosswork execution workspaces --node worker-b
-sudo docker compose -p moss-office -f /etc/mosswork/compose.json exec -T control mosswork execution list --state completed --limit 100
-sudo docker compose -p moss-office -f /etc/mosswork/compose.json exec -T control mosswork execution inspect RUN_ID
+sudo docker compose --env-file /data/moss-server/.env -p moss-office -f /data/moss-server/docker-compose.yml exec -T control mosswork execution workspaces --node worker-a
+sudo docker compose --env-file /data/moss-server/.env -p moss-office -f /data/moss-server/docker-compose.yml exec -T control mosswork execution workspaces --node worker-b
+sudo docker compose --env-file /data/moss-server/.env -p moss-office -f /data/moss-server/docker-compose.yml exec -T control mosswork execution list --state completed --limit 100
+sudo docker compose --env-file /data/moss-server/.env -p moss-office -f /data/moss-server/docker-compose.yml exec -T control mosswork execution inspect RUN_ID
 ```
 
 `-p` 选择当前站点的 Compose 项目，`-f` 选择安装器生成的配置。`exec -T control` 在已经运行的 Control 容器里执行命令。`workspaces` 列出专家、节点和工作区卷。`list` 按状态列出任务，按 `agent_id`、`thread_id` 与验收会话匹配，复制该行 `run_id` 给 `inspect`。`--state completed` 仅查成功结束的任务，`--limit 100` 每页最多取 100 条，`inspect RUN_ID` 展示该任务待核对的模型用量和工具回执。若超过一页，加 `--after 上页最后一个run_id` 继续查。如任务尚未完成，改查 `running`、`failed` 或 `unknown`。`completed`、员工端收到预期回复且能读回原文件，三项都满足才记为端到端通过。
@@ -296,12 +321,12 @@ sudo docker compose -p moss-office -f /etc/mosswork/compose.json exec -T control
 
 需要分步初始化时，首次执行 `sudo ./deploy.sh --role all-in-one --node worker-a --defer-init`，看到 `waiting_init` 后在原解包目录执行 `sudo ./init.sh --role all-in-one --node worker-a`。控制面集中、Worker 分机时，控制机执行 `sudo ./deploy.sh --role control-host`，就绪后向每个 Worker 分发材料。
 
-分角色部署时，在唯一签发机执行 `sudo ./init.sh --prepare-site`。通过受保护渠道将 `/etc/mosswork/enrollment/outbox/` 下对应角色或节点的 tar 交给接收机。以 worker-b 为例，在接收机的交接目录执行下列命令。先通过独立可信渠道核对 `site.fingerprint` 的内容。
+分角色部署时，在唯一签发机执行 `sudo ./init.sh --prepare-site`。通过受保护渠道将 `/data/moss-server/enrollment/outbox/` 下对应角色或节点的 tar 交给接收机。以 worker-b 为例，在接收机的交接目录执行下列命令。先通过独立可信渠道核对 `site.fingerprint` 的内容。
 
 ```sh
-sudo install -d -m 0700 /etc/mosswork /etc/mosswork/enrollment/inbox
-sudo install -m 0600 site.fingerprint /etc/mosswork/site.fingerprint
-sudo install -m 0600 worker-b.tar /etc/mosswork/enrollment/inbox/worker-b.tar
+sudo install -d -m 0700 /data/moss-server /data/moss-server/enrollment/inbox
+sudo install -m 0600 site.fingerprint /data/moss-server/site.fingerprint
+sudo install -m 0600 worker-b.tar /data/moss-server/enrollment/inbox/worker-b.tar
 ```
 
 各机回到解包目录，按表中顺序操作。接收机使用自己的角色包，如 `control.tar` 或 `pg.tar`。站点签发私钥和整套 outbox 留在签发机。
@@ -321,14 +346,100 @@ sudo install -m 0600 worker-b.tar /etc/mosswork/enrollment/inbox/worker-b.tar
 
 例如新站只把 PG 部署到 B，其余角色都在 A，则 `PG_ENDPOINT` 使用 B 的私网地址。先在 A 签发并向 B 交付 `pg.tar`。第 1 步在 B 执行，第 2 至 6 步依次在 A 的同一个解包目录执行，Worker 的 `--node` 填 A 的节点 ID。对已上线站点迁出既有 PG，需要另行安排两库备份、停写和数据切换。
 
-如果 Edge 单独部署，在 B 开始注册前，先在 Edge 机更新 `/etc/mosswork/site.env` 和 `/etc/mosswork/enrollment/inbox/edge.tar`，重新执行 `sudo ./deploy.sh --role edge`。在该机执行以下命令，让运行中的代理载入新 Worker 的来源地址。项目名按 `SITE_ID` 替换。独立 Web 机也要同步持久配置，以便其连接检查覆盖 B。
+如果 Edge 单独部署，在 B 开始注册前，先在 Edge 机更新 `/data/moss-server/.env` 和 `/data/moss-server/enrollment/inbox/edge.tar`，重新执行 `sudo ./deploy.sh --role edge`。在该机执行以下命令，让运行中的代理载入新 Worker 的来源地址。项目名按 `SITE_ID` 替换。独立 Web 机也要同步持久配置，以便其连接检查覆盖 B。
 
 ```sh
-sudo docker compose -p moss-office -f /etc/mosswork/compose.json exec -T edge nginx -t
-sudo docker compose -p moss-office -f /etc/mosswork/compose.json exec -T edge nginx -s reload
+sudo docker compose --env-file /data/moss-server/.env -p moss-office -f /data/moss-server/docker-compose.yml exec -T edge nginx -t
+sudo docker compose --env-file /data/moss-server/.env -p moss-office -f /data/moss-server/docker-compose.yml exec -T edge nginx -s reload
 ```
 
 `exec -T edge` 在运行的 Edge 容器中执行命令。`nginx -t` 校验证书和配置文件，看到校验通过后再执行 `nginx -s reload`，让主进程平滑载入新配置。随后在 B 做节点连接检查并在 Control 查到 `ready`。
+
+<a id="three-hosts"></a>
+
+### 三机首装：数据库机、应用机、执行机
+
+这个例子使用三台 Linux amd64 主机。数据库机为 `192.168.10.20`，应用机为 `192.168.10.10`，执行机为 `192.168.10.30`。每台机器都解压同一份经过 SHA-256 校验的包。下列命令从各自的解包目录执行。三台的安装目录都选 `/data/moss-server`，各机的 `data/` 属于本机。
+
+在应用机写入 `config/site.env` 并把同一份站点配置交给另外两台机器。下面的 HTTP 地址用于受控内网。HTTPS 的证书、域名和 CA 配置见第 1.3 节。
+
+```dotenv
+SITE_ID=office
+DATA_ROOT=/data/moss-server/data
+PUBLIC_URL=http://192.168.10.10:8080
+CONTROL_URL=http://192.168.10.10:8091
+EDGE_IP=192.168.10.10
+PG_ENDPOINT=192.168.10.20:5432
+IM_ENDPOINT=192.168.10.10:8090
+WEB_ENDPOINT=192.168.10.10:18080
+CONTROL_ENDPOINT=192.168.10.10:18081
+RESOURCE_PROFILE=4g
+WORKERS='[{"id":"worker-a","ip":"192.168.10.30","port":18088,"slots":2}]'
+```
+
+| 顺序 | 在哪里执行 | 操作和放行条件 |
+| --- | --- | --- |
+| 1 | 应用机 | `sudo ./init.sh --install-dir /data/moss-server --prepare-site`。保留签发私钥。用前述交接步骤把 `pg.tar` 交给数据库机，把 `worker-a.tar` 交给执行机。各接收机独立核对指纹，将角色包放到安装目录的 `enrollment/inbox/`。 |
+| 2 | 数据库机 | `sudo ./deploy.sh --install-dir /data/moss-server --role pg`。看到 `Ready: pg` 后，执行 `sudo docker compose --project-directory /data/moss-server ps`，确认 `pg` 健康。 |
+| 3 | 应用机 | `sudo ./deploy.sh --install-dir /data/moss-server --role communication,control,web,edge`。本次调用完成两库迁移并启动四个常驻服务。确认员工入口的 `/api/health/ready` 返回 200。 |
+| 4 | 执行机 | `sudo ./deploy.sh --install-dir /data/moss-server --role worker --node worker-a`。看到 `Ready: worker worker-a` 后，在应用机执行 `sudo /data/moss-server/status.sh`，确认同一节点为 `ready`。 |
+| 5 | 员工浏览器 | 从 `PUBLIC_URL` 登录，核对两个平台的下载，按[首笔任务](#用员工账号验收首笔任务)创建专家、读写文件、提交任务。用执行编号在 Control 对照实际承接节点。 |
+
+`--role` 可接逗号分隔的角色。再次安装一个角色时，安装器读取本机 `installed.json`，将已安装角色与本次角色合并生成 YAML。运行 `sudo docker compose --project-directory /data/moss-server config --services` 可检查本机结果。应用机的常驻服务应当恰好是 `communication control web edge`，加上 `--profile bootstrap` 还会列出两个一次性迁移作业。
+
+<a id="external-pg"></a>
+
+### 外部 PostgreSQL 首装
+
+本流程在 DBA 已管理的 PostgreSQL 实例上创建新站的两个空库。固定使用 `mosswork_app` → `mosswork` 和 `im_app` → `mosswork_im`。两个库名与两个集群级角色名都须空闲。旧单体或其他站点已占用任一名称时，选择另一个实例，或按[旧单体迁移](#monolith)评估原数据。
+
+**1. 在签发机生成交付文件。** 在包的 `config/site.env` 填好实际私网 `PG_ENDPOINT=IP:端口`、其他角色地址及 Worker 清单。在解包目录执行以下命令。示例采用默认安装目录；包内 Python 通过无网络容器读取签发机上的 `authority.json`。DBA 只领取 `bootstrap.sql`。
+
+```bash
+sudo ./init.sh --prepare-site --role communication,control,web,edge
+sudo install -d -m 0700 /data/moss-server/dba
+APP_ID=$(awk '$1 == "app" {print $3}' images.tsv)
+sudo docker run --rm --pull never --network none --read-only --cap-drop ALL --user 0 \
+  -v "$PWD/compose/external_pg.py:/external_pg.py:ro" \
+  -v /data/moss-server/authority.json:/authority.json:ro \
+  -v /data/moss-server/dba:/out \
+  --entrypoint python "$APP_ID" /external_pg.py /authority.json /out/bootstrap.sql
+```
+
+助手使用本站已签发的 `db`、`im_db` 生成 SCRAM-SHA-256 校验值。成功时静默新建权限为 `0600` 的 SQL 文件；目标已存在时停止。通过站点的私密交付渠道传给 DBA，在接收端保持相同权限。签发私钥、节点令牌、明文口令留在原有签发与角色材料中。
+
+**2. DBA 在确认的目标实例执行一次。** 使用能建库、建角色、为两位属主建库并管理这两个库授权的 DBA 账号。下例中 `DB_HOST` 为证书匹配的目标主机，`DB_PORT`、`DBA`、`CA_FILE` 和 `SQL_FILE` 分别为端口、DBA 用户、CA 文件和收到的 SQL 路径。用 DBA 的现有认证方式登录。
+
+```bash
+PGSSLMODE=verify-full PGSSLROOTCERT="$CA_FILE" psql -X -v ON_ERROR_STOP=1 \
+  -h "$DB_HOST" -p "$DB_PORT" -U "$DBA" -d postgres -f "$SQL_FILE"
+```
+
+`postgres` 仅作为初始管理连接。脚本检查四个名称后创建两个暂不可登录的角色，从 `template0` 建库，只收紧两个新库及其 `public` schema 的权限，最后开放角色登录。共享 `postgres` 库及其他业务库的 PUBLIC 授权保持原样。不要加 `--single-transaction`，因为 PostgreSQL 的 `CREATE DATABASE` 必须在事务外执行。执行中断时由 DBA 核对已创建对象、属主、权限和库中内容；直接重跑会因重名而停止。
+
+**3. DBA 放行应用节点。** 防火墙与 `pg_hba.conf`（托管服务用等价规则）仅允许实际应用来源连接各自数据库，使用 SCRAM。若共享实例的其他库沿用 PUBLIC 的 CONNECT 权限，须在普遍放行规则之前限制这两个登录角色。例如将以下网段换为 PG 实际看到的应用出口地址，并按需逐条列出。
+
+```text
+hostssl mosswork    mosswork_app  192.168.10.0/24  scram-sha-256
+hostssl mosswork_im im_app        192.168.10.0/24  scram-sha-256
+host    all         mosswork_app,im_app  0.0.0.0/0  reject
+host    all         mosswork_app,im_app  ::/0       reject
+```
+
+按 DBA 流程核对本地 socket 认证规则及配置生效情况。上面的 `verify-full` 仅针对 DBA 的 `psql` 连接。应用侧的 `PG_ENDPOINT` 接受私网 IPv4 和端口；若现场要求所有客户端验证主机名或使用专用 CA，应先验证应用及通信镜像的连接配置与信任链。
+
+**4. 启动所选角色。** 下面以签发机兼作应用机、Worker 单独部署为例。两库就绪后，在应用机解包目录依次执行。分机时只在 Control 机运行迁移，在各机安装对应材料并选择本机角色。
+
+```bash
+sudo ./init.sh --role control --migrate-only
+sudo ./deploy.sh --role communication
+sudo ./deploy.sh --role communication,control,web,edge
+sudo /data/moss-server/status.sh
+sudo docker compose --env-file /data/moss-server/.env -p moss-office \
+  -f /data/moss-server/docker-compose.yml --profile bootstrap config --services
+```
+
+更换 `moss-office` 为本站项目名。上述新装应用机应有四个常驻角色和 `im-migrate`、`initialize` 两个作业，列表中应无 `pg`。Worker 按节点包部署后，从 Web 与 Worker 各执行对应的 `deploy.sh check`，核对租约、登录、员工任务和通信读写。外部 PG 由 DBA 启停与备份。`all-in-one`、`control-host` 会选入本地 PG；对已有包内 PG 的站点，改变选角不会迁出原库。[升级备份](#upgrade-backup)
 
 ## 中断与 Worker 恢复
 
@@ -348,7 +459,7 @@ sudo docker compose -p moss-office -f /etc/mosswork/compose.json exec -T edge ng
 
 ```bash
 node=worker-b
-compose=(sudo docker compose -p moss-office -f /etc/mosswork/compose.json)
+compose=(sudo docker compose --env-file /data/moss-server/.env -p moss-office -f /data/moss-server/docker-compose.yml)
 "${compose[@]}" run --rm --no-deps -T "$node" mosswork execution nodes
 read -r -p '粘贴该节点完整 incarnation: ' generation
 ```
@@ -382,3 +493,167 @@ sudo ./deploy.sh check --role worker --node "$node"
 ```
 
 恢复成功应看到 `Ready: worker worker-b` 和 `Checks passed`，再到 A 查询该节点的新代次与 `ready` 状态，读回原专家文件。
+
+<a id="upgrade-backup"></a>
+
+## 多角色升级前的备份与回退
+
+先记录源版本、目标版本、两版整包 SHA-256、各机角色、镜像 ID、站点指纹、PG 所在位置及每个 Worker 的节点、代次和卷名。关闭员工入口和其他写入来源，包括定时任务、通信、执行节点及其沙箱。按[Worker 排空步骤](#中断与-worker-恢复)处理在途和结果未知的任务。保持 PG 可供备份，确保两库和文件取自同一停写窗口。
+
+| 对象 | 谁备份、验什么 |
+| --- | --- |
+| 包内 PG（同机或独立 `--role pg`） | PG 管理员在业务写入停止后备份 `mosswork`、`mosswork_im`，保留所用 PG 主版本、库属主、角色和授权。在隔离空实例还原两库并核对版本、表及记录数。物理备份按该 PG 版本的冷备或一致快照流程执行。 |
+| 外部 PG（DBA 已管理的实例） | DBA 交付两库、角色、授权以及一致的备份编号或可恢复时间点，并在独立副本验证恢复。应用侧核对两库地址、访问控制、TLS 信任及迁移权限。停启应用时由 DBA 管理 PG 生命周期。 |
+| 各主机文件 | 备份站点配置、签发密钥与节点凭据、TLS、安装记录及角色数据目录，包括 Control 应用文件、通信媒体、Worker 应用目录和代次。逐一备份各归属机的工作区卷、标签与文件属主。另存自定义挂载及外部存储的恢复点。 |
+| 交付和验证 | 在数据根以外保存两版包、备份清单和摘要，保护其中的私钥和口令。用原员工、原专家、原消息或附件和指定工作区文件的摘要建立升级前基线。 |
+
+以下为两库逻辑备份示例。先完成上述停写，让 PG 保持运行。`BACKUP_PARENT` 指向数据根以外、备份账号可写的私有目录。DBA 在外部 PG 的备份机设置 `DB_HOST`、`DB_PORT`、`DBA` 和 TLS 信任；包内 PG 则在 PG 主机使用注释中的 `dump` 命令替换外部命令。整机 `stop.sh` 会停止本机托管的 PG，需在 PG 停止前取得逻辑备份。
+
+```bash
+set -e
+umask 077
+snapshot=$(mktemp -d "$BACKUP_PARENT/moss-pg.XXXXXXXX")
+dump=(pg_dump -h "$DB_HOST" -p "$DB_PORT" -U "$DBA")
+# 包内 PG 改用此行，按实际 SITE_ID 替换项目名
+# dump=(sudo docker compose --env-file /data/moss-server/.env -p moss-office -f /data/moss-server/docker-compose.yml exec -T pg pg_dump -U mosswork_bootstrap)
+for db in mosswork mosswork_im; do
+  "${dump[@]}" -Fc "$db" > "$snapshot/$db.dump"
+done
+(cd "$snapshot" && sha256sum mosswork.dump mosswork_im.dump > SHA256SUMS)
+```
+
+在备份记录中附上两库的角色和授权、文件与卷的配套备份编号。外部 PG 也可采用 DBA 已演练的恢复点。将两库还原至隔离副本并验证后，再使用升级包；仅有摘要或归档目录可读，仍需完成恢复验证。
+
+按包内版本说明在各目标机升级，同一站点只由 Control 负责两库迁移。恢复依赖后用 `check --role web`、`check --role worker --node ID` 及 Control 节点状态核验跨机连接；在开放入口前复验登录、旧数据读回和新任务。失败时停止新版本写入，保存失败日志、已执行的迁移步骤及切换后新增数据。在隔离环境用旧镜像和同一恢复点的两库、文件、密钥与卷恢复，核对增量后再将入口交回旧站。只切换 `current` 或镜像标签无法撤销已执行的数据库迁移。
+
+### 在维护窗口内升级三台主机
+
+把同一份新包和校验文件交给三台机器。例如将 `NEXT=/srv/delivery/moss-server-v0.0.18-linux-amd64.tar.gz` 设为各机实际路径，在该目录执行 `sha256sum -c "${NEXT##*/}.sha256"`。先记录原员工、专家 ID、旧会话及工作区标记文件的摘要。
+
+在每台机器上先按[安装布局](#installation-layout)设置两个绝对路径。统一安装目录示例为 `ROOT=/data/moss-server`、`OPS=$ROOT`。历史多角色安装若仅有 `deploy.sh` 和 `init.sh`，设置 `ROOT=/opt/moss-server`、`OPS=/srv/delivery/moss-server-v0.0.18-linux-amd64`，其中 `OPS` 指向已校验的新包解压目录。历史布局的脚本读取 `/etc/mosswork/installed.json`、`site.env` 和原版本根的 `current`。若原安装自定义了这两个位置，按原值在 sudo 命令中传入 `MOSS_SITE_DIR`、`MOSS_RELEASE_DIR` 并调整 `ROOT`。看到旧单体的 `compose.release.yml` 时，按[单体迁移](#monolith)操作。
+
+1. 逐机运行 `sudo "$OPS/status.sh" --install-dir "$ROOT"`，核对项目、源版本和角色。关闭员工入口和其他写入来源，同时保留 Worker 到节点入口、Control 和 PG 的连接。
+2. 在每台执行机运行 `sudo "$OPS/stop.sh" --install-dir "$ROOT"`，待 Control 确认各节点原代次已停止，再停止应用机。独立数据库机的 PG 保持运行。同机托管 PG 时，按前一节先停写入服务并保留 PG，在停整机前完成逻辑备份。备份两库、媒体、密钥及工作区卷，并在隔离环境验证恢复。
+3. 在独立数据库机运行 `sudo "$OPS/upgrade.sh" --install-dir "$ROOT" --bundle "$NEXT"`，等待 PG 就绪。外部 PG 由 DBA 确认可用。应用机再运行同一命令，由 Control 迁移两库。待通信、Control、Web、Edge 和节点入口就绪后，各执行机再运行同一命令。
+4. 逐机执行 `sudo readlink -f "$ROOT/current"` 和 `sudo "$OPS/status.sh" --install-dir "$ROOT"`。原员工重新登录，打开原专家及旧会话，校验旧文件摘要。在同一专家上创建新任务，确认 Control 记录为 `completed` 并核对承接 Worker。核对两个客户端均匹配目标版本，再开放员工入口。
+5. 中断时用上述状态命令查看进度。存在 `.upgrade-state` 时，用原目标包和原安装目录重跑升级。若数据库或卷需回退，停止新版本写入，在隔离环境恢复同一停写点的两库、密钥、媒体及各机工作区卷，完成数据核验后切回。
+
+<a id="monolith"></a>
+
+## 旧单体迁入多角色站点
+
+本流程适用于用 PostgreSQL、Go 通信服务、本机 Docker 私有工作区卷运行的 Release 单体。它把原员工与专家 ID、历史和权限留在恢复的业务库，将旧专家分配到指定 Worker，并核对已恢复卷的实例身份。要求目标使用**独立的空 PG 实例、独立数据根和独立的工作区卷**。源站与目标 Worker 使用同名卷时，应放在不同 Docker Engine 上。另有 Enterprise 控制台、外部存储或自定义挂载时，单独清点、恢复并验收这些服务。
+
+**1. 在源站取得一致备份。** 冻结员工入口、定时写入、通信写入、应用与沙箱。保留 PG 运行，按[备份步骤](#upgrade-backup)分别用 `pg_dump -Fc` 取得 `mosswork.dump` 和 `mosswork_im.dump`。记录原角色、授权、版本、员工 ID、专家 ID、代表性旧会话、附件和工作区内文件摘要。备份旧 `app/`、`media/`、通信密钥和原部署包。先在隔离环境还原源版本，核对原账号登录及旧数据。
+
+下面的命令在源站私有备份目录执行。`SOURCE_DATA_ROOT` 取自原安装的 `MOSSWORK_DATA_ROOT`。从原安装记录确认 `SOURCE_ENV`（原运行环境文件的绝对路径）、`SOURCE_COMPOSE`（原版本的 `compose.release.yml` 绝对路径）和 `SOURCE_PROJECT`（原 Compose 项目名）。两库的备份文件写入当前私有备份目录。
+
+```bash
+set -euo pipefail
+umask 077
+old=(sudo docker compose --env-file "${SOURCE_ENV:?}" -f "${SOURCE_COMPOSE:?}" -p "${SOURCE_PROJECT:?}")
+"${old[@]}" exec -T postgres pg_dump -U mosswork_bootstrap -Fc mosswork > mosswork.dump
+"${old[@]}" exec -T postgres pg_dump -U mosswork_bootstrap -Fc mosswork_im > mosswork_im.dump
+sudo tar --acls --xattrs --numeric-owner -cpf - -C "${SOURCE_DATA_ROOT:?}/app" . > app.tar
+sudo tar --acls --xattrs --numeric-owner -cpf - -C "$SOURCE_DATA_ROOT/media" . > media.tar
+sha256sum app.tar media.tar > files.sha256
+```
+
+在已停写的源 Docker 主机上取得工作区卷清单。以下命令在受保护的备份目录中以具备 Docker 权限的账号执行。导出当前站点专家的所有工作区卷；共享 Docker 主机要先按业务库的专家 ID 核对卷标签，保留其他站点的卷。已删除并重建过同名专家时，还要核对实例编号和原容器挂载。只把确认属于本站的卷名写入 `volumes.list`，每行一个。未曾创建工作区的专家可以没有卷。
+
+```bash
+docker volume ls --filter label=mosswork.agent.id --format '{{.Name}}'
+# 把核对好的卷名保存为 volumes.list。下一行要求在 Bash 中运行。
+set -euo pipefail
+umask 077
+mapfile -t volumes < volumes.list
+if ((${#volumes[@]})); then
+  docker volume inspect "${volumes[@]}" > source-volumes.json
+else
+  echo '[]' > source-volumes.json
+fi
+for volume in "${volumes[@]}"; do
+  path=$(docker volume inspect --format '{{.Mountpoint}}' "$volume")
+  sudo tar --numeric-owner --acls --xattrs -cpf - -C "$path" . > "$volume.tar"
+done
+sha256sum mosswork.dump mosswork_im.dump > databases.sha256
+sha256sum source-volumes.json volumes.list > workspaces.sha256
+for volume in "${volumes[@]}"; do sha256sum "$volume.tar" >> workspaces.sha256; done
+```
+
+**2. 在目标机准备空站。** 按[三机首装](#three-hosts)准备配置、指纹与签名包。启动目标 PG。在应用机从目标解包目录执行 `sudo ./deploy.sh --role communication,control,web,edge --defer-init`，在执行机执行 `sudo ./deploy.sh --role worker --node worker-a --defer-init`。`waiting_init` 表示本机已生成编排及目录，可进行数据恢复。下面的 `dc` 数组指定目标安装目录。示例使用 `/data/moss-server`；自定义安装根时，在以下所有应用、PG 和 Worker 命令中替换实际路径。
+
+```bash
+dc=(sudo docker compose --project-directory /data/moss-server --profile bootstrap)
+"${dc[@]}" run --rm --no-deps -T initialize python /restore_monolith.py prepare
+```
+
+`prepare` 只接受空的目标业务库，写入与目标站点绑定的恢复标记。普通启动会等到导入完成。源站已经是多角色站点时，使用上一节的升级或节点恢复流程。
+
+**3. 在数据库机恢复两个库。** 在保存备份文件的目录执行 `sha256sum -c databases.sha256`。分别以目标业务账号和通信账号还原对象，沿用目标库的属主、授权和凭据。`--single-transaction` 使每个库的一次还原可以整体回滚。若第二个库失败，保留已成功还原的第一个库，只重跑失败的那条命令。外部 PG 由 DBA 在独立目标实例执行对应的两次还原。
+
+```bash
+set -euo pipefail
+pg=(sudo docker compose --project-directory /data/moss-server exec -T pg)
+"${pg[@]}" pg_restore --single-transaction --no-owner --no-acl -U mosswork_app -d mosswork < mosswork.dump
+"${pg[@]}" pg_restore --single-transaction --no-owner --no-acl -U im_app -d mosswork_im < mosswork_im.dump
+```
+
+**4. 恢复文件和卷。** 从一致备份恢复旧应用文件至应用机的 `DATA_ROOT/control/app/` 及执行机的 `DATA_ROOT/worker-a/app/`，完整保留原专家的实例目录、配置与加密材料。将媒体内容恢复至通信角色的 `DATA_ROOT/communication/media/`。保留目标角色目录原有的 `.moss-volume`、权限和新签发材料。原账号的登录密码及 JWT 密钥随数据库恢复。保留旧通信密钥备份用于回退，切换后由新站各角色使用配套签发的通信身份。员工需重新建立通信连接。
+
+将 `app.tar`、`media.tar` 和 `files.sha256` 放入受保护的交接目录，核对 `sha256sum -c files.sha256`。`DATA_ROOT` 在每台目标机取自其持久配置。以下三条按角色分机执行，目标目录由上一步的 `--defer-init` 创建。GNU tar 的 `--no-overwrite-dir` 保留目标已有目录的权限，`--numeric-owner` 恢复归档中文件的 UID 和 GID。
+
+```bash
+# 应用机
+sudo tar --numeric-owner --acls --xattrs --no-overwrite-dir --exclude='./.moss-volume' -xpf app.tar -C "${DATA_ROOT:?}/control/app"
+# 执行机（将 worker-a 替换为接收原专家的节点）
+sudo tar --numeric-owner --acls --xattrs --no-overwrite-dir --exclude='./.moss-volume' -xpf app.tar -C "${DATA_ROOT:?}/worker-a/app"
+# 通信服务所在机
+sudo tar --numeric-owner --acls --xattrs --no-overwrite-dir --exclude='./.moss-volume' -xpf media.tar -C "${DATA_ROOT:?}/communication/media"
+```
+
+在目标 Worker 的独立 Docker Engine 上核验并恢复工作区。目标 Worker 的宿主机需有 Python 3、Bash、GNU tar 和可访问目标 Docker Engine 的账号。下例使用 `docker volume inspect` 中的原标签和本地驱动，要求目标没有同名卷，避免覆盖其他数据。命令须在已核对的备份目录中执行。重试时先验证现有卷与备份的内容，再决定是否重新恢复。
+
+```bash
+set -euo pipefail
+umask 077
+sha256sum -c workspaces.sha256
+mapfile -t volumes < volumes.list
+for volume in "${volumes[@]}"; do
+  if docker volume inspect "$volume" >/dev/null 2>&1; then echo "目标卷已存在 $volume" >&2; exit 1; fi
+  python3 - "$volume" <<'PY'
+import json, subprocess, sys
+name = sys.argv[1]
+with open("source-volumes.json") as source:
+    record, = (v for v in json.load(source) if v["Name"] == name)
+labels = record.get("Labels") or {}
+if record["Driver"] != "local" or record.get("Options") or not labels.get("mosswork.agent.id"):
+    raise SystemExit(f"请先核对源卷驱动、选项和专家标签 {name}")
+command = ["docker", "volume", "create", "--driver", "local"]
+for key, value in labels.items():
+    command.extend(["--label", f"{key}={value}"])
+subprocess.run([*command, name], check=True)
+PY
+  path=$(docker volume inspect -f '{{.Mountpoint}}' "$volume")
+  sudo tar --numeric-owner --acls --xattrs -xpf "$volume.tar" -C "$path"
+  sudo tar --compare --numeric-owner --file "$volume.tar" -C "$path"
+done
+if ((${#volumes[@]})); then
+  docker volume inspect "${volumes[@]}" > restored-volumes.json
+else
+  echo '[]' > restored-volumes.json
+fi
+```
+
+**5. 将恢复的实例分配给 Worker。** 将两份卷清单交给目标应用机，存入受保护的 `INVENTORY` 目录。确保容器内 UID 1000 可以读取挂载的两份文件。以下示例只挂载清单。导入时校验源库类型、未完任务、专家身份、目标 Worker 和卷标签。清单有差异时保留目标隔离，修正副本后重新执行。创建好映射后，运行时会拒绝为已恢复的实例悄悄创建空卷。
+
+```bash
+dc=(sudo docker compose --project-directory /data/moss-server --profile bootstrap)
+"${dc[@]}" run --rm --no-deps -T \
+  -v "$INVENTORY/source-volumes.json:/source.json:ro" \
+  -v "$INVENTORY/restored-volumes.json:/restored.json:ro" \
+  initialize python /restore_monolith.py finish --node worker-a \
+  --source-volumes /source.json --restored-volumes /restored.json
+```
+
+在应用机从**原目标解包目录**重跑 `sudo ./deploy.sh --role communication,control,web,edge`，等待两库迁移及常驻服务就绪。在执行机重跑 `sudo ./deploy.sh --role worker --node worker-a`。用原员工凭据登录，检查专家 ID、原会话回答、附件和文件 SHA-256，再在同一专家上执行新任务。核对 Control 的节点、执行回执及目标沙箱。通过前保留源站备份及停写状态。切换后回退时，先冻结新写入并核对新增数据，再用配套备份和原版本恢复入口。

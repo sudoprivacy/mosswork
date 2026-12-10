@@ -152,11 +152,11 @@ sudo bash install-moss-server.sh --offline-dir /srv/moss-server-release \
 
 ```sh
 sha256sum --check --ignore-missing SHA256SUMS.txt
-sudo docker image load --input moss-server-images-v0.0.17-linux-amd64.tar.gz
-sudo docker image load --input moss-server-postgres-v0.0.17-linux-amd64.tar.gz
-tar -xzf moss-server-deploy-v0.0.17.tar.gz
-tar -xzf mosswork-client-updates-v0.0.17.tar.gz
-sudo bash moss-server/deploy.sh --version v0.0.17
+sudo docker image load --input moss-server-images-v0.0.18-linux-amd64.tar.gz
+sudo docker image load --input moss-server-postgres-v0.0.18-linux-amd64.tar.gz
+tar -xzf moss-server-deploy-v0.0.18.tar.gz
+tar -xzf mosswork-client-updates-v0.0.18.tar.gz
+sudo bash moss-server/deploy.sh --version v0.0.18
 ```
 
 导入和启动阶段不需要镜像仓库访问权限。镜像包较大，下载和导入前应预留临时文件与 Docker 镜像的磁盘空间。
