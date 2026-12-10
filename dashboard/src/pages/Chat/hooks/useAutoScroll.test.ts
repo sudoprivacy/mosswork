@@ -73,6 +73,11 @@ function pointer(target: EventTarget, type: string, clientX = 0) {
   target.dispatchEvent(event);
 }
 
+function scrollToPosition(container: HTMLElement, top: number) {
+  container.scrollTop = top;
+  container.dispatchEvent(new Event("scroll"));
+}
+
 /**
  * Replace the no-op ResizeObserver stub (from src/test/setup.ts) with one we
  * can fire manually, mirroring the real browser delivering RO callbacks after
@@ -110,7 +115,7 @@ describe("useAutoScroll", () => {
     vi.restoreAllMocks();
   });
 
-  it("enters free mode on wheel up and shows the scroll button", () => {
+  it("shows the scroll button after wheeling away from the bottom", () => {
     const container = makeScroller();
     const containerRef = { current: container };
     const end = document.createElement("div");
@@ -127,7 +132,54 @@ describe("useAutoScroll", () => {
       );
     });
 
+    expect(result.current.showScrollBtn).toBe(false);
+    act(() => scrollToPosition(container, 760));
     expect(result.current.showScrollBtn).toBe(true);
+  });
+
+  it.each([0, 8])(
+    "keeps following with only %s px of scroll range",
+    (range) => {
+      const container = makeScroller({ scrollHeight: 200 + range });
+      const onNearTop = vi.fn();
+      const { result } = renderHook(() =>
+        useAutoScroll({ containerRef: { current: container }, onNearTop }),
+      );
+
+      act(() => {
+        container.dispatchEvent(new WheelEvent("wheel", { deltaY: -40 }));
+        container.dispatchEvent(
+          new TouchEvent("touchstart", {
+            touches: [{ clientY: 100 } as Touch],
+          }),
+        );
+        container.dispatchEvent(
+          new TouchEvent("touchmove", {
+            touches: [{ clientY: 130 } as Touch],
+          }),
+        );
+      });
+
+      expect(result.current.isFollowMode).toBe(true);
+      expect(result.current.showScrollBtn).toBe(false);
+      expect(onNearTop).toHaveBeenCalledTimes(2);
+    },
+  );
+
+  it("resumes following when an upward wheel event leaves the list at the bottom", () => {
+    vi.useFakeTimers();
+    const container = makeScroller();
+    const containerRef = { current: container };
+    const { result } = renderHook(() => useAutoScroll({ containerRef }));
+
+    act(() => {
+      container.dispatchEvent(new WheelEvent("wheel", { deltaY: -40 }));
+    });
+    expect(result.current.showScrollBtn).toBe(false);
+
+    act(() => vi.advanceTimersByTime(200));
+    expect(result.current.isFollowMode).toBe(true);
+    expect(result.current.showScrollBtn).toBe(false);
   });
 
   it("re-binds listeners when scrollerMountKey bumps after late container attach", () => {
@@ -157,6 +209,7 @@ describe("useAutoScroll", () => {
       container.dispatchEvent(
         new WheelEvent("wheel", { deltaY: -40, bubbles: true }),
       );
+      scrollToPosition(container, 760);
     });
 
     expect(result.current.showScrollBtn).toBe(true);
@@ -178,6 +231,7 @@ describe("useAutoScroll", () => {
       container.dispatchEvent(
         new WheelEvent("wheel", { deltaY: -40, bubbles: true }),
       );
+      scrollToPosition(container, 760);
     });
     expect(result.current.showScrollBtn).toBe(true);
 
@@ -235,6 +289,7 @@ describe("useAutoScroll", () => {
       container.dispatchEvent(
         new WheelEvent("wheel", { deltaY: -40, bubbles: true }),
       );
+      scrollToPosition(container, 760);
     });
     expect(result.current.showScrollBtn).toBe(true);
 
@@ -575,8 +630,29 @@ describe("useAutoScroll", () => {
     });
 
     expect(result.current.isFollowMode).toBe(false);
+    expect(result.current.showScrollBtn).toBe(false);
+    act(() => scrollToPosition(container, 760));
     expect(result.current.showScrollBtn).toBe(true);
     vi.useRealTimers();
+  });
+
+  it("hides the button on reaching the bottom during a programmatic guard", () => {
+    const container = makeScroller();
+    const containerRef = { current: container };
+    const { result } = renderHook(() => useAutoScroll({ containerRef }));
+
+    act(() => {
+      container.dispatchEvent(new WheelEvent("wheel", { deltaY: -80 }));
+      scrollToPosition(container, 700);
+    });
+    expect(result.current.showScrollBtn).toBe(true);
+
+    act(() => {
+      result.current.armProgrammaticGuard();
+      scrollToPosition(container, 800);
+    });
+    expect(result.current.showScrollBtn).toBe(false);
+    expect(result.current.isFollowMode).toBe(true);
   });
 
   it.each([
@@ -657,7 +733,7 @@ describe("useAutoScroll", () => {
         else observers[0].emit();
       });
       expect(result.current.isFollowMode).toBe(false);
-      expect(result.current.showScrollBtn).toBe(true);
+      expect(result.current.showScrollBtn).toBe(false);
       act(() => pointer(window, "pointerup"));
       expect(result.current.isFollowMode).toBe(true);
     },
@@ -677,7 +753,7 @@ describe("useAutoScroll", () => {
     rerender({ scrollerMountKey: 1 });
     act(() => pointer(window, "pointerup"));
     expect(result.current.isFollowMode).toBe(false);
-    expect(result.current.showScrollBtn).toBe(true);
+    expect(result.current.showScrollBtn).toBe(false);
   });
 
   it("pins on deps change in layout without waiting for rAF", () => {
