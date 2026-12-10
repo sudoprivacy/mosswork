@@ -20,7 +20,12 @@ from pydantic import ValidationError
 
 from octop.infra.credentials.models import TargetPolicy
 from octop.infra.credentials.policy_digest import canonical_policy_snapshot
-from octop.infra.db.repos.credentials import CredentialTemplateRow
+from octop.infra.credentials.script_services import SERVICE_FILE, ScriptService, service_metadata
+from octop.infra.db.repos.credentials import (
+    CredentialBindingRepo,
+    CredentialTemplateRepo,
+    CredentialTemplateRow,
+)
 from octop.infra.utils.frontmatter import parse_frontmatter
 
 logger = logging.getLogger(__name__)
@@ -33,6 +38,7 @@ class CredentialRequirement:
     id: str
     template_ref: str
     required: bool = False
+    service: ScriptService | None = None
 
 
 def parse_credential_requirements(
@@ -62,10 +68,14 @@ def parse_credential_requirements(
                 "invalid credential requirement id=%r template_ref=%r", req_id, template_ref
             )
             continue
+        service = item.get("script_service")
         seen.add(req_id)
         out.append(
             CredentialRequirement(
-                id=req_id, template_ref=template_ref, required=bool(item.get("required"))
+                id=req_id,
+                template_ref=template_ref,
+                required=bool(item.get("required")),
+                service=service if isinstance(service, ScriptService) else None,
             )
         )
     return out
@@ -87,7 +97,16 @@ def requirement_digest(
         {
             "requirements": sorted(
                 (
-                    {"id": r.id, "template_ref": r.template_ref, "required": r.required}
+                    {
+                        "id": r.id,
+                        "template_ref": r.template_ref,
+                        "required": r.required,
+                        **(
+                            {"script_service": r.service.model_dump(exclude_none=True)}
+                            if r.service
+                            else {}
+                        ),
+                    }
                     for r in requirements
                 ),
                 key=lambda r: r["id"],
@@ -112,7 +131,8 @@ async def read_skill_metadata(workspace: Any, slug: str) -> Mapping[str, Any] | 
         meta, _body = parse_frontmatter(text)
         if meta.get("removed"):
             continue
-        return meta
+        raw = await workspace.aread_text(f"{root}/{slug}/{SERVICE_FILE}")
+        return service_metadata(meta, raw)
     return None
 
 
@@ -142,3 +162,35 @@ def skill_requirement_info(
     digest = requirement_digest(requirements, snapshots)
     template_ref = chosen[0].template_ref if chosen else None
     return template_ref, digest, requirements
+
+
+def refresh_skill_bindings(
+    meta: Mapping[str, Any] | None,
+    bindings: CredentialBindingRepo,
+    templates: CredentialTemplateRepo,
+    agent_id: str,
+    slug: str,
+) -> int:
+    """Compare each active binding to the template snapshot used when it was approved."""
+    requirements = parse_credential_requirements(meta)
+    by_id = {req.id: req for req in requirements}
+    rows = bindings.list_by_consumer(
+        consumer_type="agent_skill", consumer_id=slug, agent_id=agent_id
+    )
+    if not rows:
+        return 0
+    snapshots = {row.template_id: template_snapshot(row) for row in templates.list()}
+    count = 0
+    for row in rows:
+        if row.status != "active":
+            continue
+        chosen = (
+            by_id.get(row.requirement_id) if row.requirement_id else next(iter(requirements), None)
+        )
+        ref = chosen.template_ref if chosen else None
+        current = requirement_digest(
+            requirements, {ref: snapshots[ref]} if ref and ref in snapshots else {}
+        )
+        if current != row.requirement_digest or (row.requirement_id and not chosen):
+            count += bindings.mark_needs_review_if_unchanged(row.binding_id, row.requirement_digest)
+    return count

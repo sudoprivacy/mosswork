@@ -11,10 +11,12 @@ import base64
 import json
 import logging
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx
+from pydantic import BaseModel
 
 from octop.infra.credentials.models import TargetPolicy, TemplateField
 from octop.infra.credentials.oauth2 import (
@@ -26,6 +28,11 @@ from octop.infra.credentials.oauth2 import (
 from octop.infra.credentials.oauth2 import (
     refresh as oauth2_refresh,
 )
+from octop.infra.credentials.requirements import (
+    parse_credential_requirements,
+    skill_requirement_info,
+)
+from octop.infra.credentials.script_services import ScriptService
 from octop.infra.credentials.ssrf_guard import (
     UnsafeBrokerUrlError,
     validate_brokered_url,
@@ -43,7 +50,9 @@ from octop.infra.db.repos.credentials import (
     CredentialTemplateRow,
 )
 from octop.infra.errors import ErrorCode, MossworkError
+from octop.infra.utils.asyncio import offload
 from octop.infra.utils.log_redaction import redact_diagnostic
+from octop.infra.utils.ssrf_guard import UnsafeOutboundUrl, pinned_https_transport
 
 logger = logging.getLogger(__name__)
 
@@ -56,6 +65,17 @@ ALLOWED_CONTENT_PREFIXES = ("application/json", "text/")
 CC_TOKEN_SKEW_SECONDS = 60
 
 SkillDigestProvider = Callable[[str, str, str | None], Awaitable[tuple[str | None, str]]]
+
+
+class ScriptGrant(BaseModel):
+    service: ScriptService
+    binding_id: str
+
+
+class ServiceReply(BaseModel):
+    status: int
+    text: str
+    content_type: str = "text/plain"
 
 
 class BrokerDenied(Exception):
@@ -77,6 +97,7 @@ class CredentialBroker:
         vault: CredentialVault,
         audit: AuditRepo,
         skill_digest: SkillDigestProvider | None = None,
+        skill_metadata: Callable[[str, str], Awaitable[Mapping[str, Any] | None]] | None = None,
         public_origin: str = "",
     ) -> None:
         self._templates = template_repo
@@ -85,6 +106,7 @@ class CredentialBroker:
         self._vault = vault
         self._audit = audit
         self._skill_digest = skill_digest
+        self._skill_metadata = skill_metadata
         self._public_origin = public_origin.rstrip("/")
         self._cc_tokens: dict[tuple[int, int, str], tuple[str, float]] = {}
         self._oauth2_states = OAuth2StateStore()
@@ -171,6 +193,74 @@ class CredentialBroker:
         self._creds.set_current_version(credential.id, new_version)
 
     # ---------------------------------------------------------- entry point
+    async def script_grants(self, agent_id: str, user_id: int, slug: str) -> list[ScriptGrant]:
+        if self._skill_metadata is None:
+            return []
+        bindings = await offload(
+            self._bindings.list_by_consumer,
+            consumer_type="agent_skill",
+            consumer_id=slug,
+            agent_id=agent_id,
+        )
+        active = [
+            b
+            for b in bindings
+            if b.user_id == user_id and b.status == "active" and b.requirement_id
+        ]
+        meta = await self._skill_metadata(agent_id, slug)
+        grants = []
+        for req in parse_credential_requirements(meta):
+            if req.service is None:
+                continue
+            _, digest, _ = await offload(skill_requirement_info, meta, self._templates, req.id)
+            matching = [
+                b for b in active if b.requirement_id == req.id and b.requirement_digest == digest
+            ]
+            if len(matching) != 1:
+                raise MossworkError.localized(ErrorCode.CREDENTIAL_BINDING_INVALID)
+            grants.append(ScriptGrant(service=req.service, binding_id=matching[0].binding_id))
+        return grants
+
+    async def script_call(
+        self,
+        agent_id: str,
+        user_id: int,
+        slug: str,
+        grant: ScriptGrant,
+        *,
+        method: str,
+        path: str,
+        query: dict[str, str] | None,
+        body: dict[str, Any] | None,
+    ) -> ServiceReply:
+        # A handle is valid for this user, agent, skill, requirement and binding only.
+        binding = await offload(self._bindings.get, grant.binding_id)
+        if (
+            not binding
+            or self._skill_metadata is None
+            or self._skill_digest is None
+            or binding.consumer_type != "agent_skill"
+            or binding.consumer_id != slug
+            or binding.agent_id != agent_id
+            or binding.user_id != user_id
+            or binding.status != "active"
+            or binding.requirement_id != grant.service.id
+        ):
+            return ServiceReply(status=403, text="Service binding unavailable")
+        try:
+            return await self._execute_checked(
+                agent_id=agent_id,
+                user_id=user_id,
+                binding_alias=binding.binding_alias,
+                expected=grant,
+                method=method,
+                path=path,
+                query=query,
+                body=body,
+            )
+        except (BrokerDenied, MossworkError):
+            return ServiceReply(status=403, text="Service request denied")
+
     async def execute(
         self,
         *,
@@ -184,7 +274,7 @@ class CredentialBroker:
     ) -> str:
         """One brokered HTTP call; returns tool text (`Error: ...` on deny)."""
         try:
-            status, text = await self._execute_checked(
+            reply = await self._execute_checked(
                 agent_id=agent_id,
                 user_id=user_id,
                 binding_alias=binding_alias,
@@ -193,7 +283,7 @@ class CredentialBroker:
                 query=query,
                 body=body,
             )
-            return text
+            return reply.text
         except BrokerDenied as exc:
             return f"Error: {exc.reason}"
         except MossworkError as exc:
@@ -209,10 +299,16 @@ class CredentialBroker:
         path: str,
         query: dict[str, str] | None,
         body: dict[str, Any] | None,
-    ) -> tuple[int, str]:
+        expected: ScriptGrant | None = None,
+    ) -> ServiceReply:
         method = method.upper()
         # 2. locate by (alias, agent) from trusted state; ambiguity → deny.
         candidates = self._bindings.find_active_by_alias(binding_alias, agent_id)
+        candidates = [
+            b
+            for b in candidates
+            if b.user_id == user_id and (expected is None or b.binding_id == expected.binding_id)
+        ]
         if not candidates:
             raise self._deny(
                 ErrorCode.CREDENTIAL_BROKER_DENIED,
@@ -247,7 +343,9 @@ class CredentialBroker:
             _ref, digest = await self._skill_digest(
                 agent_id, binding.consumer_id, binding.requirement_id
             )
-            if digest != binding.requirement_digest:
+            if digest != binding.requirement_digest or (
+                expected and not (_ref == expected.service.template_ref == credential.template_id)
+            ):
                 raise self._deny(
                     ErrorCode.CREDENTIAL_REQUIREMENT_CHANGED,
                     "skill credential requirements changed; re-confirm the binding",
@@ -271,7 +369,10 @@ class CredentialBroker:
                 method=method,
                 path=path,
             )
-        if not any((path or "").startswith(prefix) for prefix in policy.allowed_path_prefixes):
+        if not any(
+            path == prefix or path.startswith(prefix.rstrip("/") + "/")
+            for prefix in policy.allowed_path_prefixes
+        ):
             raise self._deny(
                 ErrorCode.CREDENTIAL_TARGET_DENIED,
                 "path outside allowed prefixes",
@@ -289,8 +390,11 @@ class CredentialBroker:
 
         # 7. URL + SSRF (DNS on every hop; no implicit redirects).
         try:
-            url = validate_brokered_url(
-                policy.base_url, path or "", network_scope=policy.network_scope
+            url = await offload(
+                validate_brokered_url,
+                policy.base_url,
+                path or "",
+                network_scope=policy.network_scope,
             )
         except UnsafeBrokerUrlError as exc:
             raise self._deny(
@@ -316,13 +420,28 @@ class CredentialBroker:
                 )
 
         # revalidate closure: state must still hold right before we hit the wire.
-        def revalidate() -> None:
+        async def revalidate() -> None:
+            if expected and self._skill_digest:
+                ref, current = await self._skill_digest(
+                    agent_id, binding.consumer_id, binding.requirement_id
+                )
+                if ref != template.template_id or current != binding.requirement_digest:
+                    raise self._deny(
+                        ErrorCode.CREDENTIAL_REQUIREMENT_CHANGED,
+                        "skill credential requirements changed",
+                        binding=binding,
+                    )
             fresh = self._creds.get_by_db_id(binding.credential_id)
             if fresh is None:
                 raise BrokerDenied(ErrorCode.CREDENTIAL_REVOKED, "credential disappeared")
             self._check_alive(fresh)
             fresh_binding = self._bindings.get(binding.binding_id)
-            if fresh_binding is None or fresh_binding.status != "active":
+            if (
+                fresh_binding != binding
+                or self._templates.get(credential.template_id) != template
+                or fresh.current_version != credential.current_version
+                and template.kind != "oauth2"
+            ):
                 raise BrokerDenied(ErrorCode.CREDENTIAL_REVOKED, "binding revoked")
 
         # 9. apply auth material (in memory only).
@@ -338,55 +457,85 @@ class CredentialBroker:
             ) from None
 
         # 10. send with explicit redirect hops.
-        revalidate()
+        try:
+            transport = (
+                await pinned_https_transport(url)
+                if policy.network_scope == "public_https"
+                else None
+            )
+        except UnsafeOutboundUrl:
+            raise self._deny(
+                ErrorCode.CREDENTIAL_TARGET_DENIED, "unsafe service address", binding=binding
+            ) from None
         async with httpx.AsyncClient(
-            trust_env=False, follow_redirects=False, timeout=HTTP_TIMEOUT
+            transport=transport, trust_env=False, follow_redirects=False, timeout=HTTP_TIMEOUT
         ) as client:
-            hops = 0
-            while True:
+            for hop in range(MAX_REDIRECTS + 1):
+                await revalidate()
                 try:
-                    response = await client.request(
+                    async with client.stream(
                         method,
                         url,
                         params=query or None,
-                        content=json_body.encode("utf-8") if json_body else None,
+                        content=json_body.encode() if json_body is not None else None,
                         headers={"content-type": "application/json", **headers}
-                        if json_body
+                        if json_body is not None
                         else headers,
-                    )
+                    ) as response:
+                        if response.is_redirect:
+                            target = validate_redirect(
+                                response.headers.get("location", ""),
+                                url,
+                                network_scope=policy.network_scope,
+                            )
+                            target_path = urlsplit(target).path if target else ""
+                            if (
+                                not target
+                                or hop >= MAX_REDIRECTS
+                                or not any(
+                                    target_path == prefix
+                                    or target_path.startswith(prefix.rstrip("/") + "/")
+                                    for prefix in policy.allowed_path_prefixes
+                                )
+                            ):
+                                raise self._deny(
+                                    ErrorCode.CREDENTIAL_TARGET_DENIED,
+                                    "redirect refused",
+                                    binding=binding,
+                                )
+                            url = target
+                            query = {}
+                            continue
+                        self._allow(binding, credential, method, path, response.status_code)
+                        content_type = (
+                            response.headers.get("content-type", "").split(";")[0].strip().lower()
+                        )
+                        if content_type and not content_type.startswith(ALLOWED_CONTENT_PREFIXES):
+                            return ServiceReply(status=502, text="Error: unsupported content-type")
+                        data = bytearray()
+                        async for chunk in response.aiter_bytes(chunk_size=16384):
+                            if len(data) + len(chunk) > MAX_RESPONSE_BYTES:
+                                return ServiceReply(
+                                    status=502, text="Error: service response too large"
+                                )
+                            data.extend(chunk)
+                        text = data.decode("utf-8", errors="replace")
+                        for secret in (*headers.values(), *payload.values()):
+                            if isinstance(secret, str) and secret:
+                                text = text.replace(secret, "[redacted]")
+                        return ServiceReply(
+                            status=response.status_code,
+                            text=redact_diagnostic(text),
+                            content_type=content_type or "text/plain",
+                        )
                 except httpx.HTTPError as exc:
                     outcome = f"network error ({type(exc).__name__}); " + (
                         "the request may have reached the server — do not retry"
                         if method not in ("GET", "HEAD")
                         else "retry may be safe"
                     )
-                    return 0, f"Error: {outcome}"
-                if response.is_redirect:
-                    hops += 1
-                    location = response.headers.get("location", "")
-                    target = validate_redirect(location, url, network_scope=policy.network_scope)
-                    if target is None or hops > MAX_REDIRECTS:
-                        raise self._deny(  # noqa: TRY301
-                            ErrorCode.CREDENTIAL_TARGET_DENIED,
-                            "redirect refused",
-                            binding=binding,
-                        )
-                    url = target
-                    revalidate()
-                    continue
-                break
-
-        self._allow(binding, credential, method, path, response.status_code)
-
-        # 11. response shaping.
-        content_type = (response.headers.get("content-type") or "").split(";")[0].strip().lower()
-        if content_type and not content_type.startswith(ALLOWED_CONTENT_PREFIXES):
-            return response.status_code, "Error: unsupported content-type"
-        data = response.content[:MAX_RESPONSE_BYTES]
-        text = data.decode("utf-8", errors="replace")
-        if len(response.content) > MAX_RESPONSE_BYTES:
-            text += "\n[truncated]"
-        return response.status_code, redact_diagnostic(text)
+                    return ServiceReply(status=502, text=f"Error: {outcome}")
+        raise self._deny(ErrorCode.CREDENTIAL_TARGET_DENIED, "redirect refused", binding=binding)
 
     # ------------------------------------------------------- auth materials
     @staticmethod

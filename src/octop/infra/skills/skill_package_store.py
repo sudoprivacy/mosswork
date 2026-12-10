@@ -14,8 +14,10 @@ try:
 except ImportError:  # pragma: no cover - optional PostgreSQL driver
     pg_errors = None  # type: ignore[assignment]
 
+from octop.infra.credentials.script_services import SERVICE_FILE
 from octop.infra.db.repos.skill_packages import SkillPackageRepo, SkillPackageRow
 from octop.infra.errors import ErrorCode, MossworkError
+from octop.infra.skills.documents import distribution_source_path, document_fields
 from octop.infra.skills.package_lock import package_lock
 from octop.infra.skills.presentation import apply_skill_presentation
 from octop.infra.skills.skill_packages import (
@@ -107,6 +109,21 @@ class SkillPackageStore:
             return None
         value = json.loads(path.read_text(encoding="utf-8"))
         return value if isinstance(value, dict) else None
+
+    def skill_document(self, pack_id: str, slug: str) -> dict[str, Any]:
+        root = self.package_skills_dir(pack_id) / validate_skill_slug(slug)
+
+        def read(relative: str) -> str | None:
+            file = root / relative
+            if root.is_symlink() or not file.resolve().is_relative_to(root.resolve()):
+                raise SkillPackageError("invalid skill document path")
+            return file.read_bytes().decode("utf-8") if file.is_file() else None
+
+        raw = read("SKILL.md")
+        if raw is None:
+            raise FileNotFoundError("SKILL.md")
+        path = distribution_source_path(slug, raw)
+        return document_fields(raw, path, read(path) if path else None, services=read(SERVICE_FILE))
 
     def list_skill_summaries(
         self,

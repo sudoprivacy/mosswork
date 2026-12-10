@@ -14,13 +14,16 @@ import { PackageIcon } from "../../../SkillPackages/PackageIcon";
 import { showApiError } from "../../../../utils/showApiToast";
 import { createDetailRequestGate } from "../../../../utils/detailRequestGate";
 import { supportsHostSkillPackagesFromConfig } from "../../../Experts/components/agentBackendForm";
-import type { SkillSpec } from "../useSkills";
+import Markdown from "../../../../components/Markdown/LazyMarkdown";
+import { SkillCredentialBindings } from "./SkillCredentialBindings";
+import type { SkillDetail, SkillSpec } from "../useSkills";
 import styles from "../index.module.less";
 
 interface SkillPackagesTabProps {
   agentId: string;
   skills: SkillSpec[];
   fetchSkills: () => Promise<void>;
+  getDetail: (slug: string) => Promise<SkillDetail | null>;
   toggleEnabled: (skill: SkillSpec) => Promise<boolean>;
 }
 
@@ -56,6 +59,7 @@ export default function SkillPackagesTab({
   skills,
   fetchSkills,
   toggleEnabled,
+  getDetail,
 }: SkillPackagesTabProps) {
   const { t } = useTranslation();
   const { agents } = useAgent();
@@ -75,6 +79,38 @@ export default function SkillPackagesTab({
     null,
   );
   const [detailLoading, setDetailLoading] = useState(false);
+  const [preview, setPreview] = useState<{
+    pkg: string;
+    slug: string;
+    mounted: boolean;
+  }>();
+  const [document, setDocument] = useState<SkillDetail | null>(null);
+  useEffect(() => {
+    let active = true;
+    setDocument(null);
+    if (!preview) return;
+    const load = async () => {
+      const doc = preview.mounted
+        ? await getDetail(preview.slug)
+        : {
+            ...(await skillPackagesApi.getSkill(preview.pkg, preview.slug)),
+            enabled: false,
+          };
+      if (active) {
+        setDocument(doc);
+        if (!doc) setPreview(undefined);
+      }
+    };
+    void load().catch((error) => {
+      if (active) {
+        showApiError(error, t("skills.loadDetailFailed"), t);
+        setPreview(undefined);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [preview, getDetail, t]);
   const [copyPackage, setCopyPackage] = useState<SkillPackageDetail | null>(
     null,
   );
@@ -393,7 +429,11 @@ export default function SkillPackagesTab({
                   const displayDesc =
                     packageSkill.description || t("skills.noDescription");
                   const shadows = workspaceSlugs.has(packageSkill.slug);
-                  const canToggle = detailMounted && !!installed && !shadows;
+                  const canToggle =
+                    detailMounted &&
+                    installed?.kind === "package" &&
+                    installed.package_id === detailPackage.id &&
+                    !shadows;
 
                   return (
                     <div key={packageSkill.slug}>
@@ -409,9 +449,23 @@ export default function SkillPackagesTab({
                             <PackageSkillIcon iconUrl={iconUrl} emoji={emoji} />
                           </div>
                           <div className={styles.packageSkillRowMeta}>
-                            <div className={styles.packageSkillRowLabel}>
+                            <button
+                              type="button"
+                              className={styles.detailBtn}
+                              onClick={() =>
+                                setPreview({
+                                  pkg: detailPackage.id,
+                                  slug: packageSkill.slug,
+                                  mounted: Boolean(
+                                    detailMounted &&
+                                      installed?.kind === "package" &&
+                                      installed.package_id === detailPackage.id,
+                                  ),
+                                })
+                              }
+                            >
                               {displayName}
-                            </div>
+                            </button>
                             <div
                               className={styles.packageSkillRowDesc}
                               title={displayDesc}
@@ -446,6 +500,31 @@ export default function SkillPackagesTab({
               </div>
             )}
           </>
+        )}
+      </Drawer>
+
+      <Drawer
+        title={document?.name ?? preview?.slug}
+        open={Boolean(preview)}
+        onClose={() => setPreview(undefined)}
+        width={700}
+        destroyOnHidden
+      >
+        {document ? (
+          <>
+            <Markdown
+              content={document.original_document?.body ?? document.body}
+            />
+            {preview?.mounted && (
+              <SkillCredentialBindings
+                agentId={agentId}
+                slug={document.slug}
+                requirements={document.credential_requirements ?? []}
+              />
+            )}
+          </>
+        ) : (
+          <Spin />
         )}
       </Drawer>
 

@@ -6,6 +6,7 @@ import { request } from "../../../api/request";
 import { useAsyncResource } from "../../../hooks/useAsyncResource";
 import { parseApiError } from "../../../utils/apiError";
 import { showApiError } from "../../../utils/showApiToast";
+import type { SkillDocument } from "../../../api/types/skillPackage";
 
 /**
  * SkillSpec mirrors the JSON shape returned by mosswork's
@@ -24,6 +25,7 @@ export interface SkillCredentialRequirement {
   id: string;
   template_ref: string;
   required: boolean;
+  script_service?: boolean;
 }
 
 export interface SkillSpec {
@@ -35,6 +37,7 @@ export interface SkillSpec {
   enabled: boolean;
   /** Source of the skill. */
   kind: "workspace" | "builtin" | "package";
+  package_id?: string;
   emoji?: string;
   /** Persisted SkillHub marketplace icon. */
   iconUrl?: string;
@@ -48,6 +51,7 @@ export interface SkillSpec {
 }
 
 export interface SkillDetail extends SkillSpec {
+  original_document?: SkillDocument & { path: string };
   /** Parsed YAML frontmatter (key/value, untyped). */
   frontmatter: Record<string, unknown>;
   /** Markdown body without the frontmatter block. */
@@ -64,6 +68,7 @@ interface ServerSummary {
   description: string;
   enabled: boolean;
   kind?: "workspace" | "builtin" | "package";
+  package_id?: string;
   emoji?: string;
   icon_url?: string;
   /** ``metadata.mosswork.label`` map (zh/en) when not yet folded into ``name``. */
@@ -78,6 +83,7 @@ interface ServerSummary {
 }
 
 interface ServerDetail extends ServerSummary {
+  original_document?: SkillDetail["original_document"];
   frontmatter: Record<string, unknown>;
   body: string;
   raw: string;
@@ -98,6 +104,7 @@ const toSpec = (row: ServerSummary): SkillSpec => ({
       : "workspace",
   emoji: row.emoji,
   iconUrl: row.icon_url,
+  package_id: row.package_id,
   label: row.label,
   displayName: row.display_name,
   credential_requirements: row.credential_requirements,
@@ -108,6 +115,7 @@ const toDetail = (row: ServerDetail): SkillDetail => ({
   frontmatter: row.frontmatter || {},
   body: row.body || "",
   raw: row.raw || "",
+  original_document: row.original_document,
 });
 
 /**

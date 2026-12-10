@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from octop.infra.utils.asyncio import offload
+from octop.infra.utils.execution_context import command_service_env
 
 _TOOL_CALL_ID: ContextVar[str] = ContextVar("company_tool_call_id", default="")
 
@@ -120,6 +121,7 @@ class ProjectProcesses:
             PYTHONUTF8="1",
             PYTHONIOENCODING="utf-8",
         )
+        env.update(command_service_env.get() or {})
         if self.packages:
             env["PYTHONPATH"] = self.packages
         kwargs: dict[str, Any] = {

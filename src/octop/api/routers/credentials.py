@@ -23,7 +23,6 @@ from octop.infra.credentials.models import (
     TemplatePatchBody,
 )
 from octop.infra.credentials.requirements import (
-    read_skill_metadata,
     skill_requirement_info,
 )
 from octop.infra.credentials.service import CredentialService
@@ -57,9 +56,10 @@ def _svc(server: Any) -> CredentialService:
 
 
 async def _read_skill_metadata(server: Any, agent_id: str, slug: str) -> Any:
-    assert server.app_runtime is not None
-    workspace = server.app_runtime.agent_registry.workspace_for_agent(agent_id)
-    return await read_skill_metadata(workspace, slug)
+    from octop.infra.skills.documents import agent_skill_document
+
+    doc = await agent_skill_document(server, agent_id, slug)
+    return doc.get("service_metadata", doc["frontmatter"]) if doc else None
 
 
 def _skill_requirement_info(

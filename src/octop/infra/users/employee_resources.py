@@ -18,10 +18,12 @@ from types import SimpleNamespace
 from typing import Any, TypedDict, cast
 
 from octop.infra.company_runtime.skills import store_asset
+from octop.infra.credentials.script_services import SERVICE_FILE
 from octop.infra.db.repos.employee_resources import UNASSIGNED
 from octop.infra.db.repos.expert_assignments import AssignmentConflict
 from octop.infra.db.repos.resource_manifests import ManifestConflict
 from octop.infra.errors import ErrorCode, MossworkError
+from octop.infra.skills.documents import distribution_source_path, document_fields
 from octop.infra.skills.skill_package_store import SkillPackageStore
 from octop.infra.users.expert_access import ExpertAccess, denied
 from octop.infra.users.managed_resources import (
@@ -438,21 +440,30 @@ class EmployeeResources:
             )
         return list(summaries.values())
 
-    async def skill_manifest(self, user_id: int, agent_id: str, slug: str) -> str:
+    async def skill_document(self, user_id: int, agent_id: str, slug: str) -> dict[str, Any]:
         records = await self.allowed_skill_records(user_id, agent_id)
         selected = [record for record in records if record["slug"] == slug]
         if not selected:
             raise denied("resource_not_assigned")
-        manifests = {
-            data.decode("utf-8")
-            for record in selected
-            for name, data in await self.files(record)
-            if name == "SKILL.md"
-        }
-        if len(manifests) != 1:
+        documents = set()
+        for record in selected:
+            files = dict(await self.files(record))
+            if "SKILL.md" not in files:
+                raise denied("resource_source_unavailable", 409)
+            raw = files["SKILL.md"].decode("utf-8")
+            path = distribution_source_path(slug, raw)
+            original = files.get(path) if path else None
+            documents.add((raw, path, original, files.get(SERVICE_FILE)))
+        if len(documents) != 1:
             raise denied("skill_name_conflict", 409)
         await self.authorize(user_id, agent_id)
-        return manifests.pop()
+        raw, path, original, services = documents.pop()
+        return document_fields(
+            raw,
+            path,
+            original.decode("utf-8") if original else None,
+            services=services.decode("utf-8") if services is not None else None,
+        )
 
     async def initialize_workspace(self, agent_id: str) -> None:
         """Materialize a lazily created managed workspace only for server execution."""

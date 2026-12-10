@@ -2,15 +2,18 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import stat
+import uuid
 import zipfile
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
+from tests.support.postgresql import requires_postgresql
 
 from octop.config import MossworkConfig
 from octop.infra.db.migrate import run_migrations
-from octop.infra.db.pool import SqlitePool
+from octop.infra.db.pool import PostgresPool, SqlitePool
 from octop.infra.db.services import build_shared_services
 from octop.infra.errors import ErrorCode, MossworkError
 from octop.infra.market.defaults import seed_bundled_market
@@ -216,6 +219,48 @@ def test_reject_then_reimport_and_digest_conflict(market_env):
     assert len(admin.detail(draft["resource_id"])["drafts"]) == 2
 
 
+@requires_postgresql
+@pytest.mark.postgresql
+def test_postgresql_recommendation_compares_current_and_null_versions(tmp_path):
+    pool = PostgresPool(os.environ["MOSSWORK_TEST_DATABASE_URL"])
+    try:
+        run_migrations(pool)
+        services = build_shared_services(
+            paths=PathLayout(tmp_path), config=MossworkConfig(), db=pool
+        )
+        slug = "recommend-" + uuid.uuid4().hex
+        uid = services.user_repo.create(username=slug, role="admin")
+        market = ResourceMarket(
+            services, User(uid, slug, "admin", None, permissions=["resource_market"])
+        )
+        payload = rewrite(
+            example_package("expert"),
+            updates={"slug": slug},
+            files={"manifest.json": json.dumps({"id": slug}).encode()},
+        )
+        draft, before = release(market, payload)
+        resource_id = draft["resource_id"]
+        _, after = release(market, rewrite(payload, version="1.1.0"), resource_id)
+        market.recommend(resource_id, after["version_id"], before["version_id"])
+        assert (
+            market.detail(resource_id)["resource"]["recommended_version_id"] == after["version_id"]
+        )
+        with pytest.raises(MossworkError) as stale:
+            market.recommend(resource_id, before["version_id"], None)
+        assert stale.value.code == ErrorCode.MARKET_CONFLICT
+        with pool.transaction() as conn:
+            conn.execute(
+                "UPDATE market_resources SET recommended_version_id=NULL WHERE resource_id=?",
+                (resource_id,),
+            )
+        market.recommend(resource_id, before["version_id"], None)
+        assert (
+            market.detail(resource_id)["resource"]["recommended_version_id"] == before["version_id"]
+        )
+    finally:
+        pool.close()
+
+
 def test_dependencies_must_be_released_skills_and_unlisting_keeps_history(market_env):
     services, users = market_env
     admin = ResourceMarket(services, users["admin"])
@@ -347,3 +392,37 @@ def test_corrupt_compressed_stream_is_a_package_error():
         parse_package(bytes(payload))
     assert caught.value.code == ErrorCode.MARKET_PACKAGE_INVALID
     assert caught.value.details["reason"] == "invalid_zip"
+
+
+def test_shipped_skill_upgrade_preserves_customer_slug_listing_and_recommendation(
+    market_env, tmp_path
+):
+    from octop.infra.market.packaged_skills import seed_packaged_skills
+
+    services, users = market_env
+    market = ResourceMarket(services, users["admin"])
+    archives = tmp_path / "shipped"
+    archives.mkdir()
+    owned, _ = release(market, example_package("skill"))
+    (archives / "inspection-checklist-1.0.0.zip").write_bytes(example_package("skill"))
+    base = rewrite(
+        example_package("skill"),
+        updates={"slug": "shipped"},
+        files={"SKILL.md": b"---\nname: shipped\ndescription: sample\n---\nOriginal"},
+    )
+    first = parse_package(base).manifest.version
+    (archives / f"shipped-{first}.zip").write_bytes(base)
+    assert seed_packaged_skills(services, archives) == 1
+    repo = services.resource_market_repo
+    rid = "mosswork-skill-shipped"
+    original = repo.resource(rid)["recommended_version_id"]
+    market.listing(rid, False)
+    (archives / "shipped-2.0.0.zip").write_bytes(rewrite(base, version="2.0.0"))
+    assert seed_packaged_skills(services, archives) == 1
+    assert seed_packaged_skills(services, archives) == 0
+    assert (
+        repo.resource(rid)["recommended_version_id"] == original
+        and not repo.resource(rid)["listed"]
+    )
+    assert len(repo.versions(rid)) == 2 and len(repo.versions(owned["resource_id"])) == 1
+    assert repo.resource("mosswork-skill-inspection-checklist") is None

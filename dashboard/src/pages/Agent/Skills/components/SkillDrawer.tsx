@@ -240,8 +240,12 @@ function applySourceToFormFields(
   });
 }
 
-function parseSkillFormFromDetail(detail: SkillDetail): SkillFormValues {
-  const fm = detail.frontmatter ?? {};
+function parseSkillFormFromDetail(
+  detail: SkillDetail,
+  preview = false,
+): SkillFormValues {
+  const original = preview ? detail.original_document : undefined;
+  const fm = original?.frontmatter ?? detail.frontmatter ?? {};
   const displayName =
     typeof fm.name === "string" && fm.name.trim() ? fm.name : detail.slug;
   const description =
@@ -266,10 +270,7 @@ function parseSkillFormFromDetail(detail: SkillDetail): SkillFormValues {
     body: detail.body || "",
     content: detail.raw,
     source: detail.kind === "builtin" ? "builtin" : "workspace",
-    path:
-      detail.kind === "builtin"
-        ? `/_builtin_skills/${detail.slug}/SKILL.md`
-        : `/skills/${detail.slug}/SKILL.md`,
+    path: `${skillDirectoryPath(detail)}/${original?.path ?? "SKILL.md"}`,
   };
 }
 
@@ -322,17 +323,17 @@ export function SkillDrawer({
 
   const handleSelectFilePath = useCallback(
     (path: string) => {
-      if (isEdit && !isSkillManifestPath(path)) {
+      if (isEdit && !isSkillManifestPath(path, skillRoot)) {
         message.warning(t("skills.finishEditBeforeSwitchFile"));
         return;
       }
       setSelectedFilePath(path);
     },
-    [isEdit, t],
+    [isEdit, skillRoot, t],
   );
 
   const viewingSkillMd =
-    !selectedFilePath || isSkillManifestPath(selectedFilePath);
+    !selectedFilePath || isSkillManifestPath(selectedFilePath, skillRoot);
 
   const fieldsEditable = !readOnly && (isCreate || isEdit);
 
@@ -352,7 +353,7 @@ export function SkillDrawer({
     setSiblingViewTab("preview");
     if (editingSkill) {
       setSelectedFilePath(skillManifestPath(editingSkill));
-      const parsed = parseSkillFormFromDetail(editingSkill);
+      const parsed = parseSkillFormFromDetail(editingSkill, true);
       form.setFieldsValue({
         ...parsed,
         source:
@@ -375,7 +376,7 @@ export function SkillDrawer({
 
   const loadSiblingFile = useCallback(
     async (path: string) => {
-      if (!agentId || isSkillManifestPath(path)) return;
+      if (!agentId || isSkillManifestPath(path, skillRoot)) return;
       setSiblingLoading(true);
       try {
         const data = await request<{ content: string }>(
@@ -392,7 +393,7 @@ export function SkillDrawer({
         setSiblingLoading(false);
       }
     },
-    [agentId],
+    [agentId, skillRoot],
   );
 
   useEffect(() => {
@@ -422,7 +423,7 @@ export function SkillDrawer({
 
   const resetToViewForm = () => {
     if (!editingSkill) return;
-    const parsed = parseSkillFormFromDetail(editingSkill);
+    const parsed = parseSkillFormFromDetail(editingSkill, true);
     form.setFieldsValue({
       ...parsed,
       source:
@@ -686,6 +687,7 @@ export function SkillDrawer({
 
   /** Preview must never dump YAML frontmatter as markdown. */
   const previewMarkdown =
+    editingSkill?.original_document?.body ||
     editingSkill?.body ||
     (editingSkill?.raw ? splitMarkdownFrontmatter(editingSkill.raw).body : "");
 
@@ -712,7 +714,9 @@ export function SkillDrawer({
           )}
         </div>
       ) : (
-        <pre className={styles.sourcePane}>{editingSkill?.raw || "—"}</pre>
+        <pre className={styles.sourcePane}>
+          {editingSkill?.original_document?.raw ?? editingSkill?.raw ?? "—"}
+        </pre>
       )}
     </div>
   );
@@ -924,6 +928,9 @@ export function SkillDrawer({
                     type="primary"
                     onClick={() => {
                       if (editingSkill) {
+                        form.setFieldsValue(
+                          parseSkillFormFromDetail(editingSkill),
+                        );
                         setSelectedFilePath(skillManifestPath(editingSkill));
                       }
                       setEditorTab("form");

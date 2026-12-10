@@ -24,6 +24,8 @@ equipment-query/
 
 必需文件为 market.json 和 SKILL.md。其他文件按实际需要提供。根目录允许 README.md、CHANGELOG.md、LICENSE、LICENSE.txt、LICENSE.md；支持目录为 scripts、references、assets、examples、tests。第一版不隐式执行安装脚本。
 
+已有技能可以把原目录直接放进 ZIP 的 `skill/`。将 `market.json` 放在外层，并将市场图标放在外层 `assets/`。安装时，`skill/SKILL.md` 成为技能根入口，脚本、素材和相对引用保持原样。此布局保留作者原有的 `name`。包内只能有一个根入口；隐藏文件、凭据和展开大小仍按市场规则校验。
+
 SKILL.md 示例：
 
 ```markdown
@@ -42,7 +44,7 @@ description: 根据设备编号查询设备状态，在用户询问设备运行�
 边界：本技能只查询，不修改设备参数。
 ```
 
-第一版强制 name 与 market.json 的 slug 一致，description 和正文非空。说明应交代触发场景、输入输出、脚本参数、附件位置、异常处理以及业务写入边界。
+根目录布局要求 name 与 market.json 的 slug 一致，description 和正文非空。说明应交代触发场景、输入输出、脚本参数、附件位置、异常处理以及业务写入边界。
 
 ## 3. 专家目录与内容
 
@@ -115,7 +117,7 @@ id 必须与 market.json 的 slug 一致。prompt_files 是模板展示信息，
 | runtime | execution_targets 为 server/desktop；platforms 非空，如 linux-amd64、windows-amd64、darwin-arm64；无平台要求可填 any |
 | configuration | 声明字段类型、必填与说明；类型为 string/url/integer/boolean/credential_ref；不包含真实值 |
 | required_capabilities | 所需能力声明，不授予权限；当前安装器拒绝非空能力要求，待对应运行适配完成后开放 |
-| network.scope | none 或 intranet；第一版不接受公网依赖范围 |
+| network.scope | none、intranet，或带 services 的 brokered_https |
 | license / author | license 必填，保留代码与附件的实际来源及分发许可；不要把第三方限制材料直接标成 MIT |
 | resource_id | 可省略；首次导入由服务器建立身份。提供时必须与显式选中的目标资源一致 |
 
@@ -129,13 +131,35 @@ runtime、configuration 等为发布契约，不代表平台自动准备环境�
 
 首个正式版本自动成为推荐版本；以后发布不会悄悄切换推荐。管理员显式调整推荐版本，但第一版不会因此升级任何已安装实例。下架保留全部版本与审核记录，不等同于执行停用。
 
+随发行版提供的市场技能使用固定资源标识。新安装和升级启动都从本地归档登记可选版本。首次登记时推荐随附版本，后续版本由管理员选择推荐。客户已有的同名资源、下架决定和已安装技能包均会保留。
+
 ## 6. 现场配置与运行环境
 
 业务系统地址是技能访问的现场 API 根地址，与市场地址、模型地址无关；纯提示词技能不需要强制声明。地址和非敏感参数在安装阶段由现场提供；密码、Token 和实际账号通过平台凭据授权，不能打入包中。
 
-脚本使用相对路径；Python/Node/命令行工具依赖列明版本，并准备离线运行环境，不能假定运行时能从公网安装。桌面脚本需要验证员工实际操作系统、架构、网络和可用依赖。当前企业桌面不加载外部 MCP，且禁用自动子专家加载，需要这些能力的资源应声明服务器执行或等待适配。
+脚本使用相对路径；Python/Node/命令行工具依赖列明版本，并准备离线运行环境，不能假定运行时能从公网安装。桌面脚本需要验证员工实际操作系统、架构、网络和可用依赖。企业桌面可使用当前任务获准的公司连接器。
 
-不要把 requirements.txt 放在包根目录：第一版的根文件白名单不接收它。可放在 scripts/ 中作为依赖说明，但系统不会自动安装。
+采用原版目录布局时，可把原有的 requirements.txt 保留在 skill/ 中。采用根级 SKILL.md 布局时，可将依赖说明放在 scripts/ 中。运行环境需要提前准备这些依赖。
+
+### 原脚本调用企业授权的 HTTPS API
+
+脚本本身支持通过环境变量设置服务地址时，可在外层 `market.json` 声明其实际读取的变量。以下是一个设备查询技能的 `network` 字段。若 SDK 启动时要求填写 API Key，可用可选的 `token_env` 提供本次运行的临时值。
+
+```json
+{
+  "scope": "brokered_https",
+  "services": [
+    {"id": "METER_BASE_URL", "token_env": "METER_API_KEY", "template_ref": "meter-read"}
+  ]
+}
+```
+
+1. 管理员在凭据模板中配置标识 `meter-read`、认证方式、实际服务的 HTTPS 源地址、允许的方法和路径。
+2. 安装该版本到技能包，挂载到专家，在专家的技能详情中将所需模板绑定到有权使用的凭据。市场导入和安装本身不会授权。已发布的旧包要使用此模式，可保持原文件，发布带声明的新版本，并更新所用技能包。
+3. 在云端隔离任务或企业桌面本地任务中，让专家用 `execute` 直接执行 `python3 "<已安装技能的绝对路径>/scripts/query.py"` 或 `node "<已安装技能的绝对路径>/scripts/query.js"`。桌面先加载该任务固定版本的技能。当前适配器识别直接运行的 Python 和 Node 脚本。
+4. 服务地址指向命令生命周期内的回环 HTTP 端点。凭据代理在服务端向上游发送真实凭据，并检查专家、当前用户、绑定和目标策略。两端都要求凭据代理所在机器能访问目标。云端容器维持网络隔离。企业桌面的普通脚本也可以使用电脑自身可达的网络（含 VPN），这种直连使用脚本自己的鉴权方式。
+
+该接口支持 GET、POST、PUT、PATCH、DELETE，查询参数最多 16 项，JSON 对象请求正文最多 64 KiB，JSON 或文本响应最多 256 KiB。硬编码目标地址、文件流、multipart 上传和预签名跨域上传需要脚本及相应运行方式本身支持。Python、Node 与脚本依赖须已安装。新服务可以复用已有模板或配置独立模板，使用此协议的技能无需另开发 MCP。
 
 ## 7. 文件与内容校验
 

@@ -28,6 +28,8 @@ import {
 } from "../api/modules/localSkillMarket";
 import styles from "./ResourceMarketEntry.module.less";
 import MarketIcon from "./MarketIcon";
+import Markdown from "./Markdown/LazyMarkdown";
+import { splitMarkdownFrontmatter } from "../utils/markdown";
 import SkillMarketInstallModal, {
   SkillMarketInstallFeedback,
   skillInstallAction,
@@ -171,6 +173,10 @@ function LocalSkillCatalog({
   const visible = items.filter((item) =>
     `${item.name} ${item.description}`.toLocaleLowerCase().includes(search),
   );
+  const document = detail?.file_contents.find(
+    (file) =>
+      file.name === (detail.document_path ?? `skills/${detail.slug}/SKILL.md`),
+  );
   return (
     <div className={styles.container}>
       <Alert type="info" showIcon message={t("localSkillMarket.hint")} />
@@ -225,53 +231,78 @@ function LocalSkillCatalog({
         <Empty description={t("localSkillMarket.empty")} />
       ) : (
         <div className={styles.grid}>
-          {visible.map((item) => (
-            <Card
-              key={item.resource_id}
-              size="small"
-              title={
-                <Space>
-                  <MarketIcon
-                    src={item.icon_url}
-                    size={28}
-                    fallback={<Package size={18} />}
-                  />
-                  <Typography.Link
-                    onClick={() => setVersionId(item.version_id)}
-                  >
-                    {item.name}
-                  </Typography.Link>
+          {visible.map((item) => {
+            const installed = currentStatus?.installed.find(
+              (entry) => entry.resource_id === item.resource_id,
+            );
+            const wouldDowngrade =
+              skillInstallAction(item, currentStatus) === "rollback";
+            const detailId =
+              item.latest_version_id ??
+              (wouldDowngrade && installed
+                ? installed.version_id
+                : item.version_id);
+            return (
+              <Card
+                key={item.resource_id}
+                size="small"
+                title={
+                  <Space>
+                    <MarketIcon
+                      src={item.icon_url}
+                      size={28}
+                      fallback={<Package size={18} />}
+                    />
+                    <Typography.Link onClick={() => setVersionId(detailId)}>
+                      {item.name}
+                    </Typography.Link>
+                  </Space>
+                }
+                extra={
+                  <Space wrap>
+                    <Tag>
+                      {t("resourceMarket.recommended")} v{item.version}
+                    </Tag>
+                    {item.latest_version &&
+                      item.latest_version !== item.version && (
+                        <Tag>
+                          {t("localSkillMarket.latestVersion", {
+                            version: item.latest_version,
+                          })}
+                        </Tag>
+                      )}
+                  </Space>
+                }
+              >
+                <Typography.Paragraph type="secondary" ellipsis={{ rows: 3 }}>
+                  {item.description}
+                </Typography.Paragraph>
+                <Space wrap>
+                  <Button onClick={() => setVersionId(detailId)}>
+                    {t("localSkillMarket.details")}
+                  </Button>
+                  {!wouldDowngrade && (
+                    <Button
+                      type="primary"
+                      onClick={() => setInstallVersionId(item.version_id)}
+                    >
+                      {actionLabel(item)}
+                    </Button>
+                  )}
+                  {installed ? (
+                    <Tag>
+                      {t(
+                        installed.version === item.latest_version
+                          ? "localSkillMarket.installedLatest"
+                          : "localSkillMarket.installedVersion",
+                        { version: installed.version },
+                      )}
+                    </Tag>
+                  ) : null}
                 </Space>
-              }
-              extra={<Tag>v{item.version}</Tag>}
-            >
-              <Typography.Paragraph type="secondary" ellipsis={{ rows: 3 }}>
-                {item.description}
-              </Typography.Paragraph>
-              <Space wrap>
-                <Button onClick={() => setVersionId(item.version_id)}>
-                  {t("localSkillMarket.details")}
-                </Button>
-                <Button
-                  type="primary"
-                  onClick={() => setInstallVersionId(item.version_id)}
-                >
-                  {actionLabel(item)}
-                </Button>
-                {currentStatus?.installed.find(
-                  (entry) => entry.resource_id === item.resource_id,
-                ) ? (
-                  <Tag>
-                    {t("localSkillMarket.installedVersion", {
-                      version: currentStatus.installed.find(
-                        (entry) => entry.resource_id === item.resource_id,
-                      )?.version,
-                    })}
-                  </Tag>
-                ) : null}
-              </Space>
-            </Card>
-          ))}
+              </Card>
+            );
+          })}
         </div>
       )}
       {!loading && !error && nextOffset !== null ? (
@@ -307,6 +338,11 @@ function LocalSkillCatalog({
               <SkillMarketInstallFeedback result={installation} />
             ) : null}
             <Typography.Paragraph>{detail.description}</Typography.Paragraph>
+            {document && (
+              <Markdown
+                content={splitMarkdownFrontmatter(document.content).body}
+              />
+            )}
             <label className={styles.field}>
               <span>{t("resourceMarket.version")}</span>
               <Select

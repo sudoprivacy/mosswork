@@ -56,6 +56,18 @@ class ResourceMarketRepo:
             )
             self._audit(conn, actor, "market.install", agent_id, lock)
 
+    def catalog_versions(self, resource_ids: list[str]) -> list[dict[str, str]]:
+        if not resource_ids:
+            return []
+        placeholders = ",".join("?" for _ in resource_ids)
+        with self.db.connect() as conn:
+            rows = conn.execute(
+                "SELECT resource_id, version, version_id FROM market_versions "
+                f"WHERE resource_id IN ({placeholders})",
+                tuple(resource_ids),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
     def installation(self, agent_id: str) -> dict[str, Any] | None:
         with self.db.connect() as conn:
             row = conn.execute(
@@ -151,6 +163,16 @@ class ResourceMarketRepo:
             )
             self._audit(conn, user_id, "market.import", draft_id, digest)
 
+    def bundled_version_state(self, slug: str, version: str) -> dict[str, Any] | None:
+        with self.db.connect() as conn:
+            row = conn.execute(
+                "SELECT r.resource_id, r.owner_user_id, v.object_sha256 FROM market_resources r "
+                "LEFT JOIN market_versions v ON v.resource_id=r.resource_id AND v.version=? "
+                "WHERE r.slug=?",
+                (version, slug),
+            ).fetchone()
+        return dict(row) if row else None
+
     def seed_release(
         self,
         *,
@@ -167,6 +189,7 @@ class ResourceMarketRepo:
         inventory: str,
         file_count: int,
         total_bytes: int,
+        recommend_update: bool = True,
     ) -> bool:
         """Insert one immutable, system-owned default release if it is absent.
 
@@ -175,34 +198,28 @@ class ResourceMarketRepo:
         server restart cannot overwrite local work.
         """
         with self.db.transaction() as conn:
+            conn.execute(
+                "INSERT INTO market_resources(resource_id,slug,kind,name,description,"
+                "owner_user_id,recommended_version_id,listed,created_at) "
+                "VALUES (?,?,?,?,?,NULL,?,1,?) ON CONFLICT DO NOTHING",
+                (resource_id, slug, kind, name, description, version_id, now_ts()),
+            )
+            lock = " FOR UPDATE" if self.db.dialect == "postgresql" else ""
             existing = conn.execute(
-                "SELECT resource_id, owner_user_id FROM market_resources WHERE slug=?",
+                "SELECT resource_id, owner_user_id FROM market_resources WHERE slug=?" + lock,
                 (slug,),
             ).fetchone()
-            if existing is not None:
-                if existing["resource_id"] != resource_id or existing["owner_user_id"] is not None:
-                    return False
-                if conn.execute(
-                    "SELECT 1 FROM market_versions WHERE resource_id=? AND version=?",
-                    (resource_id, version),
-                ).fetchone():
-                    return False
-            else:
-                conn.execute(
-                    "INSERT INTO market_resources(resource_id,slug,kind,name,description,"
-                    "owner_user_id,recommended_version_id,listed,created_at) "
-                    "VALUES (?,?,?,?,?,?,?,1,?)",
-                    (
-                        resource_id,
-                        slug,
-                        kind,
-                        name,
-                        description,
-                        None,
-                        version_id,
-                        now_ts(),
-                    ),
-                )
+            if (
+                existing is None
+                or existing["resource_id"] != resource_id
+                or existing["owner_user_id"] is not None
+            ):
+                return False
+            if conn.execute(
+                "SELECT 1 FROM market_versions WHERE resource_id=? AND version=?",
+                (resource_id, version),
+            ).fetchone():
+                return False
             conn.execute(
                 "INSERT INTO market_drafts(draft_id,resource_id,version,state,object_sha256,"
                 "manifest_json,inventory_json,file_count,total_bytes,created_by,created_at,"
@@ -227,10 +244,11 @@ class ResourceMarketRepo:
                 "object_sha256,manifest_json,published_by,published_at) VALUES (?,?,?,?,?,?,?,?)",
                 (version_id, resource_id, version, draft_id, digest, manifest, None, now_ts()),
             )
-            conn.execute(
-                "UPDATE market_resources SET recommended_version_id=? WHERE resource_id=?",
-                (version_id, resource_id),
-            )
+            if recommend_update:
+                conn.execute(
+                    "UPDATE market_resources SET recommended_version_id=? WHERE resource_id=?",
+                    (version_id, resource_id),
+                )
             return True
 
     @staticmethod
@@ -324,7 +342,8 @@ class ResourceMarketRepo:
         with self.db.transaction() as conn:
             if not conn.execute(
                 "UPDATE market_resources SET recommended_version_id=? WHERE resource_id=? "
-                "AND (recommended_version_id=? OR (recommended_version_id IS NULL AND ? IS NULL)) "
+                "AND (recommended_version_id=? OR "
+                "(recommended_version_id IS NULL AND CAST(? AS TEXT) IS NULL)) "
                 "AND EXISTS(SELECT 1 FROM market_versions WHERE version_id=? AND resource_id=?)",
                 (version_id, resource_id, expected, expected, version_id, resource_id),
             ).rowcount:

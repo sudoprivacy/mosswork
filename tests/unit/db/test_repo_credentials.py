@@ -292,21 +292,48 @@ class TestBindings:
         bindings.set_status(self._bind(bindings, c.id, alias="dup2").binding_id, "revoked")
         assert bindings.has_active_alias_conflict(agent_id="AG", binding_alias="dup2") is False
 
+    def test_each_skill_binding_uses_its_own_template_snapshot(
+        self, bindings, creds, user_id, templates
+    ):
+        from octop.infra.credentials.requirements import (
+            refresh_skill_bindings,
+            skill_requirement_info,
+        )
+
+        declarations = [{"id": name, "template_ref": name} for name in ("service-a", "service-b")]
+        meta = {"mosswork": {"credential_requirements": declarations}}
+        for item in declarations:
+            name = item["id"]
+            _mk_template(templates, name)
+            credential = _mk_credential(creds, tpl=name, owner=user_id, scope="user")
+            _, digest, _ = skill_requirement_info(meta, templates, name)
+            bindings.create_or_replace(
+                credential_db_id=credential.id,
+                consumer_type="agent_skill",
+                consumer_id="multi",
+                agent_id="AG",
+                user_id=user_id,
+                requirement_id=name,
+                requirement_digest=digest,
+                binding_alias=name,
+                created_by="alice",
+            )
+        assert (
+            refresh_skill_bindings(
+                {**meta, "description": "updated"}, bindings, templates, "AG", "multi"
+            )
+            == 0
+        )
+        declarations.pop()
+        assert refresh_skill_bindings(meta, bindings, templates, "AG", "multi") == 2
+
     def test_needs_review_and_revoke_cascades(self, bindings, creds, user_id, templates):
         _mk_template(templates, "t-user")
         _mk_template(templates, "t-other")
         c = _mk_credential(creds, tpl="t-user", owner=user_id, scope="user")
         row = self._bind(bindings, c.id)
-        # digest differs → needs_review
-        assert (
-            bindings.mark_needs_review_where_digest_differs(
-                consumer_type="agent_skill",
-                consumer_id="order-query",
-                agent_id="AG",
-                digest="d-new",
-            )
-            == 1
-        )
+        assert bindings.mark_needs_review_if_unchanged(row.binding_id, "stale") == 0
+        assert bindings.mark_needs_review_if_unchanged(row.binding_id, row.requirement_digest) == 1
         assert bindings.get(row.binding_id).status == "needs_review"
         # by template
         bindings.set_status(row.binding_id, "active")

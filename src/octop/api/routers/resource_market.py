@@ -36,6 +36,8 @@ class Resource(BaseModel):
     listed: bool
     created_at: int
     recommended_version: str | None = None
+    latest_version: str | None = None
+    latest_version_id: str | None = None
     version_count: int = 0
     icon_url: str | None = None
 
@@ -210,6 +212,19 @@ async def recommend(
 ) -> Response:
     await offload(service.recommend, resource_id, body.version_id, body.expected_version_id)
     return Response(status_code=204)
+
+
+class SkillDocument(Preview):
+    path: str
+
+
+@router.get(
+    "/versions/{version_id}/skill-document",
+    response_model=SkillDocument,
+    summary="Read the original instructions from a published skill version",
+)
+async def skill_document(version_id: str, service: ResourceMarket = Depends(market)) -> Any:
+    return await offload(service.skill_document, version_id)
 
 
 @router.get(

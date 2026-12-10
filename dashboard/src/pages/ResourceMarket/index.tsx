@@ -33,6 +33,8 @@ import PageShell from "../../layouts/PageShell";
 import { apiErrorMessage, parseApiError } from "../../utils/apiError";
 import { useServerTimezone } from "../../hooks/useServerTimezone";
 import { formatServerDateTime } from "../../utils/formatMessageTime";
+import Markdown from "../../components/Markdown/LazyMarkdown";
+import { splitMarkdownFrontmatter } from "../../utils/markdown";
 import MarketIcon from "../../components/MarketIcon";
 import SkillMarketInstallModal, {
   SkillMarketInstallFeedback,
@@ -47,6 +49,61 @@ function saveBlob(blob: Blob, name: string) {
   anchor.download = name;
   anchor.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function PublishedInstructions({ versions }: { versions: MarketVersion[] }) {
+  const { t } = useTranslation();
+  const [selected, setSelected] = useState<string>();
+  const version =
+    versions.find((item) => item.version_id === selected) ?? versions[0];
+  const [result, setResult] = useState<{
+    id: string;
+    content?: string;
+    error?: string;
+  }>();
+  const id = version?.version_id;
+  useEffect(() => {
+    if (!id) return;
+    let active = true;
+    resourceMarketApi.skillDocument(id).then(
+      (doc) => {
+        if (active) setResult({ id, content: doc.content });
+      },
+      (error) => {
+        if (active)
+          setResult({
+            id,
+            error: apiErrorMessage(error, t("resourceMarket.failed"), t),
+          });
+      },
+    );
+    return () => {
+      active = false;
+    };
+  }, [id, t]);
+  if (!id) return null;
+  return (
+    <div className={styles.stack}>
+      <Select
+        aria-label={t("resourceMarket.version")}
+        value={id}
+        onChange={setSelected}
+        options={versions.map((v) => ({
+          value: v.version_id,
+          label: `v${v.version}`,
+        }))}
+      />
+      {result?.id !== id ? (
+        <Spin />
+      ) : result.error ? (
+        <Alert type="error" message={result.error} />
+      ) : (
+        <Markdown
+          content={splitMarkdownFrontmatter(result.content ?? "").body}
+        />
+      )}
+    </div>
+  );
 }
 
 export default function ResourceMarketPage() {
@@ -461,10 +518,22 @@ export default function ResourceMarketPage() {
                     >
                       {!item.listed
                         ? t("resourceMarket.unlisted")
-                        : item.recommended_version
-                        ? `v${item.recommended_version}`
+                        : item.latest_version ?? item.recommended_version
+                        ? t("localSkillMarket.latestVersion", {
+                            version:
+                              item.latest_version ?? item.recommended_version,
+                          })
                         : t("resourceMarket.unpublished")}
                     </Tag>
+                    {item.listed &&
+                      item.recommended_version &&
+                      item.latest_version &&
+                      item.recommended_version !== item.latest_version && (
+                        <Tag>
+                          {t("resourceMarket.recommended")} v
+                          {item.recommended_version}
+                        </Tag>
+                      )}
                   </Space>
                   <span>
                     {t("resourceMarket.versionCount", {
@@ -558,6 +627,12 @@ export default function ResourceMarketPage() {
                 </Button>
               )}
             </Space>
+            {detail.resource.kind === "skill" && detail.versions.length > 0 && (
+              <PublishedInstructions
+                key={detail.resource.resource_id}
+                versions={detail.versions}
+              />
+            )}
             <Tabs
               items={[
                 {

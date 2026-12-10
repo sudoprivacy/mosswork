@@ -7,6 +7,7 @@ vi.mock("../../../../api/modules/skillPackages", () => ({
     list: vi.fn(),
     listMounted: vi.fn(),
     get: vi.fn(),
+    getSkill: vi.fn(),
     replaceMounted: vi.fn(),
     copyToWorkspace: vi.fn(),
   },
@@ -92,6 +93,7 @@ function renderTab() {
     <SkillPackagesTab
       agentId="a1"
       skills={[]}
+      getDetail={vi.fn()}
       fetchSkills={vi.fn().mockResolvedValue(undefined)}
       toggleEnabled={vi.fn().mockResolvedValue(true)}
     />,
@@ -179,6 +181,36 @@ describe("<SkillPackagesTab /> detail request gate", () => {
     const modal = screen.getByRole("dialog");
     expect(within(modal).getAllByText("beta-skill").length).toBeGreaterThan(0);
     expect(within(modal).queryAllByText("alpha-skill")).toHaveLength(0);
+  });
+
+  it("opens the author document for a skill in the selected package", async () => {
+    const user = userEvent.setup();
+    const detail = alphaDetail();
+    getMock.mockResolvedValue(detail);
+    vi.mocked(skillPackagesApi.getSkill).mockResolvedValue({
+      ...detail.skills[0],
+      body: "Distribution wrapper",
+      raw: "Distribution wrapper",
+      frontmatter: {},
+      original_document: {
+        path: "assets/alpha-skill/SKILL.md",
+        raw: "# Author instructions",
+        body: "# Author instructions",
+        frontmatter: {},
+      },
+    });
+    renderTab();
+    await screen.findByText("Alpha Package");
+    await user.click(
+      (await screen.findAllByRole("button", { name: "common.viewDetail" }))[0],
+    );
+    await user.click(
+      await screen.findByRole("button", { name: "alpha-skill" }),
+    );
+    expect(
+      await screen.findByRole("heading", { name: "Author instructions" }),
+    ).toBeVisible();
+    expect(screen.queryByText("Distribution wrapper")).not.toBeInTheDocument();
   });
 
   it("still opens the package that was requested on its own", async () => {

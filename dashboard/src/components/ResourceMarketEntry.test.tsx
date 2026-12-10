@@ -66,7 +66,7 @@ function show(props = {}) {
 }
 const getComputedStyle = window.getComputedStyle;
 beforeEach(() => {
-  vi.resetAllMocks();
+  vi.clearAllMocks();
   vi.spyOn(window, "getComputedStyle").mockImplementation((element) =>
     getComputedStyle(element),
   );
@@ -151,7 +151,7 @@ it("lets a consumer without publishing access inspect and install a fixed releas
   ).toBeInTheDocument();
   await userEvent.click(screen.getByText("skills/inspection/SKILL.md"));
   expect(
-    await screen.findByText("Inspection instructions"),
+    await screen.findByText("Inspection instructions", { selector: "pre" }),
   ).toBeInTheDocument();
   await userEvent.click(
     screen.getAllByRole("button", { name: "localSkillMarket.install" }).at(-1)!,
@@ -515,7 +515,6 @@ it("retries package loading, offers explicit creation and cancels without instal
 it.each([
   ["1.0.0", "reinstall"],
   ["0.9.0", "update"],
-  ["2.0.0", "rollback"],
 ])("shows %s as %s only in the selected package", async (version, action) => {
   vi.mocked(localSkillMarketApi.status).mockImplementation(async (id) => ({
     package_id: id,
@@ -545,4 +544,43 @@ it.each([
   expect(
     screen.queryByRole("button", { name: `localSkillMarket.${action}` }),
   ).not.toBeInTheDocument();
+});
+
+it("opens the installed latest version and keeps rollback behind explicit version selection", async () => {
+  vi.mocked(localSkillMarketApi.list).mockResolvedValue({
+    items: [
+      {
+        ...release,
+        latest_version: newer.version,
+        latest_version_id: newer.version_id,
+      },
+    ],
+  });
+  vi.mocked(localSkillMarketApi.status).mockResolvedValue({
+    package_id: "existing",
+    name: "Existing",
+    installed: [{ ...newer, slug: "inspection" }],
+  });
+  vi.mocked(localSkillMarketApi.detail).mockResolvedValue({
+    ...detail,
+    ...newer,
+    document_path: "skills/inspection/assets/inspection/SKILL.md",
+    file_contents: [
+      {
+        name: "skills/inspection/assets/inspection/SKILL.md",
+        content: "# Author instructions",
+      },
+    ],
+  });
+  show({ targetPackage: { id: "existing", name: "Existing" } });
+  await screen.findByText("localSkillMarket.installedLatest");
+  expect(
+    screen.queryByRole("button", { name: "localSkillMarket.rollback" }),
+  ).toBeNull();
+  await userEvent.click(
+    screen.getByRole("button", { name: "localSkillMarket.details" }),
+  );
+  await screen.findByRole("heading", { name: "Author instructions" });
+  expect(localSkillMarketApi.detail).toHaveBeenCalledWith("v2");
+  expect(localSkillMarketApi.installExisting).not.toHaveBeenCalled();
 });

@@ -303,9 +303,12 @@ def create_isolated_backend(
             return existing
 
         def _resolve_execute_env(self) -> dict[str, str]:
+            from octop.infra.utils.execution_context import command_service_env
+
             # Workspace .env is private to this agent; never read the global env file.
             return {
                 **self._workspace_dotenv(),
+                **(command_service_env.get() or {}),
                 "HOME": "/tmp",
                 "MOSSWORK_AGENT_ID": spec["agent_id"],
             }

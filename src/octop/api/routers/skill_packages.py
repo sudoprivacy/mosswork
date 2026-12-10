@@ -28,7 +28,6 @@ from octop.infra.skills.skill_package_store import (
 from octop.infra.skills.skillhub_market import SkillHubMarketError as SkillHubDownloadError
 from octop.infra.users.identity import User
 from octop.infra.utils.asyncio import offload
-from octop.infra.utils.frontmatter import parse_frontmatter
 from octop.infra.utils.locale import Locale, resolve_request_locale
 
 router = APIRouter(prefix="/skill-packages")
@@ -477,9 +476,9 @@ async def get_package_skill(
         slug,
         locale=resolve_request_locale(request),
     )
-    raw = (store.package_skills_dir(package_id) / slug / "SKILL.md").read_text(encoding="utf-8")
-    frontmatter, body = parse_frontmatter(raw)
-    return {**skill, "frontmatter": frontmatter, "body": body, "raw": raw}
+    document = await offload(store.skill_document, package_id, slug)
+    document.pop("service_metadata", None)
+    return {**skill, **document}
 
 
 @router.post("/{package_id}/skills", summary="Add a skill to a global skill package")

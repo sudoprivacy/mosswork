@@ -95,6 +95,7 @@ export default function SkillsTabs({ agentId }: SkillsTabsProps) {
             key={agentId}
             agentId={agentId}
             skills={installedSkills.skills}
+            getDetail={installedSkills.getDetail}
             fetchSkills={installedSkills.fetchSkills}
             toggleEnabled={installedSkills.toggleEnabled}
           />
