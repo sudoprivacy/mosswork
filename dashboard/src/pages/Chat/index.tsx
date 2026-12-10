@@ -109,7 +109,8 @@ import { useMemoryMaintenance } from "./hooks/useMemoryMaintenance";
 import MemoryMaintenanceBanner from "./components/MemoryMaintenanceBanner";
 import { useHistoryMigration } from "./hooks/useHistoryMigration";
 import HistoryMigrationBanner from "./components/HistoryMigrationBanner";
-import { apiErrorMessage } from "../../utils/apiError";
+import { showApiError } from "../../utils/showApiToast";
+import { useUiContext } from "../../hooks/useUiContext";
 import PwaInstallPrompt from "../../components/PwaInstallPrompt";
 import { promptNeedsUserInput } from "../../utils/quickInputPrefill";
 import { OPEN_NAV_RECORDS_EVENT } from "../../layouts/chatHistoryRail";
@@ -200,6 +201,9 @@ function ChatPageInner() {
   }, [location.state, location.pathname, navigate, pageVisible]);
 
   const activeThreadId = threadId || null;
+  const captureNoticeContext = useUiContext(
+    pageVisible ? `${routeAgentId ?? ""}:${activeThreadId ?? ""}` : null,
+  );
 
   const {
     activeAgentId,
@@ -361,6 +365,8 @@ function ChatPageInner() {
     messages,
     isStreaming,
     modelStatus,
+    actionNotice,
+    clearActionNotice,
     streamStalled,
     localPreparing,
     localPreparingPhase,
@@ -814,13 +820,14 @@ function ChatPageInner() {
   const flushQueuedItem = useCallback(
     (item: QueuedChatItem, ctx: ChatQueueFlushContext): boolean => {
       if (!ctx.threadId) {
-        antMessage.error(t("chat.queue.flushFailed"));
         return false;
       }
       // Bypass skill-recording intercept — queued text must not be swallowed
       // after it has already left the queue. Target the queued thread/agent so
       // background streamEnd flushes do not send into the active session.
       const ok = handleSend(item.text, item.attachments, {
+        requestId: item.id,
+        context: item.context,
         composerContext: item.composerContext,
         modelRef: item.modelRef,
         selectedModel: item.composerContext?.model ?? item.modelRef ?? null,
@@ -831,8 +838,15 @@ function ChatPageInner() {
         agentId: ctx.agentId || undefined,
         device: item.device ?? null,
       });
-      if (!ok) {
-        antMessage.error(t("chat.queue.flushFailed"));
+      if (!ok && !chatStore.getSnapshot(ctx.threadId).actionNotice) {
+        chatStore.setChatActionNotice(
+          ctx.threadId,
+          {
+            type: "error",
+            text: t("chat.queue.flushFailed"),
+          },
+          item.context,
+        );
       }
       return ok;
     },
@@ -956,10 +970,11 @@ function ChatPageInner() {
     async (agentId: string) => {
       if (creatingCloudTask.current) return;
       creatingCloudTask.current = true;
+      const context = captureNoticeContext();
       try {
         const threadId = await createSession(true, agentId).resolvedId;
         if (!threadId) {
-          antMessage.error(t("chat.createCloudTaskFailed"));
+          showApiError(undefined, t("chat.createCloudTaskFailed"), t, context);
           return;
         }
         clearQueued();
@@ -977,6 +992,7 @@ function ChatPageInner() {
       }
     },
     [
+      captureNoticeContext,
       clearQueued,
       createSession,
       isMobile,
@@ -1184,6 +1200,7 @@ function ChatPageInner() {
           antMessage.warning("当前本地任务仍在处理中，请等待完成后再重试。");
           return;
         }
+        const context = captureNoticeContext();
         localRetryInFlightRef.current = true;
         const wait = chatStore.prepareLocalThread(activeThreadId);
         void (async () => {
@@ -1194,9 +1211,7 @@ function ChatPageInner() {
             wrappedHandleSend(userMsg.content, userMsg.attachments);
           } catch (error) {
             if (wait.signal.aborted) return;
-            antMessage.warning(
-              error instanceof Error ? error.message : t("chat.sendFailed"),
-            );
+            showApiError(error, t("chat.sendFailed"), t, context);
           } finally {
             wait.finish();
             localRetryInFlightRef.current = false;
@@ -1210,6 +1225,7 @@ function ChatPageInner() {
       activeThreadId,
       composerSession?.cloudTask,
       companyHistoryReadOnly,
+      captureNoticeContext,
       historyHydrated,
       isStreaming,
       messages,
@@ -1237,15 +1253,17 @@ function ChatPageInner() {
       antMessage.error(t("chat.disableStreamUsageFailed"));
       return false;
     }
+    const context = captureNoticeContext();
     try {
       await disableProviderStreamUsage(providerId);
       antMessage.success(t("chat.disableStreamUsageSuccess"));
       return true;
-    } catch {
-      antMessage.error(t("chat.disableStreamUsageFailed"));
+    } catch (error) {
+      showApiError(error, t("chat.disableStreamUsageFailed"), t, context);
       return false;
     }
   }, [
+    captureNoticeContext,
     availableModels,
     selectedModel,
     activeAgent?.default_model,
@@ -1318,6 +1336,7 @@ function ChatPageInner() {
       if (assistantMsg.role !== "assistant" || assistantMsg.toolData) return;
       const turnsFromEnd = assistantTurnsFromEnd(messages, messageId);
       if (turnsFromEnd < 1) return;
+      const context = captureNoticeContext();
       setForking(true);
       try {
         const created = await mossworkThreadsApi.fork(agent, activeThreadId, {
@@ -1327,12 +1346,13 @@ function ChatPageInner() {
         });
         await navigateToForkedThread(agent, created);
       } catch (error) {
-        antMessage.error(apiErrorMessage(error, t("chat.forkFailed"), t));
+        showApiError(error, t("chat.forkFailed"), t, context);
       } finally {
         setForking(false);
       }
     },
     [
+      captureNoticeContext,
       activeThreadId,
       forkDisabled,
       messages,
@@ -1354,6 +1374,7 @@ function ChatPageInner() {
         antMessage.warning(t("chat.forkNoAssistant"));
         return;
       }
+      const context = captureNoticeContext();
       setForking(true);
       try {
         const created = await mossworkThreadsApi.fork(agent, threadId, {
@@ -1361,12 +1382,13 @@ function ChatPageInner() {
         });
         await navigateToForkedThread(agent, created);
       } catch (error) {
-        antMessage.error(apiErrorMessage(error, t("chat.forkFailed"), t));
+        showApiError(error, t("chat.forkFailed"), t, context);
       } finally {
         setForking(false);
       }
     },
     [
+      captureNoticeContext,
       activeThreadId,
       forking,
       hasAssistantReply,
@@ -1934,6 +1956,15 @@ function ChatPageInner() {
             )}
             <div className={styles.todoProgressDock}>
               <div className={styles.todoProgressDockInner}>
+                {actionNotice && (
+                  <Alert
+                    type={actionNotice.type}
+                    message={actionNotice.text}
+                    showIcon
+                    closable
+                    onClose={clearActionNotice}
+                  />
+                )}
                 <ModelStatusBanner
                   modelStatus={modelStatus}
                   streamStalled={streamStalled}

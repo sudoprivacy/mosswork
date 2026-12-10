@@ -310,6 +310,8 @@ def test_lease_expiry_never_releases_workspace_or_replays(execution):
         conn.execute("UPDATE execution_nodes SET lease_until=0 WHERE node_id='worker'")
     assert repo.expire_nodes() == 1
     assert repo.get(run["run_id"])["state"] == "unknown"
+    terminal = repo.events(run["run_id"], user=user)[-1]
+    assert terminal["payload"]["failure"]["request_id"] == run["request_key"]
     assert repo.active("one")
     assert repo.claim("worker2", "boot2") is None
     with pytest.raises(ExecutionConflict, match="fenced"):

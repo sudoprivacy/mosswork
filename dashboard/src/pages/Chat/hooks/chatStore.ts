@@ -1,10 +1,17 @@
 import {
+  captureUiContext,
+  isUiContextCurrent,
+  onUiContextLeave,
+  type UiContext,
+} from "@/utils/uiContext";
+import {
   changedLocalArtifacts,
   placeLocalArtifactTurns,
 } from "../utils/localArtifactTurns";
 import {
   isCompanyDesktop,
   createRuntimeTaskId,
+  localTaskReceiptEvent,
   requireDesktopRuntime,
   matchesRuntimeTask,
   readLocalTaskReceipt,
@@ -27,6 +34,10 @@ import {
  */
 
 import { getApiUrl } from "../../../api/config";
+import {
+  diagnosticFetch,
+  diagnosticHttpError,
+} from "../../../api/diagnosticRequest";
 import { getAuthToken } from "../../../api/request";
 import i18n from "../../../i18n";
 import {
@@ -57,6 +68,7 @@ import {
   type UsageChunk,
 } from "../../../utils/parseHarnessChunk";
 import { isChatStreamError } from "../../../utils/chatStreamError";
+import { parseApiError } from "../../../utils/apiError";
 import { parseToolExecutionFeedback } from "../../../utils/toolMediaBlocks";
 import { buildUserMessageContent } from "../utils/chatAttachments";
 import { hasPendingHitl } from "../utils/pendingHitl";
@@ -175,7 +187,7 @@ const pendingResumeBySession = new Map<
     threadId: string;
     onStreamEnd?: () => void;
     resumeAttempt: number;
-    opts?: { afterUnexpectedDrop?: boolean };
+    opts?: { afterUnexpectedDrop?: boolean; context?: UiContext };
   }
 >();
 
@@ -454,6 +466,7 @@ function buildSnapshot(state: SessionStreamState): SessionSnapshot {
     messages: state.messages,
     isStreaming: state.isStreaming,
     modelStatus: state.modelStatus,
+    actionNotice: state.actionNotice,
     streamStalled: state.streamStalled,
     localPreparing: state.localPreparing ?? false,
     localPreparingPhase: state.localPreparingPhase,
@@ -1143,10 +1156,20 @@ function clearLiveSocket(sessionId: string, ws?: WebSocket): void {
   liveSockets.delete(sessionId);
 }
 
-function sendCancelFrame(ws: WebSocket, threadId: string): void {
+function sendCancelFrame(
+  ws: WebSocket,
+  threadId: string,
+  requestId: string,
+): void {
   if (ws.readyState !== WebSocket.OPEN) return;
   try {
-    ws.send(JSON.stringify({ type: "cancel", thread_id: threadId }));
+    ws.send(
+      JSON.stringify({
+        type: "cancel",
+        thread_id: threadId,
+        client_request_id: requestId,
+      }),
+    );
   } catch {
     // ignore
   }
@@ -1211,6 +1234,72 @@ export async function cancelStream(sessionId: string, agentId: string) {
   } finally {
     clearTimeout(timeout);
   }
+}
+
+const actionNoticeSubscriptions = new WeakMap<SessionStreamState, () => void>();
+
+function setActionNotice(
+  state: SessionStreamState,
+  notice: SessionSnapshot["actionNotice"],
+  context = captureUiContext(),
+): void {
+  if (notice && !isUiContextCurrent(context)) return;
+  actionNoticeSubscriptions.get(state)?.();
+  actionNoticeSubscriptions.delete(state);
+  state.actionNotice = notice;
+  if (notice) {
+    actionNoticeSubscriptions.set(
+      state,
+      onUiContextLeave(context, () => {
+        if (state.actionNotice === notice) {
+          setActionNotice(state, undefined);
+          notify(state);
+        }
+      }),
+    );
+  }
+}
+
+export function setChatActionNotice(
+  sessionId: string,
+  notice: SessionSnapshot["actionNotice"],
+  context?: UiContext,
+): void {
+  const state = sessionStates.get(sessionId);
+  if (
+    !state ||
+    (notice &&
+      (!isSessionFocused(sessionId) ||
+        (context && !isUiContextCurrent(context))))
+  )
+    return;
+  setActionNotice(state, notice, context);
+  notify(state);
+}
+
+function reportChatDisconnect(sessionId: string, context: UiContext): void {
+  setChatActionNotice(
+    sessionId,
+    {
+      type: "error",
+      text: i18n.t("chat.streamDisconnected"),
+      connection: true,
+    },
+    context,
+  );
+}
+
+export function chatActionError(error: unknown, fallback: string): string {
+  const message = parseApiError(error)?.message;
+  if (message) return message;
+  if (
+    error instanceof Error &&
+    "errorCode" in error &&
+    error.errorCode &&
+    !("requestId" in error)
+  )
+    return error.message || fallback;
+  return fallback;
 }
 
 /** Remove a session from the cache entirely. */
@@ -1496,6 +1585,11 @@ function handleHarnessChunk(
   runtimeOwnsCompletion = false,
 ): void {
   const speaker = chunkSpeakerId(chunk, sessionHostAgentId(state, sessionId));
+  if (
+    state.actionNotice?.connection &&
+    (chunk.type === "done" || chunk.type === "error")
+  )
+    setActionNotice(state, undefined);
   if (sessionId && (state.isStreaming || speaker)) {
     touchStreamActivity(sessionId);
   }
@@ -1578,7 +1672,13 @@ function handleHarnessChunk(
       }
       break;
     case "error":
-      appendErrorBubble(state, chunk.message, chunk.error_code);
+      appendErrorBubble(state, chunk.message, chunk.error_code, {
+        retryable: chunk.retryable,
+        ...(chunk.request_id && {
+          request_id: chunk.request_id,
+          source: "server_stream",
+        }),
+      });
       break;
     case "hitl_required":
       handleHitlRequired(state, chunk.request, speaker);
@@ -2608,24 +2708,34 @@ function appendErrorBubble(
   errorCode?: string,
   details?: Pick<
     ProcessErrorInfo,
-    "stage" | "retryable" | "action" | "diagnostic_id" | "source"
+    "stage" | "retryable" | "action" | "request_id" | "source"
   >,
+  taskId?: string,
 ): void {
-  state.messages = [
-    ...state.messages,
-    {
-      id: generateId(),
-      role: "assistant",
-      content: message,
-      errorInfo: {
-        code: errorCode || "stream_error",
-        source: "frontend_stream",
-        ...details,
-      },
-      status: "error",
-      timestamp: Date.now(),
+  const taskErrorId = taskId ? `failed-task:${taskId}` : undefined;
+  const existing = state.messages.find(
+    (item) =>
+      item.role === "assistant" &&
+      item.status === "error" &&
+      (item.id === taskErrorId ||
+        (details?.request_id &&
+          item.errorInfo?.request_id === details.request_id)),
+  );
+  const failure: ChatMessage = {
+    id: existing?.id ?? taskErrorId ?? generateId(),
+    role: "assistant",
+    content: message,
+    errorInfo: {
+      code: errorCode || "stream_error",
+      source: "frontend_stream",
+      ...details,
     },
-  ];
+    status: "error",
+    timestamp: existing?.timestamp ?? Date.now(),
+  };
+  state.messages = existing
+    ? state.messages.map((item) => (item === existing ? failure : item))
+    : [...state.messages, failure];
 }
 
 // ── Live WebSocket (send + weak stream resume) ─────────────────────────────
@@ -2637,7 +2747,6 @@ function appendErrorBubble(
  * @param resumeAttempt Internal counter for auto-reconnect after drop (do not
  *   pass from call sites except recursive re-attach).
  */
-const reportedUnknownLocalTasks = new Set<string>();
 const localRuntimeAttachments = new Map<string, () => void>();
 
 function applyLocalProcessOutput(
@@ -2752,19 +2861,22 @@ async function attachLocalRuntime(
       handleHarnessChunk(state, event.data, sessionId, true);
     }
     if (event.event === "done") {
-      if (event.error)
+      if (event.error) {
         appendErrorBubble(
           state,
           event.error,
           event.error_code || "local_runtime_error",
           {
             source: "desktop_runtime",
-            diagnostic_id: event.diagnostic_id,
+            request_id: event.request_id,
             stage: event.stage,
             retryable: event.retryable,
             action: event.action,
           },
+          event.task_id || taskId,
         );
+        if (!observing) notify(state);
+      }
       finish();
     }
   };
@@ -2782,19 +2894,23 @@ async function attachLocalRuntime(
         event.error_code || "local_runtime_error",
         {
           source: "desktop_runtime",
-          diagnostic_id: event.diagnostic_id,
+          request_id: event.request_id,
           stage: event.stage || "runtime_exit",
           retryable: false,
           action: "check_task_status",
         },
+        taskId,
       );
     finish();
   };
   const unsubscribe = bridge.subscribe((event) => {
     if (closed) return;
     if (event.event === "runtime_exit") {
+      const workerExited =
+        event.stage === "runtime_exit" &&
+        event.error_code === "runtime_process_disconnected";
       if (
-        event.error_code === "device_lease_interrupted" &&
+        (event.error_code === "device_lease_interrupted" || workerExited) &&
         observing &&
         taskId
       ) {
@@ -2807,15 +2923,13 @@ async function attachLocalRuntime(
           (receipt) => {
             if (closed) return;
             if (
-              receipt?.status === "running" ||
-              receipt?.status === "cancel_requested"
+              !workerExited &&
+              (receipt?.status === "running" ||
+                receipt?.status === "cancel_requested")
             )
               return;
-            if (
-              receipt?.status === "completed" ||
-              receipt?.status === "cancelled"
-            )
-              finish();
+            const done = localTaskReceiptEvent(receipt);
+            if (done) applyEvent(done);
             else endInterrupted(event);
           },
           () => endInterrupted(event),
@@ -2854,20 +2968,23 @@ async function attachLocalRuntime(
     }
     flushPendingEvents();
     if (closed) return;
-    if (
-      task?.status === "unknown" &&
-      !reportedUnknownLocalTasks.has(task.task_id)
-    ) {
-      reportedUnknownLocalTasks.add(task.task_id);
+    const done = localTaskReceiptEvent(task);
+    if (done?.error) {
+      applyEvent(done);
+      return;
+    }
+    if (task?.status === "unknown") {
       appendErrorBubble(
         state,
         "上次本地任务中断，结果待核对。请检查已有成果后到设置中结束中断任务；系统不会自动重新执行。",
         "local_runtime_unknown",
         {
+          source: "desktop_runtime",
           stage: "task_reconcile",
           retryable: false,
           action: "check_task_status",
         },
+        task.task_id,
       );
       notify(state);
     }
@@ -2886,8 +3003,9 @@ export async function attachThread(
   threadId: string,
   onStreamEnd?: () => void,
   resumeAttempt = 0,
-  opts?: { afterUnexpectedDrop?: boolean },
+  opts?: { afterUnexpectedDrop?: boolean; context?: UiContext },
 ): Promise<void> {
+  const context = opts?.context ?? captureUiContext();
   if (!agentId || !threadId || threadId === "__empty__") return;
   // Local tasks own their native stream. Opening history must never subscribe
   // to the server execution loop or replay a task after a WebView restart.
@@ -2921,6 +3039,9 @@ export async function attachThread(
   const ws = tryOpenDashboardWs(agentId);
   if (!ws) {
     if (state.isStreaming) {
+      if (opts?.afterUnexpectedDrop) {
+        reportChatDisconnect(sessionId, context);
+      }
       clearStreamingFlags(state);
       clearStreamActivity(sessionId);
       notify(state);
@@ -2978,7 +3099,7 @@ export async function attachThread(
     const onAbort = () => {
       live.intentionalClose = true;
       live.userCancelled = true;
-      sendCancelFrame(ws, threadId);
+      sendCancelFrame(ws, threadId, createRuntimeTaskId());
       try {
         ws.close();
       } catch {
@@ -3125,7 +3246,7 @@ export async function attachThread(
             threadId,
             onStreamEnd,
             resumeAttempt: resumeAttempt + 1,
-            opts: opts ?? { afterUnexpectedDrop: true },
+            opts: { afterUnexpectedDrop: true, ...opts, context },
           });
         }
         return;
@@ -3152,7 +3273,7 @@ export async function attachThread(
             threadId,
             onStreamEnd,
             resumeAttempt + 1,
-            opts,
+            { ...opts, context },
           );
         }, 400);
       } else if (
@@ -3167,11 +3288,12 @@ export async function attachThread(
           threadId,
           onStreamEnd,
           resumeAttempt: resumeAttempt + 1,
-          opts,
+          opts: { ...opts, context },
         });
         clearStreamWatchdog(sessionId);
       } else if (!wasIntentional && stillStreaming) {
         // Exhausted retries or failed open — do not leave sticky isStreaming.
+        reportChatDisconnect(sessionId, context);
         finish();
       } else if (state.abortController === controller) {
         state.abortController = previousController;
@@ -3182,6 +3304,8 @@ export async function attachThread(
 
 // ── Send a message via Dashboard WebSocket (/api/agents/{id}/chat/ws) ────────
 async function sendTurnWebSocket(
+  requestId: string,
+  context: UiContext,
   sessionId: string,
   agentId: string,
   sessionKey: string,
@@ -3237,7 +3361,7 @@ async function sendTurnWebSocket(
     const onAbort = () => {
       live.intentionalClose = true;
       live.userCancelled = true;
-      sendCancelFrame(ws, resolvedThreadId);
+      sendCancelFrame(ws, resolvedThreadId, requestId);
       try {
         ws.close();
       } catch {
@@ -3253,7 +3377,7 @@ async function sendTurnWebSocket(
       startSocketPing(live);
       const payload: Record<string, unknown> = {
         type: "user_turn",
-        client_request_id: createRuntimeTaskId(),
+        client_request_id: requestId,
         text: typeof messageContent === "string" ? messageContent : text,
         session_key: sessionKey,
         messages: [
@@ -3380,10 +3504,7 @@ async function sendTurnWebSocket(
 
       // Failed to open (unit tests / offline) — seal without resume thrash.
       if (!openedForTurn && !userCancelled) {
-        if (!settled) {
-          finish();
-          settle(true);
-        }
+        if (!settled) settle(wasIntentional);
         return;
       }
 
@@ -3408,6 +3529,7 @@ async function sendTurnWebSocket(
             0,
             {
               afterUnexpectedDrop: true,
+              context,
             },
           );
         }, 400);
@@ -3421,7 +3543,7 @@ async function sendTurnWebSocket(
           threadId: resolvedThreadId,
           onStreamEnd,
           resumeAttempt: 1,
-          opts: { afterUnexpectedDrop: true },
+          opts: { afterUnexpectedDrop: true, context },
         });
         clearStreamWatchdog(sessionId);
         if (!settled) settle(true);
@@ -3438,6 +3560,9 @@ async function sendTurnWebSocket(
       }
 
       if (!settled) {
+        if (!wasIntentional && state.isStreaming) {
+          reportChatDisconnect(sessionId, context);
+        }
         finish();
         settle(true);
       }
@@ -3476,10 +3601,13 @@ export async function sendTurn(
   hitlPolicy?: { mode: string; tools?: string[] } | null,
   device?: DeviceSelection | null,
   editMessageId?: string,
+  requestId = createRuntimeTaskId(),
+  context = captureUiContext(),
 ): Promise<void> {
   const state = getOrCreate(sessionId);
   localRuntimeAttachments.get(sessionId)?.();
   rememberRoomAgent(state, agentId);
+  setActionNotice(state, undefined);
 
   if (sessionId === "__pending__" || threadId === "__pending__") {
     appendErrorBubble(
@@ -3552,6 +3680,7 @@ export async function sendTurn(
 
   if (local) {
     const localThreadId = (threadId || sessionId).trim();
+    const localTaskId = requestId;
     localStreams.add(sessionId);
     const beforeEdit = editMessageId ? state.messages : undefined;
     const editToken = editingLocalSessions.get(sessionId);
@@ -3579,7 +3708,6 @@ export async function sendTurn(
         throw new Error("当前本地运行时暂不支持多专家协作，请新建单专家会话。");
       }
       const localAttachments: ChatAttachment[] = [];
-      const localTaskId = createRuntimeTaskId();
       const readiness = {
         signal: controller.signal,
         onWait: (phase: "device" | "network") => {
@@ -3607,6 +3735,7 @@ export async function sendTurn(
         const file = await withReadyDesktopDevice(
           () =>
             importAttachment({
+              request_id: requestId,
               agent_id: agentId,
               workspace_path: attachment.workspacePath!,
               filename: attachment.filename,
@@ -3762,7 +3891,7 @@ export async function sendTurn(
         return;
       if (beforeEdit && !started) state.messages = beforeEdit;
       const nativeError = error as Error & {
-        diagnostic_id?: string;
+        request_id?: string;
         errorCode?: string;
         stage?: string;
         retryable?: boolean;
@@ -3774,11 +3903,12 @@ export async function sendTurn(
         nativeError.errorCode || "local_runtime_error",
         {
           source: "desktop_runtime",
-          diagnostic_id: nativeError.diagnostic_id,
+          request_id: nativeError.request_id,
           stage: nativeError.stage,
           retryable: nativeError.retryable,
           action: nativeError.action,
         },
+        localTaskId,
       );
     } finally {
       if (pendingLocalDispatch.get(sessionId) === controller)
@@ -3793,6 +3923,8 @@ export async function sendTurn(
   }
 
   const wsOk = await sendTurnWebSocket(
+    requestId,
+    context,
     sessionId,
     agentId,
     sessionKey,
@@ -3812,18 +3944,12 @@ export async function sendTurn(
     hitlPolicy,
     device,
   );
-  if (!wsOk) {
-    state.messages = [
-      ...state.messages,
-      {
-        id: generateId(),
-        role: "assistant",
-        content: "WebSocket connection failed. Check network or server logs.",
-        errorInfo: { code: "ws_error", source: "frontend_stream" },
-        status: "error",
-        timestamp: Date.now(),
-      },
-    ];
+  if (
+    !wsOk &&
+    state.abortController === controller &&
+    !controller.signal.aborted
+  ) {
+    appendErrorBubble(state, i18n.t("chat.streamNotConnected"), "ws_error");
     finish();
   }
 }
@@ -3836,16 +3962,15 @@ async function consumeSseResponse(
   finish: (skipRefresh?: boolean, keepPaused?: boolean) => void,
 ): Promise<void> {
   const reader = res.body?.getReader();
-  if (!reader) {
-    finish();
-    return;
-  }
+  if (!reader) throw new Error("Missing approval response body");
 
   const decoder = new TextDecoder("utf-8");
   let buffer = "";
 
   while (true) {
     const { done, value } = await reader.read();
+    if (controller.signal.aborted || state.abortController !== controller)
+      return;
     if (done) break;
     buffer += decoder.decode(value, { stream: true });
     let nlIdx: number;
@@ -3870,9 +3995,19 @@ async function consumeSseResponse(
   if (buffer.length > 0) {
     const chunk = parseHarnessChunk(buffer);
     if (chunk) handleHarnessChunk(state, chunk, sessionId);
+    if (chunk?.type === "done" || chunk?.type === "error") {
+      const hitlPaused = chunk.type === "done" && chunk.hitl_paused === true;
+      finish(
+        hitlPaused ||
+          (chunk.type === "done" && chunk.team_member_continuing === true),
+        hitlPaused,
+      );
+      return;
+    }
   }
 
-  finish(false, hasPendingHitl(state.messages));
+  if (!controller.signal.aborted)
+    throw new Error("Approval response ended without a terminal event");
 }
 
 export async function resumeHitl(
@@ -3884,14 +4019,27 @@ export async function resumeHitl(
   dismissed = false,
   hitlPolicy?: { mode: string; tools?: string[] },
   pendingId?: string,
+  context = captureUiContext(),
 ): Promise<void> {
+  const requestId = createRuntimeTaskId();
   const state = getOrCreate(sessionId);
+  setChatActionNotice(sessionId, undefined);
+  const reportApprovalFailure = (error: unknown) =>
+    setChatActionNotice(
+      sessionId,
+      {
+        type: "error",
+        text: chatActionError(error, i18n.t("chat.approvalUnconfirmed")),
+      },
+      context,
+    );
   if (usesLocalRuntime(sessionId)) {
     const runtime = window.__mossworkRuntime;
     if (pendingId?.startsWith("local-") && runtime?.resumeHitl) {
       const resume = runtime.resumeHitl;
       try {
         const params = {
+          request_id: requestId,
           thread_id: threadId,
           pending_id: pendingId,
           decisions,
@@ -3941,21 +4089,19 @@ export async function resumeHitl(
           touchStreamActivity(sessionId);
         }
       } catch (err) {
-        appendErrorBubble(
-          state,
-          (err as Error).message || "本机审批未确认，请重试。",
-          "local_runtime_error",
-        );
+        reportApprovalFailure(err);
       }
       notify(state);
       return;
     }
-    appendErrorBubble(
-      state,
-      "企业客户端中的旧服务器会话仅供查看，无法继续服务器审批；请新建本地会话。",
-      "legacy_thread_read_only",
+    setChatActionNotice(
+      sessionId,
+      {
+        type: "error",
+        text: "企业客户端中的旧服务器会话仅供查看，无法继续服务器审批；请新建本地会话。",
+      },
+      context,
     );
-    notify(state);
     return;
   }
   const live = liveSockets.get(sessionId);
@@ -3975,13 +4121,7 @@ export async function resumeHitl(
   const continuedSpeaker = keepRoomListen
     ? pendingCardSpeaker(state, pendingId)
     : undefined;
-  resolveHitlPending(state, hitlStatus, hitlPolicy, pendingId);
-  if (keepRoomListen) {
-    // The member is still in this turn. Keep their bubble and the
-    // "responding" indicator until their own done frame arrives.
-    if (continuedSpeaker) markSpeakerLive(state, continuedSpeaker);
-    notify(state);
-  } else {
+  if (!keepRoomListen) {
     beginStream(state, sessionId);
     notify(state);
     emitStreamEvent({ kind: "streamStart", sessionId });
@@ -3993,6 +4133,7 @@ export async function resumeHitl(
   const headers: HeadersInit = {
     "Content-Type": "application/json",
     Accept: "text/event-stream",
+    "X-mosswork-Request-Id": requestId,
   };
   const token = getAuthToken();
   if (token) {
@@ -4000,8 +4141,9 @@ export async function resumeHitl(
   }
 
   let finished = false;
+  let accepted = false;
   const finish = (skipRefresh = false, keepPaused = false) => {
-    if (finished) return;
+    if (finished || state.abortController !== controller) return;
     finished = true;
     pendingResumeBySession.delete(sessionId);
     if (state.abortController === controller) {
@@ -4036,27 +4178,42 @@ export async function resumeHitl(
   };
 
   try {
-    const res = await fetch(getApiUrl(`/agents/${agentId}/chat/hitl/resume`), {
-      method: "POST",
-      headers,
-      body: JSON.stringify({
-        thread_id: threadId,
-        decisions,
-        ...(pendingId ? { pending_id: pendingId } : {}),
-        ...(hitlPolicy ? { hitl_policy: hitlPolicy } : {}),
-      }),
-      signal: controller.signal,
-    });
+    const res = await diagnosticFetch(
+      getApiUrl(`/agents/${agentId}/chat/hitl/resume`),
+      {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          thread_id: threadId,
+          decisions,
+          ...(pendingId ? { pending_id: pendingId } : {}),
+          ...(hitlPolicy ? { hitl_policy: hitlPolicy } : {}),
+        }),
+        signal: controller.signal,
+      },
+    );
+    if (controller.signal.aborted || state.abortController !== controller)
+      return;
     if (!res.ok) {
-      appendErrorBubble(state, `HITL resume failed (${res.status})`);
-      finish();
+      reportApprovalFailure(
+        diagnosticHttpError(res, await res.text().catch(() => "")),
+      );
+      finish(true, true);
       return;
     }
+    accepted = true;
+    resolveHitlPending(state, hitlStatus, hitlPolicy, pendingId);
+    if (continuedSpeaker) markSpeakerLive(state, continuedSpeaker);
+    notify(state);
     await consumeSseResponse(state, sessionId, res, controller, finish);
   } catch (err: unknown) {
-    if ((err as Error).name === "AbortError") return;
-    appendErrorBubble(state, (err as Error).message || "HITL resume error");
-    finish();
+    if (state.abortController !== controller) return;
+    if (!controller.signal.aborted) {
+      if (accepted) {
+        reportChatDisconnect(sessionId, context);
+      } else reportApprovalFailure(err);
+    }
+    finish(!accepted, !accepted);
   }
 }
 
@@ -4538,7 +4695,7 @@ export function sendSteerWhileBusy(
   } else if (!live || live.ws.readyState !== WebSocket.OPEN) {
     return "no_socket";
   }
-  const cpid = (opts.clientPendingId || generateId()).trim();
+  const cpid = (opts.clientPendingId || createRuntimeTaskId()).trim();
   const turnId = (opts.expectedTurnId || state.activeTurnId || "").trim();
   const messageContent = buildUserMessageContent(trimmed, attachments);
   let nativeRequest: Promise<Record<string, unknown>> | undefined;
@@ -4548,6 +4705,7 @@ export function sendSteerWhileBusy(
         thread_id: sessionId,
         text: trimmed,
         expected_turn_id: turnId,
+        request_id: cpid,
         client_pending_id: cpid,
       });
     } else if (live) {
@@ -4559,6 +4717,7 @@ export function sendSteerWhileBusy(
           delivery: "auto",
           ...(turnId ? { expected_turn_id: turnId } : {}),
           client_pending_id: cpid,
+          client_request_id: cpid,
           messages: [{ role: "user", content: messageContent }],
         }),
       );

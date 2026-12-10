@@ -16,11 +16,16 @@ func TestWriteErrorOfRetainsCauseInPrivateLogs(t *testing.T) {
 	var output bytes.Buffer
 	logger := slog.New(slog.NewJSONHandler(&output, nil))
 	r := httptest.NewRequest("GET", "/test", nil)
-	ctx := context.WithValue(r.Context(), RequestIDKey, "req-test")
+	r.Header.Set("X-mosswork-Request-Id", "req-test")
+	r = WithRequestID(r)
+	ctx := r.Context()
 	ctx = context.WithValue(ctx, ErrorLoggerKey, logger)
 	r = r.WithContext(ctx)
 	w := httptest.NewRecorder()
 	WriteErrorOf(w, r, errors.New("pool blocked api_key=secret-sentinel"))
+	if got := w.Header().Get("X-Request-Id"); got != "req-test" {
+		t.Fatalf("request ID changed: %q", got)
+	}
 	text := output.String()
 	if !strings.Contains(text, "pool blocked") || !strings.Contains(text, "stack") || !strings.Contains(text, "req-test") || strings.Contains(text, "secret-sentinel") {
 		t.Fatalf("missing private diagnostics: %s", text)

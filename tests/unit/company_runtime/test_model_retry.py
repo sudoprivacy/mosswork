@@ -86,7 +86,7 @@ async def test_idle_timeout_keeps_stage_and_never_retries_partial_output(monkeyp
         await company.close()
 
 
-async def test_remote_diagnostic_identifier_survives_stream_failure():
+async def test_remote_request_identifier_survives_stream_failure():
     async def handle(_request):
         return httpx.Response(
             200,
@@ -94,7 +94,7 @@ async def test_remote_diagnostic_identifier_survives_stream_failure():
                 "error": "company_model_timeout",
                 "retryable": True,
                 "stage": "model.provider.first_byte",
-                "diagnostic_id": "server-error-1",
+                "request_id": "server-error-1",
             },
         )
 
@@ -106,9 +106,43 @@ async def test_remote_diagnostic_identifier_survives_stream_failure():
         with pytest.raises(CompanyModelError) as raised:
             async for _ in model.astream([HumanMessage(content="hello")]):
                 pass
-        assert raised.value.diagnostic_id == "server-error-1"
+        assert raised.value.request_id == "server-error-1"
         assert raised.value.stage == "model.provider.first_byte"
         assert any("server-error-1" in note for note in raised.value.__notes__)
+    finally:
+        await company.close()
+
+
+@pytest.mark.parametrize(
+    ("body", "identifier", "stage"),
+    [
+        (
+            b'{"error":{"request_id":"server-error","stage":"task_lookup"}}',
+            "server-error",
+            "task_lookup",
+        ),
+        (b"upstream unavailable", "request-id", "model.server.request"),
+    ],
+)
+async def test_request_identifier_survives_http_failure_before_stream(body, identifier, stage):
+    def handle(_request):
+        return httpx.Response(
+            503,
+            headers={"X-mosswork-Request-Id": "request-id"},
+            stream=_DelayedStream([(0, body)]),
+        )
+
+    company = CompanyClient(
+        "http://company.test", "credential", transport=httpx.MockTransport(handle)
+    )
+    try:
+        model = CompanyChatModel(client=company, task_id="task", model_ref="test/model")
+        with pytest.raises(CompanyModelError, match="company_model_http_503") as raised:
+            async for _ in model.astream([HumanMessage(content="hello")]):
+                pass
+        assert raised.value.request_id == identifier
+        assert raised.value.stage == stage
+        assert raised.value.retryable
     finally:
         await company.close()
 

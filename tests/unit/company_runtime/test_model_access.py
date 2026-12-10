@@ -42,6 +42,6 @@ async def test_native_model_proxy_rechecks_grants_after_snapshot(company):
     )
     assert response.status_code == 200
     error = json.loads(response.text)
-    diagnostic_id = error.pop("diagnostic_id")
-    assert isinstance(diagnostic_id, str) and diagnostic_id
+    request_id = error.pop("request_id")
+    assert request_id == response.headers["X-mosswork-Request-Id"]
     assert error == {"error": "MODEL_NOT_ASSIGNED", "retryable": False}

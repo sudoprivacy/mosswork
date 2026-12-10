@@ -4,13 +4,13 @@ import zhCN from "antd/locale/zh_CN";
 import enUS from "antd/locale/en_US";
 import dayjs from "dayjs";
 import "dayjs/locale/zh-cn";
-import { lazy, Suspense, useEffect } from "react";
+import { lazy, Suspense, useEffect, useLayoutEffect } from "react";
 import DesktopWindowControls from "./components/DesktopWindowControls";
 import {
   DesktopChromeProvider,
   useDesktopChrome,
 } from "./hooks/useDesktopChrome";
-import { BrowserRouter, Routes, Route } from "react-router-dom";
+import { BrowserRouter, Routes, Route, useLocation } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 import { CommunicationProvider } from "./pages/Messaging/hooks/CommunicationContext";
 import { ConversationNavigationProvider } from "./layouts/ConversationNavigation";
@@ -31,6 +31,8 @@ import { VoiceOutputProvider } from "./context/VoiceOutputContext";
 import { useIsMobile } from "./hooks/useIsMobile";
 import { useUnauthorizedRedirect } from "./hooks/useUnauthorizedRedirect";
 import { installDesktopExternalLinks } from "./utils/desktopExternalLinks";
+import { clearApiErrorToast } from "./utils/showApiToast";
+import { leaveUiContext } from "./utils/uiContext";
 import { brandTokensFor } from "./styles/themePalettes";
 import "./styles/theme-vars.css";
 import "./styles/layout.css";
@@ -159,6 +161,7 @@ function ThemedApp() {
       spin={{ indicator: <MossworkSpinner /> }}
     >
       <AntdAppProvider>
+        <ApiErrorToastBoundary />
         <DesktopChromeProvider value={desktopChrome}>
           {desktopChrome ? (
             <DesktopWindowControls chrome={desktopChrome} />
@@ -204,6 +207,27 @@ function ThemedApp() {
       </AntdAppProvider>
     </ConfigProvider>
   );
+}
+
+function ApiErrorToastBoundary() {
+  const location = useLocation();
+  useLayoutEffect(
+    () => () => {
+      leaveUiContext();
+      clearApiErrorToast();
+    },
+    [location.key, location.pathname, location.search, location.hash],
+  );
+  useEffect(() => {
+    const handleVisibilityChange = () => {
+      leaveUiContext();
+      clearApiErrorToast();
+    };
+    document.addEventListener("visibilitychange", handleVisibilityChange);
+    return () =>
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
+  }, []);
+  return null;
 }
 
 function App() {

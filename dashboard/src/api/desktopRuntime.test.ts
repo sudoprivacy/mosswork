@@ -165,11 +165,11 @@ it("reconciles an exited worker without replaying an unresolved task", async () 
     event: "runtime_exit",
     stage: "runtime_exit",
     error_code: "runtime_process_disconnected",
-    diagnostic_id: "rt_fixture",
+    request_id: "rt_fixture",
   });
   await expect(pending).rejects.toMatchObject({
     stage: "runtime_exit",
-    diagnostic_id: "rt_fixture",
+    request_id: "rt_fixture",
     action: "check_task_status",
   });
   expect(bridge.start).toHaveBeenCalledOnce();
@@ -212,6 +212,37 @@ it("leaves an interrupted command unresolved when only a different task complete
     error: "check the original result",
   });
   await expect(pending).rejects.toThrow("check the original result");
+  expect(bridge.start).toHaveBeenCalledOnce();
+});
+
+it("recovers a failed task's diagnosis if its done event was lost", async () => {
+  const events = vi.fn();
+  vi.mocked(bridge.status).mockResolvedValueOnce({
+    active_tasks: [
+      {
+        ...params,
+        status: "failed",
+        request_id: "upstream-1",
+        error_code: "company_model_timeout",
+        error_stage: "model.provider.idle",
+        error_retryable: false,
+      },
+    ],
+  });
+  const pending = runLocalTurn(params, events, new AbortController().signal);
+  listener?.({
+    event: "runtime_exit",
+    stage: "runtime_exit",
+    error_code: "runtime_process_disconnected",
+    request_id: "worker-exit",
+  });
+  await expect(pending).rejects.toMatchObject({
+    request_id: "upstream-1",
+    errorCode: "company_model_timeout",
+    stage: "model.provider.idle",
+    retryable: false,
+  });
+  expect(events).toHaveBeenCalledOnce();
   expect(bridge.start).toHaveBeenCalledOnce();
 });
 

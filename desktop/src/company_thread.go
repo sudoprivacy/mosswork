@@ -48,6 +48,7 @@ func (a *App) companyCreateThread(nonce, base string, params json.RawMessage) (a
 		base,
 		path,
 		body,
+		input.RequestID,
 	)
 	if err != nil {
 		switch err.Error() {

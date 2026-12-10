@@ -58,11 +58,16 @@ from octop.infra.company_runtime.model_context import company_model_profile
 from octop.infra.company_runtime.model_retry import EmittingModelRetryMiddleware
 from octop.infra.company_runtime.steer import CompanySteering
 from octop.infra.company_runtime.ui_stream import project_ui_chunk
-from octop.infra.error_diagnostics import install_error_diagnostics, log_exception
+from octop.infra.error_diagnostics import (
+    ErrorLogFormatter,
+    install_error_diagnostics,
+    log_exception,
+)
 from octop.infra.gateway.process.message_keys import INBOUND_ATTACHMENTS_KEY
 from octop.infra.history.recorder import StreamHistoryTracker
 from octop.infra.utils.asyncio import offload
-from octop.infra.utils.log_redaction import DiagnosticFormatter
+from octop.infra.utils.error_context import error_scope, valid_identifier
+from octop.infra.utils.error_context import request_id as operation_request_id
 
 _IDENTIFIER = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
 logger = logging.getLogger(__name__)
@@ -95,7 +100,7 @@ def _attach_octop_file_logging(log_dir: Path) -> None:
     )
     handler.name = name
     handler.setLevel(logging.WARNING)
-    handler.setFormatter(DiagnosticFormatter("%(asctime)s [%(levelname)s] %(name)s: %(message)s"))
+    handler.setFormatter(ErrorLogFormatter("%(asctime)s [%(levelname)s] %(name)s: %(message)s"))
     install_error_diagnostics()
     octop_logger.addHandler(handler)
     octop_logger.setLevel(logging.WARNING)
@@ -352,6 +357,7 @@ class EnterpriseRuntime:
                             "status",
                             "recovery_state",
                             "sync_state",
+                            "request_id",
                             "error_code",
                             "error_stage",
                             "error_retryable",
@@ -365,6 +371,14 @@ class EnterpriseRuntime:
         }
 
     async def start(self, params: dict[str, Any]) -> dict[str, str]:
+        with error_scope(
+            request=params.get("request_id") or params.get("task_id") or "",
+            thread=params.get("thread_id") or "",
+            task=params.get("task_id") or "",
+        ):
+            return await self._start(params)
+
+    async def _start(self, params: dict[str, Any]) -> dict[str, str]:
         if not self.client or not self.authorized:
             raise RuntimeError("workspace_authorization_required")
         if "ffmpeg" not in self.tools or any(
@@ -418,6 +432,7 @@ class EnterpriseRuntime:
         )
         task = {
             "task_id": params["task_id"],
+            "request_id": operation_request_id.get(),
             "thread_id": thread,
             "agent_id": params["agent_id"],
             # Persist ownership before acquiring a server lease: the response may
@@ -460,8 +475,13 @@ class EnterpriseRuntime:
         return {"task_id": task["task_id"]}
 
     async def recover(self, task: dict[str, Any], directory: Path) -> None:
-        async with self.sync_locks.setdefault(task["task_id"], asyncio.Lock()):
-            await self._recover(task, directory)
+        with error_scope(
+            request=valid_identifier(task.get("request_id")) or task["task_id"],
+            thread=task["thread_id"],
+            task=task["task_id"],
+        ):
+            async with self.sync_locks.setdefault(task["task_id"], asyncio.Lock()):
+                await self._recover(task, directory)
 
     async def _recover(self, task: dict[str, Any], directory: Path) -> None:
         assert self.client
@@ -578,6 +598,20 @@ class EnterpriseRuntime:
         acquired: dict[str, Any],
         directory: Path,
     ) -> None:
+        with error_scope(
+            request=valid_identifier(task.get("request_id")) or task["task_id"],
+            thread=task["thread_id"],
+            task=task["task_id"],
+        ):
+            await self._run(task, request, acquired, directory)
+
+    async def _run(
+        self,
+        task: dict[str, Any],
+        request: dict[str, Any],
+        acquired: dict[str, Any],
+        directory: Path,
+    ) -> None:
         assert self.client
         client = self.client
         thread, task_id = task["thread_id"], task["task_id"]
@@ -588,7 +622,7 @@ class EnterpriseRuntime:
         watcher = None
         history = None
         status, error, artifacts = "completed", "", []
-        diagnostic_id = ""
+        request_id = operation_request_id.get()
         error_code = ""
         error_stage = ""
         error_retryable = False
@@ -1251,7 +1285,7 @@ class EnterpriseRuntime:
         except asyncio.CancelledError:
             status = "cancelled"
         except Exception as exc:
-            diagnostic_id = log_exception(logger, f"Company task failed task={task_id}", exc)
+            log_exception(logger, "Company task failed", exc)
             status, error = "failed", str(exc)
             if isinstance(exc, LocalArtifactError):
                 error_code = exc.code
@@ -1260,7 +1294,7 @@ class EnterpriseRuntime:
                 error_action = exc.action
             elif isinstance(exc, CompanyModelError):
                 error_code = str(exc)
-                error_stage = "model_request"
+                error_stage = exc.stage or "model_request"
                 error_retryable = exc.retryable
             elif isinstance(exc, httpx.TransportError):
                 error_code = "company_model_connection_lost"
@@ -1289,16 +1323,21 @@ class EnterpriseRuntime:
             error = error_code
             if error_code:
                 task.update(
+                    request_id=request_id,
                     error_code=error_code,
                     error_stage=error_stage,
                     error_retryable=error_retryable,
                     error_action=error_action,
                 )
         finally:
-            task["reported_status"] = status
             # Stop the ownership watcher before any await in finalization.
             if watcher:
                 watcher.cancel()
+            if error_code:
+                # History synchronization may block or be interrupted before done is emitted.
+                with contextlib.suppress(OSError):
+                    await offload(atomic_json, directory / "task.json", task)
+            task["reported_status"] = status
             if agent and status != "completed":
                 # Failed/cancelled turns still have useful checkpointed messages.
                 # Do not postpone them until a later successful turn's receipt.
@@ -1405,7 +1444,7 @@ class EnterpriseRuntime:
                             **({"retryable": error_retryable} if error_code else {}),
                             **({"action": error_action} if error_action else {}),
                             "artifacts": artifacts,
-                            **({"diagnostic_id": diagnostic_id} if diagnostic_id else {}),
+                            **({"request_id": request_id} if request_id else {}),
                         }
                     )
                     if task["sync_state"] == "pending":

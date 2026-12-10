@@ -7,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"regexp"
 	"runtime/debug"
 	"strconv"
 	"sync"
@@ -24,12 +25,20 @@ type ctxKeyType string
 const RequestIDKey ctxKeyType = "request_id"
 const ErrorLoggerKey ctxKeyType = "error_logger"
 
-// RequestID returns the active request id (or a fresh one).
-func RequestID(ctx context.Context) string {
-	if s, ok := ctx.Value(RequestIDKey).(string); ok && s != "" {
-		return s
+var requestIDPattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,199}$`)
+
+func WithRequestID(r *http.Request) *http.Request {
+	id := r.Header.Get("X-mosswork-Request-Id")
+	if !requestIDPattern.MatchString(id) {
+		id = "req_" + idgen.Random(16)
 	}
-	return "req_" + idgen.Random(16)
+	return r.WithContext(context.WithValue(r.Context(), RequestIDKey, id))
+}
+
+// RequestID returns the identifier bound by HTTP ingress.
+func RequestID(ctx context.Context) string {
+	id, _ := ctx.Value(RequestIDKey).(string)
+	return id
 }
 
 // WriteData emits the success envelope.

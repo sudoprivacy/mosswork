@@ -5,12 +5,21 @@ import { uploadFile } from "../../../api/modules/upload";
 import { agentAttachmentAccessUrl } from "../../../utils/toolMediaBlocks";
 import type { ChatAttachment } from "./useChat";
 import { message as antMessage } from "@/utils/antdMessage";
-import { apiErrorMessage } from "../../../utils/apiError";
+import { showApiError } from "../../../utils/showApiToast";
+import { useUiContext } from "../../../hooks/useUiContext";
+import { useConversationPageVisible } from "../../../hooks/useConversationPageVisible";
 
 import { inferAttachmentKind } from "../utils/chatAttachments";
 import { useServerUploadLimit } from "../../../hooks/useServerUploadLimit";
 
-export function useChatAttachments(agentId: string | null | undefined) {
+export function useChatAttachments(
+  agentId: string | null | undefined,
+  threadId?: string | null,
+) {
+  const pageVisible = useConversationPageVisible();
+  const captureNoticeContext = useUiContext(
+    pageVisible ? `${agentId ?? ""}:${threadId ?? ""}` : null,
+  );
   const { t } = useTranslation();
   const { maxUploadBytes, maxUploadMb } = useServerUploadLimit();
   const [attachments, setAttachments] = useState<ChatAttachment[]>([]);
@@ -40,6 +49,7 @@ export function useChatAttachments(agentId: string | null | undefined) {
         return;
       }
 
+      const context = captureNoticeContext();
       setUploading(true);
       try {
         const results = await Promise.all(
@@ -67,14 +77,12 @@ export function useChatAttachments(agentId: string | null | undefined) {
         );
         setAttachments((prev) => [...prev, ...results]);
       } catch (err: unknown) {
-        antMessage.error(
-          apiErrorMessage(err, t("upload.failed", "Upload failed"), t),
-        );
+        showApiError(err, t("upload.failed", "Upload failed"), t, context);
       } finally {
         setUploading(false);
       }
     },
-    [agentId, maxUploadBytes, maxUploadMb, t],
+    [agentId, maxUploadBytes, maxUploadMb, captureNoticeContext, t],
   );
 
   const handleFileSelect = useCallback(() => {

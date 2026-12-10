@@ -18,6 +18,8 @@ CHECKPOINT_TS_KEY = "checkpoint_ts"
 # Persisted on AIMessage.additional_kwargs when a stream fails mid-turn.
 STREAM_ERROR_FLAG = "mosswork_stream_error"
 STREAM_ERROR_CODE_KEY = "error_code"
+STREAM_ERROR_REQUEST_ID_KEY = "request_id"
+STREAM_ERROR_RETRYABLE_KEY = "error_retryable"
 
 
 def parse_checkpoint_ts_ms(raw: Any) -> int | None:

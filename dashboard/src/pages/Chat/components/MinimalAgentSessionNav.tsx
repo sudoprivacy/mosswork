@@ -18,8 +18,7 @@ import { mossworkThreadsApi } from "../../../api/modules/mossworkThreads";
 import { showConfirmModal } from "../../../utils/confirmModal";
 import { isAgentChatReady } from "../../../utils/agentError";
 import { isImeComposing } from "../../../utils/ime";
-import { message } from "../../../utils/antdMessage";
-import { apiErrorMessage } from "../../../utils/apiError";
+import { showApiError } from "@/utils/showApiToast";
 import { sortSessions, toSession, type Session } from "../hooks/useSessions";
 import { formatThreadTitle } from "../utils/threadTitle";
 import { onSessionEvent } from "../hooks/chatStore";
@@ -452,7 +451,7 @@ export default function MinimalAgentSessionNav({
         await mossworkThreadsApi.delete(agentId, sessionId);
         patchLocal(agentId, (prev) => prev.filter((s) => s.id !== sessionId));
       } catch (error) {
-        message.error(apiErrorMessage(error, t("common.deleteFailed"), t));
+        showApiError(error, t("common.deleteFailed"), t);
       }
     },
     [activeAgentId, onDeleteActive, patchLocal, t],

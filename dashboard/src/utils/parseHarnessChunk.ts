@@ -98,6 +98,8 @@ export interface ErrorChunk {
   type: "error";
   message: string;
   error_code?: string;
+  request_id?: string;
+  retryable?: boolean;
   agent_id?: string;
 }
 
@@ -266,7 +268,15 @@ export function parseHarnessChunk(line: string): HarnessChunk | null {
         message:
           typeof obj.message === "string" ? obj.message : "unknown error",
         error_code:
-          typeof obj.error_code === "string" ? obj.error_code : undefined,
+          typeof obj.error_code === "string"
+            ? obj.error_code
+            : typeof obj.code === "string"
+            ? obj.code
+            : undefined,
+        request_id:
+          typeof obj.request_id === "string" ? obj.request_id : undefined,
+        retryable:
+          typeof obj.retryable === "boolean" ? obj.retryable : undefined,
         agent_id: agentId,
       };
     case "hitl_required":

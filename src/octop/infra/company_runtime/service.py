@@ -73,10 +73,25 @@ def authenticate_company_device(services: Any, credential: str, origin: str | No
 
 def model_failure(exc: Exception) -> dict[str, Any]:
     """Expose a stable failure category without provider payloads or credentials."""
+    current: BaseException | None = exc
+    seen: set[int] = set()
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        failure = _known_model_failure(current)
+        if failure is not None:
+            return failure
+        current = current.__cause__ or current.__context__
+    return {"error": "company_model_failed", "retryable": True}
+
+
+def _known_model_failure(exc: BaseException) -> dict[str, Any] | None:
     if isinstance(exc, MossworkError):
-        if exc.code == ErrorCode.MODEL_NOT_ASSIGNED:
-            return {"error": exc.code.value, "retryable": False}
-        return {"error": exc.details.get("reason", "company_model_failed"), "retryable": False}
+        return {
+            "error": exc.code.value
+            if exc.code == ErrorCode.MODEL_NOT_ASSIGNED
+            else "company_model_failed",
+            "retryable": False,
+        }
     status = (
         exc.response.status_code
         if isinstance(exc, httpx.HTTPStatusError)
@@ -112,7 +127,7 @@ def model_failure(exc: Exception) -> dict[str, Any]:
             "error": f"company_model_http_{status}",
             "retryable": status in {408, 429} or status >= 500,
         }
-    return {"error": "company_model_failed", "retryable": True}
+    return None
 
 
 class CompanyRuntimeService:

@@ -221,9 +221,9 @@ def _build_log_handler(
     )
     # Rotated files get a date suffix, e.g. mosswork.log.2026-07-16
     handler.suffix = "%Y-%m-%d"
-    from octop.infra.utils.log_redaction import DiagnosticFormatter
+    from octop.infra.error_diagnostics import ErrorLogFormatter
 
-    handler.setFormatter(DiagnosticFormatter("%(asctime)s %(levelname)-5s %(name)s — %(message)s"))
+    handler.setFormatter(ErrorLogFormatter("%(asctime)s %(levelname)-5s %(name)s — %(message)s"))
     return handler
 
 

@@ -15,6 +15,8 @@ from octop.infra.gateway.process.message_keys import (
     CHECKPOINT_TS_KEY,
     STREAM_ERROR_CODE_KEY,
     STREAM_ERROR_FLAG,
+    STREAM_ERROR_REQUEST_ID_KEY,
+    STREAM_ERROR_RETRYABLE_KEY,
 )
 from octop.infra.history.projection import (
     TurnHistoryTracker,
@@ -270,6 +272,12 @@ class StreamHistoryTracker(TurnHistoryTracker):
             code = chunk.get("error_code")
             if code:
                 error_extra[STREAM_ERROR_CODE_KEY] = str(code)
+            identifier = chunk.get("request_id")
+            if isinstance(identifier, str) and identifier:
+                error_extra[STREAM_ERROR_REQUEST_ID_KEY] = identifier
+            retryable = chunk.get("retryable")
+            if isinstance(retryable, bool):
+                error_extra[STREAM_ERROR_RETRYABLE_KEY] = retryable
             error_wire = _live_wire(
                 AIMessage(
                     content=text,

@@ -32,6 +32,9 @@ func TestCompanyPostUsesCurrentDeviceCredentialAndBody(t *testing.T) {
 		if got := r.Header.Get("X-mosswork-Device-Credential"); got != "mosswork-device.test" {
 			t.Fatalf("credential header = %q", got)
 		}
+		if got := r.Header.Get("X-mosswork-Request-Id"); got != "ui-thread-create" {
+			t.Errorf("request id = %q", got)
+		}
 		var body map[string]string
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			t.Fatal(err)
@@ -53,7 +56,7 @@ func TestCompanyPostUsesCurrentDeviceCredentialAndBody(t *testing.T) {
 
 	status, response, err := client.CompanyPost(
 		context.Background(), server.URL, "/api/company-runtime/threads",
-		[]byte(`{"agent_id":"expert"}`),
+		[]byte(`{"agent_id":"expert"}`), "ui-thread-create",
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -76,7 +79,7 @@ func TestCompanyPostHonorsContextTimeout(t *testing.T) {
 	client.credential = "mosswork-device.test"
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Millisecond)
 	defer cancel()
-	if _, _, err := client.CompanyPost(ctx, server.URL, "/api/company-runtime/threads", []byte(`{}`)); err == nil {
+	if _, _, err := client.CompanyPost(ctx, server.URL, "/api/company-runtime/threads", []byte(`{}`), ""); err == nil {
 		t.Fatal("expected context timeout")
 	}
 }

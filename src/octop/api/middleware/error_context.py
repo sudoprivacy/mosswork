@@ -1,4 +1,4 @@
-"""Attach an error lookup id to HTTP responses, including streaming responses."""
+"""Bind the caller's operation context at HTTP ingress."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ import uuid
 
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from octop.infra.error_diagnostics import request_id
+from octop.infra.utils.error_context import error_scope, http_scope, valid_identifier
 
 
 class ErrorContextMiddleware:
@@ -17,9 +17,17 @@ class ErrorContextMiddleware:
         if scope["type"] != "http":
             await self.app(scope, receive, send)
             return
-        identifier = uuid.uuid4().hex
-        scope.setdefault("state", {})["error_request_id"] = identifier
-        token = request_id.set(identifier)
+        headers = dict(scope["headers"])
+
+        def header_id(name: bytes) -> str:
+            return valid_identifier(headers.get(name, b"").decode("ascii", errors="replace"))
+
+        identifier = header_id(b"x-mosswork-request-id") or uuid.uuid4().hex
+        thread = header_id(b"x-mosswork-thread-id")
+        task = header_id(b"x-mosswork-task-id")
+        state = scope.setdefault("state", {})
+        state.update(error_request_id=identifier, error_thread_id=thread, error_task_id=task)
+        route = http_scope.set(scope)
 
         async def response(message: Message) -> None:
             if message["type"] == "http.response.start":
@@ -29,6 +37,7 @@ class ErrorContextMiddleware:
             await send(message)
 
         try:
-            await self.app(scope, receive, response)
+            with error_scope(request=identifier, thread=thread, task=task):
+                await self.app(scope, receive, response)
         finally:
-            request_id.reset(token)
+            http_scope.reset(route)

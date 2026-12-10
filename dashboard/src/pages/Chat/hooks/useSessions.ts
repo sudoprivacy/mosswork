@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useSyncExternalStore } from "react";
 import { useTranslation } from "react-i18next";
-import { message } from "../../../utils/antdMessage";
-import { apiErrorMessage } from "../../../utils/apiError";
+import { showApiError } from "../../../utils/showApiToast";
 import {
   normalizeThreadArtifacts,
   mossworkThreadsApi,
@@ -564,6 +563,7 @@ export function useSessions(agentId: string | null) {
       targetAgentId = agentId,
       wait?: DesktopDeviceWait,
       retryIntent?: string,
+      requestId?: string,
     ): {
       session: Session;
       resolvedId: Promise<string>;
@@ -589,7 +589,7 @@ export function useSessions(agentId: string | null) {
         setModuleSessions((prev) => sortSessions([placeholder, ...prev]));
       }
       const resolvedId = mossworkThreadsApi
-        .create(targetAgentId, cloudTask, wait, retryIntent)
+        .create(targetAgentId, cloudTask, wait, retryIntent, requestId)
         .then((created) => {
           if (!cloudTask) markPendingThread(created.thread_id);
           if (created.cloud_task) chatStore.setCloudTask(created.thread_id);
@@ -637,7 +637,7 @@ export function useSessions(agentId: string | null) {
         chatStore.emitSessionEvent({ kind: "sessionDeleted", sessionId: id });
         return true;
       } catch (error) {
-        message.error(apiErrorMessage(error, t("common.deleteFailed"), t));
+        showApiError(error, t("common.deleteFailed"), t);
         return false;
       }
     },
@@ -657,14 +657,16 @@ export function useSessions(agentId: string | null) {
   );
 
   const renameSession = useCallback(
-    (id: string, name: string) => {
+    (id: string, name: string, requestId?: string) => {
       const next = formatThreadTitle(name) || name.trim();
       if (!next) return;
       setModuleSessions((prev) =>
         prev.map((s) => (s.id === id ? { ...s, name: next } : s)),
       );
       if (agentId) {
-        void mossworkThreadsApi.rename(agentId, id, next).catch(() => {});
+        void mossworkThreadsApi
+          .rename(agentId, id, next, requestId)
+          .catch(() => {});
       }
     },
     [agentId],

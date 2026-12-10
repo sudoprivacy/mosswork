@@ -2,7 +2,7 @@ import { act, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { mossworkThreadsApi } from "../../../api/modules/mossworkThreads";
 import * as chatStore from "./chatStore";
-import { useChat } from "./useChat";
+import { convertHistoryMessages, useChat } from "./useChat";
 
 const thread = "versioned-history-test";
 
@@ -12,6 +12,30 @@ afterEach(() => {
 });
 
 describe("history failures", () => {
+  it("preserves the server diagnostic in a reloaded error bubble", () => {
+    expect(
+      convertHistoryMessages([
+        {
+          role: "assistant",
+          content: "The model failed",
+          status: "error",
+          error_code: "INTERNAL_ERROR",
+          request_id: "server-1",
+        },
+      ]),
+    ).toMatchObject([
+      {
+        content: "The model failed",
+        status: "error",
+        errorInfo: {
+          code: "INTERNAL_ERROR",
+          request_id: "server-1",
+          source: "server_stream",
+        },
+      },
+    ]);
+  });
+
   it("discards a history refresh started before an edited message replaces its branch", async () => {
     chatStore.setHistoryPage(
       thread,

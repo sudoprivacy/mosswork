@@ -1,8 +1,11 @@
 import { request } from "../request";
 
 export interface ServerDiagnostic {
-  diagnostic_id: string;
-  request_id: string;
+  cursor: number;
+  request_id?: string | null;
+  thread_id?: string | null;
+  task_id?: string | null;
+  run_id?: string | null;
   timestamp: number;
   logger: string;
   level: string;
@@ -10,5 +13,13 @@ export interface ServerDiagnostic {
   truncated: boolean;
 }
 
-export const getErrorDiagnostics = () =>
-  request<ServerDiagnostic[]>("/health/errors");
+export const ERROR_DIAGNOSTICS_PAGE_SIZE = 20;
+
+export function getErrorDiagnostics(before?: number, identifier = "") {
+  const query = new URLSearchParams({
+    limit: String(ERROR_DIAGNOSTICS_PAGE_SIZE),
+  });
+  if (before) query.set("before", String(before));
+  if (identifier) query.set("identifier", identifier);
+  return request<ServerDiagnostic[]>(`/health/errors?${query}`);
+}

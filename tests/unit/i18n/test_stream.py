@@ -208,7 +208,8 @@ def test_model_retry_failure_prompt_is_specific_and_model_visible() -> None:
     )
     assert prompt.startswith(MODEL_RETRY_FAILURE_MARK)
     assert "context" in prompt.lower()
-    assert "128000" in prompt
+    assert "128000" not in prompt
+    assert "Technical detail:" in prompt
     assert "Do not pretend the task succeeded" in prompt
 
 

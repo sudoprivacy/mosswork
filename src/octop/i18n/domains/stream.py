@@ -42,6 +42,7 @@ __all__ = [
     "exception_display_message",
     "format_stream_error",
     "model_retry_failure_prompt",
+    "public_stream_error",
     "stream_error_message",
     "unwrap_model_retry_message",
 ]
@@ -256,22 +257,72 @@ def format_stream_error(exc: BaseException | str, locale: str | Locale = "en") -
     return tr(MODEL_CALL_FAILED.removeprefix(_PREFIX), locale)
 
 
+def public_stream_error(
+    exc: BaseException,
+    locale: str | Locale = "en",
+    *,
+    output_started: bool = False,
+    model_context: bool = True,
+) -> tuple[str, str]:
+    """Select a public description from the exception chain without exporting provider text."""
+    key = "stream_errors.failed"
+    current: BaseException | None = exc
+    seen: set[int] = set()
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        name = type(current).__name__
+        status = getattr(current, "status_code", None)
+        if status is None:
+            status = getattr(getattr(current, "response", None), "status_code", None)
+        detail = classify_stream_error_message(str(current))
+        if isinstance(current, TimeoutError) or "Timeout" in name or status in (408, 504):
+            key = (
+                "stream_errors.service_timeout"
+                if not model_context
+                else "stream_errors.output_timeout"
+                if output_started
+                else "stream_errors.timeout"
+            )
+        elif isinstance(current, ConnectionError) or name in (
+            "APIConnectionError",
+            "ConnectError",
+            "ReadError",
+            "RemoteProtocolError",
+        ):
+            key = (
+                "stream_errors.service_disconnected"
+                if not model_context
+                else (
+                    "stream_errors.output_disconnected"
+                    if output_started
+                    else "stream_errors.disconnected"
+                )
+            )
+        elif detail and detail not in (MODEL_CALL_FAILED, TIMEOUT_NETWORK):
+            key = detail.removeprefix(_PREFIX)
+        elif status in (401, 403):
+            key = "stream_errors.auth"
+        elif status == 402:
+            key = "stream_errors.insufficient_balance"
+        elif status == 429:
+            key = "stream_errors.rate_limit"
+        elif isinstance(status, int) and status >= 500:
+            key = "stream_errors.provider_unavailable"
+        current = current.__cause__ or current.__context__
+    return tr(key, locale), key
+
+
 def model_retry_failure_prompt(exc: Exception, locale: str | Locale = "en") -> str:
     """Return a model-visible recovery prompt after retries are exhausted.
 
     Used as ``ModelRetryMiddleware.on_failure`` so the agent continues with a
     specific cause instead of raising a generic retry-exhausted exception.
     """
-    detail = unwrap_model_retry_message(exception_display_message(exc))
-    classified = classify_stream_error_message(detail)
-    if classified is not None:
-        guidance = tr(classified.removeprefix(_PREFIX), locale)
-    else:
-        guidance = _format_template("stream_errors.model_call_failed_detail", locale, detail=detail)
+    guidance, _ = public_stream_error(exc, locale)
     body = _format_template(
         "stream_errors.model_retry_prompt",
         locale,
         guidance=guidance,
-        detail=detail,
+        detail=guidance,
     )
     return f"{MODEL_RETRY_FAILURE_MARK}\n{body}"
