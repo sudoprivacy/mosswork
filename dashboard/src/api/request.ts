@@ -1,7 +1,12 @@
+import { createOperationId } from "../utils/operationId";
 import {
+  captureRequestCaller,
+  inheritResponseView,
+  REQUEST_ID_HEADER,
   diagnosticFetch,
   diagnosticHttpError,
   diagnosticBody,
+  inheritRequestView,
 } from "./diagnosticRequest";
 import { getApiUrl } from "./config";
 import i18n from "../i18n";
@@ -398,6 +403,7 @@ async function throwIfUnauthorized(
   path: string,
   response: Response,
   requestToken: string,
+  caller?: Error,
 ): Promise<void> {
   if (
     response.status !== 401 ||
@@ -427,7 +433,7 @@ async function throwIfUnauthorized(
       /* keep generic message */
     }
   }
-  throw new Error(message);
+  throw inheritResponseView(new Error(message), response, caller);
 }
 
 export async function request<T = unknown>(
@@ -641,11 +647,16 @@ export async function requestUpload<T = unknown>(
       : {}),
   });
   const method = options.method ?? "POST";
-  const caller = new Error("Upload initiated here");
+  const operationId =
+    extraHeaders.get(REQUEST_ID_HEADER) || createOperationId();
+  const caller = captureRequestCaller("Upload initiated here", operationId);
 
   return new Promise<T>((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     xhr.open(method, url);
+    if (!extraHeaders.get(REQUEST_ID_HEADER)) {
+      xhr.setRequestHeader(REQUEST_ID_HEADER, operationId);
+    }
 
     for (const [key, value] of Object.entries(headers)) {
       xhr.setRequestHeader(key, value);
@@ -706,7 +717,7 @@ export async function requestUpload<T = unknown>(
         }
 
         try {
-          await throwIfUnauthorized(path, response, requestToken);
+          await throwIfUnauthorized(path, response, requestToken, caller);
         } catch (err) {
           reject(err);
           return;
@@ -722,14 +733,21 @@ export async function requestUpload<T = unknown>(
         try {
           resolve((await response.json()) as T);
         } catch {
-          reject(new Error("Upload failed: invalid JSON response"));
+          const error = new Error("Upload failed: invalid JSON response");
+          inheritRequestView(error, caller);
+          reject(error);
         }
       })();
     };
 
     xhr.onerror = () => {
       const error = new Error("Network error");
-      console.error("[Upload transport failure]", caller, error);
+      inheritRequestView(error, caller);
+      console.error(
+        `[Upload transport failure] request_id=${operationId}`,
+        caller,
+        error,
+      );
       reject(error);
     };
     xhr.onabort = () =>

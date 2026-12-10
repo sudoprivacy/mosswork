@@ -95,6 +95,52 @@ describe("resumeHitl", () => {
     );
   });
 
+  it("keeps a rejected submission on its pending card's own conversation", async () => {
+    setMessages(SESSION, [
+      {
+        id: "hitl",
+        role: "assistant",
+        content: "",
+        timestamp: 0,
+        status: "done",
+        hitlData: {
+          action_requests: [{ name: "execute", args: {} }],
+          status: "pending",
+        },
+      },
+    ]);
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        Response.json(
+          {
+            error: {
+              code: "FORBIDDEN",
+              message: "Approval is no longer authorized.",
+            },
+          },
+          { status: 403 },
+        ),
+      ),
+    );
+    const onStreamEnd = vi.fn();
+    await resumeHitl(
+      SESSION,
+      "agent-1",
+      "thread-1",
+      [{ type: "approve" }],
+      onStreamEnd,
+    );
+    expect(getSnapshot(SESSION).messages).toHaveLength(1);
+    expect(getSnapshot(SESSION).messages[0].hitlData?.status).toBe("pending");
+    expect(getSnapshot(SESSION).actionNotice).toEqual({
+      type: "error",
+      text: "Approval is no longer authorized.",
+    });
+    expect(getSnapshot("other-thread").actionNotice).toBeUndefined();
+    expect(onStreamEnd).not.toHaveBeenCalled();
+  });
+
   it("does not rewrite already resolved HITL cards", async () => {
     setMessages(SESSION, [
       {

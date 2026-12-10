@@ -5,21 +5,28 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import logging
 from typing import Any, Literal, cast
 
 from fastapi import WebSocket, WebSocketDisconnect
 from pydantic import ValidationError
+from starlette.websockets import WebSocketState
 
 from octop.api.common.canonical_identity import canonical_authenticated_websocket
 from octop.api.routers.chat.models import UserTurnWsFrame
 from octop.api.routers.chat.sse import json_chunk_default
 from octop.api.routers.chat.turn import turn_has_content
 from octop.i18n import tr
+from octop.i18n.domains.stream import public_stream_error
+from octop.infra.error_diagnostics import log_exception
 from octop.infra.errors import ErrorCode, MossworkError
 from octop.infra.execution.admission import CanonicalRunAdmissions
 from octop.infra.execution.gateway import GatewayExecution
 from octop.infra.execution.service import ExecutionConflict, ExecutionService, public_frames
+from octop.infra.utils.error_context import error_scope, request_id
 from octop.infra.utils.locale import resolve_request_locale
+
+logger = logging.getLogger(__name__)
 
 
 async def canonical_chat_ws(websocket: WebSocket, agent_id: str) -> None:
@@ -31,6 +38,7 @@ async def canonical_chat_ws(websocket: WebSocket, agent_id: str) -> None:
     """
     server = websocket.app.state.mosswork_server
     observer: asyncio.Task[None] | None = None
+    frame_scope = contextlib.ExitStack()
 
     async def close(error: MossworkError | None = None) -> None:
         code = (
@@ -43,6 +51,24 @@ async def canonical_chat_ws(websocket: WebSocket, agent_id: str) -> None:
                 if code == 1011
                 else "current authorization required",
             )
+
+    async def fail(exc: Exception) -> None:
+        log_exception(logger, f"Canonical chat failed agent={agent_id}", exc)
+        if websocket.application_state == WebSocketState.CONNECTED:
+            message, code = public_stream_error(
+                exc, resolve_request_locale(websocket), model_context=False
+            )
+            with contextlib.suppress(RuntimeError, OSError, WebSocketDisconnect):
+                await websocket.send_json(
+                    {
+                        "type": "error",
+                        "message": message,
+                        "error_code": code,
+                        **({"request_id": identifier} if (identifier := request_id.get()) else {}),
+                        "retryable": False,
+                    }
+                )
+        await close()
 
     try:
         principal = await canonical_authenticated_websocket(websocket)
@@ -84,23 +110,36 @@ async def canonical_chat_ws(websocket: WebSocket, agent_id: str) -> None:
             )
 
         async def observe(run: dict[str, Any], after: int, index: int) -> None:
-            try:
-                async for event in service.replay(
-                    run["run_id"], user=run["user_id"], after=max(0, after - 1)
-                ):
-                    latest = await admissions.original_actor(run["run_id"], principal)
-                    if latest["agent_id"] != agent_id or latest["thread_id"] != run["thread_id"]:
-                        raise ExecutionConflict("original_request_selection_changed")
-                    for frame in public_frames(event, run=run["run_id"], thread=run["thread_id"]):
-                        if event["seq"] == after and frame["event_index"] <= index:
-                            continue
-                        await send(frame, run["thread_id"])
-            except MossworkError as error:
-                await close(error)
-            except ExecutionConflict:
-                await close()
-            except Exception:
-                await close()
+            with error_scope(
+                request=run.get("request_key", ""), thread=run["thread_id"], run=run["run_id"]
+            ):
+                try:
+                    async for event in service.replay(
+                        run["run_id"], user=run["user_id"], after=max(0, after - 1)
+                    ):
+                        latest = await admissions.original_actor(run["run_id"], principal)
+                        if (
+                            latest["agent_id"] != agent_id
+                            or latest["thread_id"] != run["thread_id"]
+                        ):
+                            raise ExecutionConflict("original_request_selection_changed")
+                        for frame in public_frames(
+                            event,
+                            run=run["run_id"],
+                            thread=run["thread_id"],
+                            locale=resolve_request_locale(websocket),
+                        ):
+                            if event["seq"] == after and frame["event_index"] <= index:
+                                continue
+                            await send(frame, run["thread_id"])
+                except MossworkError as error:
+                    await close(error)
+                except ExecutionConflict:
+                    await close()
+                except WebSocketDisconnect:
+                    pass
+                except Exception as exc:
+                    await fail(exc)
 
         async def replace_observer(run: dict[str, Any], after: int = 0, index: int = -1) -> None:
             nonlocal observer
@@ -111,12 +150,20 @@ async def canonical_chat_ws(websocket: WebSocket, agent_id: str) -> None:
 
         await websocket.accept()
         while True:
+            frame_scope.close()
             raw = await websocket.receive_text()
             await principal.revalidate()
             try:
                 payload = json.loads(raw)
                 if not isinstance(payload, dict):
                     raise ValueError
+                frame_scope.enter_context(
+                    error_scope(
+                        request=payload.get("client_request_id"),
+                        thread=payload.get("thread_id"),
+                        run=payload.get("execution_id"),
+                    )
+                )
                 kind = payload.get("type", "user_turn")
                 if kind == "ping":
                     await websocket.send_json({"type": "pong"})
@@ -167,7 +214,10 @@ async def canonical_chat_ws(websocket: WebSocket, agent_id: str) -> None:
                         )
                         await current(thread, "cancel")
                         continue
-                    after, index = payload.get("event_seq", 0), payload.get("event_index", -1)
+                    after, index = (
+                        payload.get("event_seq", 0),
+                        payload.get("event_index", -1),
+                    )
                     if (
                         type(after) is not int
                         or type(index) is not int
@@ -215,9 +265,10 @@ async def canonical_chat_ws(websocket: WebSocket, agent_id: str) -> None:
         await close(error)
     except ExecutionConflict:
         await close()
-    except Exception:
-        await close()
+    except Exception as exc:
+        await fail(exc)
     finally:
+        frame_scope.close()
         if observer is not None:
             observer.cancel()
             await asyncio.gather(observer, return_exceptions=True)

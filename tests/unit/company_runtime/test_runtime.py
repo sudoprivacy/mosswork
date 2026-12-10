@@ -13,6 +13,7 @@ from langchain_core.messages import AIMessageChunk, HumanMessage, ToolMessage
 from octop.infra.company_runtime.client import CompanyClient, RemoteCheckpointSaver
 from octop.infra.company_runtime.local import ProjectBackend
 from octop.infra.company_runtime.runtime import EnterpriseRuntime
+from octop.infra.utils.stream_timeout import StreamTimeout
 from tests.support.http import serve_http
 
 
@@ -505,14 +506,14 @@ async def test_real_harness_remote_model_tool_checkpoint_history(company, tmp_pa
 
 
 @pytest.mark.asyncio
-async def test_model_failure_persists_partial_turn_before_next_user(company, tmp_path):
+async def test_model_failure_persists_partial_turn_before_next_user(company, tmp_path, caplog):
     server, client, _, _ = company
     install_agent(server)
 
     class FailingModel(ToolModel):
         async def astream(self, messages):
             if any(isinstance(m, ToolMessage) for m in messages):
-                raise RuntimeError("model connection lost after tool")
+                raise StreamTimeout("model.provider.first_byte", 90)
             async for chunk in super().astream(messages):
                 yield chunk
 
@@ -520,6 +521,17 @@ async def test_model_failure_persists_partial_turn_before_next_user(company, tmp
     agent.model_factory.get_chat_model = lambda ref: FailingModel()
     events = []
     runtime = EnterpriseRuntime(events.append)
+    publish_event = runtime.event
+    receipts_before_history_sync = []
+
+    async def observe_receipt(task, directory, payload):
+        if payload["kind"] == "messages" and task.get("error_code"):
+            receipts_before_history_sync.append(
+                json.loads((directory / "task.json").read_text(encoding="utf-8"))
+            )
+        await publish_event(task, directory, payload)
+
+    runtime.event = observe_receipt
     runtime.client = client
     runtime.workspace = tmp_path / "local"
     runtime.workspace.mkdir()
@@ -528,10 +540,39 @@ async def test_model_failure_persists_partial_turn_before_next_user(company, tmp
     runtime.installation_token = "i" * 32
     runtime.tools = {"ffmpeg": "test"}
     await runtime.start(
-        {"task_id": "task1", "thread_id": "thread1", "agent_id": "expert", "text": "create report"}
+        {
+            "task_id": "task1",
+            "thread_id": "thread1",
+            "agent_id": "expert",
+            "text": "create report",
+            "request_id": "ui-prompt-17",
+        }
     )
     await asyncio.wait_for(runtime.work["thread1"], 30)
-    assert events[-1]["status"] == "failed", events[-1]
+    done = events[-1]
+    assert done["status"] == "failed", done
+    server_contexts = [
+        record.error_context
+        for record in caplog.records
+        if record.name == "octop.api.routers.company_runtime" and hasattr(record, "error_context")
+    ]
+    assert done["request_id"] == "ui-prompt-17"
+    assert {
+        "request_id": "ui-prompt-17",
+        "task_id": "task1",
+        "thread_id": "thread1",
+    } in server_contexts
+    assert done["stage"] == "model.provider.first_byte"
+    assert receipts_before_history_sync[0]["request_id"] == done["request_id"]
+    restored = EnterpriseRuntime(lambda event: pytest.fail(f"Unexpected replay: {event}"))
+    restored.state = runtime.state
+    restored.client = client
+    await restored.restore_tasks()
+    receipt = restored.status()["active_tasks"][0]
+    assert receipt["status"] == "failed"
+    assert receipt["request_id"] == done["request_id"]
+    assert receipt["error_stage"] == done["stage"]
+    assert receipt["error_code"] == done["error_code"]
     with server.services.db.connect() as conn:
         rows = conn.execute(
             "SELECT role FROM thread_messages WHERE thread_id=? ORDER BY seq", ("thread1",)

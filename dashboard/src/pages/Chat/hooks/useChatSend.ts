@@ -1,8 +1,10 @@
+import type { UiContext } from "@/utils/uiContext";
+import { createOperationId } from "../../../utils/operationId";
 import type { DeviceSelection } from "@/api/modules/devices";
 import type { DesktopDeviceWait } from "@/api/desktopDeviceReady";
-import { useCallback, useEffect, useRef } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef } from "react";
 import type { TFunction } from "i18next";
-import { useNavigate } from "react-router-dom";
+import { useLocation, useNavigate } from "react-router-dom";
 import type { ChatAttachment, UserComposerContext } from "./useChat";
 import {
   isPendingThread,
@@ -54,14 +56,17 @@ interface UseChatSendParams {
     conversationMode?: "ask" | "plan" | "craft" | null,
     hitlPolicy?: HitlSessionPolicy | null,
     device?: DeviceSelection | null,
+    requestId?: string,
+    context?: UiContext,
   ) => void;
   createSession: (
     cloud?: boolean,
     agent?: string,
     wait?: DesktopDeviceWait,
     retryIntent?: string,
+    requestId?: string,
   ) => { session: Session; resolvedId: Promise<string> };
-  renameSession: (id: string, name: string) => void;
+  renameSession: (id: string, name: string, requestId?: string) => void;
   /** Called when auto-recording starts successfully from a pending message. */
   onAutoRecordingStarted?: (recordingId: string) => void;
   t: TFunction;
@@ -73,6 +78,8 @@ function deriveThreadTitle(msg: string): string {
 
 /** Optional composer snapshot used when flushing a queued message. */
 export type ChatSendOverrides = {
+  requestId?: string;
+  context?: UiContext;
   selectedModel?: string | null;
   selectedConnectors?: string[];
   selectedKnowledgeBaseIds?: string[];
@@ -111,7 +118,20 @@ export function useChatSend({
 }: UseChatSendParams) {
   const pageVisible = useConversationPageVisible();
   const navigate = useNavigate();
-  const latestCreation = useRef<symbol>();
+  const { pathname } = useLocation();
+  const latestCreation = useRef<{ pendingPath: string; leftView: boolean }>();
+  useLayoutEffect(() => {
+    const creation = latestCreation.current;
+    if (creation && (!pageVisible || pathname !== creation.pendingPath)) {
+      creation.leftView = true;
+    }
+  }, [pageVisible, pathname]);
+  useLayoutEffect(
+    () => () => {
+      if (latestCreation.current) latestCreation.current.leftView = true;
+    },
+    [],
+  );
 
   /** @returns false when the send was rejected before starting a turn. */
   const handleSend = useCallback(
@@ -120,19 +140,34 @@ export function useChatSend({
       attachments?: ChatAttachment[],
       overrides?: ChatSendOverrides,
     ): boolean => {
+      const rejectAction = (text: string) => {
+        if (overrides?.threadId) {
+          chatStore.setChatActionNotice(
+            overrides.threadId,
+            {
+              type: "error",
+              text,
+            },
+            overrides.context,
+          );
+        } else {
+          void message.warning(text);
+        }
+      };
       const agent = overrides?.agentId ?? resolvedAgentId;
       if (!agent) {
-        message.warning(t("chat.pickAgent", "请先选择一个 Agent"));
+        rejectAction(t("chat.pickAgent", "请先选择一个 Agent"));
         return false;
       }
 
+      const requestId = overrides?.requestId ?? createOperationId();
       const trimmed = text.trim();
       if (!trimmed && !(attachments && attachments.length > 0)) return false;
 
       const maybeRenameNewThread = (tid: string, hadMessages: boolean) => {
         const current = sessions.find((s) => s.id === tid);
         if (current?.name === "New Chat" && !hadMessages) {
-          renameSession(tid, deriveThreadTitle(trimmed));
+          renameSession(tid, deriveThreadTitle(trimmed), requestId);
         }
       };
 
@@ -144,7 +179,7 @@ export function useChatSend({
         selectedDevice &&
         (!selectedDevice.device_id || !selectedDevice.grant_id)
       ) {
-        message.warning(t("devices.chooseDirectory"));
+        rejectAction(t("devices.chooseDirectory"));
         return false;
       }
       const restricted = mode === "ask" || mode === "plan";
@@ -198,6 +233,8 @@ export function useChatSend({
           mode,
           policy,
           selectedDevice,
+          requestId,
+          overrides?.context,
         );
       };
 
@@ -238,22 +275,25 @@ export function useChatSend({
       const wait = window.mossworkDesktopWorkspace
         ? chatStore.prepareLocalThread()
         : undefined;
-      const creation = Symbol();
+      const pendingPath = `/chat/${agent}/${PENDING_THREAD_ID}`;
+      const creation = { pendingPath, leftView: false };
       latestCreation.current = creation;
       const { resolvedId } = createSession(
         false,
         agent,
         wait,
         JSON.stringify([trimmed, attachments ?? []]),
+        requestId,
       );
-      const pendingPath = `/chat/${agent}/${PENDING_THREAD_ID}`;
       navigate(pendingPath);
 
       void resolvedId.then((tid) => {
         const ownsPlaceholder =
           latestCreation.current === creation && (!wait || wait.isCurrent());
         const stillViewing =
-          ownsPlaceholder && window.location.pathname === pendingPath;
+          ownsPlaceholder &&
+          !creation.leftView &&
+          window.location.pathname === pendingPath;
         wait?.finish();
         if (wait?.signal.aborted) {
           if (
@@ -281,7 +321,8 @@ export function useChatSend({
         // ``sessions`` in this closure predates the thread just created, so the
         // name lookup in maybeRenameNewThread always misses here. A freshly
         // created thread has no title yet — rename it straight away.
-        if (!hadMessages) renameSession(tid, deriveThreadTitle(trimmed));
+        if (!hadMessages)
+          renameSession(tid, deriveThreadTitle(trimmed), requestId);
         if (policy) syncSessionHitlPolicy(tid, policy);
         chatStore.sendTurn(
           tid,
@@ -300,6 +341,8 @@ export function useChatSend({
           mode,
           policy,
           selectedDevice,
+          undefined,
+          requestId,
         );
         if (stillViewing) navigate(`/chat/${agent}/${tid}`, { replace: true });
       });

@@ -8,6 +8,8 @@ from contextlib import contextmanager
 from contextvars import ContextVar, Token
 from typing import Any
 
+from octop.infra.utils.error_context import context_fields, error_scope
+
 logger = logging.getLogger(__name__)
 
 _DETAIL_MAX = 500
@@ -65,7 +67,8 @@ def log_turn_failure(
         if piece:
             parts.append(piece)
     line = f"{' '.join(parts)} : {_truncate(detail) or 'unknown error'}"
-    logger.log(level, line, exc_info=exc)
+    with error_scope(thread=thread_id or None):
+        logger.log(level, line, exc_info=exc, extra={"error_context": context_fields()})
 
 
 def _attr(msg: Any, key: str) -> Any:

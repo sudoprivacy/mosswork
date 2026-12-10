@@ -774,6 +774,13 @@
     "start_timeout": "专家启动超时（存储后端读写过慢）。请重试，或改用本地工作区后端。"
   },
   "stream_errors": {
+    "failed": "未能完成本次回复。",
+    "timeout": "模型未在等待时间内响应。",
+    "disconnected": "连接模型服务失败。",
+    "service_timeout": "完成本次操作所需的服务未在等待时间内响应。",
+    "service_disconnected": "无法连接完成本次操作所需的服务。",
+    "output_timeout": "模型在输出过程中停止响应。",
+    "output_disconnected": "模型连接在输出过程中断开。",
     "canonical_chat_frame_unavailable": "请使用此操作原有的会话和请求标识。",
     "stream_stall": "模型响应中断：连接仍在，但长时间没有新内容。请点击「重试」，或稍后更换模型再试。若经常出现，请检查供应商状态，或联系管理员排查流式超时设置。",
     "rate_limit": "模型请求过于频繁，已被限流。请稍等片刻后重试，或切换其他模型。",

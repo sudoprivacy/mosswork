@@ -3,7 +3,10 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import MessageBubble from "./MessageBubble";
 import AssistantTurnView from "./AssistantTurnView";
 import type { ChatMessage } from "../hooks/useChat";
-import type { DesktopRuntimeBridge } from "../../../api/desktopRuntime";
+import {
+  localTaskReceiptEvent,
+  type DesktopRuntimeBridge,
+} from "../../../api/desktopRuntime";
 
 const mock = vi.hoisted(() => ({
   user: { role: "user", username: "alice", permissions: ["messaging"] },
@@ -47,6 +50,52 @@ beforeEach(() => {
 });
 afterEach(() => {
   delete window.__mossworkRuntime;
+  vi.unstubAllGlobals();
+});
+
+it("renders the same failure reason live and after recovery without showing diagnostics", () => {
+  const text = "公司模型服务响应超时，请稍后重试。";
+  const liveError = {
+    code: "company_model_timeout",
+    stage: "model.provider.idle",
+    request_id: "server-1",
+  };
+  const { rerender } = render(
+    <MessageBubble
+      message={message({
+        status: "error",
+        content: text,
+        errorInfo: liveError,
+      })}
+    />,
+  );
+  expect(screen.getByText("stream_errors.output_timeout")).toBeVisible();
+  expect(screen.queryByText(/server-1|model\.provider\.idle/)).toBeNull();
+
+  const recovered = localTaskReceiptEvent({
+    thread_id: "thread",
+    task_id: "task",
+    status: "failed",
+    error: text,
+    error_code: liveError.code,
+    request_id: liveError.request_id,
+    error_stage: liveError.stage,
+  });
+  rerender(
+    <MessageBubble
+      message={message({
+        status: "error",
+        content: recovered?.error,
+        errorInfo: {
+          code: recovered?.error_code,
+          request_id: recovered?.request_id,
+          stage: recovered?.stage,
+        },
+      })}
+    />,
+  );
+  expect(screen.getByText("stream_errors.output_timeout")).toBeVisible();
+  expect(screen.queryByText(/server-1|model\.provider\.idle/)).toBeNull();
 });
 
 it("previews forwarded desktop images through the native receipt and hides duplicate file hints", async () => {

@@ -117,6 +117,7 @@ export interface SessionStreamState {
   messages: ChatMessage[];
   isStreaming: boolean;
   modelStatus: ModelStatus | null;
+  actionNotice?: SessionSnapshot["actionNotice"];
   streamStalled: boolean;
   /** Wall-clock ms when the current user turn started waiting on the model. */
   thinkingStartedAt: number | null;
@@ -177,6 +178,7 @@ export interface SessionSnapshot {
   messages: ChatMessage[];
   isStreaming: boolean;
   modelStatus: ModelStatus | null;
+  actionNotice?: { type: "info" | "error"; text: string; connection?: boolean };
   streamStalled: boolean;
   localPreparing?: boolean;
   localPreparingPhase?: string;

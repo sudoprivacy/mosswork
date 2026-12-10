@@ -30,6 +30,7 @@ from octop.infra.connectors.service import ConnectorService
 from octop.infra.db.repos.company_runtime import RuntimeConflict
 from octop.infra.error_diagnostics import log_exception
 from octop.infra.utils.asyncio import offload
+from octop.infra.utils.error_context import error_scope, request_id
 from octop.infra.utils.stream_timeout import StreamTimeout, bounded_stream
 
 router = APIRouter(prefix="/company-runtime")
@@ -339,9 +340,14 @@ class ModelRequest(Document):
 async def model(
     task_id: str, body: ModelRequest, svc: CompanyRuntimeService = Depends(service)
 ) -> StreamingResponse:
-    await svc.task(task_id, active=True)
+    task = await svc.task(task_id, active=True)
 
     async def stream() -> AsyncIterator[str]:
+        with error_scope(task=task_id, thread=task.get("thread_id")):
+            async for chunk in stream_task():
+                yield chunk
+
+    async def stream_task() -> AsyncIterator[str]:
         emitted = False
         try:
             async for chunk in bounded_stream(
@@ -354,11 +360,13 @@ async def model(
                 yield chunk
         except Exception as exc:
             failure = model_failure(exc)
-            failure["diagnostic_id"] = log_exception(
-                logger, f"Company model stream failed task={task_id} emitted={emitted}", exc
-            )
+            log_exception(logger, f"Company model stream failed emitted={emitted}", exc)
+            if identifier := request_id.get():
+                failure["request_id"] = identifier
             if isinstance(exc, StreamTimeout):
                 failure.update(stage=exc.stage, timeout_seconds=exc.seconds)
+            elif failure["error"] in ("company_model_timeout", "company_model_connection_lost"):
+                failure["stage"] = "model.provider.idle" if emitted else "model.provider.first_byte"
             failure_code = failure["error"]
             if not isinstance(failure_code, str) or not (
                 failure_code in _SAFE_MODEL_FAILURE_CODES

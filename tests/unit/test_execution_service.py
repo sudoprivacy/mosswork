@@ -6,7 +6,7 @@ import pytest
 from octop.infra.db.migrate import run_migrations
 from octop.infra.db.pool import SqlitePool
 from octop.infra.db.repos.execution import ExecutionConflict
-from octop.infra.execution.service import ExecutionService, current_execution
+from octop.infra.execution.service import ExecutionService, current_execution, public_frames
 from octop.infra.execution.stop_verifier import confirm_container_stopped
 from tests.unit.db.test_execution import seed_execution, submit
 
@@ -94,6 +94,13 @@ async def test_final_frame_waits_for_history_and_terminal_commit(
     monkeypatch.setattr(service, "_emit", observe_flush)
 
     async def handler(run, decision):
+        from octop.infra.utils.error_context import context_fields
+
+        assert context_fields() == {
+            "request_id": run["request_key"],
+            "run_id": run["run_id"],
+            "thread_id": "one",
+        }
         executions.append(run["run_id"])
         assert current_execution.get().run["user_id"] == user
         token = scope.set(run["run_id"])
@@ -104,7 +111,7 @@ async def test_final_frame_waits_for_history_and_terminal_commit(
             reached.set()
             await release.wait()  # Final history projection is still in progress.
             if cleanup_fails:
-                raise RuntimeError("history finalization failed")
+                raise ConnectionError("private connection details")
         finally:
             scope.reset(token)
 
@@ -128,6 +135,14 @@ async def test_final_frame_waits_for_history_and_terminal_commit(
         assert repo.get(run["run_id"])["state"] == expected
         assert events[-1]["payload"]["state"] == expected
         assert events[-1]["payload"]["frames"] == ([] if cleanup_fails else [final_frame])
+        if cleanup_fails:
+            frames = public_frames(events[-1], run=run["run_id"], thread="one")
+            failure = next(frame for frame in frames if frame["type"] == "error")
+            assert "connection" in failure["message"]
+            assert "reconciliation" in failure["message"]
+            assert "private connection details" not in failure["message"]
+            assert failure["retryable"] is False
+            assert failure["request_id"] == run["request_key"]
         assert (repo.active("one") is not None) == cleanup_fails
         assert submit(repo, user)["run_id"] == run["run_id"]
         assert executions == [run["run_id"]]
@@ -185,6 +200,44 @@ async def test_forced_shutdown_keeps_unknown_and_occupancy(setup):
     await service.close(grace=0)
     assert repo.get(run["run_id"])["state"] == "unknown"
     assert repo.active("one")
+
+
+@pytest.mark.asyncio
+async def test_command_reader_failure_is_logged_and_replayed_with_request(
+    setup, monkeypatch, caplog
+):
+    _, repo, user = setup
+    service = ExecutionService(repo, node="worker", incarnation="boot1", role="worker")
+
+    async def handler(run, decision):
+        await asyncio.Event().wait()
+        yield {}
+
+    async def fail_commands(active):
+        raise RuntimeError("command reader failed")
+
+    service.handler = handler
+    monkeypatch.setattr(service, "_commands", fail_commands)
+    run = submit(repo, user)
+    await service.start()
+    try:
+        async with asyncio.timeout(5):
+            events = [event async for event in service.replay(run["run_id"], user=user)]
+        assert repo.get(run["run_id"])["state"] == "unknown"
+        error = next(
+            frame
+            for frame in public_frames(events[-1], run=run["run_id"], thread="one")
+            if frame["type"] == "error"
+        )
+        assert error["request_id"] == run["request_key"]
+        assert "command reader failed" not in error["message"]
+        record = next(
+            record for record in caplog.records if "Execution interrupted" in record.message
+        )
+        assert isinstance(record.exc_info[1], RuntimeError)
+        assert record.error_context["request_id"] == run["request_key"]
+    finally:
+        await service.close()
 
 
 def test_stop_verifier_requires_exact_container_and_boot_evidence(setup):

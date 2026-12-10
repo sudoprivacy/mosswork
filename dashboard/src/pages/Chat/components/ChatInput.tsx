@@ -1,3 +1,6 @@
+import { useConversationPageVisible } from "@/hooks/useConversationPageVisible";
+import { useUiContext } from "@/hooks/useUiContext";
+import { showApiError } from "@/utils/showApiToast";
 import type { ContextUsageBreakdown } from "../../../api/modules/mossworkThreads";
 import {
   useState,
@@ -264,7 +267,11 @@ const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
       handleDragLeave,
       handleDragOver,
       handleDrop,
-    } = useChatAttachments(agentId);
+    } = useChatAttachments(agentId, threadId);
+    const pageVisible = useConversationPageVisible();
+    const captureNoticeContext = useUiContext(
+      pageVisible ? `${agentId ?? ""}:${threadId ?? ""}` : null,
+    );
 
     // Expose an imperative handle so the parent can push a new prefill without
     // triggering a prop change that would cause a re-render cascade.
@@ -813,12 +820,13 @@ const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
         disabled
       )
         return;
+      const context = captureNoticeContext();
       setPolishing(true);
       try {
         const result = await agentChatApi.polish(agentId, draft, selectedModel);
         const polished = stripThinkingTags(result.text?.trim() ?? "");
         if (!polished) {
-          antMessage.error(t("chat.polish.emptyResult"));
+          showApiError(undefined, t("chat.polish.emptyResult"), t, context);
           return;
         }
         userHasEditedRef.current = true;
@@ -831,9 +839,7 @@ const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
           }
         }, 50);
       } catch (err: unknown) {
-        antMessage.error(
-          err instanceof Error ? err.message : t("chat.polish.failed"),
-        );
+        showApiError(err, t("chat.polish.failed"), t, context);
       } finally {
         setPolishing(false);
       }
@@ -845,6 +851,7 @@ const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
       holdSend,
       disabled,
       selectedModel,
+      captureNoticeContext,
       t,
     ]);
 

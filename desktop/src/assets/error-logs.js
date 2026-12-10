@@ -3,7 +3,7 @@ import { Call, Events } from "/wails/runtime.js";
 const strings = {
   zh: {
     title: "错误日志",
-    hint: "以下是本机全部日志位置，无需管理员账号。点击打开文件夹后，用文本编辑器查看日志文件及轮转历史；排查错误时可按诊断编号搜索。",
+    hint: "以下是本机全部日志位置，无需管理员账号。点击打开文件夹后，用文本编辑器查看日志文件及轮转历史；排查错误时可按请求、会话、任务或执行 ID搜索。",
     desktop: "桌面客户端（Go）",
     desktopHint: "runtime.log 及其轮转历史：原生调用的错误链和堆栈。",
     runtime: "本地运行时（Python）",
@@ -18,7 +18,7 @@ const strings = {
   },
   en: {
     title: "Error logs",
-    hint: "All log locations on this device are listed below. No administrator account is required. Open a folder and use a text editor to read logs and rotated history; search by diagnostic ID to locate an error.",
+    hint: "All log locations on this device are listed below. No administrator account is required. Open a folder and use a text editor to read logs and rotated history; search by request, thread, task, or execution ID to locate an error.",
     desktop: "Desktop client (Go)",
     desktopHint:
       "runtime.log and rotated history: native call error chains and stacks.",

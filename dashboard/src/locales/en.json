@@ -20,6 +20,8 @@
     "title": "Error diagnostics",
     "description": "View the latest 200 errors and exception chains from this server process and browser tab. Restarting or reloading clears the cache; server and desktop runtime logs retain history. Common credentials are redacted; original errors may contain business data. Server records are restricted to administrators. No telemetry configuration is required.",
     "refresh": "Refresh errors",
+    "findById": "Request, thread, task, or execution ID",
+    "loadMore": "Load older server errors",
     "empty": "No error records",
     "client": "Client",
     "truncated": "This record is too long to display in full. See the log file for the complete record."
@@ -1373,6 +1375,12 @@
     "start_timeout": "This expert took too long to start (storage backend I/O). Try again, or switch it to a local workspace backend."
   },
   "stream_errors": {
+    "failed": "The response could not be completed.",
+    "timeout": "The model did not respond in time.",
+    "disconnected": "The connection to the model failed.",
+    "output_timeout": "The model stopped responding while it was generating output.",
+    "output_disconnected": "The model connection dropped while it was generating output.",
+    "service_http_failure": "The company service returned HTTP {{status}} before starting the model response.",
     "stream_stall": "The model stopped sending content while the connection stayed open. Click Retry, or try again later with another model. If this happens often, check the provider status or ask an admin to review stream timeout settings.",
     "rate_limit": "The model provider rate-limited this request. Wait a moment and retry, or switch to another model.",
     "auth": "Model authentication failed. Check that the API key under Admin → Model Management is correct and still valid.",
@@ -1548,6 +1556,9 @@
     "stopRequested": "Stop request sent. Waiting for the task to end.",
     "stopInactive": "No running turn was detected.",
     "stopUnconfirmed": "Stop request not confirmed. Check your connection and try again.",
+    "approvalUnconfirmed": "The approval could not be confirmed. Check the connection and try again.",
+    "streamNotConnected": "The chat connection could not be opened. Check the connection and try again.",
+    "streamDisconnected": "The chat connection dropped and the result could not be confirmed. Check the conversation before sending again.",
     "steer": {
       "local_unsupported": "Update the company client to insert messages. Your draft remains queued.",
       "local_not_ready": "The local task is starting or finishing. Try again shortly; your draft remains queued.",

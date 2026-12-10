@@ -149,7 +149,9 @@ describe("useSessions agent switch", () => {
     });
     expect(deleted).toBe(false);
     expect(result.current.sessions.map((s) => s.id)).toEqual(["thr_retained"]);
-    expect(deleteErrorMock).toHaveBeenCalledWith("History must be retained.");
+    expect(deleteErrorMock).toHaveBeenCalledWith(
+      expect.objectContaining({ content: "History must be retained." }),
+    );
     expect(deleteMock).toHaveBeenCalledTimes(1);
   });
 

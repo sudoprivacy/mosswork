@@ -165,7 +165,7 @@ func TestRuntimePreparationDoesNotBlockImagePreview(t *testing.T) {
 	entered, release, done := make(chan struct{}), make(chan struct{}), make(chan error, 1)
 	defer close(release)
 	go func() {
-		_, err := a.ensureRuntimeProcess("nonce", a.companyURL, "status", func() (string, error) { close(entered); <-release; return "", errors.New("test preparation stopped") })
+		_, err := a.ensureRuntimeProcess("nonce", a.companyURL, "status", func() (string, error) { close(entered); <-release; return "", errors.New("test preparation stopped") }, nil)
 		done <- err
 	}()
 	<-entered
@@ -191,7 +191,7 @@ func TestRuntimePreparationDiscardsRevokedDirectory(t *testing.T) {
 	base := a.companyURL
 	root := t.TempDir()
 	go func() {
-		_, err := a.ensureRuntimeProcess("nonce", base, "status", func() (string, error) { close(entered); <-release; return root, nil })
+		_, err := a.ensureRuntimeProcess("nonce", base, "status", func() (string, error) { close(entered); <-release; return root, nil }, nil)
 		done <- err
 	}()
 	<-entered

@@ -1,3 +1,6 @@
+import type { UiContext } from "@/utils/uiContext";
+import { useUiContext } from "@/hooks/useUiContext";
+import { useConversationPageVisible } from "@/hooks/useConversationPageVisible";
 import { placeLocalArtifactTurns } from "../utils/localArtifactTurns";
 import { seedExecutionCursor } from "../utils/executionCursor";
 import type { DeviceSelection } from "@/api/modules/devices";
@@ -9,7 +12,6 @@ import {
   useEffect,
 } from "react";
 import { useTranslation } from "react-i18next";
-import { message } from "@/utils/antdMessage";
 import type {
   MessageMetadata,
   TokenUsage,
@@ -410,6 +412,8 @@ function convertCallEntries(entries: CallEntry[]): ChatMessage[] {
     const tool = extractToolData(entry.content);
     const toolFeedback = parseToolExecutionFeedback(tool?.data.output);
     const toolErrorCode = toolFeedback?.code || tool?.data.errorCode;
+    const requestId =
+      typeof entry.request_id === "string" ? entry.request_id : undefined;
     const fromMeta =
       entry.role === "user"
         ? attachmentsFromInboundMeta(
@@ -486,7 +490,12 @@ function convertCallEntries(entries: CallEntry[]): ChatMessage[] {
                 typeof entry.error_code === "string" && entry.error_code
                   ? entry.error_code
                   : "stream_error",
-              source: "history",
+              request_id: requestId,
+              retryable:
+                typeof entry.error_retryable === "boolean"
+                  ? entry.error_retryable
+                  : undefined,
+              source: requestId ? "server_stream" : "history",
             }
           : undefined,
       _toolKind: tool?.kind,
@@ -698,6 +707,8 @@ export function convertHistoryMessages(
     inbound_attachments?: unknown;
     status?: string;
     error_code?: string;
+    error_retryable?: boolean;
+    request_id?: string;
     agent_id?: string;
     team_wrapup?: boolean;
     edited_files?: string[];
@@ -723,6 +734,8 @@ export function convertHistoryMessages(
       metadata: Object.keys(meta).length > 0 ? meta : undefined,
       status: message.status,
       error_code: message.error_code,
+      error_retryable: message.error_retryable,
+      request_id: message.request_id,
       speaker_agent_id:
         typeof message.agent_id === "string" && message.agent_id.trim()
           ? message.agent_id.trim()
@@ -857,11 +870,15 @@ export function useChat(
   isTeamRoom = false,
 ) {
   const stableSessionId = sessionId || "__empty__";
+  const pageVisible = useConversationPageVisible();
+  const captureNoticeContext = useUiContext(
+    pageVisible ? stableSessionId : null,
+  );
   useEffect(() => {
     chatStore.setSessionTeamRoom(stableSessionId, isTeamRoom);
   }, [stableSessionId, isTeamRoom]);
   const { t } = useTranslation();
-  const cancelInFlight = useRef(false);
+  const cancelInFlight = useRef(new Set<string>());
   const [historyError, setHistoryError] = useState(false);
   const failedHistoryOperation = useRef<"initial" | "older" | "latest">(
     "initial",
@@ -872,6 +889,7 @@ export function useChat(
 
   // Resume reconnect only for the thread the user is looking at.
   useEffect(() => {
+    if (!pageVisible) return;
     chatStore.setFocusedChatSession(stableSessionId);
     return () => {
       // Clear only if we still own focus (avoids racing a remount that already
@@ -880,7 +898,7 @@ export function useChat(
         chatStore.setFocusedChatSession(null);
       }
     };
-  }, [stableSessionId]);
+  }, [stableSessionId, pageVisible]);
 
   // Subscribe to the external store for this session
   const subscribeStore = useCallback(
@@ -895,6 +913,7 @@ export function useChat(
     messages,
     isStreaming,
     modelStatus,
+    actionNotice,
     streamStalled,
     localPreparing,
     localPreparingPhase,
@@ -954,10 +973,15 @@ export function useChat(
           const prefix =
             firstIndex > 0 ? current.messages.slice(0, firstIndex) : [];
           const known = new Set(latest.messages.map((message) => message.id));
+          const diagnostics = new Set(
+            latest.messages.map((message) => message.errorInfo?.request_id),
+          );
           const errors = current.messages.filter(
             (message) =>
               message.status === "error" &&
-              !original.messages.includes(message),
+              !original.messages.includes(message) &&
+              (!message.errorInfo?.request_id ||
+                !diagnostics.has(message.errorInfo.request_id)),
           );
           chatStore.setHistoryPage(
             key,
@@ -1007,6 +1031,8 @@ export function useChat(
       conversationMode?: "ask" | "plan" | "craft" | null,
       hitlPolicy?: HitlSessionPolicy | null,
       device?: DeviceSelection | null,
+      requestId?: string,
+      context: UiContext = captureNoticeContext(),
     ) => {
       const key = storeKey || stableSessionId;
 
@@ -1042,31 +1068,53 @@ export function useChat(
         conversationMode,
         hitlPolicy,
         device,
+        undefined,
+        requestId,
+        context,
       );
     },
-    [stableSessionId],
+    [stableSessionId, captureNoticeContext],
   );
 
   const cancelStream = useCallback(async () => {
-    if (cancelInFlight.current) return;
-    cancelInFlight.current = true;
+    if (cancelInFlight.current.has(stableSessionId)) return;
+    cancelInFlight.current.add(stableSessionId);
+    const context = captureNoticeContext();
     try {
       const response = await chatStore.cancelStream(
         stableSessionId,
         agentId || "",
       );
-      void message.info(
-        t(response.requested ? "chat.stopRequested" : "chat.stopInactive"),
+      chatStore.setChatActionNotice(
+        stableSessionId,
+        {
+          type: "info",
+          text: t(
+            response.requested ? "chat.stopRequested" : "chat.stopInactive",
+          ),
+        },
+        context,
       );
       if (!chatStore.hasLiveSocket(stableSessionId)) {
         attachAfterHistory(stableSessionId, response.thread_id);
       }
-    } catch {
-      void message.error(t("chat.stopUnconfirmed"));
+    } catch (error) {
+      chatStore.setChatActionNotice(
+        stableSessionId,
+        {
+          type: "error",
+          text: chatStore.chatActionError(error, t("chat.stopUnconfirmed")),
+        },
+        context,
+      );
     } finally {
-      cancelInFlight.current = false;
+      cancelInFlight.current.delete(stableSessionId);
     }
-  }, [stableSessionId, agentId, attachAfterHistory, t]);
+  }, [stableSessionId, agentId, attachAfterHistory, captureNoticeContext, t]);
+
+  const clearActionNotice = useCallback(() => {
+    chatStore.setChatActionNotice(stableSessionId, undefined);
+  }, [stableSessionId]);
 
   const loadHistory = useCallback(
     async (targetThreadId: string) => {
@@ -1307,6 +1355,7 @@ export function useChat(
       agentId: string,
     ) => {
       if (chatStore.usesLocalRuntime(stableSessionId)) {
+        const context = captureNoticeContext();
         try {
           await chatStore.editLocalMessage(
             stableSessionId,
@@ -1315,8 +1364,13 @@ export function useChat(
             agentId,
           );
         } catch (error) {
-          void message.error(
-            error instanceof Error ? error.message : t("chat.sendFailed"),
+          chatStore.setChatActionNotice(
+            stableSessionId,
+            {
+              type: "error",
+              text: chatStore.chatActionError(error, t("chat.sendFailed")),
+            },
+            context,
           );
         }
         return;
@@ -1340,7 +1394,7 @@ export function useChat(
         stableSessionId !== "__empty__" ? stableSessionId : undefined,
       );
     },
-    [stableSessionId, t],
+    [stableSessionId, captureNoticeContext, t],
   );
 
   const clearMessages = useCallback(() => {
@@ -1371,15 +1425,18 @@ export function useChat(
         dismissed,
         hitlPolicy,
         pendingId,
+        captureNoticeContext(),
       );
     },
-    [agentId, stableSessionId, refreshHistory],
+    [agentId, stableSessionId, refreshHistory, captureNoticeContext],
   );
 
   return {
     messages,
     isStreaming,
     modelStatus,
+    actionNotice,
+    clearActionNotice,
     streamStalled,
     localPreparing,
     localPreparingPhase,

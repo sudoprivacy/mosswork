@@ -69,7 +69,7 @@ func (a *App) Start(ctx context.Context) error {
 func (a *App) Stop() { a.Hub.Close(); a.Sup.Stop(context.Background()) }
 func (a *App) Handler(st *store.Store) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		r = r.WithContext(context.WithValue(r.Context(), httpx.RequestIDKey, httpx.RequestID(r.Context())))
+		r = httpx.WithRequestID(r)
 		r = r.WithContext(context.WithValue(r.Context(), httpx.ErrorLoggerKey, a.Log))
 		defer func() {
 			if failure := recover(); failure != nil {

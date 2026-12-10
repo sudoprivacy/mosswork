@@ -35,11 +35,12 @@ function mountConnectionPanel(config) {
   });
   const runtimePending = new Map();
   const runtimeListeners = new Set();
-  function timeoutError(method) {
+  function timeoutError(method, requestId) {
     const error = new Error("本地运行时响应超时；请核对任务状态后重试");
     if (method === "start") error.errorCode = "task_result_unknown";
     if (method === "hitl_resume") error.errorCode = "approval_result_unknown";
     if (method === "create_thread") error.errorCode = "thread_create_unconfirmed";
+    error.request_id = requestId;
     return error;
   }
   const extendRuntimeTimeouts = () => {
@@ -47,16 +48,18 @@ function mountConnectionPanel(config) {
       clearTimeout(call.timer);
       call.timer = setTimeout(() => {
         runtimePending.delete(id);
-        call.reject(timeoutError(call.method));
+        call.reject(timeoutError(call.method, call.requestId));
       }, 60000);
     }
   };
   function runtimeRequest(method, params = {}) {
     return new Promise((resolve, reject) => {
       const id = String(++sequence);
-      const timer = setTimeout(() => { runtimePending.delete(id); reject(timeoutError(method)); }, 60000);
-      runtimePending.set(id, { resolve, reject, timer, method });
-      emit(`runtime:${config.nonce}:${id}:${method}:${encodeURIComponent(JSON.stringify(params))}`);
+      const requestId = params.request_id || (method === "start" && params.task_id) ||
+        Array.from(crypto.getRandomValues(new Uint8Array(16)), value => value.toString(16).padStart(2, "0")).join("");
+      const timer = setTimeout(() => { runtimePending.delete(id); reject(timeoutError(method, requestId)); }, 60000);
+      runtimePending.set(id, { resolve, reject, timer, method, requestId });
+      emit(`runtime:${config.nonce}:${id}:${method}:${encodeURIComponent(JSON.stringify({ ...params, request_id: requestId }))}`);
     });
   }
   window.__mossworkRuntimeReply = (nonce, result) => {
@@ -71,7 +74,7 @@ function mountConnectionPanel(config) {
         stage: result.stage,
         retryable: result.retryable,
         action: result.action,
-        diagnostic_id: result.diagnostic_id,
+        request_id: result.request_id,
       });
       call.reject(error);
     } else call.resolve(result.result);

@@ -23,6 +23,8 @@ from octop.infra.gateway.process.message_keys import (
     INBOUND_ATTACHMENTS_KEY,
     STREAM_ERROR_CODE_KEY,
     STREAM_ERROR_FLAG,
+    STREAM_ERROR_REQUEST_ID_KEY,
+    STREAM_ERROR_RETRYABLE_KEY,
     parse_checkpoint_ts_ms,
 )
 from octop.infra.utils.llm_text import strip_thinking as _strip_thinking
@@ -1019,6 +1021,12 @@ def _serialize_history_message(
         code = additional_kwargs.get(STREAM_ERROR_CODE_KEY)
         if code:
             entry["error_code"] = str(code)
+        identifier = additional_kwargs.get(STREAM_ERROR_REQUEST_ID_KEY)
+        if isinstance(identifier, str) and identifier:
+            entry["request_id"] = identifier
+        retryable = additional_kwargs.get(STREAM_ERROR_RETRYABLE_KEY)
+        if isinstance(retryable, bool):
+            entry["error_retryable"] = retryable
     speaker = additional_kwargs.get("speaker_agent_id")
     if isinstance(speaker, str) and speaker.strip():
         entry["agent_id"] = speaker.strip()

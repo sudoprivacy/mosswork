@@ -40,7 +40,7 @@ export interface RuntimeEvent {
   max_attempts?: number;
   error?: string;
   error_code?: string;
-  diagnostic_id?: string;
+  request_id?: string;
   stage?: string;
   retryable?: boolean;
   action?: string;
@@ -67,6 +67,21 @@ export interface RuntimeStart {
   hitl_policy?: { mode: string; tools?: string[] } | null;
   mcp_servers?: string[];
 }
+interface RuntimeTaskReceipt {
+  task_id: string;
+  thread_id: string;
+  status?: string;
+  recovery_state?: string;
+  sync_state?: RuntimeEvent["sync_state"];
+  request_id?: string;
+  error?: string;
+  error_code?: string;
+  error_stage?: string;
+  error_retryable?: boolean;
+  error_action?: string;
+  pending_approval?: HitlPendingPayload | null;
+  last_approval?: { pending_id: string; rejected: boolean } | null;
+}
 export interface DesktopRuntimeBridge {
   version: 1;
   /** Read active work without starting tools or requiring project pairing. */
@@ -74,15 +89,7 @@ export interface DesktopRuntimeBridge {
     active_tasks: { task_id: string; status?: string }[];
   }>;
   status(options?: { verify_tools: boolean }): Promise<{
-    active_tasks: {
-      task_id: string;
-      thread_id: string;
-      status?: string;
-      recovery_state?: string;
-      sync_state?: "pending" | "synced";
-      pending_approval?: HitlPendingPayload | null;
-      last_approval?: { pending_id: string; rejected: boolean } | null;
-    }[];
+    active_tasks: RuntimeTaskReceipt[];
     capabilities?: string[];
     tools?: Record<string, string>;
     execute_authorized?: boolean;
@@ -96,12 +103,14 @@ export interface DesktopRuntimeBridge {
   }>;
   cancel(params: { thread_id: string }): Promise<{ status: string }>;
   resumeHitl?(params: {
+    request_id?: string;
     thread_id: string;
     pending_id: string;
     decisions: Array<{ type: string; message?: string }>;
     hitl_policy?: { mode: string; tools?: string[] };
   }): Promise<{ status: string }>;
   steer?(params: {
+    request_id?: string;
     thread_id: string;
     text: string;
     expected_turn_id: string;
@@ -134,6 +143,7 @@ export interface DesktopRuntimeBridge {
   }>;
   importAttachment?(
     params: {
+      request_id?: string;
       thread_id: string;
       filename?: string;
       token: string;
@@ -155,19 +165,7 @@ declare global {
     __mossworkRuntime?: DesktopRuntimeBridge;
   }
 }
-// Company intranet HTTP origins may expose getRandomValues but not randomUUID.
-export function createRuntimeTaskId(): string {
-  const bytes = crypto.getRandomValues(new Uint8Array(16));
-  bytes[6] = (bytes[6] & 0x0f) | 0x40;
-  bytes[8] = (bytes[8] & 0x3f) | 0x80;
-  const hex = Array.from(bytes, (value) =>
-    value.toString(16).padStart(2, "0"),
-  ).join("");
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(
-    12,
-    16,
-  )}-${hex.slice(16, 20)}-${hex.slice(20)}`;
-}
+export { createOperationId as createRuntimeTaskId } from "../utils/operationId";
 
 export function isCompanyDesktop(): boolean {
   return (
@@ -244,6 +242,37 @@ export async function readLocalTaskReceipt(
   );
 }
 
+export function localTaskReceiptEvent(
+  receipt: RuntimeTaskReceipt | undefined,
+): RuntimeEvent | undefined {
+  if (!receipt) return;
+  const { status } = receipt;
+  if (status === "completed" || status === "cancelled") {
+    return {
+      event: "done",
+      task_id: receipt.task_id,
+      thread_id: receipt.thread_id,
+      status,
+      sync_state: receipt.sync_state,
+    };
+  }
+  if ((status === "failed" || status === "unknown") && receipt.error_code) {
+    return {
+      event: "done",
+      task_id: receipt.task_id,
+      thread_id: receipt.thread_id,
+      status,
+      sync_state: receipt.sync_state,
+      error: receipt.error || receipt.error_code,
+      error_code: receipt.error_code,
+      request_id: receipt.request_id,
+      stage: receipt.error_stage,
+      retryable: receipt.error_retryable,
+      action: receipt.error_action,
+    };
+  }
+}
+
 /** Subscribe before starting: a short task may complete before its start reply. */
 export async function runLocalTurn(
   params: RuntimeStart,
@@ -268,6 +297,23 @@ export async function runLocalTurn(
       if (error) reject(error);
       else resolve();
     };
+    const handleEvent = (event: RuntimeEvent) => {
+      onEvent(event);
+      if (event.event !== "done") return;
+      if (event.status === "failed" || event.status === "unknown") {
+        const error = new Error(
+          event.error || "本地任务未完成，请检查公司连接和本地工具状态。",
+        );
+        Object.assign(error, {
+          errorCode: event.error_code,
+          stage: event.stage,
+          retryable: event.retryable,
+          action: event.action,
+          request_id: event.request_id,
+        });
+        finish(error);
+      } else finish();
+    };
     const checkReceipt = async (failure: Error) => {
       if (finished || checking) return;
       checking = true;
@@ -289,19 +335,11 @@ export async function runLocalTurn(
           }
           acknowledged = true;
           onStarted?.();
-        } else if (
-          receipt?.status === "completed" ||
-          receipt?.status === "cancelled"
-        ) {
-          onEvent({
-            event: "done",
-            task_id: params.task_id,
-            thread_id: params.thread_id,
-            status: receipt.status,
-            sync_state: receipt.sync_state,
-          });
-          finish();
-        } else finish(failure);
+        } else {
+          const event = localTaskReceiptEvent(receipt);
+          if (event) handleEvent(event);
+          else finish(failure);
+        }
       } catch {
         finish(failure);
       } finally {
@@ -319,7 +357,7 @@ export async function runLocalTurn(
             stage: event.stage || "runtime_exit",
             retryable: false,
             action: "check_task_status",
-            diagnostic_id: event.diagnostic_id,
+            request_id: event.request_id,
           },
         );
         if (
@@ -335,24 +373,7 @@ export async function runLocalTurn(
         return;
       }
       if (!matchesRuntimeTask(event, params.thread_id, params.task_id)) return;
-      onEvent(event);
-      if (event.event === "done") {
-        if (["failed", "unknown"].includes(event.status ?? "")) {
-          const error = new Error(
-            event.error || "本地任务未完成，请检查公司连接和本地工具状态。",
-          ) as Error & { errorCode?: string };
-          Object.assign(error, {
-            errorCode: event.error_code,
-            stage: event.stage,
-            retryable: event.retryable,
-            action: event.action,
-            diagnostic_id: event.diagnostic_id,
-          });
-          finish(error);
-        } else {
-          finish();
-        }
-      }
+      handleEvent(event);
     });
     const abort = () => {
       receiptWait.abort();

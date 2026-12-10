@@ -49,6 +49,71 @@ it("passes selected connectors to a local runtime task", async () => {
   await pending;
 });
 
+it("keeps a background failure and its partial output in the originating chat", async () => {
+  const other = "different-local-thread";
+  store.setFocusedChatSession("local-thread");
+  try {
+    const pending = store.sendTurn(
+      "local-thread",
+      "Generate report",
+      "expert",
+      "key",
+    );
+    const task = vi.mocked(bridge.start).mock.calls[0]?.[0];
+    expect(task).toBeDefined();
+    store.setFocusedChatSession(other);
+    listener?.({
+      event: "chunk",
+      thread_id: "local-thread",
+      task_id: task?.task_id,
+      data: { type: "token", content: "Partial report" },
+    });
+    listener?.({
+      event: "done",
+      thread_id: "local-thread",
+      task_id: task?.task_id,
+      status: "failed",
+      error: "The model connection dropped.",
+      error_code: "company_model_connection_lost",
+      stage: "model.provider.idle",
+      retryable: false,
+    });
+    await pending;
+    expect(store.getSnapshot(other).messages).toEqual([]);
+    expect(store.getSnapshot("local-thread").messages).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ content: "Partial report" }),
+      ]),
+    );
+    vi.mocked(bridge.status).mockResolvedValue({
+      active_tasks: [
+        {
+          task_id: task!.task_id,
+          thread_id: "local-thread",
+          status: "failed",
+          error: "The model connection dropped.",
+          error_code: "company_model_connection_lost",
+          error_stage: "model.provider.idle",
+          error_retryable: false,
+        },
+      ],
+    });
+    await store.attachThread("local-thread", "expert", "local-thread");
+    const failures = store
+      .getSnapshot("local-thread")
+      .messages.filter((item) => item.status === "error");
+    expect(failures).toHaveLength(1);
+    expect(failures[0]?.errorInfo).toMatchObject({
+      code: "company_model_connection_lost",
+      stage: "model.provider.idle",
+      retryable: false,
+    });
+  } finally {
+    store.setFocusedChatSession(null);
+    store.removeSession(other);
+  }
+});
+
 it("routes live process output by tool call and replaces the preview with the final result", async () => {
   const pending = store.sendTurn(
     "local-thread",
@@ -287,7 +352,11 @@ it("imports uploaded images into the current local project before starting and r
     "key",
     attachments,
   );
+  const requestId = vi.mocked(bridge.importAttachment).mock.calls[0][0]
+    .request_id;
+  expect(requestId).toEqual(expect.any(String));
   expect(bridge.importAttachment).toHaveBeenCalledWith({
+    request_id: requestId,
     agent_id: "expert",
     workspace_path: "inbound/uploaded.png",
     filename: "uploaded.png",
@@ -301,6 +370,7 @@ it("imports uploaded images into the current local project before starting and r
     expect.objectContaining({
       text: `编辑上传的图片\n\n[file: ${file.path}]`,
       local_attachments: [file],
+      task_id: requestId,
     }),
   );
   expect(store.getSnapshot("local-thread").messages[0].attachments).toEqual([
@@ -476,6 +546,7 @@ it("inserts into the active native task and waits for its final completion", asy
     text: "Use 42",
     expected_turn_id: "turn1",
     client_pending_id: "draft1",
+    request_id: "draft1",
   });
   expect(
     store
@@ -994,6 +1065,50 @@ it("reattaches to a native task after a page reload without replaying start", as
   expect(websocket).not.toHaveBeenCalled();
 });
 
+it.each([false, true])(
+  "restores one diagnostic on reattach when a live done event was also received: %s",
+  async (liveDone) => {
+    const task = { task_id: "task", thread_id: "local-thread" };
+    vi.mocked(bridge.status).mockImplementation(async () => {
+      if (liveDone)
+        listener?.({
+          event: "done",
+          ...task,
+          status: "failed",
+          error: "company_model_timeout",
+          error_code: "company_model_timeout",
+          request_id: "server-1",
+          stage: "model.provider.idle",
+          retryable: false,
+        });
+      return {
+        active_tasks: [
+          {
+            ...task,
+            status: "failed",
+            request_id: "server-1",
+            error_code: "company_model_timeout",
+            error_stage: "model.provider.idle",
+            error_retryable: false,
+          },
+        ],
+      };
+    });
+    await store.attachThread("local-thread", "expert", "local-thread");
+    await store.attachThread("local-thread", "expert", "local-thread");
+    const { messages, isStreaming } = store.getSnapshot("local-thread");
+    expect(messages).toHaveLength(1);
+    expect(messages[0]?.errorInfo).toMatchObject({
+      code: "company_model_timeout",
+      request_id: "server-1",
+      stage: "model.provider.idle",
+      retryable: false,
+    });
+    expect(isStreaming).toBe(false);
+    expect(bridge.start).not.toHaveBeenCalled();
+  },
+);
+
 it("accepts a completed receipt after a reattached worker loses its lease", async () => {
   const task = { task_id: "task", thread_id: "local-thread" };
   vi.mocked(bridge.status)
@@ -1007,6 +1122,40 @@ it("accepts a completed receipt after a reattached worker loses its lease", asyn
     expect(store.getSnapshot("local-thread").isStreaming).toBe(false),
   );
   expect(store.getSnapshot("local-thread").messages).toHaveLength(0);
+  expect(bridge.start).not.toHaveBeenCalled();
+});
+
+it("restores a reattached task's original failure when the worker exits", async () => {
+  const task = { task_id: "task", thread_id: "local-thread" };
+  vi.mocked(bridge.status)
+    .mockResolvedValueOnce({ active_tasks: [{ ...task, status: "running" }] })
+    .mockResolvedValueOnce({
+      active_tasks: [
+        {
+          ...task,
+          status: "failed",
+          request_id: "server-1",
+          error_code: "company_model_timeout",
+          error_stage: "model.provider.idle",
+        },
+      ],
+    });
+  await store.attachThread("local-thread", "expert", "local-thread");
+  listener?.({
+    event: "runtime_exit",
+    error_code: "runtime_process_disconnected",
+    stage: "runtime_exit",
+    request_id: "worker-exit",
+  });
+  await vi.waitFor(() =>
+    expect(store.getSnapshot("local-thread").isStreaming).toBe(false),
+  );
+  expect(
+    store.getSnapshot("local-thread").messages[0]?.errorInfo,
+  ).toMatchObject({
+    request_id: "server-1",
+    stage: "model.provider.idle",
+  });
   expect(bridge.start).not.toHaveBeenCalled();
 });
 
@@ -1270,7 +1419,7 @@ it("does not resume a legacy server approval from a company desktop", async () =
     { type: "approve" },
   ]);
   expect(fetch).not.toHaveBeenCalled();
-  expect(store.getSnapshot("local-thread").messages.at(-1)?.content).toContain(
+  expect(store.getSnapshot("local-thread").actionNotice?.text).toContain(
     "仅供查看",
   );
 });
@@ -1309,6 +1458,7 @@ it("shows a native approval, resumes through IPC, and retains the live subscript
     "local-one",
   );
   expect(bridge.resumeHitl).toHaveBeenCalledWith({
+    request_id: expect.any(String),
     thread_id: "local-thread",
     pending_id: "local-one",
     decisions: [{ type: "approve" }],

@@ -56,6 +56,7 @@ test('runtime IPC keeps credentials and initialization native and scopes events 
  const values=[];const unsubscribe=bridge.subscribe(value=>values.push(value));
  const started=bridge.start({task_id:'task',thread_id:'thread',text:'你好'});
  assert.match(p.events[0],/:runtime:secret-page-nonce:2:start:/);
+ assert.equal(JSON.parse(decodeURIComponent(p.events[0].split(':').at(-1))).request_id, 'task');
  p.dom.window.__mossworkRuntimeReply('wrong',{id:'2',result:{task_id:'foreign'}});
  p.dom.window.__mossworkRuntimeReply('secret-page-nonce',{id:'2',result:{task_id:'task'}});
  assert.equal((await started).task_id,'task');
@@ -79,7 +80,8 @@ test('image preview passes only receipt fields through nonce IPC without remote 
  const result=bridge.previewImage({path:'/work/image.png',sha256:'a'.repeat(64)});
  assert.match(p.events[0],/:runtime:secret-page-nonce:2:preview_image:/);
  const params=JSON.parse(decodeURIComponent(p.events[0].split(':').at(-1)));
- assert.deepEqual(params,{path:'/work/image.png',sha256:'a'.repeat(64)});
+ assert.match(params.request_id, /^[a-f0-9]{32}$/);
+ assert.deepEqual(params,{path:'/work/image.png',sha256:'a'.repeat(64),request_id:params.request_id});
  p.dom.window.__mossworkRuntimeReply('wrong',{id:'2',result:{data_url:'foreign'}});
  p.dom.window.__mossworkRuntimeReply('secret-page-nonce',{id:'2',result:{data_url:'data:image/png;base64,AQ==',width:1,height:1}});
  assert.equal((await result).data_url,'data:image/png;base64,AQ==');p.dom.window.close();

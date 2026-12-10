@@ -8,6 +8,7 @@ import pytest
 from fastapi import FastAPI
 
 from octop.api.app import _install_exception_handlers
+from octop.api.middleware.error_context import ErrorContextMiddleware
 from octop.api.middleware.jwt_auth import install
 from octop.api.routers.company_runtime import router
 from octop.config import MossworkConfig
@@ -54,6 +55,7 @@ def company(tmp_path):
         )
     server = SimpleNamespace(_started=True, services=services)
     app = FastAPI()
+    app.add_middleware(ErrorContextMiddleware)
     app.state.mosswork_server = server
     app.include_router(router, prefix="/api")
     _install_exception_handlers(app)

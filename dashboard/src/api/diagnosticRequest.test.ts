@@ -13,10 +13,20 @@ describe("API diagnostics", () => {
       status: 500,
       headers: { "X-mosswork-Request-Id": "request-1" },
     });
-    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(response));
-    const result = await diagnosticFetch("/api/test", {});
+    const fetch = vi.fn().mockResolvedValue(response);
+    vi.stubGlobal("fetch", fetch);
+    const result = await diagnosticFetch("/api/test", {
+      headers: { "X-mosswork-Request-Id": "request-1" },
+    });
+    expect(
+      new Headers(fetch.mock.calls[0][1].headers).get("X-mosswork-Request-Id"),
+    ).toBe("request-1");
     const error = diagnosticHttpError(result, await result.text());
     expect(error.message).toContain("INTERNAL_ERROR");
+    expect(error).toMatchObject({
+      errorCode: "INTERNAL_ERROR",
+      requestId: "request-1",
+    });
     expect((error as Error & { cause: Error }).cause.stack).toContain(
       "API request initiated here",
     );
@@ -32,7 +42,7 @@ describe("API diagnostics", () => {
     vi.stubGlobal("fetch", vi.fn().mockRejectedValue(timeout));
     await expect(diagnosticFetch("/api/test", {})).rejects.toBe(timeout);
     expect(output).toHaveBeenCalledWith(
-      "[API transport failure]",
+      expect.stringMatching(/^\[API transport failure\] request_id=[\w-]+$/),
       expect.any(Error),
       timeout,
     );

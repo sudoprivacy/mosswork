@@ -60,13 +60,17 @@ Other routes are JWT-gated by `api/middleware/jwt_auth.py`; the setup lockdown m
 (`api/middleware/setup_lockdown.py`) additionally blocks non-setup
 routes until the wizard finishes.
 
-`GET /api/health/errors` returns the latest 200 local error records with original
-exception chains, common credential patterns redacted, and error lookup ids.
-The response uses `Cache-Control: no-store`; the buffer clears on process restart.
-Python HTTP responses expose `X-mosswork-Request-Id`. Unexpected failure envelopes
-may include `error.diagnostic_id`, which identifies the private log record without
-exposing its stack. See [error diagnostics](error-diagnostics.md) for log locations
-and model timeout budgets.
+`GET /api/health/errors` pages through the latest 200 local error records. Each
+record includes the original exception chain with credential patterns redacted
+and any existing `request_id`, `thread_id`, `task_id`, and `run_id`. Use
+`identifier` to match any of these IDs or give `before` the last record's
+`cursor` to load the next page. The response uses `Cache-Control: no-store`
+and the buffer clears on process restart.
+
+Send `X-mosswork-Request-Id` to carry an existing request ID into HTTP handlers.
+The response echoes it. WebSocket turns carry their request ID as
+`client_request_id`. Private logs retain the original error stacks. See
+[error diagnostics](error-diagnostics.md) for log locations and model timeout budgets.
 
 `GET /api/company-runtime/capabilities` advertises the runtime protocol, checkpoint
 format and supported features. The desktop worker requires protocol `1`, checkpoint

@@ -27,6 +27,7 @@ from octop.infra.errors import ErrorCode, MossworkError
 from octop.infra.users.identity import User
 from octop.infra.users.permissions import effective_permissions, user_has_permission
 from octop.infra.users.profile_avatar import profile_avatar_url
+from octop.infra.utils.error_context import request_id
 
 logger = logging.getLogger(__name__)
 
@@ -367,12 +368,15 @@ class CommunicationBridge:
         }
         if any(k not in allowed_query for k, _ in query):
             raise MossworkError(ErrorCode.SLASH_BAD_ARGS, "unsupported communication query")
+        headers = {"Authorization": f"Bearer {token}", "Content-Type": content_type}
+        if identifier := request_id.get():
+            headers["X-mosswork-Request-Id"] = identifier
         request = self._http.build_request(
             method,
             self.url + "/api/app/v1" + path,
             params=httpx.QueryParams(tuple(query)),
             content=content,
-            headers={"Authorization": f"Bearer {token}", "Content-Type": content_type},
+            headers=headers,
         )
         try:
             return await self._http.send(request, stream=True)
