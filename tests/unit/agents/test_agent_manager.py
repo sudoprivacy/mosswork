@@ -1391,9 +1391,15 @@ def test_build_harness_config_without_default_model(manager: AgentManager) -> No
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("failure_type", [TypeError, httpx.ReadTimeout])
+@pytest.mark.parametrize(
+    ("failure_type", "description"),
+    [
+        (TypeError, "The response could not be completed."),
+        (httpx.ReadTimeout, "The model did not respond in time."),
+    ],
+)
 async def test_model_retry_exhaustion_fails_background_job(
-    manager: AgentManager, failure_type: type[Exception]
+    manager: AgentManager, failure_type: type[Exception], description: str, caplog
 ) -> None:
     from langchain.agents.middleware import ModelRetryMiddleware
     from langchain_core.messages import AIMessage
@@ -1424,7 +1430,9 @@ async def test_model_retry_exhaustion_fails_background_job(
     # Exhausted retries become a model-visible prompt, not a raised exception.
     response = await retry.awrap_model_call(None, fail)
     text = str(response.result[0].content)
-    assert "provider unavailable" in text
+    assert description in text
+    assert "provider unavailable" not in text
+    assert any(record.exc_info and record.exc_info[1] is failure for record in caplog.records)
     assert "[model_call_failed]" in text
     assert attempts == cfg.model_retry_max_retries + 1
     attempts = 0
@@ -1457,12 +1465,13 @@ async def test_model_retry_exhaustion_fails_background_job(
     assert msg.status == "failed"
     event = processor.on_reply.call_args.args[0]
     assert event.status == "failed"
-    assert "provider unavailable" in event.error_text
+    assert description in event.error_text
+    assert "provider unavailable" not in event.error_text
     assert processor.compose_followup.call_args.kwargs["result_text"] is None
     assert processor.compose_followup.call_args.kwargs["error_text"] == event.error_text
 
 
-def test_model_retry_sync_failure_and_recovery(manager: AgentManager) -> None:
+def test_model_retry_sync_failure_and_recovery(manager: AgentManager, caplog) -> None:
     from langchain.agents.middleware import ModelResponse, ModelRetryMiddleware
     from langchain_core.messages import AIMessage
 
@@ -1472,7 +1481,9 @@ def test_model_retry_sync_failure_and_recovery(manager: AgentManager) -> None:
     failure = TypeError("model failed")
     handler = MagicMock(side_effect=failure)
     exhausted = retry.wrap_model_call(None, handler)
-    assert "model failed" in str(exhausted.result[0].content)
+    assert "The response could not be completed." in str(exhausted.result[0].content)
+    assert "model failed" not in str(exhausted.result[0].content)
+    assert any(record.exc_info and record.exc_info[1] is failure for record in caplog.records)
     assert "[model_call_failed]" in str(exhausted.result[0].content)
     assert handler.call_count == cfg.model_retry_max_retries + 1
     response = ModelResponse(result=[AIMessage(content="recovered")])

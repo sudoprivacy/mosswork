@@ -98,7 +98,14 @@ for line in sys.stdin:
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer process.Close()
+	defer func() {
+		process.Close()
+		select {
+		case <-process.Done():
+		case <-time.After(5 * time.Second):
+			t.Error("worker did not finish writing logs before cleanup")
+		}
+	}()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	read := func() (int, string) {
