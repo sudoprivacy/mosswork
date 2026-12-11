@@ -174,7 +174,40 @@ def test_independent_listeners_and_material(site, monkeypatch, public, control):
             ca[0].public_bytes(serialization.Encoding.PEM)
         )
     site.issue(config, "issue", "")
-    services = render(site, config, ["edge", NODE], monkeypatch)
+    services = render(
+        site, config, ["pg", "communication", "control", "web", "edge", NODE], monkeypatch
+    )
+    for role, key, internal in (
+        ("pg", "PG_ENDPOINT", 5432),
+        ("communication", "IM_ENDPOINT", 8090),
+        ("control", "CONTROL_ENDPOINT", 8088),
+        ("web", "WEB_ENDPOINT", 8088),
+    ):
+        assert services[role]["ports"] == [f"{config[key].split(':')[1]}:{internal}"]
+    for role in ("edge", NODE):
+        assert services[role]["network_mode"] == "host" and "ports" not in services[role]
+    worker = config["WORKERS"][NODE]
+    command = services[NODE]["command"]
+    assert command[command.index("--host") + 1] == "0.0.0.0"
+    assert (
+        f"http://127.0.0.1:{worker['port']}/api/health/ready"
+        in services[NODE]["healthcheck"]["test"]
+    )
+    assert (
+        services["web"]["environment"]["MOSSWORK_WORKER_URL"]
+        == f"http://{worker['ip']}:{worker['port']}"
+    )
+    assert (
+        services["web"]["environment"]["MOSSWORK_CONTROL_URL"]
+        == "http://" + config["CONTROL_ENDPOINT"]
+    )
+    assert (
+        services["control"]["environment"]["MOSSWORK_IM_URL"] == "http://" + config["IM_ENDPOINT"]
+    )
+    assert (
+        "@" + config["PG_ENDPOINT"] + "/mosswork"
+        in services["control"]["environment"]["MOSSWORK_DATABASE_URL"]
+    )
     env = services[NODE]["environment"]
     assert env["MOSSWORK_CONTROL_URL"] == f"{control}://control.test:8091"
     value = site.material(config, NODE)
@@ -187,9 +220,11 @@ def test_independent_listeners_and_material(site, monkeypatch, public, control):
         assert "MOSSWORK_TRUSTED_HTTP_ORIGIN" not in env
     conf = (site.STATE.parent / "data/edge/nginx/site.conf").read_text()
     for side, scheme, port in (("public", public, 8080), ("control", control, 8091)):
-        listen = f"listen {config['EDGE_IP']}:{port}" + (" ssl;" if scheme == "https" else ";")
+        listen = f"listen {port}" + (" ssl;" if scheme == "https" else ";")
         assert listen in conf
         assert (f"/tls/{side}-key.pem" in conf) == (scheme == "https")
+    for key in ("WEB_ENDPOINT", "CONTROL_ENDPOINT"):
+        assert f"proxy_pass http://{config[key]};" in conf
     assert "location ^~ /_cluster/ { return 404; }" in conf
     assert "location ^~ /_cluster/worker/ {" in conf
     assert f"allow {config['WORKERS'][NODE]['ip']};" in conf

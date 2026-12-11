@@ -87,7 +87,7 @@ CI 复用同一个源码导出构建镜像，固定第三方镜像 digest，写�
 
 每次命令只操作本机。控制机组合是默认入口。分机部署时同一包支持 `./deploy.sh --role pg`、`--role control`、`--role web` 等单独调用。Compose 中的服务名只用于同机容器。跨机连接使用安装目录的 `.env` 中的显式地址、端口及协议。有多台控制面主机时，先在指定站点管理机执行一次 `./init.sh --prepare-site`，向每台机器分发按角色裁剪的材料。具体顺序为 `pg` 就绪 → `control --defer-init` 准备 → `init.sh --role control --migrate-only` 完成两库迁移 → `communication` 就绪 → `init.sh --role control` 完成初始化并开放 Control → `web`、`edge`、`worker`。迁移作业只依赖数据库可达，通信服务启动不必等待 Control 提供 HTTP 服务。
 
-Edge 与 Worker 使用 Linux host 网络。Edge 直接在本机 `EDGE_IP` 上监听两个 URL 指定的端口，按私网 `WEB_ENDPOINT`、`CONTROL_ENDPOINT` 转发。Worker 进程和就绪探针使用 `WORKERS` 内的同一个 IP 和端口。Web 直接访问该地址。Web、Control 将各自的宿主私网端口映射到容器的 `8088`，PG 和通信分别映射到容器的 `5432`、`8090`。地址必须属于对应宿主机，同一 IP 上的监听端口必须互异。
+Edge 与 Worker 使用 Linux host 网络，在所有 IPv4 接口监听。Edge 取两个 URL 的端口，按完整的 `WEB_ENDPOINT`、`CONTROL_ENDPOINT` 转发。Worker 取 `WORKERS` 中本节点的端口，本机就绪探针访问回环地址，Web 使用节点私网 IP 和端口。Web、Control、自部署 PG 和通信使用 `宿主端口:容器端口` 发布，目标容器端口分别为 8088、8088、5432、8090。同一宿主机上所有角色的监听端口必须互异。
 
 下例按一台控制机、两台执行机填写。将示例地址换成本站可达的 RFC 1918 IPv4。员工侧 DNS 将员工域名指向 Edge。
 
