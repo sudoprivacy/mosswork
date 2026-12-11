@@ -1,0 +1,18 @@
+services:
+  egress:
+    image: python:3.12-alpine
+    entrypoint: ["python", "-I", "-B", "/app/proxy.py"]
+    environment:
+      MOSSWORK_CONNECTOR_ALLOWED_HOSTS: ${MOSSWORK_CONNECTOR_ALLOWED_HOSTS:-registry.npmjs.org}
+    restart: unless-stopped
+    volumes:
+      - socket:/run/egress
+      - ./proxy.py:/app/proxy.py:ro
+    read_only: true
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 96m
+    pids_limit: 32
+volumes:
+  socket:
+    name: mosswork_connector_proxy

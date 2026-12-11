@@ -32,6 +32,7 @@ from moss_harness.backends.local_shell import (
     rewrite_virtual_paths_in_command,
 )
 from moss_harness.backends.thread_directory import active_thread_directory
+from moss_harness.runtime_env import command_service_env
 
 logger = logging.getLogger(__name__)
 
@@ -227,7 +228,7 @@ class BubbledLocalShellBackend(HarnessLocalShellBackend):
                 stdin=subprocess.DEVNULL,
                 text=True,
                 timeout=effective_timeout,
-                env=self._env,
+                env={**self._env, **(command_service_env.get() or {})},
             )
             return format_execute_result(result, max_output_bytes=self._max_output_bytes)
         except FileNotFoundError as exc:

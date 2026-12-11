@@ -96,9 +96,21 @@ class HitlPendingStore:
             ):
                 continue
             existing.status = "expired"
-        pending_id = secrets.token_hex(2)
-        while pending_id in self._records:
+        if (
+            channel_type == "dashboard"
+            and len(action_requests) == 1
+            and action_requests[0].get("name") == "mosswork_credential_request"
+            and isinstance((action_requests[0].get("args") or {}).get("request_id"), str)
+        ):
+            # Rebuilding a credential card from its checkpoint must preserve the button's target.
+            import hashlib
+
+            identity = (user_id, agent_id, thread_id, action_requests[0]["args"]["request_id"])
+            pending_id = "credential-" + hashlib.sha256(json.dumps(identity).encode()).hexdigest()
+        else:
             pending_id = secrets.token_hex(2)
+            while pending_id in self._records:
+                pending_id = secrets.token_hex(2)
         record = HitlPendingRecord(
             pending_id=pending_id,
             thread_id=thread_id,

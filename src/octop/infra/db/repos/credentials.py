@@ -154,6 +154,9 @@ class CredentialBindingRow:
     created_at: int
     updated_at: int
 
+    scope_key: str = ""
+    valid_until: int | None = None
+
     @classmethod
     def from_row(cls, r: DbRow) -> CredentialBindingRow:
         return cls(
@@ -171,6 +174,8 @@ class CredentialBindingRow:
             created_by=r["created_by"],
             created_at=r["created_at"],
             updated_at=r["updated_at"],
+            scope_key=_optional(r, "scope_key") or "",
+            valid_until=_optional(r, "valid_until"),
         )
 
 
@@ -325,7 +330,7 @@ class CredentialRepo:
         with self._db.connect() as conn:
             rows = conn.execute(
                 "SELECT * FROM credentials"
-                " WHERE status != 'deleted'"
+                " WHERE task_only = 0 AND status != 'deleted'"
                 "   AND ((scope_type = 'user' AND owner_user_id = ?)"
                 "     OR scope_type = 'company'"
                 "     OR (scope_type = 'department' AND id IN"
@@ -339,7 +344,7 @@ class CredentialRepo:
     def list_admin(
         self, *, scope_type: str | None = None, template_id: str | None = None
     ) -> list[CredentialRow]:
-        sql = "SELECT * FROM credentials WHERE status != 'deleted'"
+        sql = "SELECT * FROM credentials WHERE task_only = 0 AND status != 'deleted'"
         params: list[Any] = []
         if scope_type:
             sql += " AND scope_type = ?"
@@ -443,49 +448,33 @@ class CredentialBindingRepo:
         binding_alias: str,
         created_by: str,
     ) -> CredentialBindingRow:
-        # SELECT-then-write instead of ON CONFLICT: the unique key contains a
-        # nullable agent_id, and NULL never matches in conflict detection.
-        # The NULL check is branched in code: PostgreSQL rejects both `IS ?`
-        # (placeholder after IS) and an untyped NULL parameter in `? IS NULL`.
         now = now_ts()
         with self._db.transaction() as conn:
+            # Non-agent consumers can have a NULL agent_id, which SQL treats as distinct.
+            existing = None
             if agent_id is None:
                 existing = conn.execute(
-                    "SELECT id FROM credential_bindings"
-                    " WHERE consumer_type = ? AND consumer_id = ?"
-                    "   AND binding_alias = ? AND agent_id IS NULL",
-                    (consumer_type, consumer_id, binding_alias),
-                ).fetchone()
-            else:
-                existing = conn.execute(
-                    "SELECT id FROM credential_bindings"
-                    " WHERE consumer_type = ? AND consumer_id = ?"
-                    "   AND binding_alias = ? AND agent_id = ?",
-                    (consumer_type, consumer_id, binding_alias, agent_id),
+                    "SELECT id FROM credential_bindings WHERE consumer_type=? AND consumer_id=? "
+                    "AND user_id=? AND scope_key='' AND binding_alias=? AND agent_id IS NULL",
+                    (consumer_type, consumer_id, user_id, binding_alias),
                 ).fetchone()
             if existing is not None:
-                conn.execute(
-                    "UPDATE credential_bindings SET credential_id = ?, user_id = ?,"
-                    " requirement_id = ?, requirement_digest = ?, status = 'active',"
-                    " updated_at = ? WHERE id = ?",
-                    (
-                        credential_db_id,
-                        user_id,
-                        requirement_id,
-                        requirement_digest,
-                        now,
-                        int(existing["id"]),
-                    ),
-                )
                 binding_db_id = int(existing["id"])
+                conn.execute(
+                    "UPDATE credential_bindings SET credential_id=?, requirement_id=?, "
+                    "requirement_digest=?, status='active', updated_at=? WHERE id=?",
+                    (credential_db_id, requirement_id, requirement_digest, now, binding_db_id),
+                )
             else:
                 binding_db_id = insert_returning_id(
                     conn,
-                    "INSERT INTO credential_bindings"
-                    " (binding_id, credential_id, consumer_type, consumer_id, agent_id,"
-                    "  user_id, requirement_id, requirement_digest, binding_alias,"
-                    "  status, created_by, created_at, updated_at)"
-                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?)",
+                    "INSERT INTO credential_bindings "
+                    "(binding_id, credential_id, consumer_type, consumer_id, agent_id, user_id, "
+                    "requirement_id, requirement_digest, binding_alias, status, created_by, created_at, updated_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?) "
+                    "ON CONFLICT (user_id,consumer_type,consumer_id,agent_id,binding_alias,scope_key) "
+                    "DO UPDATE SET credential_id=excluded.credential_id, requirement_id=excluded.requirement_id, "
+                    "requirement_digest=excluded.requirement_digest, status='active', updated_at=excluded.updated_at",
                     (
                         f"bind_{new_ulid().lower()}",
                         credential_db_id,
@@ -567,7 +556,12 @@ class CredentialBindingRepo:
         return map_rows(rows, CredentialBindingRow)
 
     def has_active_alias_conflict(
-        self, *, agent_id: str, binding_alias: str, exclude_binding_id: str | None = None
+        self,
+        *,
+        agent_id: str,
+        binding_alias: str,
+        user_id: int | None = None,
+        exclude_binding_id: str | None = None,
     ) -> bool:
         """True when another active binding already claims (agent_id, alias)."""
         sql = (
@@ -575,6 +569,10 @@ class CredentialBindingRepo:
             " WHERE agent_id = ? AND binding_alias = ? AND status = 'active'"
         )
         params: list[Any] = [agent_id, binding_alias]
+        sql += " AND scope_key = ''"
+        if user_id is not None:
+            sql += " AND user_id = ?"
+            params.append(user_id)
         if exclude_binding_id:
             sql += " AND binding_id != ?"
             params.append(exclude_binding_id)

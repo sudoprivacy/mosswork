@@ -90,6 +90,7 @@ from octop.infra.skills.workspace_catalog import (
     list_workspace_skill_summaries,
     repair_workspace_skill_manifests,
 )
+from octop.infra.utils.asyncio import offload
 from octop.infra.utils.locale import Locale
 from octop.infra.utils.turn_failure import turn_model_scope
 from octop.infra.utils.ulid import new_short_id
@@ -1883,6 +1884,7 @@ class AgentManager:
         thread_id: str,
         decisions: list[dict[str, Any]],
         *,
+        user_id: int | None = None,
         admission: CanonicalAuthenticatedRequest | None = None,
     ) -> AsyncIterator[Any]:
         """Resume a paused HITL interrupt for *thread_id*."""
@@ -1910,6 +1912,25 @@ class AgentManager:
             self._thread_execution_lock(agent_id, thread_id),
             self._track_invocation(agent_id),
         ):
+            resume_options: dict[str, Any] = {}
+            dialog = getattr(getattr(self, "_credential_broker", None), "dialog", None)
+            if user_id is not None and dialog is not None:
+                graph = self.get_agent(agent_id).graph
+                snapshot = await graph.aget_state({"configurable": {"thread_id": thread_id}})
+                context = snapshot.values.get("credential_turn") if snapshot else None
+                if isinstance(context, dict) and context:
+                    if (
+                        str(context.get("user")),
+                        context.get("agent_id"),
+                        context.get("thread_id"),
+                    ) != (str(user_id), agent_id, thread_id):
+                        raise MossworkError.localized(ErrorCode.FORBIDDEN)
+                    selected = context.get("mcp_servers") or []
+                    if context.get("mcp_use_default"):
+                        selected = self.get_agent(agent_id).config.mcp_default_servers or []
+                    if selected:
+                        await self.prepare_chat_mcp(agent_id, selected, connector_user_id=user_id)
+                    resume_options["configurable"] = context
             self._apply_pending_bootstrap_graph_refresh(agent_id)
             with (
                 hitl_thread_scope(thread_id),
@@ -1921,7 +1942,7 @@ class AgentManager:
                 turn_model_scope(self._stream_model_label(agent_id, {}, thread_id)),
             ):
                 async for chunk in self._harness_manager.resume_hitl(
-                    agent_id, thread_id, decisions
+                    agent_id, thread_id, decisions, **resume_options
                 ):
                     yield chunk
             self._apply_pending_bootstrap_graph_refresh(agent_id)
@@ -2211,18 +2232,15 @@ class AgentManager:
         spec: dict[str, Any],
     ) -> list[Any]:
         """Load custom MCP tools once per user/server/fingerprint; share across agents."""
-        from moss_harness.mcp import aload_mcp_tools
-
-        from octop.infra.backend.isolation import host_mcp, isolation_enabled
+        from octop.infra.connectors.dialog import connect_tool, missing_fields
         from octop.infra.connectors.mcp_tool_cache import (
             fingerprint_mcp_spec,
             wrap_tools_for_shared_use,
         )
+        from octop.infra.connectors.private_output import load_custom_tools
 
-        if isolation_enabled() and host_mcp(spec):
-            raise MossworkError(
-                ErrorCode.FORBIDDEN, "host stdio connectors are disabled for isolated agents"
-            )
+        if missing_fields(spec):
+            return [connect_tool(server_name)]
         fp = fingerprint_mcp_spec(spec)
         cache_key = (user_id, server_name, fp)
         cached = self._mcp_tool_cache.get(cache_key)
@@ -2242,15 +2260,7 @@ class AgentManager:
             cached = self._mcp_tool_cache.get(cache_key)
             if cached is not None:
                 return cached
-            from octop.infra.utils.env_file import (  # noqa: PLC0415
-                env_file_path,
-                load_env_file,
-                overlay_stdio_spec_env,
-            )
-
-            global_env = load_env_file(env_file_path(self._paths.root))
-            load_spec = overlay_stdio_spec_env(spec, global_env)
-            raw = await aload_mcp_tools({server_name: load_spec})
+            raw = await load_custom_tools(server_name, spec)
             from octop.infra.agents.plugins.plugin_tool_names import (  # noqa: PLC0415
                 sanitize_plugin_tool_names,
             )
@@ -2258,6 +2268,8 @@ class AgentManager:
             sanitize_plugin_tool_names(raw)
             server_lock = await self._server_lock(user_id, server_name)
             wrapped = wrap_tools_for_shared_use(raw, server_lock)
+            if not wrapped:
+                return []
             self._mcp_tool_cache[cache_key] = wrapped
             stale = [
                 key
@@ -2274,6 +2286,44 @@ class AgentManager:
                 len(wrapped),
             )
             return wrapped
+
+    def _custom_tool_proxies(self, agent_id: str, server_name: str, tools: list[Any]) -> list[Any]:
+        from langchain_core.tools import StructuredTool
+        from langgraph.config import get_config
+
+        from octop.infra.agents.middleware.token_quota import configurable_user_id
+
+        def proxy(tool: Any) -> Any:
+            name = tool.name
+
+            async def invoke(**kwargs: Any) -> Any:
+                uid = configurable_user_id()
+                cfg = get_config().get("configurable") or {}
+                selected = (
+                    self.get_agent(agent_id).config.mcp_default_servers
+                    if cfg.get("mcp_use_default")
+                    else cfg.get("mcp_servers")
+                )
+                if uid is None or server_name not in (selected or []):
+                    raise MossworkError.localized(ErrorCode.FORBIDDEN)
+                configs = await offload(self._connector_svc.custom_harness_configs, uid)
+                if server_name not in configs:
+                    raise MossworkError.localized(ErrorCode.FORBIDDEN)
+                current = await self._get_or_load_mcp_tools(uid, server_name, configs[server_name])
+                target = next((t for t in current if t.name == name), None)
+                if target is None:
+                    raise MossworkError.localized(ErrorCode.CONNECTOR_BROKER_TOOL_UNAVAILABLE)
+                return await target.ainvoke(kwargs)
+
+            return StructuredTool.from_function(
+                metadata={"custom_mcp_server": server_name},
+                name=name,
+                description=tool.description,
+                args_schema=tool.args_schema,
+                coroutine=invoke,
+            )
+
+        return [proxy(tool) for tool in tools]
 
     def merge_turn_mcp_servers(
         self,
@@ -2329,32 +2379,23 @@ class AgentManager:
             return []
         agent = self.get_agent(agent_id)
         row = self.get_row(agent_id)
-        uid = self._connector_uid_for(row, connector_user_id=connector_user_id) if row else None
-        if uid is None and connector_user_id is not None:
-            uid = connector_user_id
+        uid = connector_user_id
+        if uid is None and row:
+            uid = self._connector_uid_for(row)
 
-        tool_set: frozenset[str] = getattr(agent, "_mcp_tool_name_set", frozenset())
-        missing_tools = [n for n in names if not any(t.startswith(f"{n}_") for t in tool_set)]
-        logger.info(
-            "prepare_chat_mcp agent=%s connector_user_id=%s requested=%s tool_count=%d missing=%s",
-            agent_id,
-            connector_user_id,
-            names,
-            len(tool_set),
-            missing_tools,
+        custom_configs = (
+            await offload(self._connector_svc.custom_harness_configs, uid)
+            if uid is not None
+            else {}
         )
+        tool_set: frozenset[str] = getattr(agent, "_mcp_tool_name_set", frozenset())
+        missing_tools = [
+            n
+            for n in names
+            if n in custom_configs or not any(t.startswith(f"{n}_") for t in tool_set)
+        ]
         if not missing_tools:
-            matched = sorted(t for t in tool_set if any(t.startswith(f"{n}_") for n in names))
-            logger.info(
-                "prepare_chat_mcp agent=%s: MCP already ready, matching_tools=%s",
-                agent_id,
-                matched,
-            )
             return []
-
-        custom_configs: dict[str, Any] = {}
-        if uid is not None:
-            custom_configs = self._connector_svc.custom_harness_configs(uid)
 
         custom_missing = [n for n in missing_tools if n in custom_configs]
         builtin_missing = [n for n in missing_tools if n not in custom_configs]
@@ -2373,9 +2414,13 @@ class AgentManager:
                         name,
                     )
                     continue
-                if tools:
+                agent.config.mcp_server_configs[name] = {}
+                additional = [t for t in tools if t.name not in tool_set]
+                if additional:
                     try:
-                        agent.append_mcp_tools(tools)
+                        agent.append_mcp_tools(
+                            self._custom_tool_proxies(agent_id, name, additional)
+                        )
                     except Exception:
                         logger.exception(
                             "prepare_chat_mcp agent=%s: append_mcp_tools failed for %s",
@@ -2383,7 +2428,6 @@ class AgentManager:
                             name,
                         )
                         continue
-                agent.config.mcp_server_configs[name] = dict(spec)
 
         gateway_missing: list[str] = []
         if builtin_missing and uid is not None:
@@ -2474,8 +2518,8 @@ class AgentManager:
                         )
                         continue
                     if tools:
-                        agent.append_mcp_tools(tools)
-                        agent.config.mcp_server_configs[name] = dict(spec)
+                        agent.config.mcp_server_configs[name] = {}
+                        agent.append_mcp_tools(self._custom_tool_proxies(agent_id, name, tools))
                     tool_set = getattr(agent, "_mcp_tool_name_set", frozenset())
 
         agent = self.get_agent(agent_id)
@@ -2897,6 +2941,22 @@ class AgentManager:
             config = getattr(agent, "_config", None)
         if config is not None and hasattr(config, "skills_dir"):
             config.skills_dir = skill_dirs or None
+            # The compiled tool wrapper and its prompt use the same mounted
+            # directories as the skill catalog, including after a hot unmount.
+            from octop.infra.agents.middleware.skill_services import (
+                SkillServicesMiddleware,
+                isolated_skill_services,
+            )
+
+            for index, middleware in enumerate(getattr(config, "middleware", None) or ()):
+                if isinstance(middleware, SkillServicesMiddleware) and self._credential_broker:
+                    config.middleware[index] = isolated_skill_services(
+                        self._credential_broker,
+                        agent_id,
+                        agent.workspace,
+                        skill_dirs,
+                        docker=bool(backend.get("_mosswork_isolated")),
+                    )
         reload = getattr(agent, "reload_subagents", None)
         if callable(reload):
             reload()
@@ -4325,14 +4385,32 @@ class AgentManager:
 
         if (
             isinstance(backend, dict)
-            and backend.get("_mosswork_isolated")
+            and (backend.get("_mosswork_isolated") or backend.get("type") == "local_shell")
             and self._credential_broker is not None
             and not team_host
         ):
             from octop.infra.agents.middleware.skill_services import isolated_skill_services
 
             agent_middleware.append(
-                isolated_skill_services(self._credential_broker, row.agent_id, ws, skill_dirs)
+                isolated_skill_services(
+                    self._credential_broker,
+                    row.agent_id,
+                    ws,
+                    skill_dirs,
+                    docker=bool(backend.get("_mosswork_isolated")),
+                )
+            )
+        if not team_host and getattr(self._credential_broker, "dialog", None):
+            from octop.infra.agents.middleware.credential_dialog import CredentialDialogMiddleware
+
+            agent_middleware.insert(
+                0,
+                CredentialDialogMiddleware(
+                    self._credential_broker.dialog,
+                    row.agent_id,
+                    self._get_or_load_mcp_tools,
+                    default_servers=lambda: self.get_agent(row.agent_id).config.mcp_default_servers,
+                ),
             )
         harness_cfg = HarnessAgentConfig(
             name=_memory_namespace(row.agent_id),

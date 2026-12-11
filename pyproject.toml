@@ -113,6 +113,7 @@ include = [
     "src/octop/**/*.md",
     "src/octop/**/*.sql",
     "src/octop/**/*.sh",
+    "src/octop/infra/connectors/stdio_bootstrap.cjs",
     "src/octop/**/*.png",
     "src/octop/api/enterprise_console/consent.*",
     "src/octop/dashboard/**/*",

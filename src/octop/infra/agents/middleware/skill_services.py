@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
 
 from deepagents.middleware._utils import append_to_system_message
 from langchain.agents.middleware import AgentMiddleware
+from moss_harness.runtime_env import command_service_env as shell_command_env
 
 from octop.infra.agents.middleware.token_quota import configurable_user_id
 from octop.infra.credentials.broker import CredentialBroker, ScriptGrant
@@ -23,10 +25,16 @@ Prepare = Callable[[str, str], Awaitable[tuple[list[ScriptGrant], CallService] |
 
 class SkillServicesMiddleware(AgentMiddleware[Any, Any]):
     def __init__(
-        self, prepare: Prepare, roots: list[str], *, container: Callable[[], Any] | None = None
+        self,
+        prepare: Prepare,
+        roots: list[str],
+        *,
+        container: Callable[[], Any] | None = None,
+        command_env: ContextVar[dict[str, str] | None] = command_service_env,
     ):
         self.prepare = prepare
         self.container = container
+        self.command_env = command_env
         self.hint = (
             "For an installed skill with mosswork-services.json, use execute to invoke its original "
             "Python or Node script directly by its quoted absolute path in one command. The runtime "
@@ -57,20 +65,26 @@ class SkillServicesMiddleware(AgentMiddleware[Any, Any]):
             call,
             container=self.container() if self.container else None,
         ) as env:
-            token = command_service_env.set(env)
+            token = self.command_env.set(env)
             try:
                 return await handler(request)
             finally:
-                command_service_env.reset(token)
+                self.command_env.reset(token)
 
 
 def isolated_skill_services(
-    broker: CredentialBroker, agent_id: str, workspace: Any, extra: list[str]
+    broker: CredentialBroker,
+    agent_id: str,
+    workspace: Any,
+    extra: list[str],
+    *,
+    docker: bool = True,
 ) -> SkillServicesMiddleware:
     roots = execution_skill_roots(workspace, extra)
 
     def container_path(path: str) -> Path:
-        return Path(workspace.backend._map_path(workspace.resolve_path(path)))
+        resolved = workspace.resolve_path(path)
+        return Path(workspace.backend._map_path(resolved) if docker else resolved)
 
     async def prepare(slug: str, script: str) -> tuple[list[ScriptGrant], CallService] | None:
         user = configurable_user_id()
@@ -113,5 +127,6 @@ def isolated_skill_services(
     return SkillServicesMiddleware(
         prepare,
         [str(container_path(root)) for root in roots],
-        container=lambda: workspace.backend._container,
+        container=(lambda: workspace.backend._container) if docker else None,
+        command_env=command_service_env if docker else shell_command_env,
     )

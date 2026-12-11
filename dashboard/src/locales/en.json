@@ -299,6 +299,7 @@
     "CONNECTOR_NAME_TAKEN": "This connector name is already in use. Please choose another.",
     "CONNECTOR_INVALID_CREDENTIALS": "Invalid connector credentials.",
     "CONNECTOR_OAUTH_HTTPS_REQUIRED": "mosswork is currently being accessed over public HTTP, but Notion OAuth callbacks require HTTPS. Use HTTPS, or access mosswork locally through localhost or 127.0.0.1.",
+    "CONNECTOR_MCP_CONFIG_INVALID": "Invalid custom MCP configuration",
     "CONNECTOR_MCP_URL_INVALID": "Invalid MCP server URL: {{reason}}",
     "CONNECTOR_MCP_HTTPS_REQUIRED": "Public MCP server URLs must use HTTPS. Local and LAN addresses may use HTTP.",
     "CONNECTOR_KIND_UNSUPPORTED": "Unsupported connector type.",
@@ -1458,6 +1459,15 @@
     "path_outside_root": "The file path is outside this expert's storage root, so it cannot be read or written. Use a path under the storage root, or widen the storage root in expert settings (on Windows, set an explicit drive path such as D:/mosswork-data)."
   },
   "chat": {
+    "credential": {
+      "title": "Authorize this task",
+      "choose": "Credential",
+      "new": "Enter a new credential",
+      "save": "Save and bind for future tasks",
+      "continue": "Authorize and continue",
+      "cancel": "Cancel",
+      "failed": "Authorization failed. Check the credential or reopen this chat."
+    },
     "newCloudTask": "New cloud task",
     "newLocalTask": "New local task",
     "cloudExecution": "Cloud execution",
@@ -6306,7 +6316,10 @@
       "emptyName": "Server ID is required",
       "probeNeedConfig": "Fill in the configuration before probing",
       "probeOnSave": "Probe connection after save",
-      "probeOnSaveHint": "mosswork will request your MCP URL to verify connectivity. If sign-in is required, we will guide you through OAuth.",
+      "probeOnSaveHint": "Tests the HTTP endpoint or starts the stdio command in a connector container. Leave a private field empty to authorize it in chat.",
+      "probeUnauthorized": "{{name}} returned HTTP 401. Check the authentication details.",
+      "probeForbidden": "{{name}} returned HTTP 403. Check account permissions and service access policies.",
+      "probeNeedsCredential": "Fill in the private fields or authorize this connector in expert chat.",
       "probeNeedsOAuth": "This MCP requires OAuth before it can be used",
       "probeComplete": "Connection verified",
       "oauthConfigured": "OAuth authorization completed",

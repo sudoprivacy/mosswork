@@ -44,7 +44,6 @@ interface TemplateFormValues {
   header_name?: string;
   authorization_url?: string;
   token_url?: string;
-  test_method?: string;
   test_path?: string;
   remind_after_days?: number | null;
   expires_after_days?: number | null;
@@ -68,7 +67,6 @@ function templateToValues(tpl: CredentialTemplate): TemplateFormValues {
     header_name: tpl.target_policy?.header_name ?? undefined,
     authorization_url: tpl.target_policy?.authorization_url ?? undefined,
     token_url: tpl.target_policy?.token_url ?? undefined,
-    test_method: tpl.test_operation?.method,
     test_path: tpl.test_operation?.path,
     remind_after_days: tpl.rotation_policy?.remind_after_days ?? undefined,
     expires_after_days: tpl.rotation_policy?.expires_after_days ?? undefined,
@@ -188,10 +186,12 @@ export default function CredentialTemplatesPanel() {
         authorization_url: values.authorization_url ?? null,
         token_url: values.token_url ?? null,
       },
-      test_operation:
-        values.test_path && values.test_method
-          ? { method: values.test_method, path: values.test_path }
-          : null,
+      test_operation: values.test_path?.trim()
+        ? {
+            method: editing?.test_operation?.method ?? "GET",
+            path: values.test_path.trim(),
+          }
+        : null,
       rotation_policy: {
         remind_after_days: values.remind_after_days ?? null,
         expires_after_days: values.expires_after_days ?? null,

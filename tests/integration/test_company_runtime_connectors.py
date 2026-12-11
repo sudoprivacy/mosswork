@@ -248,7 +248,8 @@ async def test_custom_connector_route_uses_streamable_http_loader(company, monke
         },
     )
 
-    async def load(configs, errors=None):
+    async def load(configs, errors=None, *, log_error_details):
+        assert not log_error_details
         return [_FakeRemoteTool("custom-search_lookup")]
 
     monkeypatch.setattr("moss_harness.mcp.aload_mcp_tools", load)

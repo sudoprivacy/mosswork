@@ -104,3 +104,12 @@ async def test_streamable_http_probe_does_not_retry_an_auth_rejection(
     assert result["ok"] is False
     assert result["error_type"] == "auth"
     assert len(attempts) == 1
+
+
+@pytest.mark.parametrize("status,classification", [(401, "auth"), (403, "permission")])
+def test_custom_http_probe_distinguishes_authentication_and_permission(status, classification):
+    request = httpx.Request("POST", _URL)
+    response = httpx.Response(status, request=request)
+    exc = httpx.HTTPStatusError(response.reason_phrase, request=request, response=response)
+    result = probe._probe_mcp_http_error(exc, kind="custom-mcp")
+    assert (result["status_code"], result["error_type"]) == (status, classification)

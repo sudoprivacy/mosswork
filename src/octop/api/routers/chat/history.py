@@ -35,7 +35,7 @@ from octop.infra.agents.workspace.dir import agent_facing_workspace_dir_from_con
 from octop.infra.browser.control import pause_user_browser
 from octop.infra.errors import ErrorCode, MossworkError
 from octop.infra.execution.service import ExecutionConflict
-from octop.infra.gateway.hitl.coordinator import pending_hitl_payload
+from octop.infra.gateway.hitl.coordinator import pending_hitl_payload, restore_credential_card
 from octop.infra.gateway.threads import ThreadRegistry, thread_row_has_messages
 from octop.infra.history.service import HistoryArchive
 from octop.infra.history.trajectory.service import TrajectoryService
@@ -489,6 +489,10 @@ async def get_thread_history(
                 user=user,
             )
     effective_uid = as_user if as_user is not None else user.id
+    if not server.app_runtime.gateway.processor.hitl_coordinator.store.resolve_pending_for_thread(
+        thread_id, agent_id=agent_id, user_id=effective_uid
+    ):
+        await restore_credential_card(server, effective_uid, agent_id, thread_id)
     hitl_pending = pending_hitl_payload(
         server.app_runtime.gateway.processor.hitl_coordinator.store,
         thread_id=thread_id,

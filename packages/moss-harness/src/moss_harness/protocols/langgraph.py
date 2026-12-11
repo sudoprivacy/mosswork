@@ -123,6 +123,12 @@ def _usage_event(msg_chunk: Any, metadata: Any, node: str) -> dict[str, Any] | N
     return event
 
 
+def _turn_input(messages: list[Any]) -> dict[str, Any]:
+    # SkillsMiddleware reuses checkpointed metadata unless a fresh turn requests
+    # a reload. An approval resume continues with the interrupted turn's catalog.
+    return {"messages": messages, "skills_metadata": None}
+
+
 class LangGraphProtocol(ChatProtocol):
     """Protocol implementation that passes calls directly to a LangGraph graph."""
 
@@ -131,7 +137,7 @@ class LangGraphProtocol(ChatProtocol):
         return "langgraph"
 
     async def call(self, messages: list[BaseMessage], config: dict[str, Any]) -> dict[str, Any]:
-        result: dict[str, Any] = await self._graph.ainvoke({"messages": messages}, config=config)
+        result: dict[str, Any] = await self._graph.ainvoke(_turn_input(messages), config=config)
         return result
 
     async def stream(
@@ -142,7 +148,7 @@ class LangGraphProtocol(ChatProtocol):
     ) -> AsyncGenerator[dict[str, Any], None]:
         splitter = ThinkSplitter()
         async for chunk in self._graph.astream(
-            {"messages": messages},
+            _turn_input(messages),
             config=config,
             stream_mode=["values", "updates", "messages", "custom"],
             version="v2",
@@ -274,4 +280,4 @@ class LangGraphProtocol(ChatProtocol):
         config: dict[str, Any],
         **kwargs: Any,
     ) -> Any:
-        return await self._graph.astream_events({"messages": messages}, config=config, version="v3", **kwargs)
+        return await self._graph.astream_events(_turn_input(messages), config=config, version="v3", **kwargs)

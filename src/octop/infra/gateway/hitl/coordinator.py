@@ -181,6 +181,28 @@ def pending_hitl_payload(
     }
 
 
+async def restore_credential_card(
+    server: Any, user: int, agent: str, thread: str
+) -> HitlPendingRecord | None:
+    from octop.infra.agents.middleware.credential_dialog import pending_credential_pause
+    from octop.infra.credentials.dialog import CredentialDialog
+
+    dialog = getattr(getattr(server, "credential_broker", None), "dialog", None)
+    if not isinstance(dialog, CredentialDialog):
+        return None
+    row = server.app_runtime.gateway.thread_registry.get_thread(thread)
+    if not row or (row.user_id, row.agent_id) != (user, agent):
+        return None
+    pause = await pending_credential_pause(
+        dialog, server.app_runtime.agent_registry, user, agent, thread
+    )
+    if not pause:
+        return None
+    ctx = HitlStreamContext(thread, agent, user, row.session_key, row.channel_type or "dashboard")
+    coordinator: HitlChannelCoordinator = server.app_runtime.gateway.processor.hitl_coordinator
+    return coordinator.register_from_request(pause, ctx=ctx)
+
+
 def decision_rejection_reason(
     record: HitlPendingRecord,
     decisions: list[dict[str, Any]],

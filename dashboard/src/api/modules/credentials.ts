@@ -267,6 +267,35 @@ export function validateTemplateFields(
 }
 
 export const credentialApi = {
+  dialog: (id: string) =>
+    request<{
+      status: string;
+      skill: string;
+      template: Pick<CredentialTemplate, "name" | "owner_type" | "fields"> & {
+        kind: CredentialKind | "private_fields";
+        target_policy: { base_url: string };
+      };
+      options: Record<
+        string,
+        Pick<CredentialRow, "credential_id" | "display_name">[]
+      >;
+    }>(`/credential-requests/${encodeURIComponent(id)}`),
+  submitDialog: (
+    id: string,
+    body: {
+      save: boolean;
+      credential_id?: string;
+      field_values?: Record<string, string>;
+    },
+  ) =>
+    request<{ status: string }>(
+      `/credential-requests/${encodeURIComponent(id)}/submit`,
+      { method: "POST", body: JSON.stringify(body) },
+    ),
+  cancelDialog: (id: string) =>
+    request(`/credential-requests/${encodeURIComponent(id)}/cancel`, {
+      method: "POST",
+    }),
   listTemplates: () => request<CredentialTemplate[]>("/credential-templates"),
 
   listCredentials: () => request<CredentialRow[]>("/credentials"),

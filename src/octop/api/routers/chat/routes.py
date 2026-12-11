@@ -31,6 +31,7 @@ from octop.infra.gateway.hitl.coordinator import (
     HitlChannelCoordinator,
     HitlStreamContext,
     decision_rejection_reason,
+    restore_credential_card,
 )
 from octop.infra.gateway.hitl.format import normalize_hitl_request
 from octop.infra.gateway.hitl.store import HitlPendingRecord
@@ -283,6 +284,10 @@ async def resume_hitl(
         user_id=user.id,
         pending_id=requested_id or None,
     )
+    if pending is None and requested_id.startswith("credential-"):
+        restored = await restore_credential_card(server, user.id, agent_id, body.thread_id)
+        if restored and restored.pending_id == requested_id:
+            pending = restored
     if requested_id and pending is None:
         from octop.i18n.domains.slash import tr as slash_tr  # noqa: PLC0415
         from octop.infra.utils.locale import normalize_locale  # noqa: PLC0415

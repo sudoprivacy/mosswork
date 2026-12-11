@@ -320,9 +320,43 @@ def build_oauth_storage(
     return out
 
 
+MASKED_VALUE = "••••••••"
+
+
+def shared_definition(spec: dict[str, Any]) -> dict[str, Any]:
+    """A shared definition grants no access to the publisher's private settings."""
+    public = {k: v for k, v in spec.items() if k not in {"headers", "env", _OAUTH_KEY}}
+    for field in ("env", "headers"):
+        if spec.get(field):
+            public[field] = dict.fromkeys(spec[field], "")
+    if oauth_configured(spec) or oauth_required(spec):
+        public["headers"] = {**public.get("headers", {}), "Authorization": ""}
+    return public
+
+
+def restore_private_fields(new: dict[str, Any], old: dict[str, Any]) -> dict[str, Any]:
+    same_target = all(new.get(k) == old.get(k) for k in ("url", "command", "args", "transport"))
+    out = dict(new)
+    for field in ("headers", "env"):
+        if not isinstance(out.get(field), dict):
+            continue
+        values = dict(out[field])
+        for key, value in values.items():
+            if value == MASKED_VALUE:
+                previous = (old.get(field) or {}).get(key)
+                if not same_target or previous is None:
+                    raise ValueError("Re-enter private values for the new MCP destination")
+                values[key] = previous
+        out[field] = values
+    return out
+
+
 def redact_server_for_api(spec: dict[str, Any]) -> dict[str, Any]:
     """Remove secrets; expose oauth preview for the dashboard."""
     out = {k: v for k, v in spec.items() if k != _OAUTH_KEY}
+    for field in ("headers", "env"):
+        if isinstance(spec.get(field), dict):
+            out[field] = {k: MASKED_VALUE if v else "" for k, v in spec[field].items()}
     if oauth_configured(spec):
         oauth = oauth_tokens_from_spec(spec)
         preview: dict[str, Any] = {"configured": True}
@@ -355,7 +389,8 @@ def merge_preserved_oauth(
         spec = dict(raw)
         spec.pop(_OAUTH_KEY, None)
         old = existing.get(name)
-        if isinstance(old, dict):
+        spec = restore_private_fields(spec, old if isinstance(old, dict) else {})
+        if isinstance(old, dict) and old.get("url") == spec.get("url"):
             old_oauth = old.get(_OAUTH_KEY)
             if isinstance(old_oauth, dict) and str(old_oauth.get("access_token") or "").strip():
                 spec[_OAUTH_KEY] = dict(old_oauth)
@@ -381,6 +416,14 @@ def harness_spec_for_server(spec: dict[str, Any]) -> dict[str, Any]:
         headers.setdefault("Accept", _MCP_STREAMABLE_HTTP_ACCEPT)
         out["headers"] = headers
     return out
+
+
+def runtime_connection(spec: dict[str, Any]) -> dict[str, Any]:
+    if spec.get("transport") == "stdio":
+        from octop.infra.connectors.stdio_runner import container_connection
+
+        return container_connection(spec)
+    return spec
 
 
 def enabled_harness_configs(servers: dict[str, Any]) -> dict[str, Any]:

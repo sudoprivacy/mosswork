@@ -300,6 +300,11 @@ export function CustomMcpTab({ focusServerName }: CustomMcpTabProps) {
       delete next[card.key];
       return next;
     });
+    if (result.error_type === "credential_required") {
+      setOauthAvailable((prev) => ({ ...prev, [card.key]: false }));
+      message.info(t("connectors.customMcp.probeNeedsCredential"));
+      return;
+    }
     if (result.oauth?.available) {
       setOauthAvailable((prev) => ({ ...prev, [card.key]: true }));
       if (fromSave) {
@@ -322,7 +327,16 @@ export function CustomMcpTab({ focusServerName }: CustomMcpTabProps) {
       return;
     }
     setOauthAvailable((prev) => ({ ...prev, [card.key]: false }));
-    if (!fromSave) {
+    if (result.status_code === 401 || result.status_code === 403) {
+      message.error(
+        t(
+          result.status_code === 401
+            ? "connectors.customMcp.probeUnauthorized"
+            : "connectors.customMcp.probeForbidden",
+          { name: card.name },
+        ),
+      );
+    } else {
       message.error(result.error ?? t("connectors.probeFailed", "探测失败"));
     }
   };
@@ -342,7 +356,10 @@ export function CustomMcpTab({ focusServerName }: CustomMcpTabProps) {
       } else {
         const map = cardsToServers([card]);
         const server = map[card.name.trim()];
-        result = await connectorsApi.testCustomMcp({ server });
+        result = await connectorsApi.testCustomMcp({
+          name: card.name.trim(),
+          server,
+        });
       }
       applyProbeResult(card, result, { fromSave });
     } catch (e) {
@@ -408,7 +425,11 @@ export function CustomMcpTab({ focusServerName }: CustomMcpTabProps) {
       );
       if (probeOnSave && showProbeSection) {
         for (const card of nextCards) {
-          if (card.transport !== "streamable_http" || !card.url.trim()) {
+          if (
+            card.transport === "streamable_http"
+              ? !card.url.trim()
+              : !card.command.trim()
+          ) {
             continue;
           }
           await runProbe(card, { byName: true, fromSave: true });
@@ -615,7 +636,7 @@ export function CustomMcpTab({ focusServerName }: CustomMcpTabProps) {
           <p className={styles.customMcpFooterHint}>
             {t(
               "connectors.customMcp.probeOnSaveHint",
-              "将向您填写的 MCP 地址发起请求以验证可用性；若需登录，会引导您完成 OAuth。",
+              "测试会访问 HTTP 地址或在连接器容器中启动 stdio 命令。私有字段的值留空时，可在专家对话中授权。",
             )}
           </p>
         </div>

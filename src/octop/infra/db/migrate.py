@@ -1939,6 +1939,15 @@ def _apply_sqlite_migration(db: DatabasePool, version: int, path: Path) -> None:
         with db.connect() as conn:
             conn.execute("UPDATE _schema_version SET version = ?", (version,))
         return
+    if version == 39 and "scope_key" in _table_columns(db, "credential_bindings"):
+        # A restore may have rewound the watermark without rewinding physical tables.
+        sql = path.read_text(encoding="utf-8").split("DROP TABLE old_credential_bindings;", 1)[1]
+        _ensure_column(db, "credentials", "task_only", "INTEGER NOT NULL DEFAULT 0")
+        with db.connect() as conn:
+            conn.executescript(
+                "BEGIN;\n" + sql[sql.index("CREATE TABLE IF NOT EXISTS credential_requests") :]
+            )
+        return
     sql = path.read_text(encoding="utf-8")
     if version >= 26:
         # Development restores can retain new columns with an older watermark.

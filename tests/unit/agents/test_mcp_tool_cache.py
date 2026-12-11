@@ -190,7 +190,8 @@ async def test_prepare_chat_mcp_injects_custom_from_cache() -> None:
     assert aload.await_count == 1
     assert agent.append_mcp_tools.call_count == 1
     mgr.reload_connectors.assert_not_awaited()
-    assert agent.config.mcp_server_configs["deepwiki"]["transport"] == "streamable_http"
+    # Only the dispatch proxy belongs to the shared graph. Connection details remain user-scoped.
+    assert agent.config.mcp_server_configs["deepwiki"] == {}
     injected = agent.append_mcp_tools.call_args.args[0]
     assert isinstance(injected[0], StructuredTool)
 
