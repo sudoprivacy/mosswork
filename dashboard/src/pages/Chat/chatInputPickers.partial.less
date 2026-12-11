@@ -680,7 +680,7 @@
 
 .expertAgentAvatar {
   flex-shrink: 0;
-  border-radius: 50%;
+  border-radius: 6px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -1086,6 +1086,61 @@
   &:hover,
   &:active {
     background: var(--fn-bg-hover, rgba(0, 0, 0, 0.04));
+  }
+
+  &:disabled {
+    color: var(--fn-text-quaternary);
+    cursor: default;
+    background: transparent;
+  }
+
+  &:focus-visible {
+    outline: 2px solid var(--fn-color-brand);
+    outline-offset: -2px;
+  }
+}
+
+.composerPolicyMenu {
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--fn-border-secondary);
+}
+
+.composerSettingsPanel {
+  width: min(380px, calc(100vw - 32px));
+  max-height: min(60vh, 480px);
+  overflow: auto;
+}
+
+.composerSettingsTabs {
+  display: flex;
+  gap: 4px;
+  padding: 0 0 8px;
+  border-bottom: 1px solid var(--fn-border-secondary);
+  margin-bottom: 6px;
+}
+
+.composerSettingsTab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 4px 10px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--fn-text-secondary);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+
+  &[aria-pressed="true"] {
+    color: var(--fn-text-brand);
+    background: var(--fn-color-brand-bg);
+  }
+
+  &:focus-visible {
+    outline: 2px solid var(--fn-color-brand);
+    outline-offset: -2px;
   }
 }
 

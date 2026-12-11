@@ -17,6 +17,8 @@ import { useConversationPageVisible } from "../../hooks/useConversationPageVisib
 
 const mount = vi.hoisted(() => ({ agent: vi.fn(), company: vi.fn() }));
 const identity = vi.hoisted(() => ({ id: 1 }));
+const layout = vi.hoisted(() => ({ mobile: false, mode: "classic" }));
+const setChatSidebarOpen = vi.hoisted(() => vi.fn());
 
 function Page({ tab }: { tab: "agent" | "company" }) {
   const location = useLocation();
@@ -50,11 +52,11 @@ vi.mock("../../pages/Contacts", () => ({
   default: () => <Page tab="company" />,
 }));
 vi.mock("../Sidebar", () => ({
-  default: function SidebarNavigation() {
+  default: function SidebarNavigation({ collapsed }: { collapsed: boolean }) {
     const navigate = useNavigate();
     const conversationPath = useConversationNavigation();
     return (
-      <nav>
+      <nav data-testid="workspace-menu" data-collapsed={String(collapsed)}>
         <button onClick={() => navigate(conversationPath("/contacts"))}>
           Company
         </button>
@@ -66,7 +68,11 @@ vi.mock("../Sidebar", () => ({
   },
 }));
 vi.mock("../Header", () => ({ default: () => null }));
-vi.mock("../../components/RailEdgeControl", () => ({ default: () => null }));
+vi.mock("../../components/RailEdgeControl", () => ({
+  default: ({ onToggle }: { onToggle: () => void }) => (
+    <button onClick={onToggle}>Toggle workspace menu</button>
+  ),
+}));
 vi.mock("../../components/PrivateExpertBoundary", () => ({
   default: ({ children }: { children: ReactNode }) => children,
 }));
@@ -83,7 +89,9 @@ vi.mock("../../context/ServiceRestartContext", () => ({
 vi.mock("../../context/BackupOperationContext", () => ({
   BackupOperationProvider: ({ children }: { children: ReactNode }) => children,
 }));
-vi.mock("../../hooks/useIsMobile", () => ({ useIsMobile: () => false }));
+vi.mock("../../hooks/useIsMobile", () => ({
+  useIsMobile: () => layout.mobile,
+}));
 vi.mock("../../hooks/useKeyboardOffset", () => ({
   useKeyboardOffset: () => undefined,
 }));
@@ -91,10 +99,10 @@ vi.mock("../../hooks/useDashboardPushToast", () => ({
   useDashboardPushToast: () => undefined,
 }));
 vi.mock("../../context/LayoutModeContext", () => ({
-  useLayoutMode: () => ({ layoutMode: "classic" }),
+  useLayoutMode: () => ({ layoutMode: layout.mode }),
 }));
 vi.mock("../../pages/Chat/hooks/useChatSidebarState", () => ({
-  useChatSidebarOpen: () => [true, vi.fn()],
+  useChatSidebarOpen: () => [true, setChatSidebarOpen],
 }));
 vi.mock("../../pages/Chat/components/ChatSidebarPanel", () => ({
   EXPAND_CHAT_RAIL_EVENT: "expand-chat",
@@ -144,6 +152,86 @@ beforeEach(() => {
   mount.agent.mockClear();
   mount.company.mockClear();
   identity.id = 1;
+  layout.mobile = false;
+  layout.mode = "classic";
+  setChatSidebarOpen.mockClear();
+  localStorage.clear();
+});
+
+it("defaults the task workspace menu to collapsed while keeping history visible", () => {
+  localStorage.setItem("mosswork:sidebar:collapsed", "false");
+  render(<Workspace />);
+  expect(screen.getByTestId("workspace-menu")).toHaveAttribute(
+    "data-collapsed",
+    "true",
+  );
+  expect(document.getElementById("mosswork-chat-history-rail")).toBeVisible();
+  expect(setChatSidebarOpen).not.toHaveBeenCalled();
+});
+
+it("keeps a manual workspace expansion through thread switches and reloads", () => {
+  const view = render(<Workspace />);
+  fireEvent.click(
+    screen.getByRole("button", { name: "Toggle workspace menu" }),
+  );
+  fireEvent.click(screen.getByText("Second thread"));
+  expect(screen.getByTestId("workspace-menu")).toHaveAttribute(
+    "data-collapsed",
+    "false",
+  );
+  expect(localStorage.getItem("mosswork:chat-nav:collapsed")).toBe("false");
+  expect(localStorage.getItem("mosswork:sidebar:collapsed")).toBeNull();
+  view.unmount();
+  render(<Workspace />);
+  expect(screen.getByTestId("workspace-menu")).toHaveAttribute(
+    "data-collapsed",
+    "false",
+  );
+  expect(setChatSidebarOpen).not.toHaveBeenCalled();
+});
+
+it("keeps other pages' workspace preference separate from task conversations", () => {
+  render(<Workspace />);
+  fireEvent.click(screen.getByRole("button", { name: "Company" }));
+  expect(screen.getByTestId("workspace-menu")).toHaveAttribute(
+    "data-collapsed",
+    "false",
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Agent" }));
+  expect(screen.getByTestId("workspace-menu")).toHaveAttribute(
+    "data-collapsed",
+    "true",
+  );
+});
+
+it("opens chat history without expanding the workspace menu", () => {
+  render(<Workspace />);
+  fireEvent(window, new Event("expand-chat"));
+  expect(setChatSidebarOpen).toHaveBeenCalledWith(true);
+  expect(screen.getByTestId("workspace-menu")).toHaveAttribute(
+    "data-collapsed",
+    "true",
+  );
+});
+
+it("keeps the minimal layout expanded because its menu contains chat history", () => {
+  layout.mode = "minimal";
+  render(<Workspace />);
+  expect(screen.getByTestId("workspace-menu")).toHaveAttribute(
+    "data-collapsed",
+    "false",
+  );
+});
+
+it("keeps mobile navigation collapsed without changing desktop preferences", () => {
+  layout.mobile = true;
+  localStorage.setItem("mosswork:chat-nav:collapsed", "false");
+  render(<Workspace />);
+  expect(screen.getByTestId("workspace-menu")).toHaveAttribute(
+    "data-collapsed",
+    "true",
+  );
+  expect(localStorage.getItem("mosswork:chat-nav:collapsed")).toBe("false");
 });
 
 it("keeps both pages and drafts mounted while switching Agent/company repeatedly", async () => {

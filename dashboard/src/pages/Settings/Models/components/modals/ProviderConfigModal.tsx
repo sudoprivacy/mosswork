@@ -39,6 +39,7 @@ import { ModelListEditor } from "./ModelListEditor";
 import { StreamUsageAdvanced } from "../StreamUsageAdvanced";
 import { TestStreamHint } from "../TestStreamHint";
 import styles from "../../index.module.less";
+import configStyles from "../../../../../components/ConfigurationDrawer.module.less";
 
 const POLL_INTERVAL_MS = 3000;
 
@@ -976,6 +977,7 @@ export function ProviderConfigModal({
 
   return (
     <Drawer
+      rootClassName={configStyles.drawer}
       title={t("models.configureProviderTitle", { name: provider.name })}
       open={open}
       onClose={onClose}
@@ -983,7 +985,7 @@ export function ProviderConfigModal({
       placement="right"
       destroyOnHidden
       footer={
-        <div className={styles.modalFooter}>
+        <div className={`${styles.modalFooter} ${configStyles.footer}`}>
           <div className={styles.modalFooterLeft}>
             {hasApiKey && !isOnnx && (
               <Button danger size="small" onClick={handleRevoke}>
@@ -1005,106 +1007,114 @@ export function ProviderConfigModal({
         </div>
       }
     >
-      {/* ===== Provider connection form ===== */}
-      <Form
-        form={form}
-        layout="vertical"
-        onValuesChange={() => setFormDirty(true)}
-      >
-        <Form.Item
-          name="kind"
-          label={t("models.kindLabel")}
-          rules={[{ required: true }]}
+      <section className={configStyles.section}>
+        <h3 className={configStyles.sectionTitle}>{t("experts.basicInfo")}</h3>
+        {/* ===== Provider connection form ===== */}
+        <Form
+          form={form}
+          layout="vertical"
+          onValuesChange={() => setFormDirty(true)}
         >
-          <Input disabled style={{ color: "var(--fn-text-secondary)" }} />
-        </Form.Item>
+          <Form.Item
+            name="kind"
+            label={t("models.kindLabel")}
+            rules={[{ required: true }]}
+          >
+            <Input disabled style={{ color: "var(--fn-text-secondary)" }} />
+          </Form.Item>
 
-        {!isOnnx && (
-          <>
-            <Form.Item
-              name="base_url"
-              label="Base URL"
-              extra={t("models.baseUrlExtra")}
-            >
-              <Input placeholder="https://api.openai.com/v1" />
-            </Form.Item>
+          {!isOnnx && (
+            <>
+              <Form.Item
+                name="base_url"
+                label="Base URL"
+                extra={t("models.baseUrlExtra")}
+              >
+                <Input placeholder="https://api.openai.com/v1" />
+              </Form.Item>
 
-            <Form.Item name="api_key" label="API Key" extra={apiKeyExtra}>
-              <Input.Password
-                placeholder={apiKeyPlaceholder}
-                visibilityToggle
-              />
-            </Form.Item>
-          </>
-        )}
-
-        {/* Default model — Select from the models list, or type freely */}
-        <Form.Item
-          name="model"
-          label={t("models.defaultModelLabel")}
-          extra={
-            isOnnx
-              ? t("models.defaultModelDownloadedOnly")
-              : t(
-                  "models.defaultModelExtra",
-                  "测试连接时使用此模型；留空则使用第一个已启用的模型",
-                )
-          }
-        >
-          {draftModels.length ? (
-            <Select
-              showSearch
-              allowClear
-              placeholder={
-                isOllama || isOnnx
-                  ? t("models.defaultModelDownloadedOnly")
-                  : t("models.defaultModelPlaceholder")
-              }
-              options={(isOllama || isOnnx
-                ? draftModels.filter((m) => downloadedIds.includes(m.id))
-                : draftModels
-              ).map((m) => ({
-                value: m.id,
-                label: m.name !== m.id ? `${m.name} (${m.id})` : m.id,
-              }))}
-              notFoundContent={
-                isOllama || isOnnx
-                  ? t("models.defaultModelNeedDownload")
-                  : undefined
-              }
-            />
-          ) : (
-            <Input placeholder={t("models.defaultModelPlaceholder")} />
+              <Form.Item name="api_key" label="API Key" extra={apiKeyExtra}>
+                <Input.Password
+                  placeholder={apiKeyPlaceholder}
+                  visibilityToggle
+                />
+              </Form.Item>
+            </>
           )}
-        </Form.Item>
 
-        <Form.Item name="note" label={t("models.noteLabel")}>
-          <Input.TextArea rows={2} placeholder={t("models.notePlaceholder")} />
-        </Form.Item>
+          {/* Default model — Select from the models list, or type freely */}
+          <Form.Item
+            name="model"
+            label={t("models.defaultModelLabel")}
+            extra={
+              isOnnx
+                ? t("models.defaultModelDownloadedOnly")
+                : t(
+                    "models.defaultModelExtra",
+                    "测试连接时使用此模型；留空则使用第一个已启用的模型",
+                  )
+            }
+          >
+            {draftModels.length ? (
+              <Select
+                showSearch
+                allowClear
+                placeholder={
+                  isOllama || isOnnx
+                    ? t("models.defaultModelDownloadedOnly")
+                    : t("models.defaultModelPlaceholder")
+                }
+                options={(isOllama || isOnnx
+                  ? draftModels.filter((m) => downloadedIds.includes(m.id))
+                  : draftModels
+                ).map((m) => ({
+                  value: m.id,
+                  label: m.name !== m.id ? `${m.name} (${m.id})` : m.id,
+                }))}
+                notFoundContent={
+                  isOllama || isOnnx
+                    ? t("models.defaultModelNeedDownload")
+                    : undefined
+                }
+              />
+            ) : (
+              <Input placeholder={t("models.defaultModelPlaceholder")} />
+            )}
+          </Form.Item>
 
-        {!isOnnx && provider.kind === "openai" ? <StreamUsageAdvanced /> : null}
-      </Form>
+          <Form.Item name="note" label={t("models.noteLabel")}>
+            <Input.TextArea
+              rows={2}
+              placeholder={t("models.notePlaceholder")}
+            />
+          </Form.Item>
 
-      <div style={{ marginBottom: 16 }}>
-        <Button
-          size="small"
-          icon={<Zap size={12} />}
-          loading={testing}
-          onClick={handleTest}
-        >
-          {t("models.testConnection")}
-        </Button>
-        <Button
-          size="small"
-          icon={<Download size={12} />}
-          loading={fetchingModels}
-          onClick={() => void handleFetchModels()}
-          style={{ marginLeft: 8 }}
-        >
-          {t("models.fetchModels")}
-        </Button>
-        {!isOnnx && provider.kind === "openai" ? <TestStreamHint /> : null}
-      </div>
+          {!isOnnx && provider.kind === "openai" ? (
+            <StreamUsageAdvanced />
+          ) : null}
+        </Form>
+
+        <div className={configStyles.actions}>
+          <Button
+            size="small"
+            icon={<Zap size={12} />}
+            loading={testing}
+            onClick={handleTest}
+          >
+            {t("models.testConnection")}
+          </Button>
+          <Button
+            size="small"
+            icon={<Download size={12} />}
+            loading={fetchingModels}
+            onClick={() => void handleFetchModels()}
+            style={{ marginLeft: 8 }}
+          >
+            {t("models.fetchModels")}
+          </Button>
+          {!isOnnx && provider.kind === "openai" ? <TestStreamHint /> : null}
+        </div>
+      </section>
 
       {/* ===== Models section ===== */}
       <Divider orientation="left" style={{ fontSize: 13 }}>

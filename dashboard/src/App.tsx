@@ -73,7 +73,11 @@ function ThemedApp() {
   const themeConfig = {
     algorithm: isDark ? antdTheme.darkAlgorithm : antdTheme.defaultAlgorithm,
     token: {
-      borderRadius: 8,
+      borderRadius: 6,
+      borderRadiusSM: 4,
+      borderRadiusLG: 8,
+      controlHeight: 34,
+      controlHeightSM: 28,
       fontFamily: "var(--fn-font-family)",
       fontSize: 14,
       lineHeight: 1.5,
@@ -116,6 +120,38 @@ function ThemedApp() {
           }),
     },
     components: {
+      Button: {
+        defaultShadow: "none",
+        primaryShadow: "none",
+        dangerShadow: "none",
+      },
+      Input: {
+        activeBorderColor: "var(--fn-color-brand)",
+        hoverBorderColor: "var(--fn-border-strong)",
+        activeShadow: "0 0 0 2px var(--fn-color-brand-shadow)",
+      },
+      Select: {
+        optionActiveBg: "var(--fn-bg-hover)",
+        optionSelectedBg: "var(--fn-color-brand-light)",
+        optionSelectedColor: "var(--fn-text-primary)",
+      },
+      Pagination: {
+        itemSize: 32,
+        itemSizeSM: 24,
+        itemActiveBg: "var(--fn-color-brand-light)",
+      },
+      Dropdown: {
+        paddingBlock: 6,
+        controlItemBgHover: "var(--fn-bg-hover)",
+        colorBgElevated: "var(--fn-bg-elevated)",
+      },
+      Tabs: {
+        horizontalItemGutter: 24,
+        itemColor: "var(--fn-text-secondary)",
+        itemSelectedColor: "var(--fn-text-brand)",
+        itemHoverColor: "var(--fn-text-brand)",
+      },
+
       Switch: {
         colorPrimary: "var(--fn-color-brand)",
         colorPrimaryHover: "var(--fn-color-brand-hover)",
@@ -135,11 +171,19 @@ function ThemedApp() {
               headerBg: "var(--fn-bg-elevated)",
               contentBg: "var(--fn-bg-elevated)",
             },
-            Input: { colorBgBase: "var(--fn-bg-primary)" },
+            Input: {
+              colorBgBase: "var(--fn-bg-primary)",
+              activeBorderColor: "var(--fn-color-brand)",
+              hoverBorderColor: "var(--fn-border-strong)",
+              activeShadow: "0 0 0 2px var(--fn-color-brand-shadow)",
+            },
             InputNumber: { colorBgBase: "var(--fn-bg-primary)" },
             Select: {
               colorBgBase: "var(--fn-bg-primary)",
               selectorBg: "var(--fn-bg-primary)",
+              optionActiveBg: "var(--fn-bg-hover)",
+              optionSelectedBg: "var(--fn-color-brand-bg)",
+              optionSelectedColor: "var(--fn-text-primary)",
             },
             DatePicker: { colorBgBase: "var(--fn-bg-primary)" },
             Segmented: {

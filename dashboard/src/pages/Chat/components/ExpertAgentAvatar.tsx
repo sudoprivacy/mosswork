@@ -1,4 +1,8 @@
-import { ExpertIcon } from "../../Experts/components/iconForName";
+import type { CSSProperties } from "react";
+import {
+  EXPERT_ICON_NAMES,
+  ExpertIcon,
+} from "../../Experts/components/iconForName";
 import styles from "../index.module.less";
 
 export interface ChatAgentOption {
@@ -23,9 +27,9 @@ interface ExpertAgentAvatarProps {
   iconName?: string | null;
   iconUrl?: string | null;
   color?: string | null;
-  /** Lucide icon size inside the circle. */
+  /** Glyph size inside the avatar. */
   iconSize?: number;
-  /** Avatar circle diameter in px. */
+  /** Avatar edge in px. */
   size?: number;
   className?: string;
   /** Neutral styling for read-only history tags. */
@@ -41,21 +45,36 @@ export default function ExpertAgentAvatar({
   className,
   muted = false,
 }: ExpertAgentAvatarProps) {
-  const accent = muted ? "#94a3b8" : color || "#6366f1";
+  const neutral = muted || !iconName || !EXPERT_ICON_NAMES.includes(iconName);
+  const accent = neutral
+    ? "var(--fn-text-secondary)"
+    : color || "var(--fn-text-brand)";
   const photo = Boolean(iconUrl?.trim());
   const inner = photo
     ? size
-    : iconSize ?? Math.max(12, Math.round(size * 0.55));
+    : iconSize ?? Math.max(12, Math.round(size * 0.67));
 
   return (
     <span
       className={`${styles.expertAgentAvatar} ${className ?? ""}`}
-      style={{
-        width: size,
-        height: size,
-        color: accent,
-        background: muted ? "rgba(148, 163, 184, 0.14)" : `${accent}1a`,
-      }}
+      style={
+        {
+          width: size,
+          height: size,
+          color: accent,
+          background: neutral
+            ? "var(--fn-bg-secondary)"
+            : color
+            ? `${color}1a`
+            : "var(--fn-color-brand-bg)",
+          "--mosswork-avatar-background": muted
+            ? "var(--fn-bg-secondary)"
+            : undefined,
+          "--mosswork-avatar-accent": muted
+            ? "var(--fn-text-tertiary)"
+            : undefined,
+        } as CSSProperties
+      }
       aria-hidden
     >
       <ExpertIcon iconUrl={iconUrl} iconName={iconName} size={inner} />

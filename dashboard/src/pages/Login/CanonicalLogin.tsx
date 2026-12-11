@@ -20,6 +20,8 @@ import {
 } from "../../hooks/useCanonicalIdentity";
 import { parseApiError } from "../../utils/apiError";
 import BrandLockup from "../../components/BrandLockup";
+import LoginIntro from "./LoginIntro";
+import styles from "./Login.module.less";
 import { CanonicalProfilePanel } from "./CanonicalProfilePanel";
 import { CanonicalConversations } from "./CanonicalConversations";
 import { CanonicalOrganizationPanel } from "./CanonicalOrganizationPanel";
@@ -272,16 +274,19 @@ export function CanonicalAccountScreen({
   ]);
   return (
     <div
+      className={session.identity ? undefined : styles.signInPage}
       style={{
         minHeight: "100dvh",
         display: "grid",
-        gridTemplateColumns: "minmax(0, 1fr)",
-        placeItems: "center",
+        gridTemplateColumns: session.identity ? "minmax(0, 1fr)" : undefined,
+        justifyItems: "center",
         background: "var(--fn-bg-layout)",
         padding: 24,
       }}
     >
+      {!session.identity && <LoginIntro />}
       <Card
+        className={session.identity ? undefined : styles.signInCard}
         style={{
           width: "100%",
           minWidth: 0,
@@ -292,7 +297,10 @@ export function CanonicalAccountScreen({
               : 440,
         }}
       >
-        <BrandLockup showEnterprise />
+        <BrandLockup
+          showEnterprise
+          className={session.identity ? undefined : styles.signInFormBrand}
+        />
         {session.isLoading || (session.isPending && session.hasAccessToken) ? (
           <Spin />
         ) : session.identity ? (

@@ -84,10 +84,12 @@
   width: 100%;
   min-width: max-content;
 
+  :global(.mosswork-segmented-item),
   :global(.ant-segmented-item) {
     min-width: 4.5em;
   }
 
+  :global(.mosswork-segmented-item-label),
   :global(.ant-segmented-item-label) {
     font-weight: 500;
     white-space: nowrap;
@@ -158,39 +160,18 @@
 
 .card {
   background: var(--fn-bg-primary);
-  border: 1px solid var(--fn-card-border-normal);
-  border-radius: 14px;
-  box-shadow: var(--fn-card-shadow-normal, 0 1px 2px rgba(16, 24, 40, 0.04));
+  border: 1px solid var(--fn-border-primary);
+  border-radius: 6px;
   display: flex;
   flex-direction: column;
   min-width: 0;
   transition:
-    transform 0.25s ease,
-    box-shadow 0.25s ease,
-    border-color 0.25s ease;
+    border-color 0.15s ease,
+    background 0.15s ease;
 
   &:hover {
-    transform: translateY(-2px);
-    box-shadow: 0 8px 32px rgba(0, 0, 0, 0.12);
-    border-color: color-mix(
-      in srgb,
-      var(--fn-color-brand) 22%,
-      var(--fn-card-border-normal)
-    );
-
-    @media (max-width: 767px) {
-      transform: none;
-      box-shadow: var(
-        --fn-card-shadow-normal,
-        0 1px 2px rgba(16, 24, 40, 0.04)
-      );
-      border-color: var(--fn-card-border-normal);
-    }
-  }
-
-  &:active {
-    transform: translateY(0);
-    transition-duration: 0.05s;
+    border-color: var(--fn-border-strong);
+    background: var(--fn-bg-secondary);
   }
 }
 
@@ -287,6 +268,7 @@
   gap: 6px;
   align-items: center;
 
+  :global(.mosswork-tag),
   :global(.ant-tag),
   :global(.mosswork-ant-tag) {
     margin: 0 !important;
@@ -441,6 +423,7 @@
   gap: 6px;
   align-items: center;
 
+  :global(.mosswork-tag),
   :global(.ant-tag),
   :global(.mosswork-ant-tag) {
     margin: 0 !important;

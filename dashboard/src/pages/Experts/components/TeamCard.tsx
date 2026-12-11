@@ -232,7 +232,7 @@ export const TeamCard = memo(function TeamCard({
             <ExpertIcon
               iconUrl={teamPortraitUrl(agent.icon_url)}
               iconName={TEAM_ICON_NAME}
-              size={40}
+              size={teamPortraitUrl(agent.icon_url) ? 44 : 28}
             />
           </div>
 
@@ -290,7 +290,7 @@ export const TeamCard = memo(function TeamCard({
                   <ExpertIcon
                     iconUrl={member.iconUrl}
                     iconName={member.iconName}
-                    size={member.iconUrl ? 22 : 13}
+                    size={member.iconUrl ? 28 : 18}
                   />
                 ) : (
                   member.name.slice(0, 1)
@@ -427,7 +427,7 @@ export const TeamCard = memo(function TeamCard({
           {chatReady ? (
             <button
               type="button"
-              className={`${styles.agentCard2ChatBtn} ${styles.teamCardChatBtn}`}
+              className={`${styles.agentCard2ChatBtn} ${styles.agentCard2PrimaryAction}`}
               onClick={handleOpenChat}
             >
               <MessageSquare size={13} />
@@ -439,7 +439,7 @@ export const TeamCard = memo(function TeamCard({
             localState === "created" ? (
             <button
               type="button"
-              className={`${styles.agentCard2ChatBtn} ${styles.teamCardChatBtn}`}
+              className={`${styles.agentCard2ChatBtn} ${styles.agentCard2PrimaryAction}`}
               disabled={isTransient || actionLoading}
               onClick={() => void handleToggle(true)}
             >

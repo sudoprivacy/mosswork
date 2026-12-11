@@ -8,18 +8,18 @@
   flex-direction: column;
 }
 
-/* Left gutter so the in-thread turn timeline ticks do not cover bubbles.
+/* Right gutter so the in-thread turn timeline ticks do not cover bubbles.
    Prefer parent `.chatMainWithTurnRail` (title + composer + list). This local
    class remains as a fallback when MessageList is mounted alone. */
 .messageListWrapperWithRail {
   --chat-turn-rail-gutter: 48px;
 
   .messageListInner {
-    padding-inline-start: var(--chat-turn-rail-gutter);
-    padding-inline-end: var(--chat-column-pad-x, 24px);
+    padding-inline-start: var(--chat-column-pad-x, 24px);
+    padding-inline-end: var(--chat-turn-rail-gutter);
 
     @media (max-width: 863px) {
-      padding-inline-start: var(--chat-column-pad-x, 24px);
+      padding-inline-end: var(--chat-column-pad-x, 24px);
     }
   }
 }
@@ -69,12 +69,12 @@
     transparent
   );
   border: 1px solid var(--fn-border-secondary, var(--fn-card-border-normal));
-  border-radius: 999px;
+  border-radius: 6px;
   color: var(--fn-text-secondary);
   font-size: 12px;
   font-weight: 500;
   cursor: pointer;
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.06);
+  box-shadow: var(--fn-shadow-xs);
   backdrop-filter: blur(8px);
   white-space: nowrap;
 
@@ -96,8 +96,8 @@
     background: var(--fn-bg-elevated, var(--fn-bg-primary));
     color: var(--fn-text-primary);
     border-color: var(--fn-border-primary, var(--fn-card-border-normal));
-    box-shadow: 0 3px 10px rgba(0, 0, 0, 0.08);
-    transform: translateX(-50%) translateY(-1px);
+    box-shadow: var(--fn-shadow-xs);
+    transform: translateX(-50%);
   }
 
   &:active {
@@ -338,7 +338,7 @@
   background: transparent;
   line-height: 0;
   cursor: pointer;
-  border-radius: 50%;
+  border-radius: 6px;
 
   &:hover {
     opacity: 0.85;
@@ -354,7 +354,7 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  border-radius: 50%;
+  border-radius: 6px;
   overflow: hidden;
   line-height: 0;
 }
@@ -362,7 +362,7 @@
 .msgUserAvatar {
   width: 36px;
   height: 36px;
-  border-radius: 50%;
+  border-radius: 6px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -420,14 +420,12 @@
 }
 
 .userText {
-  background: linear-gradient(
-    135deg,
-    var(--fn-color-brand) 0%,
-    var(--fn-color-brand-soft) 100%
-  );
-  color: #fff;
-  padding: 10px 12px;
-  border-radius: 12px 12px 4px 12px;
+  background: var(--fn-bg-secondary);
+  color: var(--fn-text-primary);
+  padding: 14px 16px;
+  border: 1px solid var(--fn-border-primary);
+  border-inline-start: 3px solid var(--fn-color-brand);
+  border-radius: 6px;
   font-size: 14px;
   line-height: 1.55;
   white-space: pre-wrap;
@@ -448,47 +446,17 @@
 }
 
 .assistantText {
-  background: var(--fn-bg-secondary, rgba(0, 0, 0, 0.025));
-  padding: 10px 12px;
-  border-radius: 10px;
-  border: 1px solid var(--fn-border-secondary);
-  font-size: 15px;
-  line-height: 1.7;
+  background: transparent;
+  padding: 12px 0;
+  border-radius: 0;
+  border: none;
+  font-size: 16px;
+  line-height: 1.75;
   color: var(--fn-text-primary);
   word-break: break-word;
   box-shadow: none;
   position: relative;
   overflow: visible;
-
-  @media (max-width: 767px) {
-    font-size: 16px;
-  }
-
-  // Markdown reset
-  :global {
-    p {
-      margin: 0 0 10px;
-      &:last-child {
-        margin-bottom: 0;
-      }
-    }
-    pre {
-      margin: 10px 0;
-      border-radius: var(--fn-radius-md);
-      overflow-x: auto;
-    }
-    code {
-      font-size: 13.5px;
-    }
-    ul,
-    ol {
-      padding-left: 22px;
-      margin: 6px 0;
-    }
-    a {
-      color: var(--fn-text-brand);
-    }
-  }
 }
 
 /* Group position variants: transparent background — no visual border differences */
@@ -612,98 +580,6 @@
   border-top: none;
 }
 
-.inlineToolSummary {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  width: 100%;
-  padding: 6px 10px;
-  border: 1px solid var(--fn-border-secondary, rgba(0, 0, 0, 0.06));
-  border-radius: 10px;
-  background: var(--fn-bg-secondary, rgba(0, 0, 0, 0.02));
-  color: inherit;
-  cursor: pointer;
-  text-align: left;
-  transition:
-    background 0.15s ease,
-    border-color 0.15s ease;
-
-  &:hover {
-    background: var(--fn-bg-hover, rgba(0, 0, 0, 0.04));
-    border-color: color-mix(in srgb, var(--fn-color-brand) 20%, transparent);
-  }
-}
-
-.inlineToolSummaryRunning {
-  border-color: color-mix(in srgb, var(--fn-color-brand) 28%, transparent);
-  background: color-mix(
-    in srgb,
-    var(--fn-color-brand) 5%,
-    var(--fn-bg-secondary, #f8fafc)
-  );
-  animation: inlineToolRunningPulse 1.6s ease-in-out infinite;
-
-  .inlineToolIcon {
-    color: var(--fn-color-brand);
-  }
-
-  .inlineToolStatus {
-    color: var(--fn-color-brand);
-  }
-}
-
-@keyframes inlineToolRunningPulse {
-  0%,
-  100% {
-    box-shadow: 0 0 0 0
-      color-mix(in srgb, var(--fn-color-brand) 0%, transparent);
-  }
-  50% {
-    box-shadow: 0 0 0 3px
-      color-mix(in srgb, var(--fn-color-brand) 12%, transparent);
-  }
-}
-
-.inlineToolStatusLive {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  margin-left: auto;
-  flex-shrink: 0;
-  color: var(--fn-color-brand);
-  font-size: 12px;
-
-  .thinkingDot {
-    width: 5px;
-    height: 5px;
-  }
-}
-
-.inlineToolIcon {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
-  color: var(--fn-text-tertiary);
-  line-height: 0;
-}
-
-.inlineToolName {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: var(--fn-text-primary);
-  font-size: 12px;
-}
-
-.inlineToolStatus {
-  margin-left: auto;
-  color: var(--fn-text-tertiary);
-  font-size: 12px;
-  flex-shrink: 0;
-}
-
 .inlineToolChevron {
   flex-shrink: 0;
   color: var(--fn-text-tertiary);
@@ -712,21 +588,6 @@
 
 .inlineToolChevronOpen {
   transform: rotate(90deg);
-}
-
-.inlineToolDetails {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  margin-top: 8px;
-  padding: 8px 10px;
-  border-radius: 8px;
-  background: var(--fn-bg-secondary, rgba(0, 0, 0, 0.02));
-  border: 1px solid var(--fn-border-secondary, rgba(0, 0, 0, 0.06));
-}
-
-.inlineToolMediaPreview {
-  margin-top: 8px;
 }
 
 .toolMediaStrip {
@@ -816,9 +677,8 @@
 /* ---------- Assistant turn process summary (tools + thinking) ---------- */
 .processSummaryRow {
   .chatMsgColumns();
-  /* Offset the 36px avatar so it centers on the original fold header
-     (8+8 padding + 13px/1.4 toggle). Do not stretch the bar to 36px. */
-  --chat-process-header-height: calc(16px + 13px * 1.4);
+  /* Center the 36px avatar on the fold header, including its border. */
+  --chat-process-header-height: calc(18px + 13px * 1.4);
   --chat-process-avatar-size: 36px;
   align-items: start;
   max-width: 100%;
@@ -907,9 +767,9 @@
   max-width: 100%;
   box-sizing: border-box;
   padding: 8px 12px;
-  border-radius: 10px;
-  border: none;
-  background: rgba(15, 23, 42, 0.025);
+  border-radius: 6px;
+  border: 1px solid var(--fn-border-primary);
+  background: var(--fn-bg-secondary);
 }
 
 /* Mobile: same gutter on every row, assistant copy uses the empty right
@@ -992,7 +852,7 @@
   width: 28px;
   height: 28px;
   border: 1px solid var(--fn-border-secondary);
-  border-radius: 8px;
+  border-radius: 6px;
   background: color-mix(in srgb, var(--fn-bg-primary) 92%, transparent);
   color: var(--fn-text-secondary);
   box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
@@ -1018,7 +878,7 @@
   max-width: 100%;
   padding: 8px 12px;
   border: 1px dashed var(--fn-border-secondary);
-  border-radius: 10px;
+  border-radius: 6px;
   background: color-mix(in srgb, var(--fn-bg-secondary) 70%, transparent);
   color: var(--fn-text-secondary);
   text-align: left;
@@ -1100,7 +960,7 @@
   max-width: 100%;
   padding: 4px 10px;
   border: 1px solid var(--fn-border-secondary);
-  border-radius: 999px;
+  border-radius: 6px;
   background: var(--fn-bg-primary);
   color: var(--fn-text-secondary);
   font-size: 12px;
@@ -1148,7 +1008,7 @@
   margin-top: 6px;
   padding: 8px 14px;
   border: 1px solid color-mix(in srgb, var(--fn-color-brand) 22%, transparent);
-  border-radius: 10px;
+  border-radius: 6px;
   background: color-mix(
     in srgb,
     var(--fn-color-brand) 5%,
@@ -1173,11 +1033,8 @@
       var(--fn-bg-primary)
     );
     border-color: color-mix(in srgb, var(--fn-color-brand) 38%, transparent);
-    box-shadow: 0 2px 8px
-      color-mix(in srgb, var(--fn-color-brand) 12%, transparent);
 
     .openBrowserPromptArrow {
-      transform: translateX(2px);
       color: var(--fn-color-brand);
     }
   }
@@ -1227,6 +1084,11 @@
 
   &:hover {
     color: var(--fn-text-secondary);
+  }
+
+  &:focus-visible {
+    outline: 2px solid var(--fn-color-brand);
+    outline-offset: 3px;
   }
 }
 
@@ -1286,7 +1148,7 @@
 
 .processThinkingItem {
   padding: 8px 10px;
-  border-radius: 8px;
+  border-radius: 0;
   border-left: 2px solid var(--fn-border-secondary);
   background: var(--fn-bg-subtle, rgba(0, 0, 0, 0.02));
   color: var(--fn-text-secondary);

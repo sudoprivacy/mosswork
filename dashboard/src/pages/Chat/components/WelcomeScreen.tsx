@@ -70,31 +70,33 @@ export default function WelcomeScreen({
     <div className={styles.welcome} ref={welcomeRef}>
       <div className={styles.welcomeInner}>
         <div className={styles.welcomeHeading} ref={headingRef}>
-          {showMascot && (
-            <img
-              className={styles.welcomeMascot}
-              src={mascotSrc}
-              alt=""
-              draggable={false}
-              onClick={handleMascotClick}
-              role="button"
-              tabIndex={0}
-              title={t("chatWelcome.mascotSwitchHint")}
-              aria-label="mosswork mascot"
-              onKeyDown={(e) => {
-                if (e.key === "Enter" || e.key === " ") {
-                  e.preventDefault();
-                  handleMascotClick();
-                }
-              }}
-            />
-          )}
+          <div className={styles.welcomeIdentity}>
+            {showMascot && (
+              <img
+                className={styles.welcomeMascot}
+                src={mascotSrc}
+                alt=""
+                draggable={false}
+                onClick={handleMascotClick}
+                role="button"
+                tabIndex={0}
+                title={t("chatWelcome.mascotSwitchHint")}
+                aria-label="mosswork mascot"
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    handleMascotClick();
+                  }
+                }}
+              />
+            )}
+          </div>
           <h1 className={styles.welcomeTitle}>
             {isTeam
               ? t("chatWelcome.teamHeading", {
                   name: agentName?.trim() || t("chatWelcome.teamNameFallback"),
                 })
-              : t("chatWelcome.greeting")}
+              : t("workbenchUi.heading")}
           </h1>
           <p className={styles.welcomeSubtitle}>
             {isTeam ? (
@@ -113,7 +115,7 @@ export default function WelcomeScreen({
                 </span>
               </>
             ) : (
-              t("chatWelcome.description")
+              t("workbenchUi.description")
             )}
           </p>
         </div>

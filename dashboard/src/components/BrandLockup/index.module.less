@@ -1,14 +1,14 @@
 .lockup {
   display: inline-flex;
   align-items: center;
-  gap: 9px;
+  gap: var(--mosswork-brand-gap, 9px);
   min-width: 0;
   color: var(--fn-text-primary);
 }
 
 .mark {
-  width: 24px;
-  height: 28px;
+  width: var(--mosswork-brand-mark-width, 24px);
+  height: var(--mosswork-brand-mark-height, 28px);
   flex: 0 0 auto;
   object-fit: contain;
 }
@@ -16,7 +16,7 @@
 .wordmark {
   min-width: 0;
   color: #0b1a33;
-  font-size: 18px;
+  font-size: var(--mosswork-brand-font-size, 18px);
   font-weight: 700;
   letter-spacing: -0.035em;
   line-height: 1;
@@ -39,15 +39,15 @@ html[data-theme="dark"] .wordmark {
 
 @media (max-width: 767px) {
   .lockup {
-    gap: 8px;
+    gap: var(--mosswork-brand-gap, 8px);
   }
 
   .mark {
-    width: 22px;
-    height: 26px;
+    width: var(--mosswork-brand-mark-width, 22px);
+    height: var(--mosswork-brand-mark-height, 26px);
   }
 
   .wordmark {
-    font-size: 17px;
+    font-size: var(--mosswork-brand-font-size, 17px);
   }
 }

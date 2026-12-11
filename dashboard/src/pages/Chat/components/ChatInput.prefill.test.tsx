@@ -70,6 +70,12 @@ vi.mock("./ChatInputPreviewBar", () => ({
   default: () => null,
 }));
 
+vi.mock("./ContextWindowRing", () => ({
+  default: ({ usedTokens }: { usedTokens?: number | null }) => (
+    <span data-testid="composer-context-usage">{usedTokens}</span>
+  ),
+}));
+
 vi.mock("./ChatInputActionsRow", () => ({
   default: ({
     onSubmit,
@@ -332,6 +338,29 @@ describe("ChatInput prefill clear-on-send", () => {
     rerender(<ChatInput {...props} agentId="agent-2" />);
 
     expect(textarea.value).toBe("target expert draft");
+  });
+
+  it("keeps usage below the input surface without changing the draft", () => {
+    render(
+      <ChatInput
+        onSend={vi.fn()}
+        onCancel={vi.fn()}
+        onNewChat={vi.fn()}
+        isStreaming={false}
+        initialText="Draft stays here"
+        agentId="agent-1"
+        threadId="thread-1"
+        contextUsedTokens={1200}
+        sessionUsageLabel="1200 tokens"
+      />,
+    );
+    const textarea = screen.getByRole("textbox") as HTMLTextAreaElement;
+    expect(textarea.value).toBe("Draft stays here");
+    const usage = screen.getByTestId("composer-context-usage");
+    const surface = textarea.closest("[class*='inputWrapper']");
+    expect(surface).not.toContainElement(usage);
+    expect(usage).toHaveTextContent("1200");
+    expect(screen.getByText(/1200 tokens/)).toBeInTheDocument();
   });
 
   it("sends immediately in a team room while a turn is still streaming", () => {

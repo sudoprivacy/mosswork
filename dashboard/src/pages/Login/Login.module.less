@@ -8,6 +8,74 @@
   }
 }
 
+.signInPage {
+  display: grid;
+  grid-template-columns: minmax(0, 500px) minmax(0, 400px);
+  gap: 64px;
+  align-items: safe center;
+  justify-content: center;
+}
+
+.signInIntro {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  width: 100%;
+  min-width: 0;
+
+  h1 {
+    margin: 32px 0 14px;
+    font-size: clamp(28px, 3vw, 34px);
+    font-weight: 600;
+    line-height: 1.25;
+    letter-spacing: -0.04em;
+    color: var(--fn-text-primary);
+  }
+
+  p {
+    margin: 0;
+    font-size: 14px;
+    line-height: 1.8;
+    color: var(--fn-text-secondary);
+  }
+}
+
+.signInBrand {
+  --mosswork-brand-mark-width: 42px;
+  --mosswork-brand-mark-height: 48px;
+  --mosswork-brand-font-size: 40px;
+  --mosswork-brand-gap: 14px;
+}
+
+.signInFormBrand {
+  --mosswork-brand-mark-width: 28px;
+  --mosswork-brand-mark-height: 32px;
+  --mosswork-brand-font-size: 24px;
+  --mosswork-brand-gap: 10px;
+}
+
+.signInCard {
+  border-radius: 6px;
+  box-shadow: none;
+}
+
+@media (min-width: 768px) {
+  .signInFormBrand {
+    display: none;
+  }
+}
+
+@media (max-width: 767px) {
+  .signInPage {
+    grid-template-columns: minmax(0, 400px);
+    gap: 0;
+  }
+
+  .signInIntro {
+    display: none;
+  }
+}
+
 .form {
   display: flex;
   flex-direction: column;

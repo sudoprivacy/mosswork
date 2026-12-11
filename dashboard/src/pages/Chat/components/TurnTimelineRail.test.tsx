@@ -10,6 +10,19 @@ import type { ChatMessage } from "../hooks/useChat";
 import { groupConsecutiveAssistantMessages } from "../utils/messageGrouping";
 import TurnTimelineRail from "./TurnTimelineRail";
 
+const previewPlacements = vi.hoisted(() => vi.fn());
+
+vi.mock("antd", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("antd")>();
+  return {
+    ...actual,
+    Popover: (props: React.ComponentProps<typeof actual.Popover>) => {
+      previewPlacements(props.placement);
+      return <actual.Popover {...props} />;
+    },
+  };
+});
+
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
     t: (key: string, opts?: Record<string, string>) => {
@@ -90,6 +103,7 @@ function mountScrollerWithAnchors(ids: string[]) {
 
 describe("TurnTimelineRail", () => {
   beforeEach(() => {
+    previewPlacements.mockClear();
     vi.stubGlobal(
       "MutationObserver",
       class {
@@ -180,6 +194,11 @@ describe("TurnTimelineRail", () => {
     expect(rail).toHaveAttribute("data-visible", "true");
     expect(rail).toHaveAttribute("data-direction", "ltr");
 
+    fireEvent.mouseEnter(screen.getByTestId("turn-timeline-tick-0"));
+    await screen.findByText("first question");
+    expect(previewPlacements).toHaveBeenLastCalledWith("leftTop");
+    expect(screen.getByText("first answer")).toBeInTheDocument();
+
     fireEvent.click(screen.getByTestId("turn-timeline-tick-0"));
     await waitFor(() => {
       expect(armProgrammaticGuard).toHaveBeenCalled();
@@ -221,6 +240,9 @@ describe("TurnTimelineRail", () => {
 
     const rail = await screen.findByTestId("turn-timeline-rail");
     expect(rail).toHaveAttribute("data-direction", "rtl");
+    fireEvent.mouseEnter(screen.getByTestId("turn-timeline-tick-0"));
+    await screen.findByText("first");
+    expect(previewPlacements).toHaveBeenLastCalledWith("rightTop");
     document.documentElement.setAttribute("dir", "ltr");
   });
 

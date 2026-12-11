@@ -16,7 +16,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Input, Spin, Tabs, Segmented, Tooltip } from "antd";
+import { Input, Tabs, Segmented, Tooltip } from "antd";
 import { message } from "@/utils/antdMessage";
 
 import {
@@ -57,7 +57,7 @@ import { PublishedExpertCard } from "./components/PublishedExpertCard";
 import AgentExpertsTable from "./components/AgentExpertsTable";
 import EnterpriseAgents from "./components/EnterpriseAgents";
 import LocalExpertMarketTab from "./components/LocalExpertMarketTab";
-import { MossworkEmptyMascot } from "../../components/EmptyState";
+import { LoadingState, MossworkEmptyMascot } from "../../components/EmptyState";
 import { pickLocale } from "../../utils/localizedText";
 import { isOwnedExpert, ownedExperts } from "../../utils/sharedExpert";
 import { apiErrorMessage } from "../../utils/apiError";
@@ -411,7 +411,7 @@ export default function ExpertsPage() {
             className={styles.emptyGuide}
             wide
             plain
-            icon={<MossworkEmptyMascot />}
+            icon={<MossworkEmptyMascot size={96} />}
             title={t("experts.emptyGuideTitle")}
             description={t("experts.emptyGuideDesc")}
             steps={[
@@ -576,7 +576,7 @@ export default function ExpertsPage() {
             className={styles.emptyGuide}
             wide
             plain
-            icon={<MossworkEmptyMascot />}
+            icon={<MossworkEmptyMascot size={96} />}
             title={t("experts.teams.emptyGuideTitle")}
             description={t("experts.teams.emptyGuideDesc")}
             steps={[
@@ -692,16 +692,12 @@ export default function ExpertsPage() {
 
   const libraryContent = useMemo(() => {
     if (expertLoading || publishedExpertLoading) {
-      return (
-        <div className={styles.loadingState}>
-          <Spin />
-        </div>
-      );
+      return <LoadingState />;
     }
     if (experts.length === 0 && publishedExperts.length === 0) {
       return (
         <div className={styles.emptyState}>
-          <MossworkEmptyMascot />
+          <MossworkEmptyMascot size={96} />
           <div className={styles.emptyTitle}>{t("experts.emptyLibrary")}</div>
           <div className={styles.emptyHint}>
             {t("experts.emptyLibraryHint")}
@@ -775,7 +771,7 @@ export default function ExpertsPage() {
         {visibleLibraryExperts.length === 0 ? (
           <div className={styles.searchEmpty}>{t("experts.searchEmpty")}</div>
         ) : (
-          <div className={styles.cardGrid}>
+          <div className={styles.expertLibraryList}>
             {visibleLibraryExperts.map((expert) => (
               <ExpertCard
                 key={expert.id}

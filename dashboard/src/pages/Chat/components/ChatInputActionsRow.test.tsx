@@ -1,12 +1,8 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ResolvedModel } from "../../../api/types";
 import ChatInputActionsRow from "./ChatInputActionsRow";
-
-vi.mock("./ContextWindowRing", () => ({
-  default: () => null,
-}));
 
 const models: ResolvedModel[] = [
   {
@@ -36,15 +32,29 @@ const baseProps = {
   slashMenuItems: [],
   onSlashShortcutSelect: vi.fn(),
   onFileSelect: vi.fn(),
-  onNewChat: vi.fn(),
   onPolish: vi.fn(),
   onToggleVoice: vi.fn(),
   onCancel: vi.fn(),
   onSubmit: vi.fn(),
 };
 
+beforeEach(() => {
+  vi.clearAllMocks();
+  const original = HTMLElement.prototype.getBoundingClientRect;
+  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(
+    function (this: HTMLElement) {
+      const rect = original.call(this);
+      return this.className.includes("actionsRow")
+        ? { ...rect, width: 900, height: 40, toJSON: () => ({}) }
+        : rect;
+    },
+  );
+});
+
+afterEach(() => vi.restoreAllMocks());
+
 describe("ChatInputActionsRow plus menu", () => {
-  it("keeps approval, shortcuts, and attachments on the toolbar", () => {
+  it("keeps settings, approval and attachments visible while moving secondary actions into more", () => {
     render(
       <MemoryRouter>
         <ChatInputActionsRow {...baseProps} />
@@ -53,8 +63,10 @@ describe("ChatInputActionsRow plus menu", () => {
 
     expect(screen.getByTestId("composer-plus")).toBeInTheDocument();
     expect(screen.getByTestId("hitl-policy-picker")).toBeInTheDocument();
-    expect(screen.getByLabelText("快捷指令")).toBeInTheDocument();
+    expect(screen.queryByLabelText("快捷指令")).not.toBeInTheDocument();
     expect(screen.getByLabelText("Upload attachment")).toBeInTheDocument();
+    expect(screen.getByTestId("composer-settings")).toBeInTheDocument();
+    expect(screen.queryByLabelText("chatWelcome.newChat")).toBeNull();
     expect(
       screen.queryByTestId("conversation-mode-picker"),
     ).not.toBeInTheDocument();
@@ -68,13 +80,13 @@ describe("ChatInputActionsRow plus menu", () => {
     );
 
     expect(screen.queryByTestId("hitl-policy-picker")).not.toBeInTheDocument();
-    expect(screen.getByLabelText("快捷指令")).toBeInTheDocument();
+    expect(screen.getByTestId("composer-settings")).toBeInTheDocument();
   });
 
   it("opens a flyout beside the plus menu instead of a window drawer", async () => {
     render(
       <MemoryRouter>
-        <ChatInputActionsRow {...baseProps} />
+        <ChatInputActionsRow {...baseProps} isMobile />
       </MemoryRouter>,
     );
 
@@ -99,5 +111,102 @@ describe("ChatInputActionsRow plus menu", () => {
     expect(document.querySelector(".ant-drawer-content")).toBeNull();
     expect(document.querySelector(".ant-popover")).toBeInTheDocument();
     expect(screen.getByText("Model")).toBeInTheDocument();
+  });
+
+  it("changes the model from the desktop settings entry and closes it", async () => {
+    render(
+      <MemoryRouter>
+        <ChatInputActionsRow
+          {...baseProps}
+          selectedModel="Provider/compact-model"
+        />
+      </MemoryRouter>,
+    );
+    const settings = screen.getByTestId("composer-settings");
+    expect(settings).toHaveTextContent("compact-model");
+    fireEvent.click(settings);
+    fireEvent.click(await screen.findByRole("button", { name: "Model" }));
+    fireEvent.click(await screen.findByRole("button", { name: /^Auto/ }));
+    expect(baseProps.onModelChange).toHaveBeenCalledWith(null);
+    await waitFor(() =>
+      expect(settings).toHaveAttribute("aria-expanded", "false"),
+    );
+  });
+
+  it("changes the conversation mode from settings", async () => {
+    render(
+      <MemoryRouter>
+        <ChatInputActionsRow {...baseProps} />
+      </MemoryRouter>,
+    );
+    fireEvent.click(screen.getByTestId("composer-settings"));
+    fireEvent.click(
+      await screen.findByRole("button", { name: /chat.conversationMode.ask/ }),
+    );
+    expect(baseProps.onConversationModeChange).toHaveBeenCalledWith("ask");
+  });
+
+  it("keeps mobile settings and approval available inside more", async () => {
+    render(
+      <MemoryRouter>
+        <ChatInputActionsRow {...baseProps} isMobile />
+      </MemoryRouter>,
+    );
+    expect(screen.queryByTestId("composer-settings")).toBeNull();
+    expect(screen.queryByTestId("hitl-policy-picker")).toBeNull();
+    fireEvent.click(screen.getByTestId("composer-plus"));
+    expect(await screen.findByTestId("hitl-policy-picker")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Model/ })).toBeInTheDocument();
+  });
+
+  it("keeps polish directly available and browser recording actions in more", async () => {
+    const start = vi.fn();
+    const replay = vi.fn();
+    render(
+      <MemoryRouter>
+        <ChatInputActionsRow
+          {...baseProps}
+          text="Draft"
+          agentId="agent"
+          onStartBrowserRecording={start}
+          onReplayBrowserRecording={replay}
+          browserLastRecordingId="recording"
+        />
+      </MemoryRouter>,
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: "chat.polish.tooltip" }),
+    );
+    expect(baseProps.onPolish).toHaveBeenCalledOnce();
+    fireEvent.click(screen.getByTestId("composer-plus"));
+    fireEvent.click(
+      await screen.findByRole("button", { name: "开始浏览器录制" }),
+    );
+    expect(start).toHaveBeenCalledOnce();
+    fireEvent.click(screen.getByTestId("composer-plus"));
+    fireEvent.click(
+      await screen.findByRole("button", { name: "回放最近一次浏览器录制" }),
+    );
+    expect(replay).toHaveBeenCalledOnce();
+  });
+
+  it("keeps recording stop and message queue controls directly available", () => {
+    const stop = vi.fn();
+    render(
+      <MemoryRouter>
+        <ChatInputActionsRow
+          {...baseProps}
+          browserRecording
+          onStopBrowserRecording={stop}
+          isStreaming
+          canSend
+          text="Next message"
+        />
+      </MemoryRouter>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "停止浏览器录制" }));
+    expect(stop).toHaveBeenCalledOnce();
+    fireEvent.click(screen.getByRole("button", { name: "chat.queue.action" }));
+    expect(baseProps.onSubmit).toHaveBeenCalledOnce();
   });
 });

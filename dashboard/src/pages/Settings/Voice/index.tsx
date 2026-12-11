@@ -14,6 +14,7 @@ import { customProviderLogo, getProviderLogo } from "../../../assets/providers";
 import { invalidateVoiceConfigCache } from "../../../hooks/useVoiceConfig";
 import { TabPanelHeader } from "../AdvancedSettings/TabPanelHeader";
 import styles from "./index.module.less";
+import configStyles from "../../../components/ConfigurationDrawer.module.less";
 
 const { Text } = Typography;
 
@@ -371,6 +372,7 @@ export function VoiceSettingsPanel() {
       )}
 
       <Drawer
+        rootClassName={configStyles.drawer}
         title={t("voice.configureTitle", {
           name: configure?.preset.name ?? "",
         })}
@@ -380,7 +382,7 @@ export function VoiceSettingsPanel() {
         placement="right"
         destroyOnHidden
         footer={
-          <div className={styles.drawerFooter}>
+          <div className={configStyles.footer}>
             <Button onClick={() => setConfigure(null)}>
               {t("common.cancel")}
             </Button>
@@ -401,97 +403,106 @@ export function VoiceSettingsPanel() {
           </div>
         }
       >
-        <Form layout="vertical">
-          {configure?.preset.kind === "tencent" && (
-            <>
-              <div className={styles.drawerHint}>{t("voice.tencentHint")}</div>
-              <Form.Item label="SecretId" required>
-                <Input
-                  placeholder="SecretId"
-                  value={secretId}
-                  onChange={(e) => setSecretId(e.target.value)}
-                />
-              </Form.Item>
-              <Form.Item label="SecretKey" required>
-                <Input.Password
-                  placeholder="SecretKey"
-                  value={secretKey}
-                  onChange={(e) => setSecretKey(e.target.value)}
-                />
-              </Form.Item>
-            </>
-          )}
-          {configure?.preset.kind === "openai" && (
-            <>
-              <div className={styles.drawerHint}>{t("voice.openaiHint")}</div>
-              <Form.Item label="API Key" required>
-                <Input.Password
-                  placeholder="API Key"
-                  value={apiKey}
-                  onChange={(e) => setApiKey(e.target.value)}
-                />
-              </Form.Item>
-              <Form.Item label={t("voice.mimoEndpoint")}>
-                <Select
-                  value="https://api.openai.com/v1"
-                  disabled
-                  options={[
-                    {
-                      value: "https://api.openai.com/v1",
-                      label: "OpenAI API",
-                    },
-                  ]}
-                />
-              </Form.Item>
-            </>
-          )}
-          {configure?.preset.kind === "mimo" && (
-            <>
-              <div className={styles.drawerHint}>{t("voice.mimoHint")}</div>
-              <Form.Item label={t("voice.mimoEndpoint")} required>
-                <Select
-                  value={mimoEndpoint}
-                  onChange={(v) => setMimoEndpoint(v)}
-                  options={[
-                    {
-                      value: "payg",
-                      label: t("voice.mimoEndpointPayg"),
-                    },
-                    {
-                      value: "tokenplan",
-                      label: t("voice.mimoEndpointTokenplan"),
-                    },
-                  ]}
-                />
-              </Form.Item>
-              <Form.Item label="API Key" required>
-                <Input.Password
-                  placeholder="API Key (sk-... / tp-...)"
-                  value={apiKey}
-                  onChange={(e) => setApiKey(e.target.value)}
-                />
-              </Form.Item>
-              {configure.preset.capability === "tts" && (
-                <Form.Item label={t("voice.mimoVoice")}>
+        <section className={configStyles.section}>
+          <h3 className={configStyles.sectionTitle}>
+            {t("experts.basicInfo")}
+          </h3>
+          <Form layout="vertical">
+            {configure?.preset.kind === "tencent" && (
+              <>
+                <div className={configStyles.intro}>
+                  {t("voice.tencentHint")}
+                </div>
+                <Form.Item label="SecretId" required>
+                  <Input
+                    placeholder="SecretId"
+                    value={secretId}
+                    onChange={(e) => setSecretId(e.target.value)}
+                  />
+                </Form.Item>
+                <Form.Item label="SecretKey" required>
+                  <Input.Password
+                    placeholder="SecretKey"
+                    value={secretKey}
+                    onChange={(e) => setSecretKey(e.target.value)}
+                  />
+                </Form.Item>
+              </>
+            )}
+            {configure?.preset.kind === "openai" && (
+              <>
+                <div className={configStyles.intro}>
+                  {t("voice.openaiHint")}
+                </div>
+                <Form.Item label="API Key" required>
+                  <Input.Password
+                    placeholder="API Key"
+                    value={apiKey}
+                    onChange={(e) => setApiKey(e.target.value)}
+                  />
+                </Form.Item>
+                <Form.Item label={t("voice.mimoEndpoint")}>
                   <Select
-                    value={mimoVoiceId}
-                    onChange={(v) => setMimoVoiceId(v)}
+                    value="https://api.openai.com/v1"
+                    disabled
                     options={[
-                      { value: "冰糖", label: "冰糖 (中文·女)" },
-                      { value: "茉莉", label: "茉莉 (中文·女)" },
-                      { value: "苏打", label: "苏打 (中文·男)" },
-                      { value: "白桦", label: "白桦 (中文·男)" },
-                      { value: "Mia", label: "Mia (EN·Female)" },
-                      { value: "Chloe", label: "Chloe (EN·Female)" },
-                      { value: "Milo", label: "Milo (EN·Male)" },
-                      { value: "Dean", label: "Dean (EN·Male)" },
+                      {
+                        value: "https://api.openai.com/v1",
+                        label: "OpenAI API",
+                      },
                     ]}
                   />
                 </Form.Item>
-              )}
-            </>
-          )}
-        </Form>
+              </>
+            )}
+            {configure?.preset.kind === "mimo" && (
+              <>
+                <div className={configStyles.intro}>{t("voice.mimoHint")}</div>
+                <Form.Item label={t("voice.mimoEndpoint")} required>
+                  <Select
+                    value={mimoEndpoint}
+                    onChange={(v) => setMimoEndpoint(v)}
+                    options={[
+                      {
+                        value: "payg",
+                        label: t("voice.mimoEndpointPayg"),
+                      },
+                      {
+                        value: "tokenplan",
+                        label: t("voice.mimoEndpointTokenplan"),
+                      },
+                    ]}
+                  />
+                </Form.Item>
+                <Form.Item label="API Key" required>
+                  <Input.Password
+                    placeholder="API Key (sk-... / tp-...)"
+                    value={apiKey}
+                    onChange={(e) => setApiKey(e.target.value)}
+                  />
+                </Form.Item>
+                {configure.preset.capability === "tts" && (
+                  <Form.Item label={t("voice.mimoVoice")}>
+                    <Select
+                      value={mimoVoiceId}
+                      onChange={(v) => setMimoVoiceId(v)}
+                      options={[
+                        { value: "冰糖", label: "冰糖 (中文·女)" },
+                        { value: "茉莉", label: "茉莉 (中文·女)" },
+                        { value: "苏打", label: "苏打 (中文·男)" },
+                        { value: "白桦", label: "白桦 (中文·男)" },
+                        { value: "Mia", label: "Mia (EN·Female)" },
+                        { value: "Chloe", label: "Chloe (EN·Female)" },
+                        { value: "Milo", label: "Milo (EN·Male)" },
+                        { value: "Dean", label: "Dean (EN·Male)" },
+                      ]}
+                    />
+                  </Form.Item>
+                )}
+              </>
+            )}
+          </Form>
+        </section>
       </Drawer>
     </>
   );

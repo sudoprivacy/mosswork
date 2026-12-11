@@ -1,0 +1,92 @@
+.drawer {
+  :global(.mosswork-drawer-header),
+  :global(.ant-drawer-header) {
+    padding: 20px 24px;
+    border-inline-start: 3px solid var(--fn-color-brand);
+    background: var(--fn-bg-primary);
+  }
+
+  :global(.mosswork-drawer-body),
+  :global(.ant-drawer-body) {
+    padding: 24px;
+    background: var(--fn-bg-secondary);
+  }
+
+  :global(.mosswork-drawer-footer),
+  :global(.ant-drawer-footer) {
+    padding: 16px 24px;
+    border-top: 1px solid var(--fn-border-primary);
+    background: var(--fn-bg-primary);
+  }
+
+  @media (max-width: 767px) {
+    :global(.mosswork-drawer-content-wrapper),
+    :global(.ant-drawer-content-wrapper) {
+      width: 100% !important;
+    }
+
+    :global(.mosswork-drawer-body),
+    :global(.ant-drawer-body),
+    :global(.mosswork-drawer-footer),
+    :global(.ant-drawer-footer) {
+      padding: 16px;
+    }
+  }
+}
+
+.section {
+  min-width: 0;
+  padding: 20px;
+  margin-bottom: 20px;
+  border: 1px solid var(--fn-border-primary);
+  border-radius: 6px;
+  background: var(--fn-bg-primary);
+
+  :global(.mosswork-form-item),
+  :global(.ant-form-item) {
+    margin-bottom: 20px;
+  }
+
+  :global(.mosswork-form-item:last-child),
+  :global(.ant-form-item:last-child) {
+    margin-bottom: 0;
+  }
+}
+
+.sectionTitle {
+  margin: 0 0 20px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--fn-border-primary);
+  color: var(--fn-text-primary);
+  font: inherit;
+}
+
+.intro {
+  margin-bottom: 20px;
+  padding-inline-start: 12px;
+  border-inline-start: 2px solid var(--fn-color-brand);
+  color: var(--fn-text-secondary);
+  line-height: 1.6;
+}
+
+.footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
+
+  > :first-child:not(:last-child) {
+    margin-inline-end: auto;
+  }
+}
+
+.actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 20px;
+  padding-top: 16px;
+  border-top: 1px solid var(--fn-border-primary);
+}
