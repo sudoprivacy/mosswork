@@ -9,6 +9,7 @@ import {
   summarizeHitlAction,
   type HitlTranslate,
 } from "../utils/summarizeHitlAction";
+import CredentialRequestCard from "./CredentialRequestCard";
 import styles from "./HitlApprovalCard.module.less";
 
 export interface HitlApprovalCardProps {
@@ -50,6 +51,21 @@ export default function HitlApprovalCard({
     else if (policy) onDecision?.(decisions, policy);
     else onDecision?.(decisions);
   };
+  const credentialId =
+    actions.length === 1 &&
+    actions[0].name === "mosswork_credential_request" &&
+    actions[0].args?.request_id;
+  if (typeof credentialId === "string" && interactive) {
+    return (
+      <CredentialRequestCard
+        key={credentialId}
+        id={credentialId}
+        onDecision={(type) =>
+          emit([type === "respond" ? { type, message: "submitted" } : { type }])
+        }
+      />
+    );
+  }
   const toolNames = uniqueToolNames(actions);
   const allowToolsLabel =
     toolNames.length > 1

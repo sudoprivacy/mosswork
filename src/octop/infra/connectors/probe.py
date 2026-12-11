@@ -24,7 +24,7 @@ from octop.infra.connectors.catalog import (
 from octop.infra.connectors.gateway.protocol import handle_mcp_request
 from octop.infra.connectors.gateway.registry import probe_gateway_credentials
 from octop.infra.connectors.oauth.discovery import discover_oauth_from_mcp_url
-from octop.infra.errors import MossworkError
+from octop.infra.errors import ErrorCode, MossworkError
 from octop.infra.utils.ssrf_guard import UnsafeOutboundUrl, safe_request
 
 logger = logging.getLogger(__name__)
@@ -141,7 +141,7 @@ def _probe_mcp_http_error(exc: httpx.HTTPStatusError, *, kind: str) -> dict[str,
         err = http_error_message(exc.response)
         return {
             "ok": False,
-            "error_type": "auth",
+            "error_type": "permission" if kind == "custom-mcp" and status == 403 else "auth",
             "error": err or str(exc),
             "status_code": status,
         }
@@ -545,17 +545,22 @@ async def probe_custom_mcp_server(spec: dict[str, Any]) -> dict[str, Any]:
             "error_type": "validation",
         }
     except ValueError as exc:
-        return {"ok": False, "error": str(exc), "error_type": "validation"}
-
-    from octop.infra.backend.isolation import host_mcp, isolation_enabled
-
-    if isolation_enabled() and host_mcp(normalized):
         return {
             "ok": False,
-            "error": "Host stdio connectors are disabled in employee isolation mode",
+            "error": str(exc),
+            "error_code": ErrorCode.CONNECTOR_MCP_CONFIG_INVALID.value,
             "error_type": "validation",
         }
-    connection = harness_spec_for_server(normalized)
+
+    from octop.infra.connectors.custom_mcp import runtime_connection
+    from octop.infra.connectors.dialog import missing_fields
+    from octop.infra.connectors.private_output import private_output_filter
+
+    spec = harness_spec_for_server(normalized)
+    if missing_fields(spec):
+        return {"ok": False, "error_type": "credential_required"}
+    redact = private_output_filter(spec)
+    connection = runtime_connection(spec)
     transport = str(connection.get("transport") or "")
 
     if transport == "streamable_http":
@@ -564,10 +569,10 @@ async def probe_custom_mcp_server(spec: dict[str, Any]) -> dict[str, Any]:
         # Ensure streamable Accept if caller omitted it.
         headers.setdefault("Accept", "application/json, text/event-stream")
         result = await probe_streamable_http_mcp(url, headers, kind="custom-mcp")
-        return await _maybe_attach_oauth_discovery(result, url=url, headers=headers)
+        return dict(redact(await _maybe_attach_oauth_discovery(result, url=url, headers=headers)))
 
     if transport == "stdio":
-        return await _probe_stdio_mcp(connection)
+        return dict(redact(await _probe_stdio_mcp(connection)))
 
     return {"ok": False, "error": f"unsupported transport: {transport}"}
 
@@ -586,7 +591,7 @@ async def _probe_stdio_mcp(connection: dict[str, Any]) -> dict[str, Any]:
     params = StdioServerParameters(command=command, args=args, env=env_map)
 
     try:
-        async with asyncio.timeout(25):
+        async with asyncio.timeout(120):
             async with (
                 stdio_client(params) as (read, write),
                 ClientSession(read, write) as session,
@@ -598,7 +603,6 @@ async def _probe_stdio_mcp(connection: dict[str, Any]) -> dict[str, Any]:
                 )
                 return {"ok": True, "tool_count": len(tools), "tools": tools}
     except TimeoutError:
-        return {"ok": False, "error": "stdio MCP probe timed out"}
+        return {"ok": False, "error_type": "timeout", "error": "stdio MCP probe timed out"}
     except Exception as exc:
-        logger.exception("stdio MCP probe failed")
-        return {"ok": False, "error": format_probe_exception(exc)}
+        return {"ok": False, "error_type": "runtime", "error": format_probe_exception(exc)}

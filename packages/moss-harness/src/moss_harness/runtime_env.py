@@ -22,6 +22,7 @@ import logging
 import os
 import re
 from collections.abc import Callable, Mapping
+from contextvars import ContextVar
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -29,6 +30,10 @@ if TYPE_CHECKING:
     from moss_harness.backends.workspace import BackendWorkspace
 
 logger = logging.getLogger(__name__)
+
+# Per-execution service endpoints and handles supplied by installed skills.
+command_service_env: ContextVar[dict[str, str] | None] = ContextVar("command_service_env", default=None)
+
 
 _KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 

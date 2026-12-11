@@ -189,8 +189,10 @@ class CredentialService:
             updates["consumer_types_json"] = json.dumps(
                 validate_consumer_types(list(body.consumer_types))
             )
-        if body.test_operation is not None:
-            updates["test_operation_json"] = body.test_operation.model_dump_json()
+        if "test_operation" in body.model_fields_set:
+            updates["test_operation_json"] = (
+                body.test_operation.model_dump_json() if body.test_operation else None
+            )
         if body.rotation_policy is not None:
             updates["rotation_policy_json"] = body.rotation_policy.model_dump_json()
         if body.status is not None:
@@ -597,10 +599,11 @@ class CredentialService:
             "department": [],
             "company": [],
         }
+        now = now_ts()
         for r in matching:
-            if r.status != "active":
+            if r.status != "active" or (r.expires_at is not None and r.expires_at <= now):
                 continue
-            bucket = groups.get(r.scope_type)
+            bucket = groups.get("mine" if r.scope_type == "user" else r.scope_type)
             if bucket is None:
                 continue
             bucket.append(self.credential_out(r, template, locale))
@@ -647,7 +650,7 @@ class CredentialService:
             )
         # write-side ambiguity guard: one active binding per (agent, alias)
         if agent_id and self._bindings.has_active_alias_conflict(
-            agent_id=agent_id, binding_alias=binding_alias
+            agent_id=agent_id, binding_alias=binding_alias, user_id=user_id
         ):
             raise MossworkError(
                 ErrorCode.CREDENTIAL_BINDING_INVALID,
@@ -696,7 +699,7 @@ class CredentialService:
                 if b.user_id == user_id
             ]
         )
-        return [self.binding_out(b) for b in rows]
+        return [self.binding_out(b) for b in rows if not b.scope_key]
 
     def delete_binding(self, user_id: int, username: str, binding_id: str) -> None:
         row = self._bindings.get(binding_id)

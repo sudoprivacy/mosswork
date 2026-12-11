@@ -123,10 +123,8 @@ async def inspect_pause(graph: Any, run: dict[str, Any], revision: Any) -> dict[
         for message in messages[:-1]
     ):
         return None
-    policy = _approval_policy(graph, task, call)
     if (
-        not policy
-        or not isinstance(operation_id, str)
+        not isinstance(operation_id, str)
         or not 0 < len(operation_id) <= 256
         or not isinstance(pause.value, dict)
         or not re.fullmatch(r"[0-9a-f]{32}", pause.id)
@@ -134,12 +132,41 @@ async def inspect_pause(graph: Any, run: dict[str, Any], revision: Any) -> dict[
         return None
     actions = pause.value.get("action_requests") or []
     reviews = pause.value.get("review_configs")
+    if len(actions) != 1 or not isinstance(actions[0], dict):
+        return None
+    action = actions[0]
+    from octop.infra.agents.middleware.credential_dialog import ACTION, CredentialDialogMiddleware
+    from octop.infra.utils.asyncio import offload
+
+    bound = graph.nodes[task.name].bound
+    gate = getattr(getattr(bound, "afunc", None), "__self__", None)
+    policy: dict[str, Any] | None
     if (
-        len(actions) != 1
-        or (actions[0].get("name"), actions[0].get("args")) != (call["name"], call["args"])
-        or reviews
-        != [{"action_name": call["name"], "allowed_decisions": policy["allowed_decisions"]}]
+        type(bound) is RunnableCallable
+        and type(gate) is CredentialDialogMiddleware
+        and getattr(bound.afunc, "__func__", None) is CredentialDialogMiddleware.aafter_model
+        and action.get("name") == ACTION
     ):
+        args = action.get("args")
+        if not isinstance(args, dict) or set(args) != {"request_id"}:
+            return None
+        row = await offload(gate.dialog.repo.get, args["request_id"], run["user_id"])
+        if (
+            not row
+            or row["agent_id"] != run["agent_id"]
+            or row["thread_id"] != run["thread_id"]
+            or row["scope_key"] != "run:" + run["run_id"]
+            or row["call_id"] != operation_id
+        ):
+            return None
+        policy = {"allowed_decisions": ["respond", "reject"], "digest": row["digest"]}
+    else:
+        policy = _approval_policy(graph, task, call)
+        if not policy or (action.get("name"), action.get("args")) != (call["name"], call["args"]):
+            return None
+    if reviews != [
+        {"action_name": action["name"], "allowed_decisions": policy["allowed_decisions"]}
+    ]:
         return None
     try:
         digest = _digest(

@@ -391,6 +391,17 @@ class MossworkServer:
                 )
                 return template_ref, digest
 
+            from octop.infra.connectors.service import ConnectorService
+            from octop.infra.credentials.dialog import CredentialDialog
+
+            connectors = ConnectorService(
+                repo=services.repos.connector_repo,
+                secret_repo=services.secret_repo,
+                settings_repo=services.settings_repo,
+                config=services.config,
+                credential_store=self.credential_service,
+            )
+
             self._credential_broker = CredentialBroker(
                 template_repo=services.credential_template_repo,
                 credential_repo=services.credential_repo,
@@ -399,6 +410,9 @@ class MossworkServer:
                 audit=services.audit_repo,
                 skill_digest=skill_digest,
                 skill_metadata=skill_metadata,
+                dialog=CredentialDialog(
+                    services, self.credential_service, skill_metadata, connectors
+                ),
                 public_origin=self._public_origin(),
             )
         return self._credential_broker

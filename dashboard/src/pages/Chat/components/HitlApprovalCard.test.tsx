@@ -1,5 +1,6 @@
-import { fireEvent, render, screen } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { credentialApi } from "../../../api/modules/credentials";
 import HitlApprovalCard from "./HitlApprovalCard";
 
 describe("HitlApprovalCard", () => {
@@ -108,4 +109,107 @@ describe("HitlApprovalCard", () => {
     expect(screen.queryByText("Rejected")).not.toBeInTheDocument();
     expect(screen.queryByRole("button")).not.toBeInTheDocument();
   });
+});
+
+describe("chat credential requests", () => {
+  afterEach(() => vi.restoreAllMocks());
+  const request = {
+    status: "pending",
+    skill: "example",
+    template: {
+      name: "Example",
+      owner_type: "user",
+      kind: "bearer_token",
+      target_policy: { base_url: "https://example.test" },
+      fields: [
+        {
+          key: "token",
+          label: { en: "Token", zh: "Token" },
+          input_type: "password",
+          secret: true,
+          required: true,
+        },
+      ],
+    },
+    options: {},
+  } satisfies Awaited<ReturnType<typeof credentialApi.dialog>>;
+
+  function show() {
+    const decide = vi.fn();
+    render(
+      <HitlApprovalCard
+        actions={[
+          { name: "mosswork_credential_request", args: { request_id: "r1" } },
+        ]}
+        status="pending"
+        onDecision={decide}
+      />,
+    );
+    return decide;
+  }
+
+  it("sends the secret through the credential endpoint and only a status through chat", async () => {
+    vi.spyOn(credentialApi, "dialog").mockResolvedValue(request);
+    const submit = vi
+      .spyOn(credentialApi, "submitDialog")
+      .mockResolvedValue({ status: "submitted" });
+    const decide = show();
+    const token = await screen.findByLabelText("Token");
+    expect(token).toHaveAttribute("type", "password");
+    fireEvent.change(token, { target: { value: "private-test-token" } });
+    fireEvent.click(
+      screen.getByRole("button", { name: "chat.credential.continue" }),
+    );
+    await waitFor(() =>
+      expect(decide).toHaveBeenCalledWith([
+        { type: "respond", message: "submitted" },
+      ]),
+    );
+    expect(submit).toHaveBeenCalledExactlyOnceWith("r1", {
+      save: false,
+      field_values: { token: "private-test-token" },
+    });
+  });
+
+  it("reuses a selected credential without loading its secret", async () => {
+    vi.spyOn(credentialApi, "dialog").mockResolvedValue({
+      ...request,
+      options: { mine: [{ display_name: "Personal", credential_id: "ref" }] },
+    });
+    const submit = vi
+      .spyOn(credentialApi, "submitDialog")
+      .mockResolvedValue({ status: "submitted" });
+    const decide = show();
+    await screen.findByRole("option", { name: "Personal" });
+    expect(screen.queryByLabelText("Token")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("checkbox"));
+    fireEvent.click(
+      screen.getByRole("button", { name: "chat.credential.continue" }),
+    );
+    await waitFor(() => expect(decide).toHaveBeenCalled());
+    expect(submit).toHaveBeenCalledExactlyOnceWith("r1", {
+      credential_id: "ref",
+      save: true,
+    });
+  });
+
+  it.each(["submitted", "cancelled"])(
+    "restores the %s decision after reconnect",
+    async (status) => {
+      vi.spyOn(credentialApi, "dialog").mockResolvedValue({
+        ...request,
+        status,
+      });
+      const submit = vi.spyOn(credentialApi, "submitDialog");
+      const decide = show();
+      await waitFor(() =>
+        expect(decide).toHaveBeenCalledExactlyOnceWith([
+          status === "submitted"
+            ? { type: "respond", message: "submitted" }
+            : { type: "reject" },
+        ]),
+      );
+      expect(submit).not.toHaveBeenCalled();
+    },
+  );
 });

@@ -18,6 +18,7 @@ from urllib.parse import urlsplit
 import httpx
 from pydantic import BaseModel
 
+from octop.infra.credentials.dialog import CredentialDialog, credential_scope, valid_scope
 from octop.infra.credentials.models import TargetPolicy, TemplateField
 from octop.infra.credentials.oauth2 import (
     OAuth2Flow,
@@ -99,7 +100,9 @@ class CredentialBroker:
         skill_digest: SkillDigestProvider | None = None,
         skill_metadata: Callable[[str, str], Awaitable[Mapping[str, Any] | None]] | None = None,
         public_origin: str = "",
+        dialog: CredentialDialog | None = None,
     ) -> None:
+        self.dialog = dialog
         self._templates = template_repo
         self._creds = credential_repo
         self._bindings = binding_repo
@@ -205,7 +208,10 @@ class CredentialBroker:
         active = [
             b
             for b in bindings
-            if b.user_id == user_id and b.status == "active" and b.requirement_id
+            if b.user_id == user_id
+            and b.status == "active"
+            and b.requirement_id
+            and valid_scope(b, credential_scope.get())
         ]
         meta = await self._skill_metadata(agent_id, slug)
         grants = []
@@ -216,6 +222,7 @@ class CredentialBroker:
             matching = [
                 b for b in active if b.requirement_id == req.id and b.requirement_digest == digest
             ]
+            matching = [b for b in matching if b.scope_key] or matching
             if len(matching) != 1:
                 raise MossworkError.localized(ErrorCode.CREDENTIAL_BINDING_INVALID)
             grants.append(ScriptGrant(service=req.service, binding_id=matching[0].binding_id))
@@ -242,6 +249,7 @@ class CredentialBroker:
             or binding.consumer_type != "agent_skill"
             or binding.consumer_id != slug
             or binding.agent_id != agent_id
+            or not valid_scope(binding, credential_scope.get())
             or binding.user_id != user_id
             or binding.status != "active"
             or binding.requirement_id != grant.service.id
@@ -267,6 +275,7 @@ class CredentialBroker:
         agent_id: str,
         user_id: int,
         binding_alias: str,
+        skill: str | None = None,
         method: str,
         path: str,
         query: dict[str, str] | None = None,
@@ -278,6 +287,7 @@ class CredentialBroker:
                 agent_id=agent_id,
                 user_id=user_id,
                 binding_alias=binding_alias,
+                skill=skill,
                 method=method,
                 path=path,
                 query=query,
@@ -295,6 +305,7 @@ class CredentialBroker:
         agent_id: str,
         user_id: int,
         binding_alias: str,
+        skill: str | None = None,
         method: str,
         path: str,
         query: dict[str, str] | None,
@@ -303,16 +314,32 @@ class CredentialBroker:
     ) -> ServiceReply:
         method = method.upper()
         # 2. locate by (alias, agent) from trusted state; ambiguity → deny.
-        candidates = self._bindings.find_active_by_alias(binding_alias, agent_id)
+        if skill:
+            rows = self._bindings.list_by_consumer(
+                consumer_type="agent_skill", consumer_id=skill, agent_id=agent_id
+            )
+            candidates = [
+                b for b in rows if b.requirement_id == binding_alias and b.status == "active"
+            ]
+        else:
+            candidates = self._bindings.find_active_by_alias(binding_alias, agent_id)
         candidates = [
             b
             for b in candidates
-            if b.user_id == user_id and (expected is None or b.binding_id == expected.binding_id)
+            if b.user_id == user_id
+            and valid_scope(b, credential_scope.get())
+            and (expected is None or b.binding_id == expected.binding_id)
         ]
+        if skill:
+            candidates = [b for b in candidates if b.scope_key] or candidates
         if not candidates:
             raise self._deny(
                 ErrorCode.CREDENTIAL_BROKER_DENIED,
-                "no active binding for this alias",
+                (
+                    "no active binding for this alias"
+                    if skill or expected
+                    else "no active binding for this alias; for an installed skill, retry with its directory slug in skill and its requirement ID in binding_alias"
+                ),
                 method=method,
                 path=path,
             )
@@ -431,13 +458,19 @@ class CredentialBroker:
                         "skill credential requirements changed",
                         binding=binding,
                     )
+            if self.dialog and credential.scope_type == "department":
+                dept = await self.dialog.service.department_id_of(user_id)
+                await offload(
+                    self.dialog.service.get_credential_row, user_id, credential.credential_id, dept
+                )
             fresh = self._creds.get_by_db_id(binding.credential_id)
             if fresh is None:
                 raise BrokerDenied(ErrorCode.CREDENTIAL_REVOKED, "credential disappeared")
             self._check_alive(fresh)
             fresh_binding = self._bindings.get(binding.binding_id)
             if (
-                fresh_binding != binding
+                not valid_scope(binding, credential_scope.get())
+                or fresh_binding != binding
                 or self._templates.get(credential.template_id) != template
                 or fresh.current_version != credential.current_version
                 and template.kind != "oauth2"
@@ -723,7 +756,9 @@ class CredentialBroker:
         policy = self._policy(template)
         if not template.test_operation_json:
             raise MossworkError(
-                ErrorCode.CREDENTIAL_TEMPLATE_INVALID, "template defines no test operation"
+                ErrorCode.CREDENTIAL_TEMPLATE_INVALID,
+                "template defines no test operation",
+                details={"issue": "test_operation_missing"},
             )
         test_op = json.loads(template.test_operation_json)
         if field_values:
