@@ -345,8 +345,13 @@ async def test_built_desktop_chat_reconnect_and_cancel(
             await expect(editor).to_be_disabled()
             release_initial_metadata.set()
             await expect(editor).to_be_enabled()
-            new_task = page.get_by_role("button", name=re.compile(r"^(New Chat|新建对话)$"))
-            await new_task.and_(page.locator('[aria-haspopup="menu"]')).last.press("Enter")
+            expert_row = page.get_by_text("bot", exact=True).locator(
+                "xpath=ancestor::*[.//button[@aria-haspopup='menu']][1]"
+            )
+            new_task = expert_row.get_by_role(
+                "button", name=re.compile(r"^(New Chat|新建对话)$")
+            ).and_(page.locator('[aria-haspopup="menu"]'))
+            await new_task.press("Enter")
             await page.get_by_role(
                 "menuitem", name=re.compile(r"^(New local task|新建本机任务)$")
             ).click()
@@ -688,7 +693,7 @@ async def test_built_desktop_chat_reconnect_and_cancel(
             ).to_be_visible(timeout=30000)
             assert calls.count("start") == turns_before + 2
             await expect(stop).to_have_count(0)
-            await new_task.and_(page.locator('[aria-haspopup="menu"]')).last.press("Enter")
+            await new_task.press("Enter")
             await page.get_by_role(
                 "menuitem", name=re.compile(r"^(New local task|新建本机任务)$")
             ).click()
@@ -718,7 +723,7 @@ async def test_built_desktop_chat_reconnect_and_cancel(
             await expect(page).to_have_url(other_url)
             assert receipt["status"] == "completed", receipt
             assert calls.count("start") == turns_before + 3
-            await new_task.and_(page.locator('[aria-haspopup="menu"]')).last.press("Enter")
+            await new_task.press("Enter")
             await page.get_by_role(
                 "menuitem", name=re.compile(r"^(New local task|新建本机任务)$")
             ).click()

@@ -239,6 +239,9 @@ class GatewayExecution:
         source = (
             valid_identifier(metadata.pop("source_request_id", None)) if mode == "dashboard" else ""
         )
+        if source and metadata.get("request_id") == source:
+            # Preserve the queued payload shape for retries of pre-merge continuations.
+            metadata.pop("request_id")
         payload["metadata"] = {**metadata, "thread_id": thread}
         payload.pop("timestamp", None)
         if mode == "dashboard":

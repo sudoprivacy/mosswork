@@ -17,6 +17,7 @@ from octop.infra.db.migrate import run_migrations
 from octop.infra.db.pool import SqlitePool
 from octop.infra.db.services import build_shared_services
 from octop.infra.utils.paths import PathLayout
+from tests.support.http import serve_http
 
 
 @pytest.fixture
@@ -65,3 +66,14 @@ def company(tmp_path):
     )
     yield server, client, credentials, owner
     db.close()
+
+
+@pytest.fixture
+async def streaming_company(company):
+    server, client, credentials, owner = company
+    async with serve_http(client.http._transport.app) as origin:
+        streaming_client = CompanyClient(origin, credentials[0])
+        try:
+            yield server, streaming_client, credentials, owner
+        finally:
+            await streaming_client.close()

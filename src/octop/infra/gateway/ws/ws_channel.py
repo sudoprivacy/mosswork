@@ -31,7 +31,7 @@ from octop.infra.gateway.steer import DiscardBundle, DrainBundle, SteerCoordinat
 from octop.infra.gateway.threads import ThreadRegistry
 from octop.infra.gateway.ws.ws_hub import WebSocketHub
 from octop.infra.utils.asyncio import close_event_stream
-from octop.infra.utils.error_context import error_scope, request_id
+from octop.infra.utils.error_context import error_scope, originating_request_id, request_id
 from octop.infra.utils.locale import resolve_locale
 
 logger = logging.getLogger(__name__)
@@ -108,7 +108,7 @@ class WebSocketChannel(BaseChannel):
         message = self.parse_inbound(raw_payload)
         metadata = message.metadata or {}
         with error_scope(
-            request=metadata.get("source_request_id") or metadata.get("client_request_id"),
+            request=originating_request_id(metadata) or None,
             thread=metadata.get("thread_id"),
         ):
             await self._handle_turn(message)
@@ -498,13 +498,14 @@ def _media_kind(media: ContentPart) -> str:
     return "file"
 
 
-def _continuation_metadata(source: dict[str, Any]) -> dict[str, Any]:
-    # Each queued continuation is a distinct execution of the same user request.
-    meta = dict(source)
-    if identifier := meta.get("source_request_id") or meta.get("client_request_id"):
-        meta["source_request_id"] = identifier
-    meta["client_request_id"] = uuid.uuid4().hex
-    return meta
+def _continuation_metadata(original: dict[str, Any]) -> dict[str, Any]:
+    metadata = dict(original)
+    # The UI and the execution queue share the origin, while each turn needs a fresh key.
+    if source := originating_request_id(original):
+        metadata["request_id"] = source
+        metadata["source_request_id"] = source
+    metadata["client_request_id"] = uuid.uuid4().hex
+    return metadata
 
 
 def _continuation_inbound(

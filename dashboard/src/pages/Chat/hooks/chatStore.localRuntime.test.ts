@@ -1199,6 +1199,82 @@ it("applies model status events on the native reattach path", async () => {
   });
 });
 
+it.each([false, true])(
+  "rolls back only the failed model attempt (reattached: %s)",
+  async (reattached) => {
+    let pending: Promise<unknown> | undefined;
+    let taskId = "task";
+    if (reattached) {
+      vi.mocked(bridge.status).mockResolvedValue({
+        active_tasks: [
+          { task_id: taskId, thread_id: "local-thread", status: "running" },
+        ],
+      });
+      await store.attachThread("local-thread", "expert", "local-thread");
+    } else {
+      pending = store.sendTurn(
+        "local-thread",
+        "Generate report",
+        "expert",
+        "key",
+      );
+      taskId = vi.mocked(bridge.start).mock.calls[0]![0].task_id;
+    }
+    const emit = (event: RuntimeEvent) =>
+      listener?.({ ...event, thread_id: "local-thread", task_id: taskId });
+    const modelStatus = (status: RuntimeEvent["status"]) =>
+      emit({ event: "model_status", status, phase: "model_attempt" });
+    const token = (content: string) =>
+      emit({ event: "chunk", data: { type: "token", node: "model", content } });
+
+    modelStatus("started");
+    token("Previous model step. ");
+    modelStatus("completed");
+    if (!reattached) modelStatus("started");
+    token("Incomplete answer");
+    emit({
+      event: "chunk",
+      data: { type: "reasoning", content: "Discarded reasoning" },
+    });
+    emit({
+      event: "chunk",
+      data: {
+        type: "tool_call_chunk",
+        id: "discard",
+        name: "write_file",
+        index: 0,
+      },
+    });
+    expect(
+      JSON.stringify(store.getSnapshot("local-thread").messages),
+    ).toContain("Incomplete answer");
+
+    modelStatus("retrying");
+    const retry = store.getSnapshot("local-thread");
+    expect(retry.isStreaming).toBe(true);
+    expect(retry.modelStatus?.attempt).toBe(1);
+    expect(retry.messages.filter((row) => row.role === "assistant")).toEqual([
+      expect.objectContaining({ content: "Previous model step. " }),
+    ]);
+    expect(JSON.stringify(retry.messages)).not.toContain("Discarded reasoning");
+    modelStatus("started");
+    token("Recovered answer");
+    modelStatus("completed");
+    emit({ event: "done", status: "completed" });
+    await pending;
+    const finished = store.getSnapshot("local-thread");
+    expect(finished.isStreaming).toBe(false);
+    expect(finished.modelStatus).toBeNull();
+    expect(finished.messages.filter((row) => row.role === "assistant")).toEqual(
+      [
+        expect.objectContaining({
+          content: "Previous model step. Recovered answer",
+        }),
+      ],
+    );
+  },
+);
+
 it("preserves the original error code on a reattached native failure", async () => {
   vi.mocked(bridge.status).mockResolvedValue({
     active_tasks: [

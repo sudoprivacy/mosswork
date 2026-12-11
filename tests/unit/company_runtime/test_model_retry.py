@@ -63,7 +63,7 @@ async def test_first_byte_timeout_is_retryable(monkeypatch):
         await company.close()
 
 
-async def test_idle_timeout_keeps_stage_and_never_retries_partial_output(monkeypatch):
+async def test_idle_timeout_is_retryable_and_keeps_stage(monkeypatch):
     monkeypatch.setattr(client_module, "_IDLE_TIMEOUT_SECONDS", 0.02)
     monkeypatch.setattr(client_module, "_HEARTBEAT_INTERVAL_SECONDS", 0.005)
     first = json.dumps(messages_to_dict([AIMessageChunk(content="partial")])[0]).encode() + b"\n"
@@ -79,9 +79,35 @@ async def test_idle_timeout_keeps_stage_and_never_retries_partial_output(monkeyp
         with pytest.raises(CompanyModelError) as raised:
             async for _ in model.astream([HumanMessage(content="hello")]):
                 pass
-        assert not raised.value.retryable
+        assert raised.value.retryable
         assert raised.value.stage == "model.client.idle"
         assert isinstance(raised.value.__cause__, asyncio.CancelledError)
+    finally:
+        await company.close()
+
+
+async def test_transport_disconnect_after_output_is_retryable():
+    first = json.dumps(messages_to_dict([AIMessageChunk(content="partial")])[0]).encode() + b"\n"
+
+    class BrokenStream(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield first
+            raise httpx.RemoteProtocolError("incomplete chunked read")
+
+    async def handle(_request):
+        return httpx.Response(200, stream=BrokenStream())
+
+    company = CompanyClient(
+        "http://company.test", "credential", transport=httpx.MockTransport(handle)
+    )
+    model = CompanyChatModel(client=company, task_id="task", model_ref="test/model")
+    try:
+        with pytest.raises(CompanyModelError, match="company_model_connection_lost") as raised:
+            async for _ in model.astream([HumanMessage(content="hello")]):
+                pass
+        assert raised.value.retryable
+        assert raised.value.stage == "model.client.idle"
+        assert isinstance(raised.value.__cause__, httpx.RemoteProtocolError)
     finally:
         await company.close()
 
@@ -180,8 +206,11 @@ async def test_heartbeat_keeps_reader_alive_and_reports_waiting(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_retry_middleware_emits_before_each_retry():
-    errors: list[tuple[str, int, int]] = []
+async def test_retry_middleware_emits_before_each_retry(monkeypatch):
+    events = []
+    monkeypatch.setattr(
+        "octop.infra.company_runtime.model_retry.get_stream_writer", lambda: events.append
+    )
     calls = 0
 
     async def handler(_request):
@@ -197,11 +226,22 @@ async def test_retry_middleware_emits_before_each_retry():
         jitter=False,
         retry_on=lambda exc: isinstance(exc, CompanyModelError) and exc.retryable,
         on_failure="error",
-        on_retry=lambda exc, attempt, total: errors.append((str(exc), attempt, total)),
     )
     assert await middleware.awrap_model_call(object(), handler) == "ok"
     assert calls == 3
-    assert errors == [
+    assert [event["status"] for event in events] == [
+        "started",
+        "retrying",
+        "started",
+        "retrying",
+        "started",
+        "completed",
+    ]
+    assert [
+        (event["error"], event["attempt"], event["max_attempts"])
+        for event in events
+        if event["status"] == "retrying"
+    ] == [
         ("company_model_timeout", 1, 3),
         ("company_model_timeout", 2, 3),
     ]
