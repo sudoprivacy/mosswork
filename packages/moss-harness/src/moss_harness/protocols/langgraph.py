@@ -259,7 +259,13 @@ class LangGraphProtocol(ChatProtocol):
         if event_type == "values":
             return [{"type": AgentEventType.STATE_SNAPSHOT, "data": data}]
         if event_type == "custom":
-            return [{"type": AgentEventType.CUSTOM, "data": data}]
+            event = {"type": AgentEventType.CUSTOM, "data": data}
+            if isinstance(data, dict) and data.get("type") == "model_attempt":
+                if data.get("status") == "retrying":
+                    splitter.drain()
+                elif data.get("status") == "completed":
+                    return [*self._drain_splitter(splitter), event]
+            return [event]
         return []
 
     async def stream_events(

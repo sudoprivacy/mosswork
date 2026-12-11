@@ -10,11 +10,10 @@ import httpx
 import pytest
 from langchain_core.messages import AIMessageChunk, HumanMessage, ToolMessage
 
-from octop.infra.company_runtime.client import CompanyClient, RemoteCheckpointSaver
+from octop.infra.company_runtime.client import RemoteCheckpointSaver
 from octop.infra.company_runtime.local import ProjectBackend
 from octop.infra.company_runtime.runtime import EnterpriseRuntime
 from octop.infra.utils.stream_timeout import StreamTimeout
-from tests.support.http import serve_http
 
 
 @pytest.mark.parametrize("existing_project", [None, "saved-project"])
@@ -113,17 +112,6 @@ async def test_nonempty_server_thread_remains_server_owned(company, tmp_path):
         server.services.thread_repo.claim_server_execution("thread2")
     finally:
         await runtime.close()
-
-
-@pytest.fixture
-async def streaming_company(company):
-    server, client, credentials, owner = company
-    async with serve_http(client.http._transport.app) as origin:
-        streaming_client = CompanyClient(origin, credentials[0])
-        try:
-            yield server, streaming_client, credentials, owner
-        finally:
-            await streaming_client.close()
 
 
 class ToolModel:

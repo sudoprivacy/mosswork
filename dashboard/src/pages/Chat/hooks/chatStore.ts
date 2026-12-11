@@ -629,6 +629,7 @@ function clearStreamingFlags(
   // host turn unlocks the composer; process panels key off liveSpeakers.
   state.isStreaming = false;
   state.modelStatus = null;
+  localModelAttempts.delete(state);
   state.streamStalled = false;
   state.localPreparing = false;
   state.localPreparingPhase = undefined;
@@ -2774,11 +2775,64 @@ function applyLocalProcessOutput(
   });
 }
 
+const localModelAttempts = new WeakMap<
+  SessionStreamState,
+  Pick<SessionStreamState, "streamId" | "toolCallIdIndex"> & {
+    messages: Map<string, ChatMessage | undefined>;
+  }
+>();
+
+function applyLocalRuntimeChunk(
+  state: SessionStreamState,
+  chunk: HarnessChunk,
+  sessionId: string,
+): void {
+  const messages = state.messages;
+  let attempt = localModelAttempts.get(state);
+  const modelDelta =
+    chunk.type === "token" ||
+    chunk.type === "reasoning" ||
+    chunk.type === "tool_call_chunk";
+  if (modelDelta && !attempt) {
+    attempt = {
+      messages: new Map(),
+      streamId: state.streamId,
+      toolCallIdIndex: { ...state.toolCallIdIndex },
+    };
+    localModelAttempts.set(state, attempt);
+  }
+  handleHarnessChunk(state, chunk, sessionId, true);
+  if (modelDelta && attempt && messages !== state.messages) {
+    // Model deltas replace rows at their current index or append a row.
+    for (const [index, row] of state.messages.entries()) {
+      const previous = messages[index];
+      if (row !== previous && !attempt.messages.has(row.id)) {
+        attempt.messages.set(row.id, previous);
+      }
+    }
+  }
+}
+
 export function applyModelStatusEvent(
   state: SessionStreamState,
   event: RuntimeEvent,
 ): boolean {
   if (event.event === "model_status") {
+    let discarded = false;
+    if (event.phase === "model_attempt") {
+      const before = localModelAttempts.get(state);
+      localModelAttempts.delete(state);
+      if (event.status === "retrying" && before) {
+        state.messages = state.messages.flatMap((row) => {
+          if (!before.messages.has(row.id)) return [row];
+          const original = before.messages.get(row.id);
+          return original ? [original] : [];
+        });
+        state.streamId = before.streamId;
+        state.toolCallIdIndex = before.toolCallIdIndex;
+        discarded = true;
+      }
+    }
     if (event.status !== "retrying") return false;
     const next: ModelStatus = {
       attempt: event.attempt ?? 1,
@@ -2790,7 +2844,7 @@ export function applyModelStatusEvent(
       state.modelStatus?.maxAttempts !== next.maxAttempts ||
       state.modelStatus?.error !== next.error;
     state.modelStatus = next;
-    return changed;
+    return changed || discarded;
   }
   if (state.modelStatus !== null) {
     state.modelStatus = null;
@@ -2858,7 +2912,7 @@ async function attachLocalRuntime(
     }
     if (event.event === "chunk" && event.data) {
       markActive();
-      handleHarnessChunk(state, event.data, sessionId, true);
+      applyLocalRuntimeChunk(state, event.data, sessionId);
     }
     if (event.event === "done") {
       if (event.error) {
@@ -3849,7 +3903,7 @@ export async function sendTurn(
               if (event.event === "chunk" && event.data) {
                 // The harness may finish before company history/artifacts are
                 // acknowledged. Only the native lifecycle event unlocks the turn.
-                handleHarnessChunk(state, event.data, sessionId, true);
+                applyLocalRuntimeChunk(state, event.data, sessionId);
               }
               if (event.event === "done" && event.artifacts?.length) {
                 const previous = localArtifactHistory.get(state) ?? [];

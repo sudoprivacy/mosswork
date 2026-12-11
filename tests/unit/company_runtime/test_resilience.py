@@ -428,10 +428,16 @@ async def test_unknown_model_failure_retries_without_replaying_tools(company, tm
 
 
 @pytest.mark.asyncio
-async def test_partial_model_output_is_not_retried(company, tmp_path):
-    from langchain_core.messages import AIMessageChunk
+@pytest.mark.parametrize("recovers", [True, False])
+async def test_model_disconnect_retries_only_current_step(
+    streaming_company, tmp_path, monkeypatch, recovers
+):
+    from langchain_core.messages import AIMessageChunk, ToolMessage
 
-    server, client, _, _ = company
+    monkeypatch.setattr(
+        "octop.infra.company_runtime.model_retry.calculate_delay", lambda *a, **k: 0
+    )
+    server, client, _, _ = streaming_company
     install_agent(server)
     calls = 0
 
@@ -439,8 +445,24 @@ async def test_partial_model_output_is_not_retried(company, tmp_path):
         async def astream(self, messages):
             nonlocal calls
             calls += 1
-            yield AIMessageChunk(content="Partial answer", id="partial")
-            raise TimeoutError("stream disconnected after output")
+            if any(isinstance(message, ToolMessage) for message in messages) and (
+                calls == 2 or not recovers
+            ):
+                yield AIMessageChunk(
+                    content=f"Partial answer {calls}<think>abandoned reasoning<",
+                    id=f"partial-{calls}",
+                    tool_call_chunks=[
+                        {
+                            "name": "write_file",
+                            "args": '{"file_path":"/discarded.txt","content":"unused"}',
+                            "id": "discard",
+                            "index": 0,
+                        }
+                    ],
+                )
+                raise httpx.RemoteProtocolError("incomplete chunked read")
+            async for chunk in super().astream(messages):
+                yield chunk
 
     model = PartialModel()
     server.app_runtime.agent_registry.get_agent("expert").model_factory.get_chat_model = (
@@ -449,9 +471,34 @@ async def test_partial_model_output_is_not_retried(company, tmp_path):
     runtime, events = runtime_for(client, tmp_path)
     try:
         await run_turn(runtime)
-        assert calls == 1
-        assert events[-1]["status"] == "failed"
-        assert "company_model_timeout" in events[-1]["error"]
+        assert calls == (3 if recovers else 5)
+        final = events[-1]
+        assert final["status"] == ("completed" if recovers else "failed"), final
+        if not recovers:
+            assert final["error_code"] == "company_model_connection_lost"
+            assert final["stage"] == "model.provider.idle"
+        retries = [index for index, event in enumerate(events) if event.get("status") == "retrying"]
+        assert len(retries) == (1 if recovers else 3)
+        partial = next(
+            index
+            for index, event in enumerate(events)
+            if event.get("data", {}).get("content") == "Partial answer 2"
+        )
+        assert partial < retries[0]
+        if recovers:
+            assert any(
+                event.get("data", {}).get("type") == "token"
+                and event["data"]["content"] == "Saved report locally."
+                for event in events[retries[0] :]
+            )
+        rows, _ = server.services.thread_message_repo.page("thread1", limit=100)
+        history = "\n".join(row.message_json for row in rows)
+        assert "Partial answer 2" not in history
+        assert ("Saved report locally." if recovers else "Partial answer 5") in history
+        operations = runtime.state / "threads/thread1/operations"
+        assert len(list(operations.glob("*.json"))) == 1
+        assert (runtime.workspace / "thread1/report.txt").read_text() == "local report 42"
+        assert not (runtime.workspace / "thread1/discarded.txt").exists()
     finally:
         await runtime.close()
 
