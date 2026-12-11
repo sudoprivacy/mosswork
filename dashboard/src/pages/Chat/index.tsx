@@ -1487,6 +1487,181 @@ function ChatPageInner() {
     />
   );
 
+  const chatWorkspaceActions = !isMobile &&
+    !showWelcome &&
+    agentChatReady &&
+    !dockOpen &&
+    !agentProfileOpen &&
+    !trajectoryDrawerOpen && (
+      <div
+        className={styles.chatWorkspaceActions}
+        role="group"
+        aria-label={t("nav.workbench")}
+      >
+        {!sharedExpertViewer && panelFilePaths.length > 0 && (
+          <Tooltip
+            title={t("chat.modifiedFiles", {
+              count: panelFilePaths.length,
+              defaultValue: "已修改文件（{{count}}）",
+            })}
+            mouseEnterDelay={0.35}
+            placement="bottom"
+          >
+            <span className={styles.chatFloatBtnWrap}>
+              <button
+                type="button"
+                className={styles.chatFloatBtn}
+                onClick={() => openFileList()}
+                aria-label={t("chat.modifiedFiles", {
+                  count: panelFilePaths.length,
+                  defaultValue: "已修改文件（{{count}}）",
+                })}
+              >
+                <FilePen size={18} strokeWidth={1.75} />
+              </button>
+              {panelFilePaths.length > 1 && (
+                <span className={styles.chatFloatBadge}>
+                  {panelFilePaths.length > 99 ? "99+" : panelFilePaths.length}
+                </span>
+              )}
+            </span>
+          </Tooltip>
+        )}
+        <Tooltip
+          title={
+            browserSessionId
+              ? t("browserWorkspace.browserStatusActive", {
+                  owner:
+                    browserControlOwner === "agent"
+                      ? t("browserWorkspace.agentControl")
+                      : t("browserWorkspace.userTakeover"),
+                })
+              : t("browserWorkspace.browserStatusIdle")
+          }
+          mouseEnterDelay={0.35}
+          placement="bottom"
+        >
+          <span className={styles.chatFloatBtnWrap}>
+            <button
+              type="button"
+              className={[
+                styles.browserStatusBtn,
+                browserSessionId ? styles.browserStatusActive : "",
+                browserSessionId &&
+                (browserSessionState === "awaiting_user_auth" ||
+                  browserSessionState === "authenticating")
+                  ? styles.browserStatusAuth
+                  : "",
+                browserSessionId && browserControlOwner === "user"
+                  ? styles.browserStatusTakeover
+                  : "",
+              ]
+                .filter(Boolean)
+                .join(" ")}
+              onClick={() => void handleToggleBrowserPanel()}
+              aria-label={t("chat.openBrowser")}
+            >
+              <Globe size={18} strokeWidth={1.75} />
+              {browserSessionId && (
+                <span
+                  className={`${styles.browserStatusDot} ${
+                    styles[`browserStatus_${browserControlOwner}`]
+                  }`}
+                />
+              )}
+            </button>
+          </span>
+        </Tooltip>
+        <Popover
+          trigger="click"
+          placement="bottomRight"
+          content={
+            <div className={styles.chatWorkspaceMore}>
+              <PwaInstallPrompt />
+              {resolvedAgentId && !sharedExpertViewer && (
+                <>
+                  <Tooltip
+                    title={profileOpenLabel}
+                    mouseEnterDelay={0.35}
+                    placement="bottom"
+                  >
+                    <span className={styles.chatFloatBtnWrap}>
+                      <button
+                        type="button"
+                        className={styles.agentProfileBtn}
+                        onClick={() => setAgentProfileOpen(true)}
+                        aria-label={profileOpenLabel}
+                      >
+                        <ProfileIcon size={18} strokeWidth={1.75} />
+                        <span>{profileOpenLabel}</span>
+                      </button>
+                    </span>
+                  </Tooltip>
+                </>
+              )}
+              {canTerminal && (
+                <Tooltip
+                  title={t("chat.openTerminal", "打开终端")}
+                  mouseEnterDelay={0.35}
+                  placement="bottom"
+                >
+                  <span className={styles.chatFloatBtnWrap}>
+                    <button
+                      type="button"
+                      className={styles.terminalFloatBtn}
+                      onClick={toggleTerminalPanel}
+                      aria-label={t("chat.openTerminal", "打开终端")}
+                    >
+                      <Terminal size={18} strokeWidth={1.75} />
+                      <span>{t("chat.openTerminal")}</span>
+                    </button>
+                  </span>
+                </Tooltip>
+              )}
+              {trajectoryEnabled && (
+                <Tooltip
+                  title={
+                    !agentChatReady
+                      ? t("workspace.requiresRunning")
+                      : !activeThreadId
+                      ? t(
+                          "chat.trajectorySelectSession",
+                          "Select a session to view trajectory",
+                        )
+                      : t("chat.openTrajectory", "运行轨迹")
+                  }
+                  mouseEnterDelay={0.35}
+                  placement="bottom"
+                >
+                  <span className={styles.chatFloatBtnWrap}>
+                    <button
+                      type="button"
+                      className={styles.chatFloatBtn}
+                      disabled={!activeThreadId || !agentChatReady}
+                      onClick={() => setTrajectoryDrawerOpen(true)}
+                      aria-label={t("chat.openTrajectory", "运行轨迹")}
+                    >
+                      <Activity size={18} strokeWidth={1.75} />
+                      <span>{t("chat.openTrajectory")}</span>
+                    </button>
+                  </span>
+                </Tooltip>
+              )}
+            </div>
+          }
+        >
+          <button
+            type="button"
+            className={styles.chatWorkspaceMoreBtn}
+            aria-label={t("common.more")}
+          >
+            <MoreHorizontal size={18} strokeWidth={1.75} />
+            <span>{t("common.more")}</span>
+          </button>
+        </Popover>
+      </div>
+    );
+
   return (
     <ChatFilePreviewProvider
       openFilePreview={openFileAt}
@@ -1610,7 +1785,12 @@ function ChatPageInner() {
                 onToggleWorkspace={
                   sharedExpertViewer ? undefined : toggleWorkspacePanel
                 }
+                actions={chatWorkspaceActions}
               />
+            )}
+
+            {!isMobile && !activeSessionTitle && chatWorkspaceActions && (
+              <div className={styles.chatTitleBar}>{chatWorkspaceActions}</div>
             )}
 
             {memoryMaintVisible && memoryMaint && (
@@ -1648,188 +1828,6 @@ function ChatPageInner() {
                 }
               />
             )}
-            {!isMobile &&
-              !showWelcome &&
-              agentChatReady &&
-              !dockOpen &&
-              !agentProfileOpen &&
-              !trajectoryDrawerOpen && (
-                <div
-                  className={styles.chatWorkspaceActions}
-                  role="group"
-                  aria-label={t("nav.workbench")}
-                >
-                  <span className={styles.chatWorkspaceLabel}>
-                    {t("nav.workbench")}
-                  </span>
-                  {!sharedExpertViewer && panelFilePaths.length > 0 && (
-                    <Tooltip
-                      title={t("chat.modifiedFiles", {
-                        count: panelFilePaths.length,
-                        defaultValue: "已修改文件（{{count}}）",
-                      })}
-                      mouseEnterDelay={0.35}
-                      placement="bottom"
-                    >
-                      <span className={styles.chatFloatBtnWrap}>
-                        <button
-                          type="button"
-                          className={styles.chatFloatBtn}
-                          onClick={() => openFileList()}
-                          aria-label={t("chat.modifiedFiles", {
-                            count: panelFilePaths.length,
-                            defaultValue: "已修改文件（{{count}}）",
-                          })}
-                        >
-                          <FilePen size={18} strokeWidth={1.75} />
-                        </button>
-                        {panelFilePaths.length > 1 && (
-                          <span className={styles.chatFloatBadge}>
-                            {panelFilePaths.length > 99
-                              ? "99+"
-                              : panelFilePaths.length}
-                          </span>
-                        )}
-                      </span>
-                    </Tooltip>
-                  )}
-                  <Tooltip
-                    title={
-                      browserSessionId
-                        ? t("browserWorkspace.browserStatusActive", {
-                            owner:
-                              browserControlOwner === "agent"
-                                ? t("browserWorkspace.agentControl")
-                                : t("browserWorkspace.userTakeover"),
-                          })
-                        : t("browserWorkspace.browserStatusIdle")
-                    }
-                    mouseEnterDelay={0.35}
-                    placement="bottom"
-                  >
-                    <span className={styles.chatFloatBtnWrap}>
-                      <button
-                        type="button"
-                        className={[
-                          styles.browserStatusBtn,
-                          browserSessionId ? styles.browserStatusActive : "",
-                          browserSessionId &&
-                          (browserSessionState === "awaiting_user_auth" ||
-                            browserSessionState === "authenticating")
-                            ? styles.browserStatusAuth
-                            : "",
-                          browserSessionId && browserControlOwner === "user"
-                            ? styles.browserStatusTakeover
-                            : "",
-                        ]
-                          .filter(Boolean)
-                          .join(" ")}
-                        onClick={() => void handleToggleBrowserPanel()}
-                        aria-label={t("chat.openBrowser")}
-                      >
-                        <Globe size={18} strokeWidth={1.75} />
-                        {browserSessionId && (
-                          <span
-                            className={`${styles.browserStatusDot} ${
-                              styles[`browserStatus_${browserControlOwner}`]
-                            }`}
-                          />
-                        )}
-                      </button>
-                    </span>
-                  </Tooltip>
-                  <Popover
-                    trigger="click"
-                    placement="bottomRight"
-                    content={
-                      <div className={styles.chatWorkspaceMore}>
-                        <PwaInstallPrompt />
-                        {resolvedAgentId && !sharedExpertViewer && (
-                          <>
-                            <Tooltip
-                              title={profileOpenLabel}
-                              mouseEnterDelay={0.35}
-                              placement="bottom"
-                            >
-                              <span className={styles.chatFloatBtnWrap}>
-                                <button
-                                  type="button"
-                                  className={styles.agentProfileBtn}
-                                  onClick={() => setAgentProfileOpen(true)}
-                                  aria-label={profileOpenLabel}
-                                >
-                                  <ProfileIcon size={18} strokeWidth={1.75} />
-                                  <span>{profileOpenLabel}</span>
-                                </button>
-                              </span>
-                            </Tooltip>
-                          </>
-                        )}
-                        {canTerminal && (
-                          <Tooltip
-                            title={t("chat.openTerminal", "打开终端")}
-                            mouseEnterDelay={0.35}
-                            placement="bottom"
-                          >
-                            <span className={styles.chatFloatBtnWrap}>
-                              <button
-                                type="button"
-                                className={styles.terminalFloatBtn}
-                                onClick={toggleTerminalPanel}
-                                aria-label={t("chat.openTerminal", "打开终端")}
-                              >
-                                <Terminal size={18} strokeWidth={1.75} />
-                                <span>{t("chat.openTerminal")}</span>
-                              </button>
-                            </span>
-                          </Tooltip>
-                        )}
-                        {trajectoryEnabled && (
-                          <Tooltip
-                            title={
-                              !agentChatReady
-                                ? t("workspace.requiresRunning")
-                                : !activeThreadId
-                                ? t(
-                                    "chat.trajectorySelectSession",
-                                    "Select a session to view trajectory",
-                                  )
-                                : t("chat.openTrajectory", "运行轨迹")
-                            }
-                            mouseEnterDelay={0.35}
-                            placement="bottom"
-                          >
-                            <span className={styles.chatFloatBtnWrap}>
-                              <button
-                                type="button"
-                                className={styles.chatFloatBtn}
-                                disabled={!activeThreadId || !agentChatReady}
-                                onClick={() => setTrajectoryDrawerOpen(true)}
-                                aria-label={t(
-                                  "chat.openTrajectory",
-                                  "运行轨迹",
-                                )}
-                              >
-                                <Activity size={18} strokeWidth={1.75} />
-                                <span>{t("chat.openTrajectory")}</span>
-                              </button>
-                            </span>
-                          </Tooltip>
-                        )}
-                      </div>
-                    }
-                  >
-                    <button
-                      type="button"
-                      className={styles.chatWorkspaceMoreBtn}
-                      aria-label={t("common.more")}
-                    >
-                      <MoreHorizontal size={18} strokeWidth={1.75} />
-                      <span>{t("common.more")}</span>
-                    </button>
-                  </Popover>
-                </div>
-              )}
 
             <div className={styles.chatContent}>
               {!agentChatReady || noAgents ? (

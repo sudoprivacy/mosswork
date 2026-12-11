@@ -360,6 +360,11 @@ describe("ChatInput prefill clear-on-send", () => {
     const surface = textarea.closest("[class*='inputWrapper']");
     expect(surface).not.toContainElement(usage);
     expect(usage).toHaveTextContent("1200");
+    const disclaimer = screen.getByText("chatWelcome.aiDisclaimer");
+    expect(usage.closest("[class*='composerStatus']")).toContainElement(
+      disclaimer,
+    );
+    expect(disclaimer).toHaveAttribute("title", "chatWelcome.aiDisclaimer");
     expect(screen.getByText(/1200 tokens/)).toBeInTheDocument();
   });
 
