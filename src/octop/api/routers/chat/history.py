@@ -39,6 +39,7 @@ from octop.infra.gateway.hitl.coordinator import pending_hitl_payload
 from octop.infra.gateway.threads import ThreadRegistry, thread_row_has_messages
 from octop.infra.history.service import HistoryArchive
 from octop.infra.history.trajectory.service import TrajectoryService
+from octop.infra.utils.error_context import request_id
 from octop.infra.utils.locale import resolve_request_locale
 
 router = APIRouter()
@@ -296,7 +297,7 @@ async def cancel_thread(
                         execution.repo.command,
                         run["run_id"],
                         user=user.id,
-                        key=uuid.uuid4().hex,
+                        key=request_id.get() or uuid.uuid4().hex,
                         kind="cancel",
                         payload={},
                     )

@@ -12,10 +12,16 @@ import zipfile
 import zlib
 from dataclasses import dataclass
 from pathlib import PurePosixPath
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
+from octop.infra.credentials.script_services import (
+    SERVICE_FILE,
+    ScriptService,
+    encode_services,
+    service_metadata,
+)
 from octop.infra.errors import ErrorCode, MossworkError
 from octop.infra.utils.frontmatter import parse_frontmatter
 
@@ -102,7 +108,16 @@ class Configuration(Contract):
 
 
 class Network(Contract):
-    scope: Literal["none", "intranet"] = "none"
+    scope: Literal["none", "intranet", "brokered_https"] = "none"
+    services: list[ScriptService] = Field(
+        default_factory=list, max_length=16, exclude_if=lambda v: not v
+    )
+
+    @model_validator(mode="after")
+    def declared_services(self) -> Network:
+        if (self.scope == "brokered_https") != bool(self.services):
+            raise ValueError("brokered_https requires service declarations")
+        return self
 
 
 class MarketManifest(Contract):
@@ -139,6 +154,20 @@ class MarketManifest(Contract):
 class Package:
     manifest: MarketManifest
     files: dict[str, bytes]
+
+    def skill_files(self) -> dict[str, bytes]:
+        """Map the author's directory to the installed skill root."""
+        if "skill/SKILL.md" in self.files:
+            files = {
+                path.removeprefix("skill/"): data
+                for path, data in self.files.items()
+                if path.startswith("skill/")
+            }
+        else:
+            files = {path: data for path, data in self.files.items() if path != "market.json"}
+        if self.manifest.network.services:
+            files[SERVICE_FILE] = encode_services(self.manifest.network.services)
+        return files
 
     def archive(self) -> bytes:
         buffer = io.BytesIO()
@@ -194,16 +223,27 @@ def parse_package(payload: bytes) -> Package:
                     prefix = f"{next(iter(roots))}/"
             files: dict[str, bytes] = {}
             seen: set[str] = set()
+            directory_names: dict[str, str] = {}
             total = 0
             for entry in usable_entries:
                 raw = entry.orig_filename
-                relative = raw.removeprefix(prefix)
-                if not relative or entry.is_dir():
+                relative = raw.removeprefix(prefix).rstrip("/")
+                if not relative:
                     continue
-                if relative.casefold() in seen:
+                path = PurePosixPath(relative)
+                parents = path.parents if not entry.is_dir() else (path, *path.parents)
+                for parent in parents:
+                    spelling = parent.as_posix()
+                    key = spelling.casefold()
+                    if key in seen or directory_names.setdefault(key, spelling) != spelling:
+                        raise invalid("duplicate_path", relative)
+                if entry.is_dir():
+                    continue
+                folded_name = relative.casefold()
+                if folded_name in seen or folded_name in directory_names:
                     raise invalid("duplicate_path", relative)
-                seen.add(relative.casefold())
-                parts = PurePosixPath(relative).parts
+                seen.add(folded_name)
+                parts = path.parts
                 if any(part.startswith(".") for part in parts) or any(
                     part.casefold()
                     in {"user.md", "memory.md", "credentials.json", "__pycache__", "node_modules"}
@@ -248,9 +288,15 @@ def parse_package(payload: bytes) -> Package:
             "PROACTIVE.md",
         }
     )
+    original_layout = manifest.kind == "skill" and "skill/SKILL.md" in files
     directories = {"references", "assets", "examples", "tests"}
     if manifest.kind == "skill":
         directories.add("scripts")
+    if original_layout:
+        if "SKILL.md" in files:
+            raise invalid("skill_manifest", "SKILL.md")
+        roots_allowed = common
+        directories = {"skill", "assets"}
     for name in files:
         if name not in roots_allowed and ("/" not in name or name.split("/")[0] not in directories):
             raise invalid("unsupported_file", name)
@@ -264,18 +310,29 @@ def parse_package(payload: bytes) -> Package:
         ):
             raise invalid("icon_path", manifest.icon_path)
     if manifest.kind == "skill":
+        manifest_path = "skill/SKILL.md" if original_layout else "SKILL.md"
         try:
-            content = files["SKILL.md"].decode("utf-8")
+            content = files[manifest_path].decode("utf-8")
             metadata, body = parse_frontmatter(content)
+            reserved = (("skill/" if original_layout else "") + SERVICE_FILE).casefold()
+            if reserved in seen or reserved in directory_names:
+                raise invalid("duplicate_path", SERVICE_FILE)
+            if manifest.network.services:
+                service_metadata(metadata, encode_services(manifest.network.services).decode())
+            author_name = metadata.get("name")
             if (
-                metadata.get("name") != manifest.slug
+                not isinstance(author_name, str)
+                or not author_name.strip()
+                or (not original_layout and author_name != manifest.slug)
                 or not str(metadata.get("description", "")).strip()
                 or not body.strip()
             ):
-                raise invalid("skill_manifest", "SKILL.md")
+                raise invalid("skill_manifest", manifest_path)
         except (KeyError, UnicodeDecodeError, ValueError) as exc:
-            raise invalid("skill_manifest", "SKILL.md") from exc
+            raise invalid("skill_manifest", manifest_path) from exc
     else:
+        if manifest.network.services:
+            raise invalid("skill_manifest", "market.json")
         try:
             display = json.loads(files["manifest.json"].decode("utf-8"))
             if (
@@ -302,3 +359,14 @@ def semver_key(version: str) -> tuple[int, ...]:
     if not re.fullmatch(SEMVER, version):
         raise invalid("version")
     return tuple(int(part) for part in version.split("."))
+
+
+def add_latest_versions(items: list[dict[str, Any]], versions: list[dict[str, str]]) -> None:
+    latest: dict[str, dict[str, str]] = {}
+    for release in versions:
+        rid = release["resource_id"]
+        if rid not in latest or semver_key(release["version"]) > semver_key(latest[rid]["version"]):
+            latest[rid] = release
+    for item in items:
+        if newest := latest.get(item["resource_id"]):
+            item.update(latest_version=newest["version"], latest_version_id=newest["version_id"])

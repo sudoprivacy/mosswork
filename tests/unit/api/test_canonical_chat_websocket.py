@@ -117,6 +117,23 @@ def admitted(socket):
     return frame["execution_id"]
 
 
+def test_canonical_chat_reports_safe_failure_before_closing(chat, monkeypatch):
+    async def fail_guard(*_args, **_kwargs):
+        raise ConnectionError("private backend detail")
+
+    monkeypatch.setattr(chat.backend, "assert_chat_current", fail_guard)
+    with TestClient(chat.app) as client, client.websocket_connect(url()) as socket:
+        socket.send_json(turn())
+        failure = socket.receive_json()
+        assert failure["type"] == "error"
+        assert failure["error_code"] == "stream_errors.service_disconnected"
+        assert failure["retryable"] is False
+        assert "private backend detail" not in failure["message"]
+        with pytest.raises(WebSocketDisconnect) as error:
+            socket.receive_json()
+        assert error.value.code == 1011
+
+
 def test_mounted_canonical_chat_submits_same_real_queue_without_serialized_credentials(chat):
     with TestClient(chat.app) as client, client.websocket_connect(url()) as socket:
         run_id = admitted(socket)

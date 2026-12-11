@@ -461,7 +461,7 @@ func (c *Client) RuntimeIdentity() (Status, string, error) {
 // CompanyPost performs one native-only authenticated request to the company
 // service. The caller supplies the request context so slow requests can be
 // bounded independently from the device WebSocket lifecycle.
-func (c *Client) CompanyPost(ctx context.Context, base, path string, body []byte) (int, []byte, error) {
+func (c *Client) CompanyPost(ctx context.Context, base, path string, body []byte, requestID string) (int, []byte, error) {
 	_, credential, err := c.RuntimeIdentity()
 	if err != nil {
 		return 0, nil, errors.WithStack(err)
@@ -482,6 +482,9 @@ func (c *Client) CompanyPost(ctx context.Context, base, path string, body []byte
 		return 0, nil, errors.WithStack(err)
 	}
 	req.Header.Set("Content-Type", "application/json")
+	if requestID != "" {
+		req.Header.Set("X-mosswork-Request-Id", requestID)
+	}
 	req.Header.Set("X-mosswork-Device-Credential", credential)
 	resp, err := c.httpClient.Do(req)
 	if err != nil {

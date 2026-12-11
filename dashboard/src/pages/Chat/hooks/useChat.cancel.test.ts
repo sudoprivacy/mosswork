@@ -126,17 +126,17 @@ it.each(["requested", "inactive", "failure", "timeout", "closed"])(
     expect(after.messages).toEqual(before.messages);
     expect(after.runUsage).toEqual(before.runUsage);
     expect(after.thinkingStartedAt).toBe(before.thinkingStartedAt);
-    expect(
-      outcome === "failure" || outcome === "timeout"
-        ? message.error
-        : message.info,
-    ).toHaveBeenCalledWith(
-      outcome === "failure" || outcome === "timeout"
+    const failed = outcome === "failure" || outcome === "timeout";
+    expect(after.actionNotice).toEqual({
+      type: failed ? "error" : "info",
+      text: failed
         ? "chat.stopUnconfirmed"
         : outcome === "inactive"
         ? "chat.stopInactive"
         : "chat.stopRequested",
-    );
+    });
+    expect(message.error).not.toHaveBeenCalled();
+    expect(message.info).not.toHaveBeenCalled();
     await act(async () => {
       if (outcome === "closed") {
         expect(sockets).toHaveLength(2);
@@ -149,7 +149,7 @@ it.each(["requested", "inactive", "failure", "timeout", "closed"])(
   },
 );
 
-it("releases the pending flag and restores the captured thread after navigation", async () => {
+it("keeps observing the stopped thread and drops its notice after navigation", async () => {
   let resolve!: (value: Response) => void;
   vi.stubGlobal(
     "fetch",
@@ -171,7 +171,36 @@ it("releases the pending flag and restores the captured thread after navigation"
   });
   expect(chatStore.hasLiveSocket(thread)).toBe(true);
   expect(chatStore.hasLiveSocket("other-thread")).toBe(false);
+  expect(result.current.actionNotice).toBeUndefined();
+  expect(chatStore.getSnapshot(thread).actionNotice).toBeUndefined();
   vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("offline")));
-  await result.current.cancelStream();
-  expect(message.error).toHaveBeenCalledWith("chat.stopUnconfirmed");
+  await act(async () => {
+    await result.current.cancelStream();
+  });
+  expect(result.current.actionNotice?.text).toBe("chat.stopUnconfirmed");
+  expect(message.error).not.toHaveBeenCalled();
+});
+
+it("drops a late stop failure even after returning to the same thread", async () => {
+  let reject!: (cause: Error) => void;
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(
+      () =>
+        new Promise<Response>((_, fail) => {
+          reject = fail;
+        }),
+    ),
+  );
+  const { result, rerender } = renderHook(({ id }) => useChat(id, agent), {
+    initialProps: { id: thread },
+  });
+  const pending = result.current.cancelStream();
+  rerender({ id: "other-thread" });
+  rerender({ id: thread });
+  await act(async () => {
+    reject(new Error("offline"));
+    await pending;
+  });
+  expect(result.current.actionNotice).toBeUndefined();
 });

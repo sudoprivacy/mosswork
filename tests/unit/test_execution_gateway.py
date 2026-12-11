@@ -49,11 +49,20 @@ async def test_sandbox_preflight_denial_has_failed_receipt_and_releases_thread(s
         await service.close()
 
 
-def test_steer_continuation_gets_a_new_execution_key():
+async def test_steer_continuation_gets_a_new_execution_key(setup):
     from moss_gateway.models import InboundMessage, TextContent
 
     from octop.infra.gateway.ws.ws_channel import _continuation_inbound
+    from octop.infra.utils.error_context import execution_request_id
+    from tests.unit.db.test_execution import fence
 
+    _, repo, user = setup
+    server = Mock()
+    server.app_runtime.agent_registry.get_row.return_value = SimpleNamespace(user_id=user)
+    server.app_runtime.gateway.processor.hitl_coordinator = None
+    server.employee_resources.authorize = AsyncMock()
+    service = ExecutionService(repo, node="worker", incarnation="boot1", role="worker")
+    adapter = GatewayExecution(server, service)
     original = InboundMessage(
         channel_id="dashboard",
         channel_type="dashboard",
@@ -63,8 +72,30 @@ def test_steer_continuation_gets_a_new_execution_key():
     )
     continuation = _continuation_inbound(original, text="continue")
     assert continuation.metadata["client_request_id"] != "original"
+    assert continuation.metadata["source_request_id"] == "original"
+    followup = _continuation_inbound(continuation, text="continue again")
+    assert followup.metadata["client_request_id"] != continuation.metadata["client_request_id"]
+    assert followup.metadata["source_request_id"] == "original"
     assert continuation.metadata["thread_id"] == "one"
     assert original.metadata["client_request_id"] == "original"
+
+    run_ids = set()
+    try:
+        for message in (original, continuation, followup):
+            run = await adapter.admit(message, mode="dashboard")
+            retry = await adapter.admit(message, mode="dashboard")
+            assert retry["run_id"] == run["run_id"]
+            claimed = repo.claim("worker", "boot1")
+            assert claimed["run_id"] == run["run_id"]
+            assert claimed["request_key"] == message.metadata["client_request_id"]
+            assert (
+                execution_request_id(claimed["request_key"], claimed["request_json"]) == "original"
+            )
+            repo.transition(*fence(claimed), "completed")
+            run_ids.add(run["run_id"])
+        assert len(run_ids) == 3
+    finally:
+        await service.close()
 
 
 async def test_model_budget_settles_usage_and_keeps_unknown_requests_reserved(setup):

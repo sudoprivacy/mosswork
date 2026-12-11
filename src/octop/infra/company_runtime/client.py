@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import json
 import ssl
 from collections.abc import AsyncIterator, Sequence
+from contextlib import suppress
 from typing import Any, cast
 from urllib.parse import urlsplit
 
@@ -20,6 +22,7 @@ from pydantic import ConfigDict, Field
 
 from octop.infra.company_runtime import PROTOCOL_VERSION, SNAPSHOT_PROTOCOL_HEADER
 from octop.infra.company_runtime.model_context import calibrated_prompt_tokens
+from octop.infra.utils.error_context import context_fields, valid_identifier
 
 _FIRST_BYTE_TIMEOUT_SECONDS = 240.0
 _IDLE_TIMEOUT_SECONDS = 180.0
@@ -27,23 +30,69 @@ _HEARTBEAT_INTERVAL_SECONDS = 30.0
 
 
 class CompanyServiceError(RuntimeError):
-    def __init__(self, reason: str, status: int, diagnostic_id: str = "") -> None:
+    def __init__(self, reason: str, status: int, request_id: str = "") -> None:
         super().__init__(reason)
         self.status = status
-        self.diagnostic_id = diagnostic_id
+        self.request_id = request_id
 
 
 class CompanyModelError(RuntimeError):
     def __init__(
-        self, reason: str, *, retryable: bool = False, diagnostic_id: str = "", stage: str = ""
+        self, reason: str, *, retryable: bool = False, request_id: str = "", stage: str = ""
     ) -> None:
         super().__init__(reason)
         self.retryable = retryable
-        self.diagnostic_id, self.stage = diagnostic_id, stage
+        self.request_id, self.stage = request_id, stage
         if stage:
             self.add_note(f"Operation stage={stage}")
-        if diagnostic_id:
-            self.add_note(f"Remote diagnostic_id={diagnostic_id} stage={stage}")
+        if request_id:
+            self.add_note(f"Remote request_id={request_id} stage={stage}")
+
+
+def _request_headers(task: str = "") -> dict[str, str]:
+    fields = context_fields()
+    if task := valid_identifier(task):
+        fields.setdefault("task_id", task)
+        fields.setdefault("request_id", task)
+    return {
+        header: fields[field]
+        for field, header in (
+            ("request_id", "X-mosswork-Request-Id"),
+            ("thread_id", "X-mosswork-Thread-Id"),
+            ("task_id", "X-mosswork-Task-Id"),
+        )
+        if field in fields
+    }
+
+
+def _response_error(
+    response: httpx.Response, *, body: bytearray | None = None
+) -> tuple[dict[str, Any], str]:
+    error: dict[str, Any] = {}
+    try:
+        data = response.json() if body is None else json.loads(body)
+        if isinstance(data, dict) and isinstance(data.get("error"), dict):
+            error = data["error"]
+    except (ValueError, httpx.ResponseNotRead):
+        pass
+    identifier = error.get("request_id")
+    if not isinstance(identifier, str) or not identifier:
+        identifier = response.headers.get("X-mosswork-Request-Id") or response.headers.get(
+            "X-Request-Id", ""
+        )
+    return error, identifier
+
+
+async def _read_stream_error(response: httpx.Response) -> tuple[dict[str, Any], str]:
+    body = bytearray()
+    # A broken proxy error page must not delay failure handling or fill memory.
+    with suppress(httpx.RequestError, TimeoutError):
+        async with asyncio.timeout(5):
+            async for chunk in response.aiter_bytes(chunk_size=16 * 1024):
+                body.extend(chunk)
+                if len(body) > 64 * 1024:
+                    break
+    return _response_error(response, body=body)
 
 
 class CompanyClient:
@@ -90,10 +139,15 @@ class CompanyClient:
             if path.endswith(("/images", "/videos", "/speech"))
             else self.http.timeout
         )
+        headers = _request_headers()
         for attempt in range(3):
             try:
                 response = await self.http.request(
-                    "GET" if body is None else "POST", path, json=body, timeout=timeout
+                    "GET" if body is None else "POST",
+                    path,
+                    json=body,
+                    timeout=timeout,
+                    headers=headers,
                 )
                 break
             except httpx.TransportError:
@@ -102,19 +156,13 @@ class CompanyClient:
                 await asyncio.sleep(0.25 * (attempt + 1))
         if response.is_error:
             reason = f"company_service_{response.status_code}"
-            diagnostic_id = ""
-            try:
-                data = response.json()
-                error = data.get("error") or {}
-                reason = (error.get("details") or {}).get("reason") or error.get("code") or reason
-                diagnostic_id = error.get("diagnostic_id") or response.headers.get(
-                    "X-mosswork-Request-Id", ""
-                )
-            except (ValueError, AttributeError):
-                pass
-            error = CompanyServiceError(reason, response.status_code, diagnostic_id)
-            if diagnostic_id:
-                error.add_note(f"Remote diagnostic_id={diagnostic_id}")
+            envelope, request_id = _response_error(response)
+            details = envelope.get("details")
+            detail_reason = details.get("reason") if isinstance(details, dict) else None
+            reason = detail_reason or envelope.get("code") or reason
+            error = CompanyServiceError(reason, response.status_code, request_id)
+            if request_id:
+                error.add_note(f"Remote request_id={request_id}")
             raise error
         response.raise_for_status()
         return response.json()
@@ -159,13 +207,18 @@ class CompanyChatModel(BaseChatModel):
         finish_reason = None
         input_tokens = 0
         pending: asyncio.Task[str] | None = None
+        http_error: tuple[dict[str, Any], str] | None = None
         try:
             async with self.client.http.stream(
                 "POST",
                 f"tasks/{self.task_id}/model",
                 json=body,
+                headers=_request_headers(self.task_id),
                 timeout=httpx.Timeout(270, connect=10),
             ) as response:
+                if response.is_error:
+                    # The error response is still open here, including when its body is streamed.
+                    http_error = await _read_stream_error(response)
                 response.raise_for_status()
                 reader = response.aiter_lines()
                 waited = 0.0
@@ -200,18 +253,19 @@ class CompanyChatModel(BaseChatModel):
                     pending = None
                     if not line:
                         continue
-                    import json
-
                     value = json.loads(line)
                     if "error" in value:
-                        if value["error"] == "company_model_context_overflow" and not received:
-                            raise ContextOverflowError("company_model_context_overflow")
-                        raise CompanyModelError(
+                        failure = CompanyModelError(
                             value["error"],
                             retryable=bool(value.get("retryable")) and not received,
-                            diagnostic_id=value.get("diagnostic_id", ""),
+                            request_id=value.get("request_id", ""),
                             stage=value.get("stage", ""),
                         )
+                        if value["error"] == "company_model_context_overflow" and not received:
+                            raise ContextOverflowError(
+                                "company_model_context_overflow"
+                            ) from failure
+                        raise failure
                     received = True
                     message = cast(BaseMessageChunk, messages_from_dict([value])[0])
                     generated = (
@@ -233,9 +287,13 @@ class CompanyChatModel(BaseChatModel):
                 raise CompanyModelError("company_model_output_truncated")
         except httpx.HTTPStatusError as exc:
             status = exc.response.status_code
+            error, request_id = http_error or _response_error(exc.response)
+            stage = error.get("stage")
             raise CompanyModelError(
                 f"company_model_http_{status}",
                 retryable=not received and (status in {408, 429} or status >= 500),
+                request_id=request_id,
+                stage=stage if isinstance(stage, str) else "model.server.request",
             ) from exc
         except httpx.TransportError as exc:
             raise CompanyModelError(
@@ -243,6 +301,7 @@ class CompanyChatModel(BaseChatModel):
                 if isinstance(exc, httpx.TimeoutException)
                 else "company_model_connection_lost",
                 retryable=not received,
+                stage="model.client.idle" if received else "model.client.first_byte",
             ) from exc
         finally:
             if pending is not None and not pending.done():

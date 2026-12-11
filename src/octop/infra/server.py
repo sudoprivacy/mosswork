@@ -221,9 +221,9 @@ def _build_log_handler(
     )
     # Rotated files get a date suffix, e.g. mosswork.log.2026-07-16
     handler.suffix = "%Y-%m-%d"
-    from octop.infra.utils.log_redaction import DiagnosticFormatter
+    from octop.infra.error_diagnostics import ErrorLogFormatter
 
-    handler.setFormatter(DiagnosticFormatter("%(asctime)s %(levelname)-5s %(name)s — %(message)s"))
+    handler.setFormatter(ErrorLogFormatter("%(asctime)s %(levelname)-5s %(name)s — %(message)s"))
     return handler
 
 
@@ -365,7 +365,6 @@ class MossworkServer:
         if self._credential_broker is None:
             from octop.infra.credentials.broker import CredentialBroker  # noqa: PLC0415
             from octop.infra.credentials.requirements import (  # noqa: PLC0415
-                read_skill_metadata,
                 skill_requirement_info,
             )
             from octop.infra.credentials.vault import LocalEncryptedAdapter  # noqa: PLC0415
@@ -373,14 +372,22 @@ class MossworkServer:
             services = self.services
             assert services is not None
 
+            async def skill_metadata(agent_id: str, slug: str) -> Any:
+                from octop.infra.skills.documents import agent_skill_document
+
+                doc = await agent_skill_document(self, agent_id, slug)
+                if not doc or not doc["enabled"]:
+                    return None
+                return doc.get("service_metadata", doc["frontmatter"])
+
             async def skill_digest(
                 agent_id: str, slug: str, requirement_id: str | None
             ) -> tuple[str | None, str]:
-                assert self.app_runtime is not None
-                workspace = self.app_runtime.agent_registry.workspace_for_agent(agent_id)
-                meta = await read_skill_metadata(workspace, slug)
-                template_ref, digest, _reqs = skill_requirement_info(
-                    meta, services.credential_template_repo, requirement_id
+                from octop.infra.utils.asyncio import offload
+
+                meta = await skill_metadata(agent_id, slug)
+                template_ref, digest, _reqs = await offload(
+                    skill_requirement_info, meta, services.credential_template_repo, requirement_id
                 )
                 return template_ref, digest
 
@@ -391,6 +398,7 @@ class MossworkServer:
                 vault=LocalEncryptedAdapter(services.db, services.secret_repo),
                 audit=services.audit_repo,
                 skill_digest=skill_digest,
+                skill_metadata=skill_metadata,
                 public_origin=self._public_origin(),
             )
         return self._credential_broker
@@ -573,9 +581,10 @@ class MossworkServer:
             self._managed_backend = self.canonical.backend
         # Canonical mode does not expose the standalone resource-market API.
         if self.role != "worker" and self.canonical_configuration is None:
-            from octop.infra.market.skillhub_defaults import seed_skillhub_market  # noqa: PLC0415
+            from octop.infra.market.packaged_skills import seed_startup_market
+            from octop.infra.utils.asyncio import offload
 
-            seed_skillhub_market(self.services)
+            await offload(seed_startup_market, self.services)
         if self.role == "monolith" and self.services.execution_repo.mode() == "distributed-v1":
             db.close()
             raise ValueError(
@@ -688,9 +697,10 @@ class MossworkServer:
         self.services = build_shared_services(db=db, paths=self.paths, config=config)
         _backfill_baseline_permissions(self.services)
         if self.role != "worker":
-            from octop.infra.market.skillhub_defaults import seed_skillhub_market  # noqa: PLC0415
+            from octop.infra.market.packaged_skills import seed_startup_market
+            from octop.infra.utils.asyncio import offload
 
-            seed_skillhub_market(self.services)
+            await offload(seed_startup_market, self.services)
         from octop.infra.auth.captcha import boot_from_services  # noqa: PLC0415
 
         boot_from_services(self.services.settings_repo, self.services.secret_repo)

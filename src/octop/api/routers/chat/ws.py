@@ -25,11 +25,13 @@ from octop.api.routers.chat.turn import (
     turn_has_content,
 )
 from octop.infra.bridge.ids import parse_bridge_agent_id
+from octop.infra.error_diagnostics import log_exception
 from octop.infra.errors import ErrorCode, MossworkError
 from octop.infra.execution.service import ExecutionConflict, public_frames
 from octop.infra.gateway.steer import SteerAdmitOk, SteerAdmitReject, SteerCoordinator
 from octop.infra.gateway.steer.types import preview_text
 from octop.infra.gateway.ws import WS_CHANNEL_ID
+from octop.infra.utils.error_context import error_scope, execution_request_id, request_id
 
 logger = logging.getLogger(__name__)
 
@@ -100,31 +102,50 @@ async def dashboard_chat_ws(
 
     async def replay_execution(run: dict[str, Any], after: int, index: int) -> None:
         service = server.execution
-        try:
-            async for event in service.replay(run["run_id"], user=user.id, after=max(0, after - 1)):
-                await management_read(server, resolve_user_from_token, server, token)
-                for frame in public_frames(
-                    event, run=run["run_id"], thread=run["thread_id"], locale=user.locale
+        with error_scope(
+            request=execution_request_id(run.get("request_key"), run.get("request_json", "{}")),
+            thread=run["thread_id"],
+            run=run["run_id"],
+        ):
+            try:
+                async for event in service.replay(
+                    run["run_id"], user=user.id, after=max(0, after - 1)
                 ):
-                    if event["seq"] == after and frame["event_index"] <= index:
-                        continue
-                    await send_frame(frame)
-        except MossworkError:
-            await websocket.close(code=4001)
-        finally:
-            hub.subscribe(run["thread_id"], connection_id)
+                    await management_read(server, resolve_user_from_token, server, token)
+                    for frame in public_frames(
+                        event, run=run["run_id"], thread=run["thread_id"], locale=user.locale
+                    ):
+                        if event["seq"] == after and frame["event_index"] <= index:
+                            continue
+                        await send_frame(frame)
+            except MossworkError:
+                await websocket.close(code=4001)
+            except WebSocketDisconnect:
+                pass
+            except Exception as exc:
+                log_exception(logger, "Dashboard execution replay failed", exc)
+            finally:
+                hub.subscribe(run["thread_id"], connection_id)
 
+    frame_scope = contextlib.ExitStack()
     try:
         while websocket.application_state == WebSocketState.CONNECTED:
+            frame_scope.close()
             raw = await websocket.receive_text()
             user = await management_read(server, resolve_user_from_token, server, token)
             try:
                 payload = json.loads(raw)
             except json.JSONDecodeError:
                 payload = {"type": "user_turn", "text": raw}
-
             if not isinstance(payload, dict):
                 continue
+            frame_scope.enter_context(
+                error_scope(
+                    request=payload.get("client_request_id"),
+                    thread=payload.get("thread_id"),
+                    run=payload.get("execution_id"),
+                )
+            )
 
             msg_type = str(payload.get("type") or "user_turn")
             if msg_type == "ping":
@@ -335,12 +356,22 @@ async def dashboard_chat_ws(
 
     except WebSocketDisconnect:
         pass
-    except Exception:
-        logger.exception("dashboard chat ws error agent=%s", agent_id)
+    except Exception as exc:
+        log_exception(logger, f"Dashboard chat WebSocket failed agent={agent_id}", exc)
+        identifier = request_id.get()
         if websocket.application_state == WebSocketState.CONNECTED:
             with contextlib.suppress(Exception):
-                await send_frame({"type": "error", "message": "internal error"})
+                error = MossworkError.localized(ErrorCode.INTERNAL_ERROR, user.locale)
+                await send_frame(
+                    {
+                        "type": "error",
+                        "message": error.message,
+                        "error_code": error.code.value,
+                        **({"request_id": identifier} if identifier else {}),
+                    }
+                )
     finally:
+        frame_scope.close()
         if replay_task is not None:
             replay_task.cancel()
             await asyncio.gather(replay_task, return_exceptions=True)
@@ -429,22 +460,25 @@ async def _bridge_chat_ws(
                 continue
             turn_payload = frame.model_dump(exclude_none=True)
             turn_payload.pop("type", None)
-            try:
-                ExpertAccess(server.services).assert_use(user.id, "bridge:" + ref.remote_agent_id)
-                await mgr.relay_user_turn(
-                    connection_id=ref.connection_id,
-                    owner_user_id=user.id,
-                    remote_agent_id=ref.remote_agent_id,
-                    turn_payload=turn_payload,
-                    on_frame=send_frame,
-                )
-            except MossworkError as exc:
-                await send_frame({"type": "error", "message": str(exc)})
-                await send_frame({"type": "done"})
-            except Exception:
-                logger.exception("bridge chat relay failed")
-                await send_frame({"type": "error", "message": "bridge turn failed"})
-                await send_frame({"type": "done"})
+            with error_scope(request=turn.client_request_id, thread=turn.thread_id):
+                try:
+                    ExpertAccess(server.services).assert_use(
+                        user.id, "bridge:" + ref.remote_agent_id
+                    )
+                    await mgr.relay_user_turn(
+                        connection_id=ref.connection_id,
+                        owner_user_id=user.id,
+                        remote_agent_id=ref.remote_agent_id,
+                        turn_payload=turn_payload,
+                        on_frame=send_frame,
+                    )
+                except MossworkError as exc:
+                    await send_frame({"type": "error", "message": str(exc)})
+                    await send_frame({"type": "done"})
+                except Exception:
+                    logger.exception("bridge chat relay failed")
+                    await send_frame({"type": "error", "message": "bridge turn failed"})
+                    await send_frame({"type": "done"})
     except WebSocketDisconnect:
         pass
     finally:

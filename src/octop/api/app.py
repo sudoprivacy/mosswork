@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import logging
 import os
-import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -35,6 +34,7 @@ from octop.infra.identity.password_auth import CanonicalPasswordAuthService
 from octop.infra.identity.projection import CanonicalRequestIdentityResolver
 from octop.infra.identity.self_profile import CanonicalSelfProfileService
 from octop.infra.server import MossworkServer
+from octop.infra.utils.error_context import error_scope
 from octop.infra.utils.locale import resolve_request_locale
 
 logger = logging.getLogger(__name__)
@@ -120,30 +120,10 @@ def _install_exception_handlers(app: FastAPI) -> None:
 
     @app.exception_handler(MossworkError)
     async def _mosswork(request: Request, exc: MossworkError) -> JSONResponse:
-        diagnostic_id = uuid.uuid4().hex
-        # Client responses are locale-localized; log the original English message
-        # so INTERNAL_ERROR (and other 5xx) remain diagnosable in ~/.mosswork/logs.
-        if exc.status >= 500:
-            logger.error(
-                "MossworkError %s in %s: %s diagnostic_id=%s request_id=%s",
-                exc.code.value,
-                request.url.path,
-                exc.message,
-                diagnostic_id,
-                getattr(request.state, "error_request_id", ""),
-                exc_info=exc,
-                extra={
-                    "diagnostic_id": diagnostic_id,
-                    "error_request_id": getattr(request.state, "error_request_id", ""),
-                },
-            )
-        elif exc.__cause__ is not None or exc.__context__ is not None:
-            diagnostic_id = log_exception(logger, f"{exc.code.value} in {request.url.path}", exc)
-        locale = resolve_request_locale(request)
-        content = exc.to_envelope(locale=locale)
         if exc.status >= 500 or exc.__cause__ is not None or exc.__context__ is not None:
-            content["error"]["diagnostic_id"] = diagnostic_id
-        return JSONResponse(status_code=exc.status, content=content)
+            log_exception(logger, f"{exc.code.value} in {request.url.path}", exc)
+        locale = resolve_request_locale(request)
+        return JSONResponse(status_code=exc.status, content=exc.to_envelope(locale=locale))
 
     from fastapi.exception_handlers import http_exception_handler
     from starlette.exceptions import HTTPException as StarletteHTTPException
@@ -160,16 +140,16 @@ def _install_exception_handlers(app: FastAPI) -> None:
 
     @app.exception_handler(Exception)
     async def _unhandled(request: Request, exc: Exception) -> JSONResponse:
-        diagnostic_id = log_exception(
-            logger,
-            f"unhandled exception in {request.url.path}",
-            exc,
-            identifier=getattr(request.state, "error_request_id", ""),
-        )
+        with error_scope(
+            request=getattr(request.state, "error_request_id", ""),
+            thread=request.path_params.get("thread_id")
+            or getattr(request.state, "error_thread_id", ""),
+            task=request.path_params.get("task_id") or getattr(request.state, "error_task_id", ""),
+        ):
+            log_exception(logger, f"unhandled exception in {request.url.path}", exc)
         locale = resolve_request_locale(request)
         err = MossworkError.localized(ErrorCode.INTERNAL_ERROR, locale)
         content = err.to_envelope()
-        content["error"]["diagnostic_id"] = diagnostic_id
         return JSONResponse(
             status_code=err.status,
             content=content,
@@ -275,7 +255,6 @@ def build_app(
     from octop.api.middleware.error_context import ErrorContextMiddleware
 
     install_error_diagnostics()
-    app.add_middleware(ErrorContextMiddleware)
     app.state.canonical_identity = canonical_identity
     app.state.canonical_sessions = canonical_sessions
     app.state.canonical_entitlements = canonical_entitlements
@@ -428,6 +407,7 @@ def build_app(
     install_bridge_proxy(app, server)
     install_jwt_auth(app, server)
     install_setup_lockdown(app, server)
+    app.add_middleware(ErrorContextMiddleware)
 
     if server.app_runtime is not None and server.app_runtime.bridge_manager is not None:
         from octop.api.bridge_peer import prepare_peer_dashboard_turn

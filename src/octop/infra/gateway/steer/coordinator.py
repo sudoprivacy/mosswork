@@ -43,6 +43,8 @@ logger = logging.getLogger(__name__)
 _CONTINUATION_META_KEYS = frozenset(
     {
         "session_key",
+        "client_request_id",
+        "source_request_id",
         "thread_id",
         "user_is_admin",
         "mcp_servers",

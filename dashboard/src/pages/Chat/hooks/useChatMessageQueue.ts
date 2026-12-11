@@ -1,6 +1,9 @@
+import type { UiContext } from "@/utils/uiContext";
+import { useUiContext } from "@/hooks/useUiContext";
+import { useConversationPageVisible } from "@/hooks/useConversationPageVisible";
 import type { DeviceSelection } from "@/api/modules/devices";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { generateId } from "../../../utils/messageParser";
+import { createOperationId } from "../../../utils/operationId";
 import type { ChatAttachment, UserComposerContext } from "./sseHelpers";
 import * as chatStore from "./chatStore";
 
@@ -14,6 +17,7 @@ export type QueuedChatItem = {
   modelRef?: string | null;
   device?: DeviceSelection | null;
   createdAt: number;
+  context: UiContext;
 };
 
 export type EnqueueChatItemInput = {
@@ -118,6 +122,8 @@ export function useChatMessageQueue({
 }: UseChatMessageQueueParams) {
   const [queues, setQueues] = useState<Record<string, QueuedChatItem[]>>({});
   const key = threadQueueKey(agentId, threadId);
+  const pageVisible = useConversationPageVisible();
+  const captureContext = useUiContext(pageVisible ? key : null);
   const items = queues[key] ?? [];
 
   const queuesRef = useRef(queues);
@@ -150,7 +156,7 @@ export function useChatMessageQueue({
       if (latest.length >= CHAT_QUEUE_MAX_ITEMS) return "full";
 
       const item: QueuedChatItem = {
-        id: generateId(),
+        id: createOperationId(),
         text: trimmed,
         attachments:
           input.attachments && input.attachments.length > 0
@@ -162,11 +168,12 @@ export function useChatMessageQueue({
         modelRef: input.modelRef ?? null,
         device: input.device ? { ...input.device } : null,
         createdAt: Date.now(),
+        context: captureContext(),
       };
       writeQueues({ ...queuesRef.current, [key]: [...latest, item] });
       return "ok";
     },
-    [key, writeQueues],
+    [key, writeQueues, captureContext],
   );
 
   const remove = useCallback(

@@ -21,6 +21,7 @@ from octop.infra.db.repos.execution import ExecutionConflict
 from octop.infra.errors import MossworkError
 from octop.infra.execution.node_channel import NodeChannel
 from octop.infra.execution.runtime_grants import GRANT_HEADER, verify_runtime_grant
+from octop.infra.execution.service import ExecutionService, public_frames
 
 
 @pytest.fixture
@@ -142,9 +143,8 @@ async def test_runtime_grant_admission_and_current_placement(control, signing_ke
     ).status_code == 404
 
 
-async def test_node_channel_and_idempotent_task_receipts(control, monkeypatch, tmp_path):
-    client, server, headers, owner = control
-    repo = server.services.execution_repo
+@pytest.fixture
+def node_token(monkeypatch, tmp_path):
     token = secrets.token_urlsafe(36)
     secret = tmp_path / "node-token"
     secret.write_text(token)
@@ -152,6 +152,12 @@ async def test_node_channel_and_idempotent_task_receipts(control, monkeypatch, t
     registry.write_text(json.dumps({"worker": hashlib.sha256(token.encode()).hexdigest()}))
     monkeypatch.setenv("MOSSWORK_NODE_TOKEN_FILE", str(secret))
     monkeypatch.setenv("MOSSWORK_NODE_REGISTRY_FILE", str(registry))
+    return secret
+
+
+async def test_node_channel_and_idempotent_task_receipts(control, monkeypatch, node_token):
+    client, server, headers, owner = control
+    repo = server.services.execution_repo
     pool_creations = []
 
     def pooled_client(**kwargs):
@@ -207,12 +213,57 @@ async def test_node_channel_and_idempotent_task_receipts(control, monkeypatch, t
     replay = await client.post("/api/executions", json=body, headers=headers)
     assert replay.json()["state"] == "cancelled"
     assert replay.json()["event_seq"] > seq
-    secret.write_text(secrets.token_urlsafe(36))
+    node_token.write_text(secrets.token_urlsafe(36))
     with pytest.raises(ExecutionConflict, match="executor_fenced"):
         await channel.request("heartbeat")
     assert len(pool_creations) == 1
     await channel.close()
     assert client.is_closed
+
+
+async def test_remote_worker_command_failure_replays_through_control(
+    control, monkeypatch, node_token
+):
+    client, server, headers, owner = control
+    repo = server.services.execution_repo
+    channel = NodeChannel("https://control", "worker", "boot")
+    monkeypatch.setattr(channel, "_client", client)
+    await channel.request("register", capacity=1, sandbox_slots=1, container_id="container")
+    body = {
+        "agent_id": "instance",
+        "thread_id": "thread",
+        "request_id": "remote-error",
+        "text": "hi",
+    }
+    response = await client.post("/api/executions", headers=headers, json=body)
+    assert response.status_code == 202, response.text
+    run = await channel.request("claim", guarded_claim=True)
+
+    async def handler(run, decision):
+        await asyncio.Event().wait()
+        yield {}
+
+    async def fail_commands(active):
+        raise TimeoutError("private command reader detail")
+
+    service = ExecutionService(repo, node="worker", incarnation="boot", role="worker")
+    service.node_channel = channel
+    service.handler = handler
+    monkeypatch.setattr(service, "_commands", fail_commands)
+    monkeypatch.setattr(
+        service.io, "run", lambda *_a, **_kw: pytest.fail("unexpected local DB access")
+    )
+    await asyncio.wait_for(service._execute(run), 5)
+    event = repo.events(run["run_id"], user=owner)[-1]
+    assert event["payload"]["state"] == "unknown"
+    assert event["payload"]["failure"] == {
+        "request_id": "remote-error",
+        "reason": "stream_errors.service_timeout",
+    }
+    frames = public_frames(event, run=run["run_id"], thread="thread", locale="zh")
+    error = next(frame for frame in frames if frame["type"] == "error")
+    assert error["request_id"] == "remote-error"
+    assert "private command reader detail" not in error["message"]
 
 
 async def test_control_records_approval_and_inspects_unresolved_operations(control):

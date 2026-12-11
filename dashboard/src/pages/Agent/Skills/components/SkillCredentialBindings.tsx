@@ -69,7 +69,7 @@ export function SkillCredentialBindings({
 
   const bindingFor = useCallback(
     (reqId: string): CredentialBinding | undefined => {
-      const mine = bindings.filter((b) => b.binding_alias === reqId);
+      const mine = bindings.filter((b) => (b.requirement_id ?? b.binding_alias) === reqId);
       return (
         mine.find((b) => b.status === "active") ??
         mine.find((b) => b.status === "needs_review") ??
@@ -99,10 +99,8 @@ export function SkillCredentialBindings({
     try {
       // The server keeps one active binding per (agent, alias) and rejects a
       // second create — switching means unbind first, then bind the new one.
-      const existing = bindings.find(
-        (b) => b.binding_alias === req.id && b.status === "active",
-      );
-      if (existing) {
+      const existing = bindingFor(req.id);
+      if (existing?.status === "active") {
         await credentialApi.deleteBinding(existing.binding_id);
       }
       await credentialApi.createBinding({
@@ -110,7 +108,7 @@ export function SkillCredentialBindings({
         consumer_type: "agent_skill",
         consumer_id: slug,
         agent_id: agentId,
-        binding_alias: req.id,
+        binding_alias: existing?.binding_alias ?? (req.script_service ? `${slug}:${req.id}` : req.id),
         requirement_id: req.id,
       });
       message.success(t("skills.credentialBound", "凭证已绑定"));

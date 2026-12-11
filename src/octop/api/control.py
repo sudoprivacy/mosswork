@@ -506,6 +506,7 @@ def build_control_app(server: Any) -> FastAPI:
                 body.state,
                 approval_id=body.approval_id,
                 final_frames=body.final_frames,
+                failure=body.payload,
             )
         else:
             await management_read(

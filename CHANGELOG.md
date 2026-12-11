@@ -10,12 +10,16 @@
 
 - Let administrators inspect local server and browser error stacks from Advanced Settings without configuring telemetry.
 - Open a separate desktop error-log window from About mosswork, with shortcuts to native, per-account runtime and local server log folders.
+- Offer 12 bundled skills in the resource market for users to install in their chosen skill package.
+- Let desktop tasks and isolated cloud experts call declared HTTPS services using credentials bound to the skill.
 
 ### Fixed
 
+- Show the chat's back-to-bottom button only when scrolled away, and clear the new-reply hint after returning to the bottom.
 - Restore readable Chinese text in the error diagnostics panel.
 - Preserve Python exception chains and Go error stacks in private diagnostics while keeping public error codes unchanged.
 - Apply staged model stream timeouts so inner failures remain visible before client deadlines expire.
+- Show the latest published skill version and its original instructions, and let administrators change the recommended version on PostgreSQL.
 
 ## [0.0.13] - 2026-11-30
 

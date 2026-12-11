@@ -102,6 +102,8 @@ export interface MossworkThreadHistory {
     timestamp?: number;
     status?: string;
     error_code?: string;
+    error_retryable?: boolean;
+    request_id?: string;
     agent_id?: string;
     team_wrapup?: boolean;
   }>;
@@ -206,6 +208,7 @@ export const mossworkThreadsApi = {
     cloudTask = false,
     wait?: DesktopDeviceWait,
     retryIntent?: string,
+    operationId = createRuntimeTaskId(),
   ) => {
     if (isEnterpriseAgentId(agentId)) cloudTask = true;
     const runtime = window.__mossworkRuntime;
@@ -219,7 +222,7 @@ export const mossworkThreadsApi = {
       const requestId =
         previous && previous.intent === retryIntent
           ? previous.requestId
-          : createRuntimeTaskId();
+          : operationId;
       return withReadyDesktopDevice(async () => {
         try {
           const result = await create({
@@ -251,6 +254,7 @@ export const mossworkThreadsApi = {
       cloud_task?: boolean;
     }>(`/agents/${encodeURIComponent(agentId)}/threads`, {
       method: "POST",
+      headers: { "X-mosswork-Request-Id": operationId },
       ...(cloudTask && { body: JSON.stringify({ execution_mode: "server" }) }),
     });
     if (cloudTask && !result.cloud_task)
@@ -324,10 +328,19 @@ export const mossworkThreadsApi = {
     );
   },
 
-  rename: (agentId: string, threadId: string, title: string) =>
-    mossworkThreadsApi.patch(agentId, threadId, { title }),
+  rename: (
+    agentId: string,
+    threadId: string,
+    title: string,
+    requestId?: string,
+  ) => mossworkThreadsApi.patch(agentId, threadId, { title }, requestId),
 
-  patch: (agentId: string, threadId: string, body: MossworkThreadPatch) =>
+  patch: (
+    agentId: string,
+    threadId: string,
+    body: MossworkThreadPatch,
+    requestId?: string,
+  ) =>
     request<{
       thread_id: string;
       title: string | null;
@@ -342,7 +355,11 @@ export const mossworkThreadsApi = {
       `/agents/${encodeURIComponent(agentId)}/threads/${encodeURIComponent(
         threadId,
       )}`,
-      { method: "PATCH", body: JSON.stringify(body) },
+      {
+        method: "PATCH",
+        ...(requestId && { headers: { "X-mosswork-Request-Id": requestId } }),
+        body: JSON.stringify(body),
+      },
     ),
 
   delete: (agentId: string, threadId: string) =>

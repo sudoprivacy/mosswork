@@ -6,6 +6,8 @@ import base64
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+from octop.infra.skills.documents import execution_skill_roots
+from octop.infra.utils.frontmatter import parse_frontmatter
 from octop.infra.utils.immutable_files import read_object, store_object
 
 
@@ -36,27 +38,30 @@ async def snapshot_skills(agent: Any, cache: Path) -> list[dict[str, Any]]:
         slug = str(summary.get("slug") or "")
         if not slug or "/" in slug or "\\" in slug or slug.startswith("."):
             continue
-        roots = agent.workspace.skill_catalog_roots(extra=agent.config.skills_dir)
-        for root, _ in reversed(roots):
+        for root in execution_skill_roots(agent.workspace, agent.config.skills_dir):
             prefix = f"{root.rstrip('/')}/{slug}"
             content = await agent.workspace.adownload_bytes(prefix + "/SKILL.md")
-            if content is None:
+            if content is None or parse_frontmatter(content.decode("utf-8"))[0].get("removed"):
                 continue
             files = [("SKILL.md", content)]
             listing = await agent.workspace.aglob("**/*", prefix)
             if listing and getattr(listing, "truncated", False):
                 raise denied("expert_skill_listing_truncated")
+            presented = agent.workspace.present_path(prefix)
             for entry in (listing.matches or []) if listing else []:
                 path = str(entry.get("path", ""))
-                if entry.get("is_dir") or not path.startswith(prefix + "/"):
+                matched = next(
+                    (base for base in (prefix, presented) if path.startswith(base + "/")), None
+                )
+                if entry.get("is_dir") or matched is None:
                     continue
-                relative = path[len(prefix) + 1 :]
+                relative = path[len(matched) + 1 :]
                 if relative == "SKILL.md" or any(
                     p.startswith(".") or p in {"node_modules", "__pycache__"}
                     for p in PurePosixPath(relative).parts
                 ):
                     continue
-                data = await agent.workspace.adownload_bytes(path)
+                data = await agent.workspace.adownload_bytes(prefix + "/" + relative)
                 if data is not None:
                     files.append((relative, data))
             for relative, data in files:

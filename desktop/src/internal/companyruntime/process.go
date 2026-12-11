@@ -40,7 +40,7 @@ type Message struct {
 	Stage        string          `json:"stage,omitempty"`
 	Retryable    *bool           `json:"retryable,omitempty"`
 	Action       string          `json:"action,omitempty"`
-	DiagnosticID string          `json:"diagnostic_id,omitempty"`
+	RequestID    string          `json:"request_id,omitempty"`
 	ExitCategory string          `json:"-"`
 }
 

@@ -242,8 +242,40 @@ export function isChatStreamError(message: string | null | undefined): boolean {
 export function formatChatStreamError(
   message: string | null | undefined,
   t: TFunction,
+  failure?: { code?: string | number; stage?: string },
 ): string {
   if (!message) return "";
+  const code = failure?.code;
+  if (code === "execution_result_unknown") return message;
+  if (typeof code === "string") {
+    if (code.startsWith("stream_errors."))
+      return t(code, { defaultValue: message });
+    const httpStatus = /^company_model_http_(\d{3})$/.exec(code)?.[1];
+    if (httpStatus && failure?.stage === "model.server.request")
+      return t("stream_errors.service_http_failure", { status: httpStatus });
+    const afterOutput = failure?.stage?.endsWith(".idle");
+    if (
+      code === "company_model_timeout" ||
+      httpStatus === "408" ||
+      httpStatus === "504"
+    )
+      return t(
+        afterOutput ? "stream_errors.output_timeout" : "stream_errors.timeout",
+      );
+    if (code === "company_model_connection_lost")
+      return t(
+        afterOutput
+          ? "stream_errors.output_disconnected"
+          : "stream_errors.disconnected",
+      );
+    if (code === "company_model_http_401" || code === "company_model_http_403")
+      return t("stream_errors.auth");
+    if (code === "company_model_http_402")
+      return t("stream_errors.insufficient_balance");
+    if (code === "company_model_http_429") return t("stream_errors.rate_limit");
+    if (/^company_model_http_5\d\d$/.test(code))
+      return t("stream_errors.provider_unavailable");
+  }
   const key = classifyChatStreamError(message);
   const detail = unwrapModelRetryMessage(message);
   if (key && key !== "stream_errors.model_call_failed") {

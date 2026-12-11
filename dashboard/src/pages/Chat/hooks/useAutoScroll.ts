@@ -5,7 +5,7 @@
  *
  *  "follow" — default. New content scrolls to the bottom automatically.
  *  "free"   — user scrolled up intentionally. No automatic movement.
- *             ↓ button is shown. Restored to "follow" when user reaches bottom.
+ *             The button appears once the viewport leaves the bottom.
  *
  * Programmatic scroll guard:
  *  Any scrollTo / scrollIntoView fires scroll events. We mark them as
@@ -40,7 +40,7 @@ const PROGRAMMATIC_GUARD_MS = 700;
 /** Instant follow after streaming layout — longer than one paint on Safari. */
 const INSTANT_FOLLOW_GUARD_MS = 320;
 
-/** ms to wait after touchend before re-checking (iOS momentum settle) */
+/** ms to wait for wheel or touch scrolling to settle */
 const MOMENTUM_SETTLE_MS = 200;
 
 /** px before a touch gesture counts as intentional scroll-up */
@@ -172,7 +172,9 @@ export function useAutoScroll({
     (threshold = AT_BOTTOM_THRESHOLD): boolean => {
       const c = getScroller();
       if (!c) return true;
-      return c.scrollHeight - c.scrollTop - c.clientHeight <= threshold;
+      return (
+        c.scrollHeight - Math.max(0, c.scrollTop) - c.clientHeight <= threshold
+      );
     },
     [getScroller],
   );
@@ -186,9 +188,16 @@ export function useAutoScroll({
   }, []);
 
   const enterFreeMode = useCallback(() => {
+    const scroller = getScroller();
+    if (
+      !scroller ||
+      scroller.scrollHeight - scroller.clientHeight <= FOLLOW_RESUME_THRESHOLD
+    ) {
+      return;
+    }
     scrollModeRef.current = "free";
     setIsFollowMode(false);
-    setShowScrollBtn(true);
+    setShowScrollBtn(!isAtBottom(FOLLOW_RESUME_THRESHOLD));
     isProgrammaticRef.current = false;
     if (guardTimerRef.current !== null) {
       clearTimeout(guardTimerRef.current);
@@ -198,7 +207,17 @@ export function useAutoScroll({
       cancelAnimationFrame(rafRef.current);
       rafRef.current = null;
     }
-  }, []);
+  }, [getScroller, isAtBottom]);
+
+  const syncFreeModePosition = useCallback(() => {
+    if (scrollModeRef.current !== "free") return;
+    if (isAtBottom(FOLLOW_RESUME_THRESHOLD)) {
+      setShowScrollBtn(false);
+      enterFollowMode();
+    } else {
+      setShowScrollBtn(true);
+    }
+  }, [enterFollowMode, isAtBottom]);
 
   const pinScrollerToBottom = useCallback(
     (scroller: HTMLElement, instant: boolean) => {
@@ -329,6 +348,13 @@ export function useAutoScroll({
   }, [...deps, scrollToBottomInFollowMode, skipNextDepsScrollRef, getScroller]);
 
   useEffect(() => {
+    return () => {
+      if (guardTimerRef.current !== null) clearTimeout(guardTimerRef.current);
+      if (rafRef.current !== null) cancelAnimationFrame(rafRef.current);
+    };
+  }, []);
+
+  useEffect(() => {
     const container = getScroller();
     if (scrollbarGestureRef.current?.scroller !== container) {
       scrollbarGestureRef.current = null;
@@ -417,35 +443,34 @@ export function useAutoScroll({
         onNearTop();
       }
 
+      syncFreeModePosition();
       if (isProgrammaticRef.current) return;
-
-      if (scrolledUp) {
-        if (!bottomPullNoise) resetOverscroll();
-        // A layout clamp (dock close / content shrink) can rewrite scrollTop
-        // straight to the bottom while we were already in free mode from an
-        // earlier gesture. The resulting position is authoritative — inside the
-        // bottom band counts as at the bottom, so drop the stale ↓ control.
-        if (isAtBottom(FOLLOW_RESUME_THRESHOLD)) {
-          enterFollowMode();
-        }
-        return;
-      }
-
-      // Scrolling down / settled: only resume follow when truly near the end.
-      if (isAtBottom(FOLLOW_RESUME_THRESHOLD)) {
-        enterFollowMode();
-      } else if (scrollModeRef.current === "free") {
-        setShowScrollBtn(true);
-        resetOverscroll();
-      } else {
+      if (
+        scrolledUp ? !bottomPullNoise : !isAtBottom(FOLLOW_RESUME_THRESHOLD)
+      ) {
         resetOverscroll();
       }
+    };
+
+    let settleTimer: ReturnType<typeof setTimeout> | undefined;
+    const checkAfterGesture = () => {
+      clearTimeout(settleTimer);
+      settleTimer = setTimeout(() => {
+        syncFreeModePosition();
+        if (!isAtBottom(FOLLOW_RESUME_THRESHOLD)) resetOverscroll();
+      }, MOMENTUM_SETTLE_MS);
     };
 
     const handleWheel = (e: WheelEvent): void => {
       if (e.deltaY < 0) {
         resetOverscroll();
         enterFreeMode();
+        if (
+          scrollModeRef.current === "free" &&
+          isAtBottom(FOLLOW_RESUME_THRESHOLD)
+        ) {
+          checkAfterGesture();
+        }
         // Already at top: scrollTop will not move — still load earlier.
         if (onNearTop && checkAtTop()) {
           onNearTop();
@@ -454,13 +479,9 @@ export function useAutoScroll({
       }
       // Bottom overscroll refresh must work even under programmatic pin.
       if (e.deltaY > 0 && isAtBottom()) {
-        if (!isProgrammaticRef.current && isAtBottom(FOLLOW_RESUME_THRESHOLD)) {
-          enterFollowMode();
-        }
+        if (isAtBottom(FOLLOW_RESUME_THRESHOLD)) syncFreeModePosition();
         accumulateOverscroll(e.deltaY);
-        return;
       }
-      if (isProgrammaticRef.current) return;
     };
 
     const handlePointerDown = (e: PointerEvent): void => {
@@ -507,18 +528,14 @@ export function useAutoScroll({
       const gesture = scrollbarGestureRef.current;
       if (!gesture || e.pointerId !== gesture.pointerId) return;
       scrollbarGestureRef.current = null;
-      if (
-        gesture.scroller === getScroller() &&
-        isAtBottom(FOLLOW_RESUME_THRESHOLD)
-      ) {
-        enterFollowMode();
-      }
+      if (gesture.scroller === getScroller()) syncFreeModePosition();
     };
 
     let touchStartY = 0;
     let touchLastY = 0;
 
     const handleTouchStart = (e: TouchEvent): void => {
+      clearTimeout(settleTimer);
       touchStartY = e.touches[0]?.clientY ?? 0;
       touchLastY = touchStartY;
     };
@@ -544,19 +561,6 @@ export function useAutoScroll({
       }
     };
 
-    const handleTouchEnd = (): void => {
-      setTimeout(() => {
-        if (isAtBottom(FOLLOW_RESUME_THRESHOLD)) {
-          enterFollowMode();
-        } else if (scrollModeRef.current === "free") {
-          setShowScrollBtn(true);
-          resetOverscroll();
-        } else {
-          resetOverscroll();
-        }
-      }, MOMENTUM_SETTLE_MS);
-    };
-
     const handleResize = (): void => {
       if (scrollModeRef.current === "follow") {
         // Sync pin — RO already fires after layout; another double-rAF lag
@@ -564,15 +568,7 @@ export function useAutoScroll({
         scrollToBottomInFollowMode(true, true);
         return;
       }
-      // Free mode after a layout change: a dock close / content shrink can
-      // clamp the user right back to the bottom without firing a scroll event.
-      // Re-check position — inside the bottom band counts as at the bottom, so
-      // resume follow; only keep the ↓ control when genuinely away.
-      if (isAtBottom(FOLLOW_RESUME_THRESHOLD)) {
-        enterFollowMode();
-      } else {
-        setShowScrollBtn(true);
-      }
+      syncFreeModePosition();
     };
 
     const ro = new ResizeObserver(handleResize);
@@ -602,7 +598,12 @@ export function useAutoScroll({
       passive: true,
     });
     container.addEventListener("touchmove", handleTouchMove, { passive: true });
-    container.addEventListener("touchend", handleTouchEnd, { passive: true });
+    container.addEventListener("touchend", checkAfterGesture, {
+      passive: true,
+    });
+    container.addEventListener("touchcancel", checkAfterGesture, {
+      passive: true,
+    });
 
     return () => {
       mo.disconnect();
@@ -614,16 +615,16 @@ export function useAutoScroll({
       window.removeEventListener("pointercancel", handlePointerEnd, true);
       container.removeEventListener("touchstart", handleTouchStart);
       container.removeEventListener("touchmove", handleTouchMove);
-      container.removeEventListener("touchend", handleTouchEnd);
-      if (guardTimerRef.current !== null) clearTimeout(guardTimerRef.current);
-      if (rafRef.current !== null) cancelAnimationFrame(rafRef.current);
+      container.removeEventListener("touchend", checkAfterGesture);
+      container.removeEventListener("touchcancel", checkAfterGesture);
+      clearTimeout(settleTimer);
     };
   }, [
     getScroller,
     scrollToBottomInFollowMode,
     isAtBottom,
-    enterFollowMode,
     enterFreeMode,
+    syncFreeModePosition,
     onNearTop,
     nearTopThreshold,
     isAtTop,

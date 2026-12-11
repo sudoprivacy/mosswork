@@ -146,31 +146,6 @@ function formatTokenUsage(
   return parts;
 }
 
-function formatErrorDebugTags(errorInfo: ChatMessage["errorInfo"]): string[] {
-  if (!errorInfo) return [];
-
-  const parts: string[] = [];
-  if (errorInfo.code) {
-    parts.push(`code: ${errorInfo.code}`);
-  }
-  if (errorInfo.source) {
-    parts.push(`source: ${errorInfo.source}`);
-  }
-  if (typeof errorInfo.stage === "string" && errorInfo.stage) {
-    parts.push(`stage: ${errorInfo.stage}`);
-  }
-  if (typeof errorInfo.status_code === "number") {
-    parts.push(`HTTP ${errorInfo.status_code}`);
-  }
-  if (errorInfo.retryable) {
-    parts.push("retryable");
-  }
-  if (typeof errorInfo.diagnostic_id === "string" && errorInfo.diagnostic_id) {
-    parts.push(`ID: ${errorInfo.diagnostic_id}`);
-  }
-  return parts;
-}
-
 /**
  * A single image that:
  * - For authenticated API URLs: fetches with auth header and converts to blob URL.
@@ -649,10 +624,6 @@ function MessageBubble({
       }),
     [message.usage, t],
   );
-  const errorDebugTags = useMemo(
-    () => formatErrorDebugTags(message.errorInfo),
-    [message.errorInfo],
-  );
 
   const { textContent } = useMemo(
     () => deriveMessageContent(message),
@@ -719,7 +690,7 @@ function MessageBubble({
     ? message.errorInfo?.message?.trim() || textContent
     : textContent;
   const errorBodyText = isError
-    ? formatChatStreamError(errorSource, t)
+    ? formatChatStreamError(errorSource, t, message.errorInfo)
     : textContent;
   const errorAction = isError ? chatStreamErrorAction(errorSource) : null;
   const canRetry = message.errorInfo?.retryable !== false;
@@ -945,15 +916,6 @@ function MessageBubble({
                 </div>
                 {errorBodyText && (
                   <div className={styles.errorMessageBody}>{errorBodyText}</div>
-                )}
-                {errorDebugTags.length > 0 && (
-                  <div className={styles.errorDebugRow}>
-                    {errorDebugTags.map((tag) => (
-                      <span key={tag} className={styles.errorDebugTag}>
-                        {tag}
-                      </span>
-                    ))}
-                  </div>
                 )}
                 {(errorAction || (onRegenerate && canRetry)) && (
                   <div className={styles.errorActionRow}>

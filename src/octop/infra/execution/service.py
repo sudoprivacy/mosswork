@@ -13,13 +13,21 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Any, cast
 
+from octop.i18n.domains.stream import public_stream_error
 from octop.infra.db.repos.execution import TERMINAL, ExecutionRepo
 from octop.infra.db.repos.execution import ExecutionConflict as ExecutionConflict
+from octop.infra.error_diagnostics import log_exception
 from octop.infra.execution.admission import CanonicalRunAdmissions
 from octop.infra.execution.node_channel import NodeChannel
 from octop.infra.execution.notifications import ExecutionNotifications
 from octop.infra.identity.request_principal import CanonicalAuthenticatedRequest
 from octop.infra.utils.bounded_io import BoundedIO
+from octop.infra.utils.error_context import (
+    error_scope,
+    execution_request_id,
+    request_id,
+    valid_identifier,
+)
 from octop.infra.utils.execution_context import execution_run_id
 
 logger = logging.getLogger(__name__)
@@ -32,14 +40,22 @@ def public_frames(
     from octop.i18n import tr
 
     body = event["payload"]
-    frames = body.get("frames") or [body]
+    frames = body.get("frames") or [{key: value for key, value in body.items() if key != "failure"}]
     if body.get("type") == "execution.state" and body.get("state") == "unknown":
+        failure = body.get("failure") or {}
+        reason = failure.get("reason")
+        identifier = valid_identifier(failure.get("request_id"))
+        message = tr("execution.result_unknown", locale)
+        if reason:
+            message = f"{tr(reason, locale)} {message}"
         frames = [
             *frames,
             {
                 "type": "error",
                 "code": "execution_result_unknown",
-                "message": tr("execution.result_unknown", locale),
+                "message": message,
+                "retryable": False,
+                **({"request_id": identifier} if identifier else {}),
             },
         ]
     if (
@@ -50,7 +66,8 @@ def public_frames(
         frames = [*frames, {"type": "done", "execution_state": body["state"]}]
     return [
         {
-            **frame,
+            # Historical turns can still contain the retired field in stored frames.
+            **{key: value for key, value in frame.items() if key != "diagnostic_id"},
             "execution_id": run,
             "event_seq": event["seq"],
             "event_index": index,
@@ -249,6 +266,7 @@ class ExecutionService:
         *,
         approval_id: str | None = None,
         final_frames: list[dict[str, Any]] | None = None,
+        failure: dict[str, str] | None = None,
     ) -> None:
         if self.node_channel is None:
             await self.io.run(
@@ -257,14 +275,22 @@ class ExecutionService:
                 state,
                 approval_id=approval_id,
                 final_frames=final_frames,
+                failure=failure,
             )
         else:
             await active.request(
-                "transition", state=state, approval_id=approval_id, final_frames=final_frames or []
+                "transition",
+                state=state,
+                approval_id=approval_id,
+                final_frames=final_frames or [],
+                payload=failure or {},
             )
 
     async def _stream(
-        self, active: ActiveExecution, decision: dict[str, Any] | None
+        self,
+        active: ActiveExecution,
+        decision: dict[str, Any] | None,
+        commands: asyncio.Task[None],
     ) -> tuple[bool, str | None, list[dict[str, Any]]]:
         assert self.handler is not None
         # This is after queue/capacity waits. The handler/provider checks again
@@ -300,7 +326,9 @@ class ExecutionService:
             while True:
                 if pending is None:
                     pending = asyncio.ensure_future(deliveries.get())
-                done, _ = await asyncio.wait({pending}, timeout=0.075)
+                done, _ = await asyncio.wait({pending, commands}, timeout=0.075)
+                if commands in done:
+                    await commands
                 if not done:
                     await self._emit(active, frames)
                     size = 0
@@ -346,19 +374,30 @@ class ExecutionService:
             await asyncio.gather(producer, return_exceptions=True)
 
     async def _execute(self, run: dict[str, Any]) -> None:
+        with error_scope(
+            request=execution_request_id(run.get("request_key"), run.get("request_json", "{}")),
+            thread=run["thread_id"],
+        ):
+            await self._execute_scoped(run)
+
+    async def _execute_scoped(self, run: dict[str, Any]) -> None:
         active = ActiveExecution(self, run)
         context = current_execution.set(active)
         usage_context = execution_run_id.set(run["run_id"])
         commands = asyncio.create_task(self._commands(active))
+        reported: BaseException | None = None
         try:
             decision = run["checkpoint_decision"] if "checkpoint_resume" in run else None
             if self.node_channel is not None and run.get("guarded_claim"):
                 await self.node_channel.request("begin", run_id=run["run_id"], token=run["token"])
             while True:
                 await active.check()
-                failed, approval, final_frames = await self._stream(active, decision)
+                failed, approval, final_frames = await self._stream(active, decision, commands)
                 run.pop("checkpoint_resume", None)
-                if await active.state() == "cancel_requested":
+                state = await active.state()
+                if commands.done():
+                    await commands
+                if state == "cancel_requested":
                     await self._transition(active, "cancelled", final_frames=final_frames)
                     break
                 if approval and not failed:
@@ -370,7 +409,7 @@ class ExecutionService:
                     )
                     self._paused.add(run["run_id"])
                     try:
-                        decision = await self._wait_approval(active)
+                        decision = await self._wait_approval(active, commands)
                     finally:
                         self._paused.discard(run["run_id"])
                     if decision is None:
@@ -382,25 +421,48 @@ class ExecutionService:
                     final_frames=final_frames,
                 )
                 break
-        except BaseException:
+        except BaseException as exc:
             # Exceptions/cancellation can happen after external writes. Never infer
             # failure or release occupancy from a lost coroutine alone.
+            reported = exc
+            failure = {"request_id": request_id.get()}
+            if isinstance(exc, Exception):
+                log_exception(
+                    logger,
+                    f"Execution interrupted; result remains unknown run={run['run_id']}",
+                    exc,
+                )
+                _, reason = public_stream_error(exc, model_context=False)
+                if reason != "stream_errors.failed":
+                    failure["reason"] = reason
+            else:
+                logger.warning(
+                    "execution interrupted; result remains unknown run=%s",
+                    run["run_id"],
+                    exc_info=True,
+                )
             with suppress(Exception):
-                await self._transition(active, "unknown")
-            logger.warning(
-                "execution interrupted; result remains unknown run=%s", run["run_id"], exc_info=True
-            )
+                await self._transition(active, "unknown", failure=failure)
         finally:
             commands.cancel()
-            with suppress(asyncio.CancelledError, ExecutionConflict):
+            try:
                 await commands
+            except (asyncio.CancelledError, ExecutionConflict):
+                pass
+            except Exception as exc:
+                if exc is not reported:
+                    log_exception(logger, "Execution command reader failed", exc)
             current_execution.reset(context)
             execution_run_id.reset(usage_context)
             if self.human_admissions is not None:
                 self.human_admissions.forget(run["run_id"])
 
-    async def _wait_approval(self, active: ActiveExecution) -> dict[str, Any] | None:
+    async def _wait_approval(
+        self, active: ActiveExecution, commands: asyncio.Task[None]
+    ) -> dict[str, Any] | None:
         while True:
+            if commands.done():
+                await commands
             if await active.state() == "cancel_requested":
                 await self._transition(active, "cancelled")
                 return None

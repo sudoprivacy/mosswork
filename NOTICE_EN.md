@@ -30,6 +30,12 @@ This project is based on upstream `eb280112` (1.0.2b6), with selected changes up
 - `packages/moss-browser/`: TencentCloud/octop-browser 1.0.0; [SOURCE.json](packages/moss-browser/SOURCE.json), [MIT License](packages/moss-browser/LICENSE).
 - `packages/moss-gateway/`: TencentCloud/octop-gateway 1.0.2; [SOURCE.json](packages/moss-gateway/SOURCE.json), [MIT License](packages/moss-gateway/LICENSE).
 
+## Packaged resource market skills
+
+The archives in `src/octop/infra/market/bundled_skills/` preserve the supplied skill files. The two Baoyu skills (baoyu-infographic and baoyu-xhs-images), the ZenTao CLI skill and ShareOne include their MIT license texts. Content Research Writer includes the Apache-2.0 license. Sources include [baoyu-skills](https://github.com/JimLiu/baoyu-skills), [zentao-cli](https://github.com/easysoft/zentao-cli), [shareone-skill](https://github.com/sudoprivacy/shareone-skill) and [awesome-claude-skills](https://github.com/ComposioHQ/awesome-claude-skills).
+
+The rights holders have authorized public redistribution with mosswork of Chinese Writing, Contract Review, Official Document Writer, PPT Assistant including its images, Remotion Best Practices, Research Analyst and WeChat Poster. Each work retains its copyright and applicable terms.
+
 ## Third-party components
 
 The root MIT license does not replace third-party licenses. The table below indexes the main sources and licenses; it is not a complete dependency SBOM.

@@ -68,7 +68,9 @@ def _isolate_optional_market_catalog(
     """
     if "full_skillhub_snapshot" in request.fixturenames:
         return
-    from octop.infra.market import skillhub_defaults
+    from octop.infra.market import packaged_skills, skillhub_defaults
+
+    monkeypatch.setattr(packaged_skills, "PACKAGES", _empty_skillhub_snapshot)
 
     monkeypatch.setattr(skillhub_defaults, "SNAPSHOT_ROOT", _empty_skillhub_snapshot)
 

@@ -21,7 +21,7 @@ from moss_harness.teams.inbox import InboxMessage
 from moss_harness.teams.processor import ReplyEvent
 from moss_harness.teams.util import PeerCall, PeerSession
 
-from octop.i18n.domains.stream import format_stream_error
+from octop.i18n.domains.stream import format_stream_error, public_stream_error
 from octop.infra.agents.providers.reasoning import reasoning_request_parameters
 from octop.infra.agents.settings.profile import parse_config_json
 from octop.infra.agents.teams import is_team_agent
@@ -85,6 +85,7 @@ from octop.infra.users.preferences import (
     get_model_reasoning_from_json,
     get_preferred_model_from_json,
 )
+from octop.infra.utils.error_context import request_id
 from octop.infra.utils.locale import resolve_user_locale
 from octop.infra.utils.turn_failure import log_failed_tool_results, log_turn_failure
 from octop.infra.utils.ulid import new_ulid
@@ -102,9 +103,13 @@ logger = logging.getLogger(__name__)
 install_harness_hitl_compat()
 
 
-def _stream_error(exc: Exception, locale: str) -> tuple[str, str | None]:
+def _stream_error(
+    exc: Exception, locale: str, *, output_started: bool | None = None
+) -> tuple[str, str | None]:
     if isinstance(exc, MossworkError):
         return exc.localized_message(locale), exc.code.value
+    if output_started is not None:
+        return public_stream_error(exc, locale, output_started=output_started)
     return format_stream_error(exc, locale), None
 
 
@@ -1195,6 +1200,7 @@ class GlobalProcessor:
 
         stream_ok = False
         failure_saved = False
+        output_started = False
         harness_workspace = harness_workspace_for_agent(self._agent_manager, agent_id)
         usage_tracker = UsageTracker()
         # Align with IM stream_project: only push after a live tool_call this
@@ -1283,16 +1289,24 @@ class GlobalProcessor:
                     agent_id=agent_id,
                     user_id=user_id,
                 )
+                if chunk.get("type") == "token" and chunk.get("content"):
+                    output_started = True
                 yield _maybe_stamp_team_host(chunk, agent_id, team_host)
             stream_ok = True
         except Exception as exc:
             await self._record_stream_error(
                 user_id=user_id, agent_id=agent_id, thread_id=thread_id, exc=exc
             )
-            message, error_code = _stream_error(exc, locale)
-            payload: dict[str, Any] = {"type": "error", "message": message}
+            message, error_code = _stream_error(exc, locale, output_started=output_started)
+            payload: dict[str, Any] = {
+                "type": "error",
+                "message": message,
+                **({"request_id": identifier} if (identifier := request_id.get()) else {}),
+            }
             if error_code:
                 payload["error_code"] = error_code
+            if output_started:
+                payload["retryable"] = False
             history_tracker.observe(payload)
             await self._persist_incomplete_turn(thread_id, history_tracker, title_source=msg.text)
             failure_saved = True
@@ -1335,6 +1349,7 @@ class GlobalProcessor:
         history_tracker = await self._begin_history(agent_id, thread_id, {}, resume=True)
         completed = False
         failure_saved = False
+        output_started = False
         traj_on = self._agent_trajectory_enabled(agent_id)
         team_host = is_team_agent(self._agent_manager.get_row(agent_id))
         saw_tool_call = False
@@ -1373,6 +1388,8 @@ class GlobalProcessor:
                         seen=emitted_tool_error_ids,
                         live=saw_tool_call,
                     )
+                if chunk.get("type") == "token" and chunk.get("content"):
+                    output_started = True
                 yield _maybe_stamp_team_host(chunk, agent_id, team_host)
             completed = True
         except Exception as exc:
@@ -1384,10 +1401,16 @@ class GlobalProcessor:
                 user_id=user_id,
                 channel_type="dashboard",
             )
-            message, error_code = _stream_error(exc, locale)
-            payload: dict[str, Any] = {"type": "error", "message": message}
+            message, error_code = _stream_error(exc, locale, output_started=output_started)
+            payload: dict[str, Any] = {
+                "type": "error",
+                "message": message,
+                **({"request_id": identifier} if (identifier := request_id.get()) else {}),
+            }
             if error_code:
                 payload["error_code"] = error_code
+            if output_started:
+                payload["retryable"] = False
             history_tracker.observe(payload)
             await self._persist_incomplete_turn(thread_id, history_tracker, title_source=None)
             failure_saved = True

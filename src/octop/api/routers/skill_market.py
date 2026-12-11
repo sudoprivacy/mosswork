@@ -42,8 +42,13 @@ class SkillLock(SkillDependency):
     object_sha256: str
 
 
+class SkillCatalogEntry(SkillRelease):
+    latest_version: str = Field(description="Highest published semantic version for this resource.")
+    latest_version_id: str
+
+
 class SkillCatalog(BaseModel):
-    items: list[SkillRelease]
+    items: list[SkillCatalogEntry]
     next_offset: int | None = None
 
 
@@ -54,6 +59,7 @@ class SkillFilePreview(BaseModel):
 
 class SkillReleaseDetail(SkillRelease):
     slug: str
+    document_path: str = Field(description="Path of the author's SKILL.md in file_contents.")
     changelog: str
     versions: list[SkillRelease]
     lock: list[SkillLock]

@@ -13,9 +13,8 @@ from pathlib import Path
 from typing import Any
 
 from octop.infra.db.services import SharedServices
-from octop.infra.market.defaults import DefaultRelease
+from octop.infra.market.defaults import DefaultRelease, publish_packaged_release
 from octop.infra.market.packages import parse_package
-from octop.infra.utils.immutable_files import store_object
 
 SNAPSHOT_ROOT = Path(__file__).with_name("skillhub_snapshot")
 
@@ -57,30 +56,10 @@ def build_skillhub_releases(snapshot_root: Path | None = None) -> list[DefaultRe
 
 def seed_skillhub_market(services: SharedServices, snapshot_root: Path | None = None) -> int:
     """Publish downloaded SkillHub snapshot releases, if one is bundled."""
-    root = snapshot_root or SNAPSHOT_ROOT
-    seeded = 0
-    objects = services.paths.root / "resource-market" / "objects"
-    for release in build_skillhub_releases(root):
-        payload = release.package.archive()
-        digest = store_object(objects, payload)
-        manifest = release.package.manifest.model_dump_json()
-        if services.resource_market_repo.seed_release(
-            resource_id=release.resource_id,
-            slug=release.slug,
-            kind=release.kind,
-            name=release.package.manifest.name,
-            description=release.package.manifest.description,
-            version_id=f"{release.resource_id}-v{release.package.manifest.version}",
-            draft_id=f"{release.resource_id}-draft-{release.package.manifest.version}",
-            version=release.package.manifest.version,
-            digest=digest,
-            manifest=manifest,
-            inventory=json.dumps(release.package.inventory()),
-            file_count=len(release.package.files),
-            total_bytes=sum(len(data) for data in release.package.files.values()),
-        ):
-            seeded += 1
-    return seeded
+    return sum(
+        publish_packaged_release(services, release, release.package.archive())
+        for release in build_skillhub_releases(snapshot_root)
+    )
 
 
 __all__ = ["SNAPSHOT_ROOT", "build_skillhub_releases", "seed_skillhub_market"]

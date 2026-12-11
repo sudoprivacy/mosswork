@@ -775,6 +775,13 @@
     "start_timeout": "This expert took too long to start (storage backend I/O). Try again, or switch it to a local workspace backend."
   },
   "stream_errors": {
+    "failed": "The response could not be completed.",
+    "timeout": "The model did not respond in time.",
+    "disconnected": "The connection to the model failed.",
+    "service_timeout": "A service needed to complete this operation did not respond in time.",
+    "service_disconnected": "A connection to a service needed for this operation failed.",
+    "output_timeout": "The model stopped responding while it was generating output.",
+    "output_disconnected": "The model connection dropped while it was generating output.",
     "canonical_chat_frame_unavailable": "Use an existing thread and original request identity for this operation.",
     "stream_stall": "The model stopped sending content while the connection stayed open. Click Retry, or try again later with another model. If this happens often, check the provider status or ask an admin to review stream timeout settings.",
     "rate_limit": "The model provider rate-limited this request. Wait a moment and retry, or switch to another model.",

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, Depends, Response
+from fastapi import APIRouter, Depends, Query, Response
 from pydantic import BaseModel, Field
 
 from octop.api.deps import get_server, require_admin
@@ -15,8 +15,11 @@ router = APIRouter()
 
 
 class ErrorDiagnostic(BaseModel):
-    diagnostic_id: str
-    request_id: str
+    cursor: int = Field(description="Position in the current process error list")
+    request_id: str | None = None
+    thread_id: str | None = None
+    task_id: str | None = None
+    run_id: str | None = None
     timestamp: float = Field(description="Unix timestamp of the failure")
     logger: str
     level: str
@@ -28,12 +31,20 @@ class ErrorDiagnostic(BaseModel):
     "/errors",
     summary="Recent local error stacks",
     response_model=list[ErrorDiagnostic],
-    description="Administrator only. Latest 200 errors in this process; cleared on restart. Rotating server logs retain full records. No telemetry is sent.",
+    response_model_exclude_none=True,
+    description="Administrator only. Page through the latest 200 errors in this process or look up a request, thread, task, or execution ID. Rotating server logs retain full records across restarts.",
     dependencies=[Depends(require_admin())],
 )
-async def error_records(response: Response) -> list[dict[str, Any]]:
+async def error_records(
+    response: Response,
+    limit: int = Query(20, ge=1, le=20, description="Maximum number of errors per page"),
+    before: int | None = Query(None, ge=1, description="Cursor of the previous page's last record"),
+    identifier: str = Query(
+        "", max_length=200, description="Exact request, thread, task, or execution ID"
+    ),
+) -> list[dict[str, Any]]:
     response.headers["Cache-Control"] = "no-store"
-    return errors.snapshot()
+    return errors.snapshot(limit=limit, before=before, identifier=identifier)
 
 
 @router.get("", summary="Health check")

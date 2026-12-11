@@ -14,6 +14,7 @@ from typing import Any
 
 from octop.infra.db.pool import DatabasePool
 from octop.infra.db.repos.usage import enterprise_token_total
+from octop.infra.utils.error_context import execution_request_id
 from octop.infra.utils.ulid import new_ulid
 
 TERMINAL = frozenset({"completed", "failed", "cancelled"})
@@ -1177,7 +1178,13 @@ class ExecutionRepo:
                 now,
                 run["run_id"],
                 "executor_lost",
-                {"type": "execution.state", "state": "unknown"},
+                {
+                    "type": "execution.state",
+                    "state": "unknown",
+                    "failure": {
+                        "request_id": execution_request_id(run["request_key"], run["request_json"])
+                    },
+                },
             )
             conn.execute(
                 "UPDATE execution_reservations SET state='unknown' WHERE run_id=? AND state='reserved'",
@@ -1763,6 +1770,7 @@ class ExecutionRepo:
         *,
         approval_id: str | None = None,
         final_frames: list[dict[str, Any]] | None = None,
+        failure: dict[str, str] | None = None,
     ) -> None:
         if state not in TERMINAL | {"awaiting_approval", "unknown"} or (
             state == "awaiting_approval" and not approval_id
@@ -1790,6 +1798,7 @@ class ExecutionRepo:
                     "state": state,
                     "approval_id": approval_id,
                     "frames": final_frames or [],
+                    **({"failure": failure} if failure else {}),
                 },
             )
             if state in TERMINAL:

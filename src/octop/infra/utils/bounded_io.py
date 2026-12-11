@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable, Coroutine
+from contextvars import copy_context
 from functools import partial
 from typing import Any
 
@@ -23,9 +24,8 @@ class BoundedIO:
         self._idle.set()
 
     async def run[T](self, fn: Callable[..., T], *args: Any, **kwargs: Any) -> T:
-        return await self._run(
-            lambda: asyncio.get_running_loop().run_in_executor(None, partial(fn, *args, **kwargs))
-        )
+        call = partial(copy_context().run, fn, *args, **kwargs)
+        return await self._run(lambda: asyncio.get_running_loop().run_in_executor(None, call))
 
     async def run_async[T](self, fn: Callable[[], Coroutine[Any, Any, T]]) -> T:
         """Keep a composite async I/O operation bounded until all its work finishes."""

@@ -31,10 +31,16 @@ export interface SkillPackageSkill {
   icon_url?: string;
 }
 
-export interface SkillPackageSkillDetail extends SkillPackageSkill {
+export interface SkillDocument {
   frontmatter: Record<string, unknown>;
   body: string;
   raw: string;
+}
+
+export interface SkillPackageSkillDetail
+  extends SkillPackageSkill,
+    SkillDocument {
+  original_document?: SkillDocument & { path: string };
 }
 
 export interface SkillPackageDetail extends SkillPackage {

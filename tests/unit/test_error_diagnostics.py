@@ -12,7 +12,13 @@ from octop.api.app import _install_exception_handlers
 from octop.api.deps import current_user
 from octop.api.middleware.error_context import ErrorContextMiddleware
 from octop.api.routers.health import router
-from octop.infra.error_diagnostics import ErrorDiagnostics, errors, install_error_diagnostics
+from octop.infra.error_diagnostics import (
+    ErrorDiagnostics,
+    ErrorLogFormatter,
+    errors,
+    install_error_diagnostics,
+)
+from octop.infra.utils.error_context import error_scope, request_id
 from octop.infra.utils.stream_timeout import StreamTimeout, bounded_stream
 
 
@@ -112,25 +118,31 @@ async def test_http_failures_are_private_and_lookup_requires_admin():
         "$ref"
     ].endswith("/ErrorDiagnostic")
 
-    @app.get("/boom")
-    async def boom():
+    @app.get("/boom/{thread_id}")
+    async def boom(thread_id: str):
         try:
             raise ValueError("password=secret-sentinel")
         except ValueError as exc:
             raise HTTPException(502, "upstream unavailable") from exc
 
-    @app.get("/unhandled")
-    async def unhandled():
+    @app.get("/unhandled/{thread_id}")
+    async def unhandled(thread_id: str):
         raise RuntimeError("password=secret-sentinel")
 
     transport = httpx.ASGITransport(app=app, raise_app_exceptions=False)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
-        for path in ("/boom", "/unhandled"):
-            response = await client.get(path)
+        for operation in ("boom", "unhandled"):
+            identifier = f"ui-{operation}"
+            response = await client.get(
+                f"/{operation}/thread-1", headers={"X-mosswork-Request-Id": identifier}
+            )
             assert response.status_code >= 500
             assert "secret-sentinel" not in response.text
-            identifier = response.headers["X-mosswork-Request-Id"]
-            assert any(item["request_id"] == identifier for item in errors.snapshot())
+            assert response.headers["X-mosswork-Request-Id"] == identifier
+            assert any(
+                item.get("request_id") == identifier and item["thread_id"] == "thread-1"
+                for item in errors.snapshot()
+            )
         app.dependency_overrides[current_user] = lambda: SimpleNamespace(is_admin=False)
         assert (await client.get("/api/health/errors")).status_code == 403
         app.dependency_overrides[current_user] = lambda: SimpleNamespace(is_admin=True)
@@ -139,3 +151,59 @@ async def test_http_failures_are_private_and_lookup_requires_admin():
         assert response.headers["Cache-Control"] == "no-store"
         assert "secret-sentinel" not in response.text
         assert "ValueError" in response.text
+
+
+@pytest.mark.parametrize("file_first", [True, False])
+def test_file_and_live_diagnostics_use_the_same_ids_and_enforce_byte_limit(file_first):
+    handler = ErrorDiagnostics()
+    formatter = ErrorLogFormatter("%(message)s")
+    record = logging.LogRecord("provider", logging.ERROR, "", 0, "中" * 100_000, (), None)
+    token = request_id.set("request-id")
+    try:
+        if file_first:
+            disk_record = formatter.format(record)
+        handler.handle(record)
+        if not file_first:
+            disk_record = formatter.format(record)
+    finally:
+        request_id.reset(token)
+    item = handler.snapshot()[0]
+    assert f"request_id={item['request_id']}" in disk_record
+    assert item["request_id"] == "request-id"
+    assert "request_id=request-id" in disk_record
+    assert item["truncated"]
+    assert len(item["text"].encode("utf-8")) <= 256 * 1024
+
+
+async def test_error_api_pages_and_filters_repeated_context_ids(monkeypatch):
+    handler = ErrorDiagnostics()
+    monkeypatch.setattr("octop.api.routers.health.errors", handler)
+    app = FastAPI()
+    app.include_router(router, prefix="/api/health")
+    app.dependency_overrides[current_user] = lambda: SimpleNamespace(is_admin=True)
+    for index in range(25):
+        record = logging.LogRecord("provider", logging.ERROR, "", 0, f"error {index}", (), None)
+        with error_scope(request="group", thread="thread-1", task="task-1"):
+            handler.handle(record)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        first = (await client.get("/api/health/errors")).json()
+        assert len(first) == 20
+        handler.handle(logging.LogRecord("provider", logging.ERROR, "", 0, "new", (), None))
+        older = (
+            await client.get(
+                "/api/health/errors", params={"before": first[-1]["cursor"], "identifier": "group"}
+            )
+        ).json()
+        assert [item["text"] for item in older] == [f"error {i}" for i in range(4, -1, -1)]
+        for identifier in ("group", "thread-1", "task-1"):
+            filtered = (
+                await client.get("/api/health/errors", params={"identifier": identifier})
+            ).json()
+            assert filtered == first
+        latest = (await client.get("/api/health/errors")).json()[0]
+        assert latest["text"] == "new"
+        assert all(
+            latest.get(key) is None for key in ("request_id", "thread_id", "task_id", "run_id")
+        )

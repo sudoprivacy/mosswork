@@ -16,6 +16,8 @@ from octop.infra.gateway.process.message_keys import (
     CHECKPOINT_TS_KEY,
     STREAM_ERROR_CODE_KEY,
     STREAM_ERROR_FLAG,
+    STREAM_ERROR_REQUEST_ID_KEY,
+    STREAM_ERROR_RETRYABLE_KEY,
     parse_checkpoint_ts_ms,
 )
 
@@ -161,6 +163,8 @@ class TurnHistoryTracker:
     _reasoning_text: str = field(default="", init=False)
     _error_message: str = field(default="", init=False)
     _error_code: str | None = field(default=None, init=False)
+    _request_id: str | None = field(default=None, init=False)
+    _error_retryable: bool | None = field(default=None, init=False)
 
     @classmethod
     def from_request(cls, request: dict[str, Any]) -> TurnHistoryTracker:
@@ -195,6 +199,12 @@ class TurnHistoryTracker:
             code = chunk.get("error_code")
             if code:
                 self._error_code = str(code)
+            identifier = chunk.get("request_id")
+            if isinstance(identifier, str) and identifier:
+                self._request_id = identifier
+            retryable = chunk.get("retryable")
+            if isinstance(retryable, bool):
+                self._error_retryable = retryable
 
     def _stream_message(self) -> ThreadMessageInput | None:
         if not self._stream_text and not self._reasoning_text:
@@ -210,6 +220,10 @@ class TurnHistoryTracker:
         extra: dict[str, Any] = {STREAM_ERROR_FLAG: True}
         if self._error_code:
             extra[STREAM_ERROR_CODE_KEY] = self._error_code
+        if self._request_id:
+            extra[STREAM_ERROR_REQUEST_ID_KEY] = self._request_id
+        if self._error_retryable is not None:
+            extra[STREAM_ERROR_RETRYABLE_KEY] = self._error_retryable
         return live_message_input(AIMessage(content=self._error_message, additional_kwargs=extra))
 
     def _inputs_cover_stream(self, items: list[ThreadMessageInput]) -> bool:

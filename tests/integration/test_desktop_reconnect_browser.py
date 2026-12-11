@@ -521,7 +521,10 @@ async def test_built_desktop_chat_reconnect_and_cancel(
             await page.wait_for_function(
                 "el => el.scrollHeight - el.scrollTop - el.clientHeight <= 12", arg=scroller
             )
-            jump = page.get_by_role("button", name=re.compile(r"^(New replies|有新回复)$"))
+            back_to_bottom = page.get_by_role(
+                "button", name=re.compile(r"^(Back to bottom|回到底部)$")
+            )
+            new_replies = page.get_by_role("button", name=re.compile(r"^(New replies|有新回复)$"))
             reading_positions = {}
 
             def record_positions(label, before, after):
@@ -559,21 +562,22 @@ async def test_built_desktop_chat_reconnect_and_cancel(
                 assert abs(after["top"] - before["top"]) <= 2, (
                     f"New output moved the user's reading position after {label}: {before} -> {after}"
                 )
-                await expect(jump).to_be_visible()
+                await expect(new_replies).to_be_visible()
 
             await scroller.hover()
             await page.mouse.wheel(0, -600)
-            await expect(jump).to_be_visible()
+            await expect(back_to_bottom).to_be_visible()
             await append_while_reading("wheel")
             await page.set_viewport_size({"width": 1440, "height": 760})
             await append_while_reading("resize")
             await page.screenshot(path=str(evidence / "reading-free.png"))
 
-            await jump.click()
+            await new_replies.click()
             await expect(
                 page.get_by_text("Reading update after resize.", exact=True)
             ).to_be_in_viewport()
-            await expect(jump).not_to_be_visible()
+            await expect(back_to_bottom).not_to_be_visible()
+            await expect(new_replies).not_to_be_visible()
             await reading_deltas.put("Reading ready for thumb interaction.")
             await expect(
                 page.get_by_text("Reading ready for thumb interaction.", exact=True)
@@ -599,11 +603,13 @@ async def test_built_desktop_chat_reconnect_and_cancel(
 
             # A click without movement must resume follow after its React update.
             await press_thumb()
-            await expect(jump).to_be_visible()
+            await expect(back_to_bottom).not_to_be_visible()
+            await expect(new_replies).not_to_be_visible()
             stationary_before = await position()
             await page.mouse.up()
             record_positions("stationary", stationary_before, await position())
-            await expect(jump).not_to_be_visible()
+            await expect(back_to_bottom).not_to_be_visible()
+            await expect(new_replies).not_to_be_visible()
             await reading_deltas.put("Reading after stationary thumb release.")
             await expect(
                 page.get_by_text("Reading after stationary thumb release.", exact=True)
@@ -633,7 +639,7 @@ async def test_built_desktop_chat_reconnect_and_cancel(
                 "el => el.scrollHeight - el.scrollTop - el.clientHeight > 200", arg=scroller
             )
             await append_while_reading("scrollbar")
-            await jump.click()
+            await new_replies.click()
             await reading_deltas.put("Reading follow resumed.")
             await expect(page.get_by_text("Reading follow resumed.", exact=True)).to_be_visible()
             await page.wait_for_function(

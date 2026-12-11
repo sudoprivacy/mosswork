@@ -28,6 +28,7 @@ from octop.infra.gateway.process.stream_project import project_chunks
 from octop.infra.gateway.slash.catalog import HITL_APPROVAL_COMMANDS
 from octop.infra.gateway.slash.parser import parse_slash
 from octop.infra.identity.request_principal import CanonicalAuthenticatedRequest
+from octop.infra.utils.error_context import valid_identifier
 
 
 class GatewayExecution:
@@ -235,6 +236,9 @@ class GatewayExecution:
         )
         # Connection IDs/timestamps are delivery details, not request identity.
         metadata.pop("ws_connection_id", None)
+        source = (
+            valid_identifier(metadata.pop("source_request_id", None)) if mode == "dashboard" else ""
+        )
         payload["metadata"] = {**metadata, "thread_id": thread}
         payload.pop("timestamp", None)
         if mode == "dashboard":
@@ -243,6 +247,9 @@ class GatewayExecution:
         elif isinstance(payload.get("channel_subject"), dict):
             payload["channel_subject"].pop("first_seen", None)
             payload["channel_subject"].pop("last_seen", None)
+        request = {"mode": mode, "message": payload}
+        if source:
+            request["source_request_id"] = source
         return await self.service.io.run(
             self.service.repo.submit,
             user=user,
@@ -250,7 +257,7 @@ class GatewayExecution:
             thread=thread,
             operation="chat",
             key=key,
-            request={"mode": mode, "message": payload},
+            request=request,
         )
 
     async def inbound(self, message: InboundMessage, *, mode: str) -> AsyncIterator[Any]:

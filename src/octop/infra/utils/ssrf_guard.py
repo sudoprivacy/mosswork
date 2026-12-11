@@ -60,8 +60,11 @@ def _parse_https_host(url: str) -> tuple[str, int | None]:
 
 def _check_ip_not_private(ip_str: str) -> None:
     addr = ipaddress.ip_address(ip_str)
+    if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
+        addr = addr.ipv4_mapped
     if (
-        addr.is_private
+        not addr.is_global
+        or addr.is_private
         or addr.is_loopback
         or addr.is_link_local
         or addr.is_reserved
@@ -191,6 +194,11 @@ class PinnedIPTransport(httpx.AsyncHTTPTransport):
     def __init__(self, target_host: str, pin_ip: str) -> None:
         super().__init__()
         self._pool._network_backend = _PinnedNetworkBackend(target_host, pin_ip)
+
+
+async def pinned_https_transport(url: str) -> PinnedIPTransport:
+    host, _ = _parse_https_host(url)
+    return PinnedIPTransport(host, await _resolve_validated_ip(url))
 
 
 async def safe_request(

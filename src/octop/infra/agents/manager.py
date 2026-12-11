@@ -4291,6 +4291,17 @@ class AgentManager:
             else backend
         )
 
+        if (
+            isinstance(backend, dict)
+            and backend.get("_mosswork_isolated")
+            and self._credential_broker is not None
+            and not team_host
+        ):
+            from octop.infra.agents.middleware.skill_services import isolated_skill_services
+
+            agent_middleware.append(
+                isolated_skill_services(self._credential_broker, row.agent_id, ws, skill_dirs)
+            )
         harness_cfg = HarnessAgentConfig(
             name=_memory_namespace(row.agent_id),
             workspace_dir=harness_workspace,

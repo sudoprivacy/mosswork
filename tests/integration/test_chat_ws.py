@@ -660,13 +660,57 @@ async def test_http_cancel_after_disconnect_keeps_turn_until_done(
         gate.set()
 
 
-async def test_ws_emits_error_frame_on_exception(env: Any) -> None:
+async def test_ws_emits_error_frame_on_exception(
+    env: Any, caplog: pytest.LogCaptureFixture
+) -> None:
     c, srv, _fake, alice_auth, _bob_auth, aid = env
     agent = srv.app_runtime.agent_registry.get_agent(aid)
     agent.raise_on_stream = RuntimeError("upstream blew up")
+    thread = (await c.post(f"/api/agents/{aid}/threads", headers=alice_auth)).json()["thread_id"]
 
-    chunks = await _consume_ws_turn(c, aid, alice_auth, text="err")
+    identifier = "ui-websocket-prompt-17"
+    chunks = await _consume_ws_turn(
+        c, aid, alice_auth, text="err", thread_id=thread, extra={"client_request_id": identifier}
+    )
     assert chunks[-1]["type"] == "error"
+    assert chunks[-1]["request_id"] == identifier
+    assert any(
+        getattr(record, "error_context", {}) == {"request_id": identifier, "thread_id": thread}
+        for record in caplog.records
+    )
+    hist = await c.get(f"/api/agents/{aid}/threads/{thread}/history", headers=alice_auth)
+    assert hist.status_code == 200
+    errors = [message for message in hist.json()["messages"] if message.get("status") == "error"]
+    assert [message["request_id"] for message in errors] == [identifier]
+    diagnostics = await c.get(
+        "/api/health/errors", headers=await auth_header(c), params={"identifier": identifier}
+    )
+    assert diagnostics.status_code == 200
+    assert any(
+        row["request_id"] == identifier
+        and row["thread_id"] == thread
+        and "upstream blew up" in row["text"]
+        for row in diagnostics.json()
+    )
+
+
+async def test_ws_reports_original_connection_failure_after_partial_output(env: Any) -> None:
+    c, srv, _fake, auth, _bob_auth, aid = env
+    agent = srv.app_runtime.agent_registry.get_agent(aid)
+
+    async def broken_stream(_request: Any) -> AsyncIterator[dict[str, Any]]:
+        yield {"type": "token", "content": "Part of the answer"}
+        try:
+            raise ConnectionError("private provider payload")
+        except ConnectionError as exc:
+            raise RuntimeError("wrapper") from exc
+
+    agent.stream = broken_stream
+    chunks = await _consume_ws_turn(c, aid, auth, text="continue")
+    assert any(chunk.get("content") == "Part of the answer" for chunk in chunks)
+    assert chunks[-1]["error_code"] == "stream_errors.output_disconnected"
+    assert chunks[-1]["retryable"] is False
+    assert "private provider payload" not in json.dumps(chunks[-1])
 
 
 async def test_ws_bad_agent_rejected(env: Any) -> None:

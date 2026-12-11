@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -124,6 +123,11 @@ func (a *App) dispatchRuntimeEvent(name string) {
 	if !ok || base == "" {
 		return
 	}
+	var operation companyruntime.Message
+	_ = json.Unmarshal(params, &operation)
+	if operation.RequestID == "" {
+		operation.RequestID = operation.TaskID
+	}
 	go func() {
 		result, err := a.performRuntimeAction(nonce, base, method, params)
 		a.companyMu.Lock()
@@ -146,12 +150,9 @@ func (a *App) dispatchRuntimeEvent(name string) {
 			payload["error_code"] = code
 			payload["stage"] = stage
 			payload["retryable"] = retryable
-			localDiagnostic := runtimeDiagnostic(stage, "request_failed", err)
-			var rpcError *companyruntime.RPCError
-			if errors.As(err, &rpcError) && rpcError.Reply.DiagnosticID != "" {
-				payload["diagnostic_id"] = rpcError.Reply.DiagnosticID
-			} else {
-				payload["diagnostic_id"] = localDiagnostic
+			runtimeDiagnostic(stage, "request_failed", operation, err)
+			if operation.RequestID != "" {
+				payload["request_id"] = operation.RequestID
 			}
 			if action != "" {
 				payload["action"] = action
@@ -188,7 +189,7 @@ func (a *App) performRuntimeAction(nonce, base, method string, params json.RawMe
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		return process.Request(ctx, "status", json.RawMessage(`{}`))
+		return process.Request(ctx, "status", params)
 	}
 	if method == "upload_artifact" || method == "import_attachment" {
 		a.companyMu.Unlock()
@@ -272,13 +273,16 @@ func (a *App) performRuntimeAction(nonce, base, method string, params json.RawMe
 			}
 		}
 	}
-	process, err := a.ensureRuntimeProcess(nonce, base, method, ensureCompanyPortable)
+	process, err := a.ensureRuntimeProcess(nonce, base, method, ensureCompanyPortable, params)
 	if err != nil {
 		return nil, errors.WithStack(err)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Second)
 	defer cancel()
 	result, err := process.Request(ctx, method, params)
+	if method == "status" && err == nil {
+		return translateRuntimeTaskErrors(result)
+	}
 	if method == "start" && err != nil && err.Error() == "device_rejected_before_task" {
 		return nil, errors.WithStack(&devicePreparationError{&runtimeCodeError{code: "device_session_expired", cause: err}})
 	}
@@ -305,38 +309,48 @@ var runtimeHTTPError = regexp.MustCompile(`^company_model_http_[1-5][0-9]{2}$`)
 
 var diagnosticMu sync.Mutex
 
-func runtimeDiagnostic(stage, category string, causes ...error) string {
+var runtimeLogID = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,199}$`)
+
+func runtimeDiagnostic(stage, category string, operation companyruntime.Message, causes ...error) {
 	diagnosticMu.Lock()
 	defer diagnosticMu.Unlock()
 	dir := filepath.Join(mossworkHome(), "company-runtime", "diagnostics")
 	if os.MkdirAll(dir, 0700) != nil {
-		return ""
+		return
 	}
 	path := filepath.Join(dir, "runtime.log")
 	if stat, err := os.Stat(path); err == nil && stat.Size() >= 512*1024 {
 		if err := os.Rename(path, path+".previous"); err != nil {
-			return ""
+			return
 		}
 	}
 	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0600)
 	if err != nil {
-		return ""
+		return
 	}
 	defer file.Close()
-	id := "rt_" + rand.Text()
-	if _, err := fmt.Fprintln(file, time.Now().UTC().Format(time.RFC3339), id, stage, category); err != nil {
-		return ""
+	fields := []any{time.Now().UTC().Format(time.RFC3339), stage, category}
+	for _, field := range []struct{ key, value string }{
+		{"request_id", operation.RequestID},
+		{"thread_id", operation.ThreadID},
+		{"task_id", operation.TaskID},
+	} {
+		if runtimeLogID.MatchString(field.value) {
+			fields = append(fields, field.key+"="+field.value)
+		}
+	}
+	if _, err := fmt.Fprintln(file, fields...); err != nil {
+		return
 	}
 	for _, cause := range causes {
 		if _, err := fmt.Fprintln(file, companyruntime.DiagnosticError(cause)); err != nil {
-			return ""
+			return
 		}
 		var rpc *companyruntime.RPCError
-		if errors.As(cause, &rpc) && rpc.Reply.DiagnosticID != "" {
-			_, _ = fmt.Fprintln(file, "remote diagnostic_id="+rpc.Reply.DiagnosticID)
+		if errors.As(cause, &rpc) && runtimeLogID.MatchString(rpc.Reply.RequestID) && rpc.Reply.RequestID != operation.RequestID {
+			_, _ = fmt.Fprintln(file, "remote request_id="+rpc.Reply.RequestID)
 		}
 	}
-	return id
 }
 
 func runtimeErrorMetadata(err error) (code, stage string, retryable bool, action string) {
@@ -408,7 +422,7 @@ func runtimeErrorAction(code string) string {
 
 // Runtime verification and initialization must never hold the session lock:
 // native image reads and changing/revoking the account remain independent.
-func (a *App) ensureRuntimeProcess(nonce, base, method string, prepare func() (string, error)) (*companyruntime.Process, error) {
+func (a *App) ensureRuntimeProcess(nonce, base, method string, prepare func() (string, error), params json.RawMessage) (*companyruntime.Process, error) {
 	a.runtimeStartMu.Lock()
 	defer a.runtimeStartMu.Unlock()
 	a.companyMu.Lock()
@@ -449,14 +463,14 @@ func (a *App) ensureRuntimeProcess(nonce, base, method string, prepare func() (s
 
 	// Only worker initialization is retried. The caller submits its task after
 	// this returns a ready worker, so repair cannot replay a task.
-	process, err := a.startRuntimeProcess(nonce, base, workspace, epoch, identity, prepare)
+	process, err := a.startRuntimeProcess(nonce, base, workspace, epoch, identity, prepare, params)
 	if errors.Is(err, errRuntimeLaunch) {
-		return a.startRuntimeProcess(nonce, base, workspace, epoch, identity, prepare)
+		return a.startRuntimeProcess(nonce, base, workspace, epoch, identity, prepare, params)
 	}
 	return process, errors.WithStack(err)
 }
 
-func (a *App) startRuntimeProcess(nonce, base, workspace string, epoch uint64, identity company.Status, prepare func() (string, error)) (*companyruntime.Process, error) {
+func (a *App) startRuntimeProcess(nonce, base, workspace string, epoch uint64, identity company.Status, prepare func() (string, error), params json.RawMessage) (*companyruntime.Process, error) {
 	a.companyMu.Lock()
 	current := a.runtimePreviewScopeCurrent(nonce, base, workspace, epoch)
 	a.companyMu.Unlock()
@@ -519,7 +533,13 @@ func (a *App) startRuntimeProcess(nonce, base, workspace string, epoch uint64, i
 	a.emitRuntimeProgress(nonce, base, epoch, "runtime")
 
 	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Second)
-	_, err = process.Request(ctx, "initialize", map[string]any{"company_url": base, "credential": credential, "device_id": identity.DeviceID, "owner_user_id": identity.OwnerUserID, "workspace": workspace, "state_dir": stateDir, "execute_authorized": true})
+	init := map[string]any{"company_url": base, "credential": credential, "device_id": identity.DeviceID, "owner_user_id": identity.OwnerUserID, "workspace": workspace, "state_dir": stateDir, "execute_authorized": true}
+	var operation companyruntime.Message
+	_ = json.Unmarshal(params, &operation)
+	if operation.RequestID != "" {
+		init["request_id"] = operation.RequestID
+	}
+	_, err = process.Request(ctx, "initialize", init)
 	cancel()
 	a.companyMu.Lock()
 	if a.companyRuntime != process || !a.runtimePreviewScopeCurrent(nonce, base, workspace, epoch) {
@@ -570,6 +590,35 @@ func applyRuntimeErrorTranslation(m companyruntime.Message) companyruntime.Messa
 	return m
 }
 
+func translateRuntimeTaskErrors(result json.RawMessage) (json.RawMessage, error) {
+	var status map[string]json.RawMessage
+	if err := json.Unmarshal(result, &status); err != nil {
+		return nil, errors.Wrap(err, "decode runtime status")
+	}
+	if status["active_tasks"] == nil {
+		return result, nil
+	}
+	var tasks []map[string]json.RawMessage
+	if err := json.Unmarshal(status["active_tasks"], &tasks); err != nil {
+		return nil, errors.Wrap(err, "decode runtime task status")
+	}
+	for _, task := range tasks {
+		var code string
+		if json.Unmarshal(task["error_code"], &code) != nil || code == "" {
+			continue
+		}
+		event := applyRuntimeErrorTranslation(companyruntime.Message{ErrorCode: code})
+		task["error"] = json.RawMessage(jsonString(event.Error))
+		task["error_code"] = json.RawMessage(jsonString(event.ErrorCode))
+	}
+	encodedTasks, err := json.Marshal(tasks)
+	if err != nil {
+		return nil, errors.WithStack(err)
+	}
+	status["active_tasks"] = encodedTasks
+	return json.Marshal(status)
+}
+
 func (a *App) deliverRuntimeEvent(nonce, base string, epoch uint64, m companyruntime.Message) {
 	a.companyMu.Lock()
 	defer a.companyMu.Unlock()
@@ -592,13 +641,13 @@ func (a *App) deliverRuntimeEvent(nonce, base string, epoch uint64, m companyrun
 		}
 	}
 	m = applyRuntimeErrorTranslation(m)
-	if m.DiagnosticID == "" && (m.Event == "runtime_exit" || m.ErrorCode == "local_runtime_error") {
+	if m.RequestID == "" && (m.Event == "runtime_exit" || m.ErrorCode == "local_runtime_error") {
 		stage, category := "task_execute", "unknown"
 		if m.Event == "runtime_exit" {
 			m.Stage = "runtime_exit"
 			stage, category = m.Stage, m.ExitCategory
 		}
-		m.DiagnosticID = runtimeDiagnostic(stage, category)
+		runtimeDiagnostic(stage, category, m)
 	}
 	data, _ := json.Marshal(m)
 	a.window.ExecJS(`(function(origin,nonce,event){if(location.origin===origin)window.__mossworkRuntimeEvent?.(nonce,event);})(` + jsonString(a.companyPageOriginLocked()) + `,` + jsonString(nonce) + `,` + string(data) + `)`)
@@ -634,7 +683,7 @@ func (a *App) watchRuntimeIdentity(nonce, base string, epoch uint64, credential 
 
 var runtimeErrorMessages = map[string]string{
 	"checkpoint_sync_pending":                "本地结果待同步，请核对当前任务状态。",
-	"local_runtime_error":                    "本地任务发生未分类错误，请核对任务状态并提供诊断编号。",
+	"local_runtime_error":                    "本地任务发生未分类错误，请核对任务状态。",
 	"workspace_authorization_required":       "请选择工作目录并授权本机终端执行。",
 	"feature_not_supported":                  "公司服务缺少此任务需要的能力。",
 	"approval_result_unknown":                "审批结果尚未确认，请检查原任务的审批状态。",

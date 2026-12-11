@@ -32,6 +32,7 @@ from octop.infra.db.repos.execution_resume import claim_resume, request_resume, 
 from octop.infra.db.repos.threads import ThreadRepo
 from octop.infra.db.repos.users import UserRepo
 from octop.infra.execution.checkpoint_resume import inspect_pause, resume_pause, run_metadata
+from octop.infra.execution.control_tasks import transition_receipt
 from octop.infra.execution.gateway import GatewayExecution
 from octop.infra.execution.recovery import apply_certificate
 from octop.infra.execution.service import ExecutionService
@@ -102,6 +103,10 @@ class LocalChannel:
             return self.repo.begin_claim(*fence)
         if action == "event":
             return self.repo.append(*fence, **kwargs)
+        if action == "transition":
+            return transition_receipt(
+                self.repo, *fence, failure=kwargs.pop("payload", None), **kwargs
+            )
         return getattr(self.repo, action)(*fence, **kwargs)
 
 
@@ -154,7 +159,7 @@ async def run_source(directory, run, dialect):
     async with AsyncSqliteSaver.from_conn_string(str(directory / "source.sqlite")) as saver:
         service = worker(directory, ExecutionRepo(pool), build_graph(directory, saver), run)
 
-        async def stop_at_saved_approval(active):
+        async def stop_at_saved_approval(active, commands):
             return None
 
         service._wait_approval = stop_at_saved_approval

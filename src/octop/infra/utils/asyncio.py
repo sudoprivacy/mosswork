@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import AsyncIterator, Callable
-from functools import partial
 from typing import Any
 
 logger = logging.getLogger(__name__)
@@ -31,4 +30,4 @@ async def close_event_stream(stream: AsyncIterator[Any]) -> None:
 
 
 async def offload[T](fn: Callable[..., T], *args: Any, **kwargs: Any) -> T:
-    return await asyncio.get_running_loop().run_in_executor(None, partial(fn, *args, **kwargs))
+    return await asyncio.to_thread(fn, *args, **kwargs)

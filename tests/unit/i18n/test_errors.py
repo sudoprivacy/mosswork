@@ -54,10 +54,11 @@ def test_dashboard_api_errors_match_backend():
     dash_en = json.loads((repo / "dashboard/src/locales/en.json").read_text(encoding="utf-8"))
     backend_en = json.loads((repo / "src/octop/i18n/en.json").read_text(encoding="utf-8"))
     dash_codes = set(dash_en["apiErrors"].keys())
-    # The server also translates structured reasons under CODE__issue.
-    keys = backend_en["errors"].keys()
-    backend_codes = {key for key in keys if "__" not in key}
-    assert all(key.split("__", 1)[0] in backend_codes for key in keys)
+    backend_keys = set(backend_en["errors"])
+    backend_codes = {key for key in backend_keys if "__" not in key}
+    # Structured subreasons are translated in the server envelope under their
+    # parent error code; they are not standalone API error codes.
+    assert all(key.split("__", 1)[0] in backend_codes for key in backend_keys - backend_codes)
     assert dash_codes == backend_codes == {c.value for c in ErrorCode}
 
 

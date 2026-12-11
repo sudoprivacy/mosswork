@@ -27,7 +27,7 @@ func TestStderrStackPersistsWithSplitCredentialsRedacted(t *testing.T) {
 }
 
 func workerFailure() error {
-	return errors.WithStack(&RPCError{Reply: Message{ErrorCode: "local_runtime_error", DiagnosticID: "worker-1"}})
+	return errors.WithStack(&RPCError{Reply: Message{ErrorCode: "local_runtime_error", RequestID: "worker-1"}})
 }
 
 func TestRPCErrorStackPreservesPublicCodeAndOriginalType(t *testing.T) {
@@ -36,7 +36,7 @@ func TestRPCErrorStackPreservesPublicCodeAndOriginalType(t *testing.T) {
 		t.Fatal("stack wrapper changed the displayed error code")
 	}
 	var rpc *RPCError
-	if !stderrors.As(err, &rpc) || rpc.Reply.DiagnosticID != "worker-1" {
+	if !stderrors.As(err, &rpc) || rpc.Reply.RequestID != "worker-1" {
 		t.Fatal("stack wrapper lost RPC metadata")
 	}
 	text := DiagnosticError(err)

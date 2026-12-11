@@ -61,6 +61,7 @@ vi.mock("../../api/modules/resourceMarket", () => ({
     submit: vi.fn(),
     review: vi.fn(),
     preview: vi.fn(),
+    skillDocument: vi.fn(),
     listing: vi.fn(),
     recommend: vi.fn(),
     download: vi.fn(),
@@ -107,6 +108,10 @@ beforeEach(() => {
     getComputedStyle(element),
   );
   vi.clearAllMocks();
+  vi.mocked(resourceMarketApi.skillDocument).mockResolvedValue({
+    path: "SKILL.md",
+    content: "# Published author text",
+  });
   detail = {
     resource: {
       resource_id: "resource1",
@@ -316,6 +321,8 @@ it("installs a published skill into a chosen package without navigating or openi
   await user.click(
     await screen.findByRole("button", { name: /Inspection skill/ }),
   );
+  await screen.findByRole("heading", { name: "Published author text" });
+  expect(resourceMarketApi.skillDocument).toHaveBeenCalledWith("version1");
   await user.click(
     await screen.findByRole("button", { name: "localSkillMarket.install" }),
   );

@@ -13,7 +13,7 @@ from octop.api.common.agent import assert_agent_access
 from octop.api.deps import current_user, get_server
 from octop.api.routers.chat.models import HitlResumeBody, PolishBody
 from octop.api.routers.chat.sse import format_sse
-from octop.i18n.domains.stream import format_stream_error
+from octop.i18n.domains.stream import public_stream_error
 from octop.infra.agents.experts.catalog import (
     default_welcome_payload,
     display_task_examples_for_agent,
@@ -25,6 +25,7 @@ from octop.infra.agents.experts.catalog import (
 from octop.infra.agents.settings.profile import welcome_from_row
 from octop.infra.agents.teams import is_team_agent
 from octop.infra.agents.teams.welcome import team_host_welcome_payload
+from octop.infra.error_diagnostics import log_exception
 from octop.infra.errors import ErrorCode, MossworkError
 from octop.infra.gateway.hitl.coordinator import (
     HitlChannelCoordinator,
@@ -35,6 +36,7 @@ from octop.infra.gateway.hitl.format import normalize_hitl_request
 from octop.infra.gateway.hitl.store import HitlPendingRecord
 from octop.infra.users.model_access import ModelAccess
 from octop.infra.utils.asyncio import offload
+from octop.infra.utils.error_context import error_scope, request_id
 from octop.infra.utils.llm_text import ainvoke_text
 from octop.infra.utils.locale import resolve_request_locale
 
@@ -231,9 +233,17 @@ async def iter_dashboard_hitl_resume_sse(
         # leave the record looking like a successful approve/reject.
         if pending is not None:
             hitl_coordinator.store.mark_resolved(pending.pending_id, "expired")
+        with error_scope(thread=thread_id):
+            log_exception(logging.getLogger(__name__), "Approval resume failed", exc)
+        message, code = public_stream_error(exc, locale)
         yield format_sse(
             "chunk",
-            {"type": "error", "message": format_stream_error(exc, locale)},
+            {
+                "type": "error",
+                "message": message,
+                "error_code": code,
+                **({"request_id": identifier} if (identifier := request_id.get()) else {}),
+            },
         )
 
 
@@ -262,6 +272,7 @@ async def resume_hitl(
     server: Any = Depends(get_server),
 ) -> StreamingResponse:
     """Resume a paused human-in-the-loop tool approval and stream subsequent chunks."""
+    request.state.error_thread_id = body.thread_id
     assert_agent_access(server, agent_id, user)
     processor = server.app_runtime.gateway.processor
     hitl_coordinator = processor.hitl_coordinator
@@ -301,21 +312,22 @@ async def resume_hitl(
         hitl_coordinator.session_policies.set(body.thread_id, body.hitl_policy.model_dump())
 
     async def gen() -> AsyncIterator[str]:
-        async for frame in iter_dashboard_hitl_resume_sse(
-            server=server,
-            processor=processor,
-            hitl_coordinator=hitl_coordinator,
-            agent_id=agent_id,
-            thread_id=body.thread_id,
-            user_id=user.id,
-            decisions=body.decisions,
-            pending=pending,
-            session_key=session_key,
-            channel_type=channel_type,
-            locale=resolve_request_locale(request),
-            is_disconnected=request.is_disconnected,
-        ):
-            yield frame
+        with error_scope(thread=body.thread_id):
+            async for frame in iter_dashboard_hitl_resume_sse(
+                server=server,
+                processor=processor,
+                hitl_coordinator=hitl_coordinator,
+                agent_id=agent_id,
+                thread_id=body.thread_id,
+                user_id=user.id,
+                decisions=body.decisions,
+                pending=pending,
+                session_key=session_key,
+                channel_type=channel_type,
+                locale=resolve_request_locale(request),
+                is_disconnected=request.is_disconnected,
+            ):
+                yield frame
 
     return StreamingResponse(gen(), media_type="text/event-stream")
 

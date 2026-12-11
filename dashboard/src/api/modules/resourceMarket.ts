@@ -32,6 +32,8 @@ export type MarketResource = {
   listed: boolean;
   recommended_version_id: string | null;
   recommended_version: string | null;
+  latest_version?: string | null;
+  latest_version_id?: string | null;
   version_count: number;
   icon_url?: string | null;
 };
@@ -113,6 +115,10 @@ export const resourceMarketApi = {
         expected_version_id: resource.recommended_version_id,
       }),
     }),
+  skillDocument: (versionId: string) =>
+    request<{ path: string; content: string }>(
+      `/market/versions/${encodeURIComponent(versionId)}/skill-document`,
+    ),
   download: (versionId: string) =>
     requestBlob(`/market/versions/${versionId}/download`),
   example: (kind: "skill" | "expert") =>

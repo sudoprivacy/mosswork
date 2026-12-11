@@ -10,6 +10,7 @@ from unittest.mock import patch
 import pytest
 
 from octop.infra.agents.experts.catalog import WORKSPACE_MANIFEST_PATH
+from octop.infra.market.packaged_skills import PACKAGES
 from octop.infra.market.service import ResourceMarket, example_package
 from octop.infra.market.skillhub_defaults import SNAPSHOT_ROOT
 from octop.infra.users.identity import User
@@ -110,6 +111,10 @@ async def test_skillhub_snapshot_expert_is_local_and_serves_its_icon(env, full_s
                 expected.setdefault(
                     record["local_slug"], f"skillhub-{kind}-{record['source_slug']}"
                 )
+    for path in PACKAGES.glob("*.zip"):
+        with zipfile.ZipFile(path) as archive:
+            slug = json.loads(archive.read("market.json"))["slug"]
+        expected.setdefault(slug, f"mosswork-skill-{slug}")
     with _server.services.db.connect() as conn:
         resources = {
             row["slug"]: row["resource_id"]

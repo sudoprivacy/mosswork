@@ -34,6 +34,7 @@ from octop.infra.db.repos.bridge_connections import BridgeConnectionRepo, Bridge
 from octop.infra.db.repos.secrets import SecretRepo
 from octop.infra.db.repos.users import UserRepo
 from octop.infra.errors import ErrorCode, MossworkError
+from octop.infra.utils.error_context import error_scope
 from octop.infra.utils.ulid import new_short_id
 
 logger = logging.getLogger(__name__)
@@ -1245,7 +1246,11 @@ class BridgeManager:
                 await q.put(payload)
             return
         if msg_type == "turn.start":
-            await self._execute_peer_turn(connection_id, payload)
+            with error_scope(
+                request=payload.get("client_request_id") or request_id,
+                thread=payload.get("thread_id"),
+            ):
+                await self._execute_peer_turn(connection_id, payload)
 
     async def _execute_peer_turn(self, connection_id: str, payload: dict[str, Any]) -> None:
         """Peer asked us to run a turn on a local agent; stream chunks back."""

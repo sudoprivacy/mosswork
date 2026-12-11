@@ -2,9 +2,11 @@
 
 from typing import Any
 
+from octop.i18n import lookup
 from octop.infra.db.repos.execution import TERMINAL, ExecutionConflict, ExecutionRepo, wire
 from octop.infra.db.repos.execution_resume import claim_resume, request_resume, seal_pause
 from octop.infra.errors import ErrorCode, MossworkError
+from octop.infra.utils.error_context import valid_identifier
 
 
 async def recover_approval(
@@ -83,10 +85,24 @@ def transition_receipt(
     *,
     approval_id: str | None,
     final_frames: list[dict[str, Any]],
+    failure: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
+    details = None
+    if state == "unknown" and failure:
+        details = {"request_id": valid_identifier(failure.get("request_id"))}
+        reason = failure.get("reason")
+        if isinstance(reason, str) and reason.startswith("stream_errors.") and lookup(reason, "en"):
+            details["reason"] = reason
     try:
         repo.transition(
-            run, node, incarnation, token, state, approval_id=approval_id, final_frames=final_frames
+            run,
+            node,
+            incarnation,
+            token,
+            state,
+            approval_id=approval_id,
+            final_frames=final_frames,
+            failure=details,
         )
     except ExecutionConflict as exc:
         if (

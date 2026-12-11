@@ -20,7 +20,8 @@ from moss_gateway.models import (
     VideoContent,
 )
 
-from octop.i18n.domains.stream import format_stream_error
+from octop.i18n.domains.stream import public_stream_error
+from octop.infra.error_diagnostics import log_exception
 from octop.infra.gateway.media.attachment_hints import (
     inbound_attachments_from_parts,
     is_vision_attachment,
@@ -30,6 +31,7 @@ from octop.infra.gateway.steer import DiscardBundle, DrainBundle, SteerCoordinat
 from octop.infra.gateway.threads import ThreadRegistry
 from octop.infra.gateway.ws.ws_hub import WebSocketHub
 from octop.infra.utils.asyncio import close_event_stream
+from octop.infra.utils.error_context import error_scope, request_id
 from octop.infra.utils.locale import resolve_locale
 
 logger = logging.getLogger(__name__)
@@ -104,6 +106,14 @@ class WebSocketChannel(BaseChannel):
         the same logical turn (issue #1300 soft interrupt at mosswork boundaries).
         """
         message = self.parse_inbound(raw_payload)
+        metadata = message.metadata or {}
+        with error_scope(
+            request=metadata.get("source_request_id") or metadata.get("client_request_id"),
+            thread=metadata.get("thread_id"),
+        ):
+            await self._handle_turn(message)
+
+    async def _handle_turn(self, message: InboundMessage) -> None:
 
         if self._media_backend:
             await self._persist_media(message)
@@ -303,16 +313,22 @@ class WebSocketChannel(BaseChannel):
                 )
         except Exception as exc:
             failed = True
-            logger.exception("websocket turn failed")
+            log_exception(logger, f"WebSocket turn failed thread={thread_id}", exc)
             err_meta = message.metadata if isinstance(message.metadata, dict) else None
             locale = resolve_locale(
                 channel_type=str(getattr(message, "channel_type", "") or ""),
                 metadata=err_meta,
             )
+            error_message, error_code = public_stream_error(exc, locale)
             try:
                 await self._hub.push_to_thread(
                     thread_id,
-                    {"type": "error", "message": format_stream_error(exc, locale)},
+                    {
+                        "type": "error",
+                        "message": error_message,
+                        "error_code": error_code,
+                        **({"request_id": identifier} if (identifier := request_id.get()) else {}),
+                    },
                 )
                 await self._hub.push_to_thread(thread_id, {"type": "done"})
             except Exception:
@@ -482,6 +498,15 @@ def _media_kind(media: ContentPart) -> str:
     return "file"
 
 
+def _continuation_metadata(source: dict[str, Any]) -> dict[str, Any]:
+    # Each queued continuation is a distinct execution of the same user request.
+    meta = dict(source)
+    if identifier := meta.get("source_request_id") or meta.get("client_request_id"):
+        meta["source_request_id"] = identifier
+    meta["client_request_id"] = uuid.uuid4().hex
+    return meta
+
+
 def _continuation_inbound(
     original: InboundMessage,
     *,
@@ -489,8 +514,7 @@ def _continuation_inbound(
     blocks: tuple[dict[str, Any], ...] = (),
 ) -> InboundMessage:
     """Clone inbound for a steer continuation (same thread / connection)."""
-    meta = dict(original.metadata or {})
-    meta["client_request_id"] = uuid.uuid4().hex
+    meta = _continuation_metadata(original.metadata or {})
     content = _content_from_steer(text, blocks)
     attachments = inbound_attachments_from_parts(content)
     if attachments:
@@ -545,8 +569,7 @@ async def resume_parked_steers(
         steer.release_staged_hitl(thread_id)
         logger.error("steer resume has no dashboard queue thread=%s", thread_id)
         return
-    meta = steer.continuation_metadata(thread_id)
-    meta["client_request_id"] = uuid.uuid4().hex
+    meta = _continuation_metadata(steer.continuation_metadata(thread_id))
     meta["thread_id"] = thread_id
     meta["session_key"] = session_key
     # Subscribers already on the thread receive the turn. This id only

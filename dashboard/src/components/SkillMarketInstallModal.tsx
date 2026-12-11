@@ -36,8 +36,8 @@ export function skillInstallAction(
     (entry) => entry.resource_id === item.resource_id,
   );
   if (!installed) return "install";
-  const requested = item.version.split(".").map(Number);
-  const current = installed.version.split(".").map(Number);
+  const requested = item.version.split(".").map(BigInt);
+  const current = installed.version.split(".").map(BigInt);
   const difference = requested.findIndex(
     (part, index) => part !== current[index],
   );
