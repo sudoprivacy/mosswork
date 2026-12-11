@@ -1,0 +1,166 @@
+diff --git a/docker/enterprise/compose.release.yml b/docker/enterprise/compose.release.yml
+--- a/docker/enterprise/compose.release.yml
++++ b/docker/enterprise/compose.release.yml
+@@ -67,6 +67,7 @@
+     secrets: [im_identity]
+     volumes:
+       - ${MOSSWORK_DATA_ROOT}/app:/data/.mosswork
++      - ${MOSSWORK_DATA_ROOT}/desktop-clients:/data/.mosswork/desktop-clients:ro
+       - ${MOSSWORK_DOCKER_SOCKET:-/var/run/docker.sock}:/var/run/docker.sock
+     networks: [default, internal]
+     depends_on:
+diff --git a/src/octop/api/deps.py b/src/octop/api/deps.py
+--- a/src/octop/api/deps.py
++++ b/src/octop/api/deps.py
+@@ -46,6 +46,8 @@
+     "/api/auth/login",
+     "/api/auth/captcha",
+     "/api/auth/client-downloads",
++    "/api/auth/client-downloads/windows",
++    "/api/auth/client-downloads/macos",
+     "/api/auth/oidc/status",
+     "/api/auth/oidc/start",
+     "/api/auth/oidc/callback",
+diff --git a/src/octop/api/routers/auth.py b/src/octop/api/routers/auth.py
+--- a/src/octop/api/routers/auth.py
++++ b/src/octop/api/routers/auth.py
+@@ -5,9 +5,10 @@
+ import asyncio
+ import logging
+ import time
+-from typing import Any
++from typing import Any, Literal
+
+ from fastapi import APIRouter, Depends, File, Request, Response, UploadFile
++from fastapi.responses import FileResponse
+ from pydantic import BaseModel, Field
+
+ from octop import __version__
+@@ -16,6 +17,7 @@
+ from octop.infra.auth.captcha import current_env, ensure_captcha, load_effective, public_config
+ from octop.infra.auth.tokens import session_id
+ from octop.infra.errors import ErrorCode, MossworkError
++from octop.infra.setup.desktop_release import installer_path
+ from octop.infra.users.email import normalize_email
+ from octop.infra.users.permissions import effective_permissions
+ from octop.infra.utils.locale import normalize_locale
+@@ -95,12 +97,45 @@
+     description="Public installer links for the running server version. No login is required.",
+     response_model=ClientDownloadsResponse,
+ )
+-async def client_downloads() -> ClientDownloadsResponse:
+-    base = f"https://github.com/sudoprivacy/mosswork/releases/download/v{__version__}"
++def client_downloads(
++    response: Response, server: Any = Depends(get_server)
++) -> ClientDownloadsResponse:
++    for platform in ("windows", "macos"):
++        installer_path(server.paths.root, __version__, platform)
++    response.headers["Cache-Control"] = "no-store"
+     return ClientDownloadsResponse(
+         version=__version__,
+-        windows_url=f"{base}/mosswork-company-windows-amd64-{__version__}.exe",
+-        macos_url=f"{base}/mosswork-company-macos-arm64-{__version__}.dmg",
++        windows_url=f"/api/auth/client-downloads/windows?version={__version__}",
++        macos_url=f"/api/auth/client-downloads/macos?version={__version__}",
++    )
++
++
++@router.get(
++    "/client-downloads/{platform}",
++    summary="Download the bundled installer for this server version",
++    response_class=FileResponse,
++    responses={
++        200: {
++            "content": {
++                "application/x-apple-diskimage": {"schema": {"type": "string", "format": "binary"}},
++                "application/octet-stream": {"schema": {"type": "string", "format": "binary"}},
++            }
++        }
++    },
++)
++def client_download(
++    platform: Literal["windows", "macos"], version: str, server: Any = Depends(get_server)
++) -> FileResponse:
++    if version != __version__:
++        raise MossworkError.localized(ErrorCode.NOT_FOUND)
++    path = installer_path(server.paths.root, __version__, platform)
++    return FileResponse(
++        path,
++        filename=path.name,
++        media_type="application/x-apple-diskimage"
++        if platform == "macos"
++        else "application/octet-stream",
++        headers={"Cache-Control": "no-store"},
+     )
+
+
+diff --git a/src/octop/infra/setup/desktop_release.py b/src/octop/infra/setup/desktop_release.py
+new file mode 100644
+--- /dev/null
++++ b/src/octop/infra/setup/desktop_release.py
+@@ -0,0 +1,17 @@
++"""Locate a desktop installer supplied with this server."""
++
++from pathlib import Path
++
++from octop.infra.errors import ErrorCode, MossworkError
++
++INSTALLER_FILENAMES = {
++    "windows": "mosswork-company-windows-amd64-{version}.exe",
++    "macos": "mosswork-company-macos-arm64-{version}.dmg",
++}
++
++
++def installer_path(home: Path, version: str, platform: str) -> Path:
++    path = home / "desktop-clients" / INSTALLER_FILENAMES[platform].format(version=version)
++    if path.is_symlink() or not path.is_file():
++        raise MossworkError.localized(ErrorCode.NOT_FOUND)
++    return path
+diff --git a/tests/unit/api/test_jwt_auth_middleware.py b/tests/unit/api/test_jwt_auth_middleware.py
+--- a/tests/unit/api/test_jwt_auth_middleware.py
++++ b/tests/unit/api/test_jwt_auth_middleware.py
+@@ -76,21 +76,37 @@
+     assert r.status_code == 200
+
+
+-@pytest.mark.parametrize("version", ["0.0.4", "0.0.5b1"])
++@pytest.mark.parametrize("version", ["0.0.11", "0.0.5b1"])
+ async def test_public_client_downloads_match_running_server(client, monkeypatch, version) -> None:
+     from octop.api.routers import auth
+
+     c, _srv, home = client
+     await bootstrap_admin(c, home)
+     monkeypatch.setattr(auth, "__version__", version)
++    source = home / "desktop-clients"
++    source.mkdir()
++    installers = {
++        "windows": f"mosswork-company-windows-amd64-{version}.exe",
++        "macos": f"mosswork-company-macos-arm64-{version}.dmg",
++    }
++    for name in installers.values():
++        (source / name).write_bytes(name.encode())
++        (source / name.replace(version, "0.0.12")).write_bytes(b"newer installer")
+     response = await c.get("/api/auth/client-downloads")
+     assert response.status_code == 200
+-    base = f"https://github.com/sudoprivacy/mosswork/releases/download/v{version}"
+-    assert response.json() == {
+-        "version": version,
+-        "windows_url": f"{base}/mosswork-company-windows-amd64-{version}.exe",
+-        "macos_url": f"{base}/mosswork-company-macos-arm64-{version}.dmg",
+-    }
++    listing = response.json()
++    assert listing["version"] == version
++    for platform, name in installers.items():
++        url = listing[f"{platform}_url"]
++        assert url == f"/api/auth/client-downloads/{platform}?version={version}"
++        download = await c.get(url)
++        assert download.status_code == 200
++        assert download.content == name.encode()
++        assert name in download.headers["content-disposition"]
++        assert (await c.get(url.replace(version, "0.0.12"))).status_code == 404
++        (source / name).unlink()
++        assert (await c.get(url)).status_code == 404
++    assert (await c.get("/api/auth/client-downloads")).status_code == 404
+
+
+ async def test_middleware_allows_api_docs_without_token(tmp_path: Path) -> None:

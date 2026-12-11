@@ -101,9 +101,12 @@ class ClientDownloadsResponse(BaseModel):
     description="Public installer links for the running server version. Files are served by this server from its configured enterprise release source.",
     response_model=ClientDownloadsResponse,
 )
-def client_downloads(server: Any = Depends(get_server)) -> ClientDownloadsResponse:
+def client_downloads(
+    response: Response, server: Any = Depends(get_server)
+) -> ClientDownloadsResponse:
     for platform in ("windows", "macos"):
         installer_path(server.services.config, server.paths.root, __version__, platform)
+    response.headers["Cache-Control"] = "no-store"
     return ClientDownloadsResponse(
         version=__version__,
         configured=bool(server.services.config.company_url),

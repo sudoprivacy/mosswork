@@ -81,7 +81,7 @@ async def test_middleware_allows_login_without_token(client) -> None:
 
 
 @pytest.mark.parametrize(
-    ("client", "version"), [(None, "0.0.4"), ("private releases", "0.0.5b1")], indirect=["client"]
+    ("client", "version"), [(None, "0.0.11"), ("private releases", "0.0.5b1")], indirect=["client"]
 )
 async def test_public_client_downloads_match_running_server(client, monkeypatch, version) -> None:
     from octop.api.routers import auth
@@ -95,8 +95,11 @@ async def test_public_client_downloads_match_running_server(client, monkeypatch,
     macos = source / f"mosswork-company-macos-arm64-{version}.dmg"
     windows.write_bytes(b"windows installer")
     macos.write_bytes(b"macos installer")
+    for path in (windows, macos):
+        path.with_name(path.name.replace(version, "0.0.12")).write_bytes(b"newer installer")
     response = await c.get("/api/auth/client-downloads")
     assert response.status_code == 200
+    assert response.headers["cache-control"] == "no-store"
     links = response.json()
     assert links["version"] == version
     assert links["configured"] == (version == "0.0.5b1")
@@ -112,10 +115,13 @@ async def test_public_client_downloads_match_running_server(client, monkeypatch,
             installer_download_name(origin, path.suffix) in download.headers["content-disposition"]
         )
         assert download.content == path.read_bytes()
+        assert (await c.get(url.replace(version, "0.0.12"))).status_code == 404
 
-    monkeypatch.setattr(auth, "__version__", "0.0.6")
-    assert (await c.get(links["windows_url"])).status_code == 404
+    macos.unlink()
+    assert (await c.get(links["macos_url"])).status_code == 404
     assert (await c.get("/api/auth/client-downloads")).status_code == 404
+    monkeypatch.setattr(auth, "__version__", "0.0.12")
+    assert (await c.get(links["windows_url"])).status_code == 404
 
 
 async def test_middleware_allows_api_docs_without_token(tmp_path: Path) -> None:
