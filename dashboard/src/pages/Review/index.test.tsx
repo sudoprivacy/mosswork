@@ -22,6 +22,9 @@ vi.mock("../../api/modules/humanReview", async (original) => ({
   ...(await original<typeof import("../../api/modules/humanReview")>()),
   humanReviewApi: { restore: vi.fn(), capture: vi.fn(), readPage: vi.fn() },
 }));
+vi.mock("../../utils/operationId", () => ({
+  createOperationId: () => channelId,
+}));
 vi.mock("react-i18next", async () => {
   const { default: catalog } = await import("../../locales/en.json");
   return {
@@ -89,7 +92,6 @@ beforeEach(() => {
   restore.mockReset().mockResolvedValue(original);
   capture.mockReset().mockResolvedValue(original);
   readPage.mockReset().mockResolvedValue({ status: 200, body: { result: {} } });
-  vi.spyOn(crypto, "randomUUID").mockReturnValue(channelId);
 });
 afterEach(() => {
   vi.restoreAllMocks();
