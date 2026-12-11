@@ -6,13 +6,12 @@ interface RailEdgeControlProps {
   expanded: boolean;
   onToggle: () => void;
   /**
-   * ``end`` — edge sits on the right of an expanded panel (collapse btn to the left).
+   * ``end`` — edge sits on the right of a panel (button to the left).
    * ``start`` — edge sits where a collapsed panel was (expand btn to the right).
    */
   side?: "end" | "start";
   /** Optional aria / tooltip label override. */
   label?: string;
-  className?: string;
   /**
    * When false, keep the hover hit-target / button but do not paint a divider
    * (used when this edge shares a line with a neighboring rail).
@@ -54,7 +53,6 @@ export default function RailEdgeControl({
   onToggle,
   side = "end",
   label,
-  className,
   showLine = true,
 }: RailEdgeControlProps) {
   const { t } = useTranslation();
@@ -68,8 +66,6 @@ export default function RailEdgeControl({
     <div
       className={`${styles.edge} ${
         side === "start" ? styles.edgeStart : styles.edgeEnd
-      } ${expanded ? styles.edgeExpanded : styles.edgeCollapsed} ${
-        className ?? ""
       }`}
     >
       {showLine ? <div className={styles.line} aria-hidden /> : null}
@@ -78,6 +74,7 @@ export default function RailEdgeControl({
         className={styles.btn}
         onClick={onToggle}
         aria-label={ariaLabel}
+        aria-expanded={expanded}
         title={ariaLabel}
       >
         <WideChevron dir={expanded ? "left" : "right"} />
