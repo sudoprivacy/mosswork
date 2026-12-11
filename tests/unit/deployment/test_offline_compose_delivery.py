@@ -216,7 +216,8 @@ def test_render_web_mounts_installed_clients_read_only(tmp_path, monkeypatch, pr
     assert web["environment"]["MOSSWORK_DESKTOP_UPDATE_SOURCE"] == "local"
 
 
-async def test_web_serves_native_downloads_and_updates_from_release(tmp_path, monkeypatch):
+@pytest.mark.parametrize("update_source", ["local", "cos"])
+async def test_web_serves_native_downloads_and_local_updates(tmp_path, monkeypatch, update_source):
     from octop.api.enterprise import build_web_app
     from octop.api.routers import auth, update
     from octop.config import MossworkConfig
@@ -224,7 +225,7 @@ async def test_web_serves_native_downloads_and_updates_from_release(tmp_path, mo
     monkeypatch.setattr(auth, "__version__", TAG[1:])
     monkeypatch.setattr(update, "__version__", TAG[1:])
     origin = "http://company.test:8080"
-    config = MossworkConfig(company_url=origin, desktop_update_source="local")
+    config = MossworkConfig(company_url=origin, desktop_update_source=update_source)
     clients = tmp_path / config.enterprise_release_source
     clients.mkdir()
     for name in (DMG, EXE):
@@ -255,6 +256,8 @@ async def test_web_serves_native_downloads_and_updates_from_release(tmp_path, mo
             assert (
                 await web.get("/api/auth/client-downloads/windows?version=0.0.0")
             ).status_code == 404
+            if update_source != "local":
+                return
             feed = await web.get("/api/update/desktop/latest/desktop-update.json")
             assert feed.status_code == 200
             assert feed.json()["version"] == TAG[1:]
