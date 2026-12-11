@@ -6,8 +6,8 @@
   display: flex;
   flex-direction: column;
   align-items: center;
-  justify-content: center;
-  padding: 24px 20px;
+  justify-content: flex-start;
+  padding: clamp(28px, 7vh, 72px) 20px 24px;
   overflow-y: auto;
   overflow-x: hidden;
   position: relative;
@@ -28,13 +28,13 @@
 .welcomeInner {
   display: flex;
   flex-direction: column;
-  align-items: center;
+  align-items: stretch;
   width: 100%;
   // Match the inputWrapper max-width and chatInput horizontal padding so
   // the quick-start cards align with the chat input box below.
   max-width: 960px;
   padding: 0 var(--chat-column-pad-x, 32px);
-  gap: 12px;
+  gap: 24px;
 
   @media (max-width: 767px) {
     padding: 0 12px;
@@ -74,11 +74,11 @@
 
 // Mascot image shown above the greeting title
 .welcomeMascot {
-  width: 132px;
+  width: 44px;
   aspect-ratio: 352 / 320;
   height: auto;
   object-fit: contain;
-  margin-bottom: -12px;
+  margin-bottom: 0;
   cursor: pointer;
   background: transparent;
   transition: transform 0.18s ease;
@@ -98,52 +98,58 @@
   }
 
   @media (max-width: 767px) {
-    width: 110px;
-    margin-bottom: -10px;
+    width: 36px;
   }
 
   @media (min-width: 1200px) {
-    width: 172px;
-    margin-bottom: -16px;
+    width: 44px;
   }
 }
 
 .welcomeHeading {
   display: flex;
   flex-direction: column;
+  align-items: flex-start;
+  gap: 14px;
+  text-align: left;
+}
+
+.welcomeIdentity {
+  display: flex;
   align-items: center;
-  gap: 6px;
-  text-align: center;
+  gap: 12px;
+  min-height: 40px;
 }
 
 .welcomeTitle {
-  font-size: 24px;
+  font-size: 32px;
   font-weight: 600;
   margin: 0;
   color: var(--fn-text-primary);
   line-height: 1.4;
-  text-align: center;
+  text-align: left;
+  letter-spacing: -0.03em;
 
   @media (max-width: 767px) {
-    font-size: 23px;
-  }
-
-  @media (min-width: 1200px) {
     font-size: 26px;
   }
 
+  @media (min-width: 1200px) {
+    font-size: 36px;
+  }
+
   @media (min-width: 1600px) {
-    font-size: 28px;
+    font-size: 40px;
   }
 }
 
 .welcomeSubtitle {
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 400;
   margin: 0;
   color: var(--fn-text-secondary);
   line-height: 1.55;
-  text-align: center;
+  text-align: left;
   max-width: 560px;
   overflow-wrap: break-word;
 
@@ -159,7 +165,7 @@
 .welcomeAgentLine {
   display: inline-flex;
   align-items: center;
-  justify-content: center;
+  justify-content: flex-start;
   flex-wrap: wrap;
   gap: 6px;
   margin-right: 0.3em;
@@ -168,10 +174,9 @@
 .welcomeAgentMention {
   display: inline-block;
   margin-right: 0;
-  font-family: "Songti SC", "Noto Serif SC", "Source Han Serif SC", ui-serif,
-    Georgia, serif;
+  font-family: inherit;
   font-size: 1.02em;
-  font-weight: 800;
+  font-weight: 600;
   font-style: normal;
   color: var(--fn-color-brand);
   letter-spacing: 0.01em;
@@ -189,7 +194,9 @@
   display: flex;
   flex-direction: column;
   gap: 10px;
-  margin-top: 28px;
+  margin-top: 20px;
+  padding-top: 20px;
+  border-top: 1px solid var(--fn-border-primary);
 
   @media (max-width: 767px) {
     margin-top: 14px;
@@ -207,7 +214,7 @@
 .quickCards {
   display: grid;
   grid-template-columns: repeat(2, 1fr);
-  gap: 8px;
+  gap: 0;
   width: 100%;
 
   @media (max-width: 479px) {
@@ -216,7 +223,7 @@
 
   @media (min-width: 1200px) {
     grid-template-columns: repeat(3, 1fr);
-    gap: 10px;
+    gap: 0;
   }
 }
 
@@ -225,10 +232,11 @@
   flex-direction: row;
   align-items: center;
   gap: 11px;
-  padding: 12px 14px;
-  background: var(--fn-bg-primary);
-  border: 1px solid var(--fn-border-primary);
-  border-radius: var(--fn-radius-lg, 12px);
+  padding: 18px 12px;
+  background: transparent;
+  border: none;
+  border-bottom: 1px solid var(--fn-border-primary);
+  border-radius: 0;
   cursor: pointer;
   text-align: left;
   transition:
@@ -238,13 +246,11 @@
   animation: promptCardIn 0.35s ease both;
 
   &:hover {
-    border-color: var(--fn-color-brand);
-    box-shadow: 0 3px 12px rgba(0, 0, 0, 0.07);
-    transform: translateY(-1px);
+    background: var(--fn-bg-secondary);
   }
 
   &:active {
-    transform: scale(0.97);
+    background: var(--fn-bg-hover);
   }
 
   &:focus-visible {
@@ -256,7 +262,7 @@
 .quickCardIcon {
   width: 36px;
   height: 36px;
-  border-radius: 9px;
+  border-radius: 6px;
   flex-shrink: 0;
   display: flex;
   align-items: center;
@@ -276,6 +282,11 @@
   gap: 2px;
   min-width: 0;
   flex: 1;
+}
+
+.quickCardArrow {
+  flex-shrink: 0;
+  color: var(--fn-text-tertiary);
 }
 
 .quickCardTitleRow {

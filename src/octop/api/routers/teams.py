@@ -8,6 +8,7 @@ from fastapi import APIRouter, Depends
 from pydantic import BaseModel, Field
 
 from octop.api.common.agent import assert_agent_owner
+from octop.api.common.reads import management_read
 from octop.api.deps import current_user, get_server, require_permission
 from octop.infra.agents.manager import AgentCreateSpec
 from octop.infra.agents.teams import (
@@ -17,6 +18,7 @@ from octop.infra.agents.teams import (
     is_team_agent,
     team_icon_url,
 )
+from octop.infra.agents.teams.service import TeamService
 from octop.infra.errors import ErrorCode, MossworkError
 
 router = APIRouter()
@@ -63,6 +65,9 @@ async def list_teams(
     user: Any = Depends(current_user),
     server: Any = Depends(get_server),
 ) -> list[dict[str, Any]]:
+    if getattr(server, "role", None) == "control":
+        teams = TeamService(server.services.repos)
+        return await management_read(server, teams.list_for_user, user.id, directory=True)
     return cast(list[dict[str, Any]], _teams(server).list_for_user(user.id))
 
 
@@ -133,13 +138,22 @@ async def patch_team(
     user: Any = Depends(current_user),
     server: Any = Depends(get_server),
 ) -> dict[str, Any]:
-    _require_owned_team(server, user, team_id)
+    row = _require_owned_team(server, user, team_id)
     teams = _teams(server)
     assert server.app_runtime is not None
     roster_changed = False
     if body.member_ids is not None:
+        owner = (
+            user
+            if row.user_id == user.id
+            else await management_read(
+                server, server.app_runtime.user_manager.get_by_id, row.user_id
+            )
+        )
+        if owner is None:
+            raise MossworkError.localized(ErrorCode.TEAM_MEMBER_INVALID)
         next_ids = await teams.resolve_member_ids(
-            user, body.member_ids, server.app_runtime.agent_registry
+            owner, body.member_ids, server.app_runtime.agent_registry
         )
         teams.assert_roster_writable(team_id, next_ids)
         teams.replace_members(team_id, next_ids)

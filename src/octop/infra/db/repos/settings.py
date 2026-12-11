@@ -28,6 +28,22 @@ class SettingsRepo:
         with self._db.transaction() as conn:
             conn.execute("DELETE FROM settings WHERE key = ?", (key,))
 
+    def control_backup_scheduled(self, schedule: str) -> bool:
+        """An acknowledgement is current only while its PG session holds the leader lock."""
+        if self._db.dialect != "postgresql":
+            return False
+        with self._db.connect() as conn:
+            return bool(
+                conn.execute(
+                    "SELECT EXISTS (SELECT 1 FROM pg_locks l JOIN settings s ON "
+                    "s.key='control.backup.scheduled' AND s.value=CAST(l.pid AS TEXT)||':'||? "
+                    "WHERE l.locktype='advisory' AND l.granted AND l.classid=0 AND l.objid=724035 "
+                    "AND l.objsubid=1 AND l.database=(SELECT oid FROM pg_database "
+                    "WHERE datname=current_database()))",
+                    (schedule,),
+                ).fetchone()[0]
+            )
+
     def get_active_model(self) -> tuple[str, str]:
         """Return (provider_name, model_id); empty strings if not set."""
         raw = self.get(self._KEY_ACTIVE_MODEL) or ""

@@ -1,0 +1,101 @@
+.banner {
+  display: grid;
+  grid-template-columns: 28px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+  flex-shrink: 0;
+  box-sizing: border-box;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--fn-border-primary);
+  border-inline-start: 3px solid var(--fn-color-brand);
+  background: var(--fn-bg-elevated);
+  color: var(--fn-text-primary);
+}
+.floating {
+  position: fixed;
+  bottom: calc(16px + env(safe-area-inset-bottom, 0px));
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(680px, calc(100vw - 24px));
+  border: 1px solid var(--fn-border-primary);
+  border-inline-start: 3px solid var(--fn-color-brand);
+  border-radius: 6px;
+  box-shadow: var(--fn-shadow-md);
+  z-index: 9999;
+}
+.icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 4px;
+  color: var(--fn-text-brand);
+  background: var(--fn-color-brand-light);
+}
+.copy {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+  span {
+    color: var(--fn-text-secondary);
+  }
+}
+.actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.primary,
+.secondary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 34px;
+  border-radius: 6px;
+  padding: 6px 12px;
+  font-size: 12px;
+  cursor: pointer;
+  &:disabled {
+    opacity: 0.6;
+    cursor: default;
+  }
+  &:focus-visible {
+    outline: 2px solid var(--fn-color-brand);
+    outline-offset: 2px;
+  }
+}
+.primary {
+  border: 1px solid var(--fn-color-brand);
+  background: var(--fn-color-brand);
+  color: #fff;
+  &:hover:not(:disabled) {
+    background: var(--fn-color-brand-hover);
+    border-color: var(--fn-color-brand-hover);
+  }
+}
+.secondary {
+  border: 1px solid var(--fn-border-primary);
+  background: transparent;
+  color: var(--fn-text-secondary);
+  &:hover:not(:disabled) {
+    background: var(--fn-bg-hover);
+  }
+}
+@media (max-width: 600px) {
+  .banner {
+    gap: 10px;
+    padding: 12px;
+  }
+  .actions {
+    grid-column: 2 / -1;
+  }
+  .primary,
+  .secondary {
+    min-height: 40px;
+  }
+}

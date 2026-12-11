@@ -107,6 +107,7 @@ import {
   upsertComposerFile,
 } from "./composerFiles";
 import styles from "../index.module.less";
+import configStyles from "../../../components/ConfigurationDrawer.module.less";
 
 type FileContent = NamedFileContent;
 
@@ -897,19 +898,19 @@ export default function CreateFromExpertDrawer({
 
   return (
     <Drawer
+      rootClassName={`${styles.expertConfigDrawer} ${configStyles.drawer}`}
       open={open}
       title={title}
-      width="calc(100vw - var(--fn-sidebar-width))"
+      width="min(1280px, calc(100vw - 32px))"
       onClose={handleClose}
       destroyOnHidden
       footer={
-        <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+        <div className={styles.drawerFooter}>
           <button className={styles.drawerCancelBtn} onClick={handleClose}>
             {t("common.cancel")}
           </button>
-          <div style={{ flex: 1 }} />
           <button
-            className={styles.drawerSaveBtn}
+            className={styles.drawerTestBtn}
             onClick={() => void handleCreate(true)}
             disabled={createBlocked || submitting}
           >
@@ -956,212 +957,220 @@ export default function CreateFromExpertDrawer({
         }
       >
         <div className={styles.createExpertConfigPane}>
-          <Form form={form} layout="vertical" size="middle">
-            <Form.Item
-              name="name"
-              label={t("experts.agentName")}
-              rules={[
-                { required: true, message: t("experts.pleaseEnterName") },
-              ]}
-            >
-              <Input />
-            </Form.Item>
+          <section className={configStyles.section}>
+            <h3 className={configStyles.sectionTitle}>
+              {t("experts.basicInfo")}
+            </h3>
+            <Form form={form} layout="vertical" size="middle">
+              <Form.Item
+                name="name"
+                label={t("experts.agentName")}
+                rules={[
+                  { required: true, message: t("experts.pleaseEnterName") },
+                ]}
+              >
+                <Input />
+              </Form.Item>
 
-            <Form.Item
-              name="agent_id"
-              label={t("experts.customIdLabel")}
-              extra={t("experts.customIdHint")}
-              rules={[
-                {
-                  validator: (_: unknown, value: string | undefined) => {
-                    const v = value?.trim() ?? "";
-                    if (!v) return Promise.resolve();
-                    if (
-                      !/^[a-zA-Z0-9][a-zA-Z0-9_-]{1,62}[a-zA-Z0-9]$/.test(v)
-                    ) {
-                      return Promise.reject(
-                        new Error(t("experts.customIdInvalid")),
-                      );
-                    }
-                    if (
-                      ["api", "admin", "agents", "experts"].includes(
-                        v.toLowerCase(),
-                      )
-                    ) {
-                      return Promise.reject(
-                        new Error(t("experts.customIdReserved", { id: v })),
-                      );
-                    }
-                    return Promise.resolve();
-                  },
-                },
-              ]}
-            >
-              <Input
-                placeholder={t("experts.customIdPlaceholder")}
-                allowClear
-              />
-            </Form.Item>
-
-            <Form.Item name="description" label={t("experts.agentDescription")}>
-              <Input.TextArea rows={2} />
-            </Form.Item>
-
-            <Form.Item
-              name="welcome_message"
-              label={t("experts.welcomeMessageTitle")}
-              extra={t("experts.createWelcomeHint")}
-            >
-              <Input.TextArea
-                rows={2}
-                placeholder={t("experts.welcomeMessagePlaceholder")}
-              />
-            </Form.Item>
-
-            <Collapse
-              ghost
-              items={[
-                {
-                  key: "pageConfig",
-                  label: t("experts.pageConfigTitle"),
-                  children:
-                    detailLoading && templatePrompts.length === 0 ? (
-                      <div className={styles.welcomeConfigLoading}>
-                        {t("common.loading")}
-                      </div>
-                    ) : (
-                      <WelcomeConfig
-                        key={sourceKey}
-                        ref={welcomeConfigRef}
-                        initialPrompts={templatePrompts}
-                        disabled={detailLoading || submitting}
-                      />
-                    ),
-                },
-              ]}
-            />
-
-            <Form.Item label={t("experts.avatar")}>
-              <ExpertAvatarPicker
-                iconUrl={avatarPreview ?? sourceIcon(source).iconUrl}
-                iconName={sourceIcon(source).iconName}
-                color={
-                  isCuratedPalette(colorPalette)
-                    ? expertPaletteColor(colorPalette)
-                    : colorPalette
-                }
-                disabled={submitting}
-                onPick={(file) => {
-                  setAvatarFile(file);
-                  setAvatarPreview((prev) => {
-                    if (prev) URL.revokeObjectURL(prev);
-                    return URL.createObjectURL(file);
-                  });
-                }}
-                onRemove={
-                  avatarPreview
-                    ? () => {
-                        setAvatarFile(null);
-                        setAvatarPreview((prev) => {
-                          if (prev) URL.revokeObjectURL(prev);
-                          return null;
-                        });
+              <Form.Item
+                name="agent_id"
+                label={t("experts.customIdLabel")}
+                extra={t("experts.customIdHint")}
+                rules={[
+                  {
+                    validator: (_: unknown, value: string | undefined) => {
+                      const v = value?.trim() ?? "";
+                      if (!v) return Promise.resolve();
+                      if (
+                        !/^[a-zA-Z0-9][a-zA-Z0-9_-]{1,62}[a-zA-Z0-9]$/.test(v)
+                      ) {
+                        return Promise.reject(
+                          new Error(t("experts.customIdInvalid")),
+                        );
                       }
-                    : undefined
+                      if (
+                        ["api", "admin", "agents", "experts"].includes(
+                          v.toLowerCase(),
+                        )
+                      ) {
+                        return Promise.reject(
+                          new Error(t("experts.customIdReserved", { id: v })),
+                        );
+                      }
+                      return Promise.resolve();
+                    },
+                  },
+                ]}
+              >
+                <Input
+                  placeholder={t("experts.customIdPlaceholder")}
+                  allowClear
+                />
+              </Form.Item>
+
+              <Form.Item
+                name="description"
+                label={t("experts.agentDescription")}
+              >
+                <Input.TextArea rows={2} />
+              </Form.Item>
+
+              <Form.Item
+                name="welcome_message"
+                label={t("experts.welcomeMessageTitle")}
+                extra={t("experts.createWelcomeHint")}
+              >
+                <Input.TextArea
+                  rows={2}
+                  placeholder={t("experts.welcomeMessagePlaceholder")}
+                />
+              </Form.Item>
+
+              <Collapse
+                ghost
+                items={[
+                  {
+                    key: "pageConfig",
+                    label: t("experts.pageConfigTitle"),
+                    children:
+                      detailLoading && templatePrompts.length === 0 ? (
+                        <div className={styles.welcomeConfigLoading}>
+                          {t("common.loading")}
+                        </div>
+                      ) : (
+                        <WelcomeConfig
+                          key={sourceKey}
+                          ref={welcomeConfigRef}
+                          initialPrompts={templatePrompts}
+                          disabled={detailLoading || submitting}
+                        />
+                      ),
+                  },
+                ]}
+              />
+
+              <Form.Item label={t("experts.avatar")}>
+                <ExpertAvatarPicker
+                  iconUrl={avatarPreview ?? sourceIcon(source).iconUrl}
+                  iconName={sourceIcon(source).iconName}
+                  color={
+                    isCuratedPalette(colorPalette)
+                      ? expertPaletteColor(colorPalette)
+                      : colorPalette
+                  }
+                  disabled={submitting}
+                  onPick={(file) => {
+                    setAvatarFile(file);
+                    setAvatarPreview((prev) => {
+                      if (prev) URL.revokeObjectURL(prev);
+                      return URL.createObjectURL(file);
+                    });
+                  }}
+                  onRemove={
+                    avatarPreview
+                      ? () => {
+                          setAvatarFile(null);
+                          setAvatarPreview((prev) => {
+                            if (prev) URL.revokeObjectURL(prev);
+                            return null;
+                          });
+                        }
+                      : undefined
+                  }
+                />
+              </Form.Item>
+
+              <Form.Item
+                label={t("experts.color")}
+                extra={t("experts.colorHint")}
+              >
+                <ExpertColorPicker
+                  value={colorPalette}
+                  onChange={setColorPalette}
+                />
+              </Form.Item>
+
+              <Form.Item
+                name="conversation_mode"
+                label={t("experts.defaultModeLabel")}
+                tooltip={t("experts.defaultModeHint")}
+                initialValue={DEFAULT_CONVERSATION_MODE}
+              >
+                <Select
+                  options={CONVERSATION_MODES.map((mode) => ({
+                    value: mode,
+                    label: t(`chat.conversationMode.${mode}`),
+                  }))}
+                />
+              </Form.Item>
+
+              <Form.Item
+                name="default_model"
+                label={t("experts.defaultModelLabel")}
+                initialValue={MODEL_AUTO_VALUE}
+              >
+                <Select
+                  loading={modelsLoading}
+                  options={modelOptions}
+                  placeholder={t("experts.defaultModelPlaceholder")}
+                  showSearch
+                  filterOption={(input, opt) =>
+                    ((opt?.label as string) ?? "")
+                      .toLowerCase()
+                      .includes(input.toLowerCase())
+                  }
+                />
+              </Form.Item>
+
+              <AgentBackendFields
+                backends={backends}
+                backendsLoading={backendsLoading}
+                backendChoice={backendChoice}
+                pathMappings={pathMappings}
+                rootDirMode="create"
+                onAddPathMapping={addPathMapping}
+                onRemovePathMapping={removePathMapping}
+                onUpdatePathMapping={updatePathMapping}
+              />
+              <AgentTrajectoryField />
+
+              <Form.Item
+                name="skill_package_ids"
+                label={t("experts.skillPackagesLabel")}
+                extra={
+                  fixedRelease
+                    ? t("experts.localMarket.locked")
+                    : skillPackagesSupported
+                    ? t("experts.skillPackagesHint")
+                    : t("experts.skillPackagesUnsupportedHint")
                 }
+              >
+                <Select
+                  mode="multiple"
+                  allowClear
+                  disabled={fixedRelease || !skillPackagesSupported}
+                  loading={skillPackagesLoading}
+                  options={skillPackages.map((pack) => ({
+                    value: pack.id,
+                    label: pack.name,
+                  }))}
+                  placeholder={t("experts.skillPackagesPlaceholder")}
+                />
+              </Form.Item>
+              <ExpertComposerDefaultsFields />
+
+              <Collapse
+                ghost
+                items={[
+                  {
+                    key: "advanced",
+                    label: t("experts.advancedOptions"),
+                    children: <AgentAdvancedConfigFields />,
+                  },
+                ]}
               />
-            </Form.Item>
-
-            <Form.Item
-              label={t("experts.color")}
-              extra={t("experts.colorHint")}
-            >
-              <ExpertColorPicker
-                value={colorPalette}
-                onChange={setColorPalette}
-              />
-            </Form.Item>
-
-            <Form.Item
-              name="conversation_mode"
-              label={t("experts.defaultModeLabel")}
-              tooltip={t("experts.defaultModeHint")}
-              initialValue={DEFAULT_CONVERSATION_MODE}
-            >
-              <Select
-                options={CONVERSATION_MODES.map((mode) => ({
-                  value: mode,
-                  label: t(`chat.conversationMode.${mode}`),
-                }))}
-              />
-            </Form.Item>
-
-            <Form.Item
-              name="default_model"
-              label={t("experts.defaultModelLabel")}
-              initialValue={MODEL_AUTO_VALUE}
-            >
-              <Select
-                loading={modelsLoading}
-                options={modelOptions}
-                placeholder={t("experts.defaultModelPlaceholder")}
-                showSearch
-                filterOption={(input, opt) =>
-                  ((opt?.label as string) ?? "")
-                    .toLowerCase()
-                    .includes(input.toLowerCase())
-                }
-              />
-            </Form.Item>
-
-            <AgentBackendFields
-              backends={backends}
-              backendsLoading={backendsLoading}
-              backendChoice={backendChoice}
-              pathMappings={pathMappings}
-              rootDirMode="create"
-              onAddPathMapping={addPathMapping}
-              onRemovePathMapping={removePathMapping}
-              onUpdatePathMapping={updatePathMapping}
-            />
-            <AgentTrajectoryField />
-
-            <Form.Item
-              name="skill_package_ids"
-              label={t("experts.skillPackagesLabel")}
-              extra={
-                fixedRelease
-                  ? t("experts.localMarket.locked")
-                  : skillPackagesSupported
-                  ? t("experts.skillPackagesHint")
-                  : t("experts.skillPackagesUnsupportedHint")
-              }
-            >
-              <Select
-                mode="multiple"
-                allowClear
-                disabled={fixedRelease || !skillPackagesSupported}
-                loading={skillPackagesLoading}
-                options={skillPackages.map((pack) => ({
-                  value: pack.id,
-                  label: pack.name,
-                }))}
-                placeholder={t("experts.skillPackagesPlaceholder")}
-              />
-            </Form.Item>
-            <ExpertComposerDefaultsFields />
-
-            <Collapse
-              ghost
-              items={[
-                {
-                  key: "advanced",
-                  label: t("experts.advancedOptions"),
-                  children: <AgentAdvancedConfigFields />,
-                },
-              ]}
-            />
-          </Form>
+            </Form>
+          </section>
 
           {showFilePreview &&
             (detailLoading ? (

@@ -198,6 +198,7 @@ class UserManager:
         display_name: str | None = None,
         locale: str | None = None,
         email: str | None = None,
+        queue_default_expert: bool = False,
     ) -> User:
         from octop.infra.users.invites import InviteService
 
@@ -210,6 +211,7 @@ class UserManager:
                 locale=locale,
                 email=email,
                 register_user=self.register_cached_user,
+                queue_default_expert=queue_default_expert,
             )
 
     def get(self, username: str) -> User | None:

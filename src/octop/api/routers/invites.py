@@ -36,16 +36,14 @@ def _client_id(request: Request) -> str:
     return resolve_client_ip(request)
 
 
-def _public_base(request: Request) -> str:
-    return str(request.base_url).rstrip("/")
-
-
-def _with_url(payload: dict[str, Any], *, base_url: str) -> dict[str, Any]:
+def _with_url(payload: dict[str, Any], request: Request, server: Any) -> dict[str, Any]:
+    public_origin = server.services.config.company_url
     code = str(payload["code"])
     return {
         **payload,
         "invite_path": invite_path(code),
-        "invite_url": build_invite_url(base_url, code),
+        "invite_url": build_invite_url(public_origin or str(request.base_url), code),
+        "public_origin_configured": bool(public_origin),
     }
 
 
@@ -80,8 +78,7 @@ async def list_invites(
     _: Any = Depends(require_permission("users")),
     server: Any = Depends(get_server),
 ) -> list[dict[str, Any]]:
-    base = _public_base(request)
-    return [_with_url(row, base_url=base) for row in _service(server).list_all()]
+    return [_with_url(row, request, server) for row in _service(server).list_all()]
 
 
 @admin_router.post("", status_code=201, summary="Create a user invite")
@@ -119,7 +116,7 @@ async def create_invite(
     )
     from octop.infra.db.repos.invites import invite_status_payload
 
-    return _with_url(invite_status_payload(row), base_url=_public_base(request))
+    return _with_url(invite_status_payload(row), request, server)
 
 
 @admin_router.post("/{invite_id}/revoke", summary="Revoke an unused invite")
@@ -130,7 +127,7 @@ async def revoke_invite(
     server: Any = Depends(get_server),
 ) -> dict[str, Any]:
     payload = _service(server).revoke(invite_id, actor_username=actor.username)
-    return _with_url(payload, base_url=_public_base(request))
+    return _with_url(payload, request, server)
 
 
 @public_router.post("/validate", summary="Validate an invite code")
@@ -156,17 +153,20 @@ async def redeem_invite(
     """
     check_invite_rate_limit(_client_id(request))
     locale = resolve_request_locale(request)
+    distributed = getattr(server, "role", None) == "control"
     user = await server.user_manager.create_from_invite(
         code=body.code,
         username=body.username,
         password=body.password,
         display_name=body.display_name,
         email=body.email,
+        queue_default_expert=distributed,
         locale=locale,
     )
-    from octop.infra.agents.experts.default_agent import try_bootstrap_default_agent
+    if not distributed:
+        from octop.infra.agents.experts.default_agent import try_bootstrap_default_agent
 
-    await try_bootstrap_default_agent(server, user_id=user.id, locale=user.locale)
+        await try_bootstrap_default_agent(server, user_id=user.id, locale=user.locale)
     secret = server.services.secret_repo.get("jwt")
     ttl = server.services.config.access_token_ttl_seconds
     token = sign_token(secret, sub=user.id, uname=user.username, role=user.role, ttl_seconds=ttl)

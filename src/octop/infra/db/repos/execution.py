@@ -418,6 +418,34 @@ class ExecutionRepo:
         )
         return str(chosen["node_id"])
 
+    def claim_invited_expert(self, node: str, incarnation: str) -> tuple[int, str] | None:
+        """Lease one signup to a live Worker with space for its new instance."""
+        with self.db.connect() as conn:
+            if not conn.execute(
+                "SELECT 1 FROM settings WHERE key LIKE 'invite.default.%' LIMIT 1"
+            ).fetchone():
+                return None
+        with self._transaction(notify=False) as (conn, now):
+            self._node(conn, now, node, incarnation, ready=True)
+            deadline = f"{now:020d}"
+            row = conn.execute(
+                "SELECT key FROM settings WHERE key LIKE ? AND value<=? ORDER BY value,key LIMIT 1",
+                ("invite.default.%", deadline),
+            ).fetchone()
+            if row is None:
+                return None
+            key = row[0]
+            _, _, account, agent = key.split(".")
+            user = int(account)
+            try:
+                self._placement_candidate(conn, now, user, required=node)
+            except ExecutionConflict as exc:
+                if str(exc) == "execution_capacity_exceeded":
+                    return None
+                raise
+            conn.execute("UPDATE settings SET value=? WHERE key=?", (f"{now + 60:020d}", key))
+            return user, agent
+
     def route_creation(self, user: int) -> str:
         with self._transaction(notify=False) as (conn, now):
             node = self._placement_candidate(conn, now, user)

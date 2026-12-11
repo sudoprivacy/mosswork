@@ -32,6 +32,7 @@ import type { AgentSubagentSummary } from "../../../api/modules/subagents";
 import MentionPickerMenu from "./MentionPickerMenu";
 import ChatInputPreviewBar from "./ChatInputPreviewBar";
 import ChatInputActionsRow from "./ChatInputActionsRow";
+import ContextWindowRing from "./ContextWindowRing";
 import ChatComposerChrome from "./ChatComposerChrome";
 import ChatQueuedMessages from "./ChatQueuedMessages";
 import { useVoiceInput } from "../../../hooks/useVoiceInput";
@@ -86,7 +87,6 @@ interface ChatInputProps {
   onSteerQueued?: (id: string) => void;
   onCancel: () => void;
   onNewChat: () => void;
-  onNewCloudTask?: () => void;
   onUserInput?: () => void;
   browserRecording?: boolean;
   browserReplayBusy?: boolean;
@@ -161,7 +161,6 @@ const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
       onSteerQueued,
       onCancel,
       onNewChat,
-      onNewCloudTask,
       onUserInput,
       browserRecording,
       browserReplayBusy,
@@ -878,20 +877,17 @@ const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
             />
           </div>
         )}
-        <ChatComposerChrome sessionUsageLabel={sessionUsageLabel} />
         <div className={styles.inputWrapper}>
           <ChatInputPreviewBar
             attachments={attachments}
             uploading={uploading}
             selectedConnectors={selectedConnectors}
-            selectedModel={selectedModel}
             availableConnectors={availableConnectors}
             availableKnowledgeBases={availableKnowledgeBases}
             onRemoveAttachment={removeAttachment}
             onConnectorsChange={onConnectorsChange}
             selectedKnowledgeBaseIds={selectedKnowledgeBaseIds}
             onKnowledgeBaseIdsChange={onKnowledgeBaseIdsChange}
-            onModelChange={onModelChange}
           />
 
           <div className={styles.inputRow} style={{ position: "relative" }}>
@@ -1013,10 +1009,6 @@ const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
             onStopBrowserRecording={onStopBrowserRecording}
             onReplayBrowserRecording={onReplayBrowserRecording}
             agentId={agentId}
-            threadId={threadId}
-            contextUsedTokens={contextUsedTokens}
-            contextMaxTokens={contextMaxTokens}
-            contextBreakdown={contextBreakdown}
             availableModels={availableModels}
             selectedModel={selectedModel}
             onModelChange={onModelChange}
@@ -1046,8 +1038,6 @@ const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
             slashMenuItems={slashMenuItems}
             onSlashShortcutSelect={handleSlashSelect}
             onFileSelect={handleFileSelect}
-            onNewChat={onNewChat}
-            onNewCloudTask={onNewCloudTask}
             onPolish={() => void handlePolish()}
             onToggleVoice={() => toggleVoice()}
             onCancel={onCancel}
@@ -1062,6 +1052,26 @@ const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
             onChange={handleFileChange}
           />
         </div>
+        {(sessionUsageLabel ||
+          (agentId && threadId) ||
+          contextUsedTokens != null ||
+          contextBreakdown) && (
+          <div className={styles.composerStatus}>
+            <ChatComposerChrome sessionUsageLabel={sessionUsageLabel} />
+            <div className={styles.composerContextUsage}>
+              <span>{t("chat.contextWindow.breakdownTitle")}</span>
+              <ContextWindowRing
+                usedTokens={contextUsedTokens}
+                maxTokens={contextMaxTokens}
+                liveBreakdown={contextBreakdown}
+                agentId={agentId}
+                threadId={threadId}
+                selectedConnectors={selectedConnectors}
+                isMobile={isMobile}
+              />
+            </div>
+          </div>
+        )}
         {!isMobile && (
           <p className={styles.aiDisclaimer}>{t("chatWelcome.aiDisclaimer")}</p>
         )}

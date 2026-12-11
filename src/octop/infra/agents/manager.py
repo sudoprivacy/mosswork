@@ -900,11 +900,21 @@ class AgentManager:
                         workspace,
                         member_ids=list(spec.member_ids or []),
                     )
+                    await asyncio.to_thread(
+                        self._repos.agent_repo.record_directory_members,
+                        row.id,
+                        list(spec.member_ids or []),
+                    )
                 except Exception:
                     await self._abort_incomplete_create(agent_id)
                     raise
             elif spec.template_name:
-                await self._seed_expert_template(row, spec.template_name)
+                try:
+                    await self._seed_expert_template(row, spec.template_name)
+                except Exception:
+                    if defer_bootstrap and place_on_create:
+                        await self._abort_incomplete_create(agent_id)
+                    raise
             if workspace_initializer is not None:
                 try:
                     workspace = self._backend_workspace_for_row(row)
@@ -1287,6 +1297,20 @@ class AgentManager:
     # ------------------------------------------------------------------
     # Row & config reads — DB lookups, no harness required
     # ------------------------------------------------------------------
+
+    async def publish_existing_team_directory(self) -> None:
+        """Backfill older rosters after this Worker has acquired its lease."""
+        repo = self._repos.agent_repo
+        for row in await asyncio.to_thread(repo.directory_teams):
+            if not await asyncio.to_thread(
+                self.runtime_shards.owns_agent, row.user_id, row.agent_id
+            ):
+                continue
+            try:
+                async with self.source_workspace(row.agent_id) as workspace:
+                    await self._teams.publish_directory_members(row, workspace)
+            except Exception:
+                logger.warning("Could not read team roster for %s", row.agent_id, exc_info=True)
 
     def get_row(self, agent_id: str) -> AgentRow | None:
         """Look up an agent row by its public agent_id (ULID). Returns None if absent."""
@@ -3428,6 +3452,12 @@ class AgentManager:
         # the in-flight turn has fully drained (sync _init_graph mid-stream segfaults).
         bootstrapped = team_host or await asyncio.to_thread(agent.is_bootstrapped)
         self._bootstrap_display[row.agent_id] = bootstrapped
+        if self.runtime_shards is not None:
+            await asyncio.to_thread(
+                self._repos.agent_repo.record_bootstrapped, row.id, bootstrapped
+            )
+            if team_host:
+                await self._teams.publish_directory_members(row, agent.workspace)
         if not bootstrapped:
             agent_id = row.agent_id
 
@@ -3442,6 +3472,8 @@ class AgentManager:
         row = self._repos.agent_repo.get(agent_id)
         if row is None:
             return
+        if self.runtime_shards is not None:
+            self._repos.agent_repo.record_bootstrapped(row.id, True)
         agent._config.system_prompt = row.system_prompt
         if agent._config.memory == ():
             agent._config.memory = None

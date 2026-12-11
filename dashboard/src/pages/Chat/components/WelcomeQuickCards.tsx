@@ -1,6 +1,6 @@
 import { useTranslation } from "react-i18next";
+import { ArrowUpRight } from "lucide-react";
 import { ExpertIcon } from "../../Experts/components/iconForName";
-import { pastelIconBackground } from "../../../utils/pastelIconBackground";
 import { expertMentionToken, withExpertMention } from "../utils/expertMention";
 import type { WelcomeQuickCard } from "./WelcomeScreen";
 import styles from "../index.module.less";
@@ -54,8 +54,8 @@ export default function WelcomeQuickCards({
               <div
                 className={styles.quickCardIcon}
                 style={{
-                  background: pastelIconBackground(card.color, i),
-                  color: "rgba(15,23,42,0.55)",
+                  background: "var(--fn-bg-secondary)",
+                  color: "var(--fn-color-brand)",
                 }}
               >
                 <ExpertIcon
@@ -73,6 +73,11 @@ export default function WelcomeQuickCards({
                 </span>
                 <span className={styles.quickCardDesc}>{card.description}</span>
               </div>
+              <ArrowUpRight
+                className={styles.quickCardArrow}
+                size={16}
+                aria-hidden
+              />
             </button>
           );
         })}

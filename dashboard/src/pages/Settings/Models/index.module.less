@@ -43,12 +43,12 @@
 
 .sectionTitle {
   margin-bottom: 4px;
-  font-size: 22px;
-  font-weight: 700;
+  font-size: 18px;
+  font-weight: 600;
   letter-spacing: -0.02em;
 
   @media (max-width: 767px) {
-    font-size: 19px;
+    font-size: 17px;
   }
 }
 
@@ -93,8 +93,8 @@
   font-weight: 600;
   color: var(--fn-text-secondary);
   margin: 0 0 14px;
-  letter-spacing: 0.02em;
-  text-transform: uppercase;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--fn-border-primary);
 
   @media (max-width: 767px) {
     font-size: 13px;
@@ -106,14 +106,8 @@
 
 .providerCards {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
-  row-gap: 16px;
-  column-gap: 12px;
+  gap: 10px;
   margin-bottom: 16px;
-
-  @media (max-width: 767px) {
-    grid-template-columns: 1fr;
-  }
 }
 
 .showMoreProvidersBtn {
@@ -124,74 +118,48 @@
 }
 
 .providerCard {
-  border-radius: var(--fn-radius-lg);
-  transition:
-    transform 0.2s cubic-bezier(0.34, 1.56, 0.64, 1),
-    box-shadow 0.2s ease,
-    border-color 0.2s ease;
+  min-width: 0;
+  border-radius: 6px;
+  border: 1px solid var(--fn-border-primary);
+  border-inline-start: 3px solid transparent;
   cursor: pointer;
-  position: relative;
-  overflow: visible;
-  display: flex;
-  flex-direction: column;
-
-  &.hover {
-    transform: translateY(-3px);
-    box-shadow:
-      var(--fn-shadow-brand-lg),
-      0 2px 8px -2px rgba(0, 0, 0, 0.06);
-
-    @media (max-width: 767px) {
-      transform: none;
-      box-shadow: none;
-    }
-  }
-
-  &.enabled {
-    background: var(--fn-color-brand-bg);
-    border: 1px solid var(--fn-color-brand-border, rgba(99, 91, 255, 0.2));
-
-    &.hover {
-      border-color: var(--fn-color-brand-border, rgba(99, 91, 255, 0.4));
-    }
-  }
+  background: var(--fn-bg-primary);
+  box-shadow: none;
+  transition: border-color 0.2s ease;
 
   &.normal {
     background: var(--fn-bg-primary);
-    border: 1px solid var(--fn-card-border-normal);
-    box-shadow: var(--fn-card-shadow-normal);
-
-    &.hover {
-      border-color: var(--fn-border-input);
-    }
   }
 
-  /* presetCard variant — unconfigured preset, slightly dimmed */
+  &.hover {
+    box-shadow: none;
+    border-color: var(--fn-border-strong);
+  }
+
+  &.enabled {
+    border-inline-start-color: var(--fn-color-brand);
+  }
+
   &.presetCard {
-    opacity: 0.75;
-
-    &.hover {
-      opacity: 1;
-    }
+    color: var(--fn-text-secondary);
   }
 
+  :global(.mosswork-card-body),
   :global(.ant-card-body) {
-    display: flex;
-    flex-direction: column;
-    flex: 1;
-    height: 100%;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 24px;
     padding: 20px !important;
-
-    @media (max-width: 767px) {
-      padding: 16px !important;
-    }
   }
 }
 
 .cardContent {
-  display: flex;
-  flex-direction: column;
-  flex: 1;
+  display: grid;
+  grid-template-columns: minmax(200px, 0.8fr) minmax(0, 1fr);
+  align-items: start;
+  gap: 20px;
+  min-width: 0;
 }
 
 .statusContainer {
@@ -237,10 +205,12 @@
 }
 
 .cardHeader {
-  margin-bottom: 16px;
+  min-width: 0;
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
 
   @media (max-width: 767px) {
     margin-bottom: 12px;
@@ -291,7 +261,7 @@
   flex-direction: column;
   gap: 8px;
   flex: 1;
-  min-height: 72px;
+  min-width: 0;
 
   @media (max-width: 767px) {
     gap: 6px;
@@ -374,11 +344,11 @@
 .cardActions {
   display: flex;
   align-items: center;
-  flex-wrap: nowrap;
+  flex-wrap: wrap;
   gap: 8px;
-  padding-top: 14px;
-  margin-top: auto;
-  border-top: 1px solid var(--fn-border-secondary);
+  padding-inline-start: 16px;
+  border-inline-start: 1px solid var(--fn-border-primary);
+  max-width: 240px;
   min-width: 0;
 
   @media (max-width: 767px) {
@@ -1246,4 +1216,40 @@
   font-size: 13px;
   border: 1px dashed var(--fn-border-input);
   border-radius: var(--fn-radius-md);
+}
+
+@media (max-width: 1100px) {
+  .providerCard {
+    :global(.mosswork-card-body),
+    :global(.ant-card-body) {
+      grid-template-columns: minmax(0, 1fr);
+      gap: 16px;
+    }
+  }
+
+  .cardActions {
+    max-width: none;
+    padding-inline-start: 0;
+    padding-top: 12px;
+    border-inline-start: 0;
+    border-top: 1px solid var(--fn-border-primary);
+  }
+}
+
+@media (max-width: 600px) {
+  .providerCard {
+    :global(.mosswork-card-body),
+    :global(.ant-card-body) {
+      padding: 16px !important;
+    }
+  }
+
+  .cardContent {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
+  }
+
+  .cardHeader {
+    margin-bottom: 0;
+  }
 }

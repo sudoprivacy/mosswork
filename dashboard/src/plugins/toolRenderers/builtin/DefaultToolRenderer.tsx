@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { Image, Button } from "antd";
-import { ChevronRight } from "lucide-react";
+import { AlertCircle, CheckCircle2, Clock3, ChevronRight } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { builtinToolIcon } from "../../../utils/builtinToolIcons";
 import {
@@ -20,6 +20,7 @@ import { MessageFileCard } from "../../../pages/Chat/components/MessageFileCard"
 import { parseKnowledgeCitations } from "../../../utils/parseKnowledgeCitations";
 import styles from "../../../pages/Chat/index.module.less";
 import type { ToolRenderProps } from "../types";
+import resultStyles from "./ToolResult.module.less";
 
 function ImageGallery({
   images,
@@ -130,7 +131,24 @@ export function DefaultToolRenderer({
         : null,
     [toolData.arguments, toolName, toolData.output],
   );
-  const statusLabel = completed
+  const failed = status === "error";
+  const resultStatus = failed
+    ? "error"
+    : running
+    ? "running"
+    : completed
+    ? "done"
+    : "pending";
+  const StatusIcon = failed
+    ? AlertCircle
+    : running
+    ? Clock3
+    : completed
+    ? CheckCircle2
+    : Clock3;
+  const statusLabel = failed
+    ? t("toolFeedback.failed")
+    : completed
     ? t("common.done", "Done")
     : running
     ? t("common.running", "Running")
@@ -138,35 +156,33 @@ export function DefaultToolRenderer({
   const ToolIcon = builtinToolIcon(toolName);
 
   return (
-    <div className={styles.inlineToolBlock}>
+    <div
+      className={`${styles.inlineToolBlock} ${resultStyles.card}`}
+      data-status={resultStatus}
+    >
       <button
         type="button"
-        className={`${styles.inlineToolSummary}${
-          running ? ` ${styles.inlineToolSummaryRunning}` : ""
-        }`}
+        className={resultStyles.header}
         onClick={() => setExpanded((v) => !v)}
         aria-expanded={expanded}
         aria-busy={running || undefined}
       >
-        <span
-          className={styles.inlineToolIcon}
-          aria-label={t("chatUsage.tool", "Tool")}
-        >
-          <ToolIcon size={14} strokeWidth={2.2} aria-hidden />
+        <span className={resultStyles.icon} aria-label={t("chatUsage.tool")}>
+          <ToolIcon size={16} strokeWidth={1.75} aria-hidden />
         </span>
-        <code className={styles.inlineToolName}>
-          {resolveToolLabel(toolName, displayNameProp, displayName)}
-        </code>
-        {running ? (
-          <span className={styles.inlineToolStatusLive} aria-live="polite">
-            <span className={styles.thinkingDot} />
-            <span className={styles.thinkingDot} />
-            <span className={styles.thinkingDot} />
-            <span>{statusLabel}</span>
+        <span className={resultStyles.identity}>
+          <span className={resultStyles.title}>
+            {resolveToolLabel(toolName, displayNameProp, displayName)}
           </span>
-        ) : (
-          <span className={styles.inlineToolStatus}>{statusLabel}</span>
-        )}
+        </span>
+        <span
+          className={resultStyles.status}
+          data-status={resultStatus}
+          aria-live={running ? "polite" : undefined}
+        >
+          <StatusIcon size={12} aria-hidden />
+          {statusLabel}
+        </span>
         <ChevronRight
           size={14}
           className={`${styles.inlineToolChevron} ${
@@ -175,13 +191,21 @@ export function DefaultToolRenderer({
         />
       </button>
 
+      {!expanded &&
+        formattedOutput &&
+        !acpPermission &&
+        !formattedOutput.trim().startsWith("{") &&
+        !formattedOutput.trim().startsWith("[") && (
+          <p className={resultStyles.preview}>{formattedOutput}</p>
+        )}
+
       {!hideMediaPreview && structuredOutput.images.length > 0 && (
-        <div className={styles.inlineToolMediaPreview}>
+        <div className={resultStyles.media}>
           <ImageGallery images={structuredOutput.images} />
         </div>
       )}
       {!hideMediaPreview && structuredOutput.videos.length > 0 && (
-        <div className={styles.inlineToolMediaPreview}>
+        <div className={resultStyles.media}>
           {structuredOutput.videos.map((video, idx) => (
             <video
               key={`${video.url}-${idx}`}
@@ -195,7 +219,7 @@ export function DefaultToolRenderer({
         </div>
       )}
       {!hideMediaPreview && structuredOutput.files.length > 0 && (
-        <div className={styles.inlineToolMediaPreview}>
+        <div className={resultStyles.media}>
           <div className={styles.messageFiles}>
             {structuredOutput.files.map((file, idx) => (
               <MessageFileCard
@@ -210,7 +234,7 @@ export function DefaultToolRenderer({
       )}
 
       {expanded && (
-        <div className={styles.inlineToolDetails}>
+        <div className={resultStyles.detailsBody}>
           {toolData.arguments !== undefined && (
             <div className={styles.inlineToolSection}>
               <div className={styles.inlineToolSectionLabel}>

@@ -26,7 +26,7 @@ import {
 import { RoleSelectLabel } from "./ProfileAvatar";
 import {
   invitesApi,
-  localInviteUrl,
+  inviteShareUrl,
   type InviteRow,
   type InviteStatus,
 } from "../../../api/modules/invites";
@@ -144,7 +144,7 @@ export default function InviteDrawer({ open, onClose }: InviteDrawerProps) {
       });
       setRows((prev) => [row, ...prev.filter((r) => r.id !== row.id)]);
       setPage(1);
-      const url = localInviteUrl(row.code);
+      const url = inviteShareUrl(row);
       const ok = await copyText(url);
       if (ok) {
         message.success(t("adminUsers.inviteCopied"));
@@ -159,7 +159,7 @@ export default function InviteDrawer({ open, onClose }: InviteDrawerProps) {
   };
 
   const onCopy = async (row: InviteRow) => {
-    const url = localInviteUrl(row.code);
+    const url = inviteShareUrl(row);
     const ok = await copyText(url);
     if (ok) message.success(t("adminUsers.inviteCopied"));
     else message.error(t("adminUsers.inviteCopyFailed"));
@@ -338,9 +338,9 @@ export default function InviteDrawer({ open, onClose }: InviteDrawerProps) {
                     <Text
                       ellipsis
                       className={styles.inviteUrl}
-                      title={localInviteUrl(row.code)}
+                      title={inviteShareUrl(row)}
                     >
-                      {localInviteUrl(row.code)}
+                      {inviteShareUrl(row)}
                     </Text>
                   </div>
                   <Text type="secondary" className={styles.inviteNote}>

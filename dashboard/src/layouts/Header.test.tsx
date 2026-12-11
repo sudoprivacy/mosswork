@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
 vi.mock("../context/ThemeContext", () => ({
@@ -14,8 +14,27 @@ vi.mock("../components/AppVersionBadge", () => ({
 }));
 
 import Header from "./Header";
+import { PRODUCT_NAME } from "../utils/branding";
 
 describe("Header", () => {
+  it.each([true, false])(
+    "exposes mobile navigation state when collapsed is %s",
+    (collapsed) => {
+      const onToggle = vi.fn();
+      render(<Header isMobile collapsed={collapsed} onToggle={onToggle} />);
+      const toggle = screen.getByRole("button", {
+        name: collapsed ? "nav.expandSidebar" : "nav.collapseSidebar",
+      });
+      expect(screen.getByText(PRODUCT_NAME)).toBeVisible();
+      expect(toggle).toHaveAttribute("aria-expanded", String(!collapsed));
+      expect(toggle).toHaveAttribute(
+        "aria-controls",
+        "mosswork-mobile-navigation",
+      );
+      fireEvent.click(toggle);
+      expect(onToggle).toHaveBeenCalledOnce();
+    },
+  );
   it("pads mobile chrome for iOS PWA safe-area inset", () => {
     render(<Header isMobile onToggle={() => undefined} />);
     const header = screen.getByRole("banner");

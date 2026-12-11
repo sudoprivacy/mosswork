@@ -29,7 +29,7 @@ import { apiErrorMessage } from "../../../utils/apiError";
 import type { MossworkAgent } from "../../../context/AgentContext";
 import { useAgent } from "../../../context/AgentContext";
 import MbtiPersonaTag from "../../../components/MbtiPersonaTag";
-import { ExpertIcon } from "./iconForName";
+import { EXPERT_ICON_NAMES, ExpertIcon } from "./iconForName";
 import {
   formatAgentError,
   formatAgentState,
@@ -297,6 +297,10 @@ export const AgentCard = memo(function AgentCard({
   const chatReady = isAgentChatReady(localState);
   const sharedViewer = isSharedExpertViewer(agent);
   const isOwner = agent.is_owner !== false;
+  const resolvedIconName = iconName ?? agent.icon_name;
+  const namedIcon = Boolean(
+    resolvedIconName && EXPERT_ICON_NAMES.includes(resolvedIconName),
+  );
 
   return (
     <>
@@ -304,19 +308,19 @@ export const AgentCard = memo(function AgentCard({
         className={styles.agentCard2}
         style={{ "--agent-accent": accent } as React.CSSProperties}
       >
-        {/* Accent top bar */}
-        <div className={styles.agentCard2Accent} />
-
         {/* Header */}
         <div className={styles.agentCard2Header}>
           <div
             className={styles.agentCard2Icon}
-            style={{ color: accent, background: `${accent}1a` }}
+            style={{
+              color: namedIcon ? accent : "var(--fn-text-secondary)",
+              background: namedIcon ? `${accent}1a` : "var(--fn-bg-secondary)",
+            }}
           >
             <ExpertIcon
               iconUrl={iconUrl ?? agent.icon_url}
               iconName={iconName ?? agent.icon_name}
-              size={iconUrl ?? agent.icon_url ? 42 : 22}
+              size={iconUrl ?? agent.icon_url ? 44 : 28}
             />
           </div>
 
@@ -507,8 +511,7 @@ export const AgentCard = memo(function AgentCard({
 
           {chatReady ? (
             <button
-              className={styles.agentCard2ChatBtn}
-              style={{ color: accent, borderColor: `${accent}55` }}
+              className={`${styles.agentCard2ChatBtn} ${styles.agentCard2PrimaryAction}`}
               onClick={handleOpenChat}
             >
               <MessageSquare size={13} />
@@ -521,8 +524,7 @@ export const AgentCard = memo(function AgentCard({
               localState === "created") ? (
             <button
               type="button"
-              className={styles.agentCard2ChatBtn}
-              style={{ color: accent, borderColor: `${accent}55` }}
+              className={`${styles.agentCard2ChatBtn} ${styles.agentCard2PrimaryAction}`}
               disabled={isTransient || actionLoading}
               onClick={() => void handleToggle(true)}
             >

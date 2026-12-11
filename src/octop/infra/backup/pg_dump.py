@@ -2,11 +2,16 @@
 
 from __future__ import annotations
 
+import re
 import shutil
 import subprocess
+import tempfile
 from collections.abc import Sequence
 from pathlib import Path
 
+import psycopg
+
+from octop.infra.db.pool import DatabasePool
 from octop.infra.errors import ErrorCode, MossworkError
 
 
@@ -18,6 +23,19 @@ def _require_tool(name: str) -> str:
             f"{name} not found on PATH; required for PostgreSQL backup/restore",
         )
     return path
+
+
+def memory_schemas(pool: DatabasePool) -> tuple[str, ...]:
+    """The PG memory store also keeps raw turns in pre-migration agent schemas."""
+    with pool.connect() as conn:
+        rows = conn.execute(
+            "SELECT table_schema FROM information_schema.tables WHERE table_name='raw_events' "
+            "AND table_schema ~ '^agent_[a-z0-9_]+$'"
+        ).fetchall()
+    legacy = {str(row[0]) for row in rows}
+    # A legacy namespace can be renamed during first access before pg_dump starts.
+    archived = {name[:56] + "__old" for name in legacy if not name.endswith("__old")}
+    return ("moss_memory", *sorted(legacy | archived))
 
 
 def dump_postgres(
@@ -44,24 +62,77 @@ def dump_postgres(
         )
 
 
-def restore_postgres(conninfo: str, dump_file: Path) -> None:
-    pg_restore = _require_tool("pg_restore")
-    proc = subprocess.run(
-        [
-            pg_restore,
-            "--single-transaction",
-            "--exit-on-error",
-            "--clean",
-            "--if-exists",
-            "--no-owner",
-            "--dbname",
-            conninfo,
-            str(dump_file),
-        ],
-        capture_output=True,
-        text=True,
-        check=False,
+def _preserve_memory(pg_restore: str, conninfo: str, dump_file: Path, toc: Path) -> list[str]:
+    # A pre-fix archive may include conversation bodies despite includes_chats=false.
+    listing = subprocess.run(
+        [pg_restore, "--list", str(dump_file)], capture_output=True, text=True, check=False
     )
+    if listing.returncode:
+        raise MossworkError(
+            ErrorCode.INTERNAL_ERROR, f"pg_restore failed: {listing.stderr.strip()}"
+        )
+    schemas = {
+        "moss_memory",
+        *re.findall(r"^\d+; \d+ \d+ TABLE (agent_[a-z0-9_]+) raw_events ", listing.stdout, re.M),
+    }
+    with psycopg.connect(conninfo) as conn:
+        existing = {
+            r[0]
+            for r in conn.execute(
+                "SELECT nspname FROM pg_namespace WHERE nspname=ANY(%s)", (list(schemas),)
+            )
+        }
+        btree_gin = conn.execute("SELECT 1 FROM pg_extension WHERE extname='btree_gin'").fetchone()
+    # -N skips objects inside a schema but pg_restore --clean still drops the
+    # schema itself. Keep its schema entry, ACLs and installed extension intact.
+    flags = [arg for ns in sorted(existing) for arg in ("--exclude-schema", ns)]
+    keep: list[str] = []
+    for line in listing.stdout.splitlines():
+        entry = re.match(r"^\d+; \d+ \d+ (.*)$", line)
+        if entry:
+            desc = entry[1]
+            data = re.match(r"(?:TABLE DATA|SEQUENCE SET) (\w+) ", desc)
+            if data and data[1] in schemas:
+                continue
+            schema = re.match(
+                r"(?:SCHEMA -|(?:COMMENT|ACL|SECURITY LABEL) - SCHEMA) (\w+)(?: |$)", desc
+            )
+            if schema and schema[1] in existing:
+                continue
+            if btree_gin and re.match(
+                r"(?:EXTENSION -|(?:COMMENT|ACL) - EXTENSION) btree_gin(?: |$)", desc
+            ):
+                continue
+        keep.append(line)
+    toc.write_text("\n".join(keep) + "\n", encoding="utf-8")
+    return [*flags, "--use-list", str(toc)]
+
+
+def restore_postgres(conninfo: str, dump_file: Path, *, preserve_memory: bool = False) -> None:
+    pg_restore = _require_tool("pg_restore")
+    with tempfile.TemporaryDirectory() as scratch:
+        flags = (
+            _preserve_memory(pg_restore, conninfo, dump_file, Path(scratch) / "restore.list")
+            if preserve_memory
+            else []
+        )
+        proc = subprocess.run(
+            [
+                pg_restore,
+                "--single-transaction",
+                "--exit-on-error",
+                "--clean",
+                "--if-exists",
+                "--no-owner",
+                *flags,
+                "--dbname",
+                conninfo,
+                str(dump_file),
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
     if proc.returncode != 0:
         raise MossworkError(
             ErrorCode.INTERNAL_ERROR,

@@ -1,7 +1,9 @@
-import { Button } from "antd";
+import { Button, Spin } from "antd";
 import { Inbox, AlertCircle } from "lucide-react";
 import type { ReactNode } from "react";
+import { useTranslation } from "react-i18next";
 import { MossworkEmptyMascot } from "./MossworkEmptyMascot";
+import styles from "./EmptyState.module.less";
 
 interface EmptyStateProps {
   /** Icon element. Overrides the default for the current variant. */
@@ -62,17 +64,18 @@ export function EmptyState({
         flexDirection: "column",
         alignItems: "center",
         justifyContent: "center",
-        padding: "48px 24px",
+        padding: "24px 16px",
+        boxSizing: "border-box",
         gap: 8,
         textAlign: "center",
       }}
     >
-      <div style={{ marginBottom: 8 }}>{icon ?? defaultIcon}</div>
+      <div style={{ marginBottom: 4 }}>{icon ?? defaultIcon}</div>
       {title && (
         <div
           style={{
             fontSize: 15,
-            fontWeight: 500,
+            fontWeight: 600,
             color: "var(--fn-text-primary)",
           }}
         >
@@ -92,10 +95,21 @@ export function EmptyState({
         </div>
       )}
       {actionLabel && onAction && (
-        <Button type="primary" onClick={onAction} style={{ marginTop: 12 }}>
+        <Button type="primary" onClick={onAction} style={{ marginTop: 8 }}>
           {actionLabel}
         </Button>
       )}
+    </div>
+  );
+}
+
+/** Shared list/detail loading placeholder; refresh overlays stay with their content. */
+export function LoadingState() {
+  const { t } = useTranslation();
+  return (
+    <div className={styles.loading} role="status">
+      <Spin size="small" />
+      <span>{t("common.loading")}</span>
     </div>
   );
 }

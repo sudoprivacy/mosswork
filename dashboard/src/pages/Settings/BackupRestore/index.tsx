@@ -34,7 +34,7 @@ import { useTranslation } from "react-i18next";
 import {
   backupApi,
   type AutoBackupSettings,
-  type BackupFileItem,
+  type BackupFileItem as StoredArchive,
 } from "../../../api/modules/backup";
 import { useBackupOperation } from "../../../context/BackupOperationContext";
 import { useServiceRestartContext } from "../../../context/ServiceRestartContext";
@@ -55,6 +55,12 @@ const PRESET_SCHEDULES = new Set([
   SCHEDULE_12H,
 ]);
 
+type BackupFileItem = StoredArchive & { control?: boolean };
+
+function archiveKey(row: BackupFileItem) {
+  return `${row.control ? "control" : "local"}/${row.name}`;
+}
+
 function triggerDownload(blob: Blob, filename: string) {
   const a = document.createElement("a");
   a.href = URL.createObjectURL(blob);
@@ -67,6 +73,7 @@ function BackupContentsTags({ row }: { row: BackupFileItem }) {
   const { t } = useTranslation();
   return (
     <div className={styles.contentTags}>
+      {row.control && <Tag>Control</Tag>}
       {row.includes_config ? <Tag>{t("backup.tagConfig")}</Tag> : null}
       {row.includes_workspaces ? <Tag>{t("backup.tagWorkspaces")}</Tag> : null}
       {row.includes_skill_packages ? (
@@ -145,7 +152,8 @@ function BackupFileCard({
           size="small"
           icon={<RotateCcw size={14} />}
           loading={restoringThis}
-          disabled={busy}
+          title={row.control ? t("backup.controlRestore") : undefined}
+          disabled={busy || row.control}
           onClick={() => onRestore(row)}
         >
           {restoringThis ? t("backup.restoring") : t("backup.restoreAction")}
@@ -186,7 +194,10 @@ export default function BackupRestorePanel() {
     setOnSettled,
   } = useBackupOperation();
 
-  const [items, setItems] = useState<BackupFileItem[]>([]);
+  const [localItems, setItems] = useState<BackupFileItem[]>([]);
+  const [controlItems, setControlItems] = useState<BackupFileItem[]>([]);
+  const [controlArchives, setControlArchives] = useState(false);
+  const items = [...controlItems, ...localItems];
   const [dir, setDir] = useState("");
   const [loading, setLoading] = useState(false);
   const [createOpen, setCreateOpen] = useState(false);
@@ -225,14 +236,17 @@ export default function BackupRestorePanel() {
   const customIntervalSeconds = parseIntervalSeconds(autoSchedule);
 
   const applyAutoSettings = useCallback((data: AutoBackupSettings) => {
+    setControlArchives(Boolean(data.control_archives));
     setAutoEnabled(data.auto_enabled);
     setAutoSchedule(data.schedule);
     setAutoRetention(data.retention_count);
     setAutoIncludeConfig(data.include_config);
-    setAutoIncludeWorkspaces(data.include_workspaces);
-    setAutoIncludeSkillPackages(data.include_skill_packages);
-    setAutoIncludePlugins(data.include_plugins);
-    setAutoIncludeKnowledge(data.include_knowledge);
+    setAutoIncludeWorkspaces(!data.control_archives && data.include_workspaces);
+    setAutoIncludeSkillPackages(
+      !data.control_archives && data.include_skill_packages,
+    );
+    setAutoIncludePlugins(!data.control_archives && data.include_plugins);
+    setAutoIncludeKnowledge(!data.control_archives && data.include_knowledge);
     setAutoIncludeChats(data.include_chats);
     setAutoScheduled(Boolean(data.scheduled));
     setSchedulePreset(
@@ -254,6 +268,34 @@ export default function BackupRestorePanel() {
     }
   }, [message, t]);
 
+  const refreshControl = useCallback(async () => {
+    if (!controlArchives) return;
+    try {
+      const data = await backupApi.listControlArchives();
+      setControlItems(data.items.map((row) => ({ ...row, control: true })));
+    } catch (err: unknown) {
+      message.error(apiErrorMessage(err, t("backup.listFailed"), t));
+    }
+  }, [controlArchives, message, t]);
+
+  useEffect(() => {
+    void refreshControl();
+    if (!controlArchives) return;
+    let active = true;
+    const id = window.setInterval(() => {
+      void backupApi
+        .getAutoSettings()
+        .then((settings) => {
+          if (active) setAutoScheduled(Boolean(settings.scheduled));
+        })
+        .catch(() => {});
+    }, 5000);
+    return () => {
+      active = false;
+      window.clearInterval(id);
+    };
+  }, [controlArchives, refreshControl]);
+
   const refreshAuto = useCallback(async () => {
     setAutoLoading(true);
     try {
@@ -273,10 +315,11 @@ export default function BackupRestorePanel() {
 
   useEffect(() => {
     setOnSettled(() => {
+      void refreshControl();
       void refresh();
     });
     return () => setOnSettled(null);
-  }, [refresh, setOnSettled]);
+  }, [refresh, refreshControl, setOnSettled]);
 
   // Re-attach to in-flight server ops after remount / hard refresh.
   useEffect(() => {
@@ -339,9 +382,9 @@ export default function BackupRestorePanel() {
   };
 
   const onDownload = async (row: BackupFileItem) => {
-    setDownloading(row.name);
+    setDownloading(archiveKey(row));
     try {
-      const blob = await backupApi.downloadBackup(row.name);
+      const blob = await backupApi.downloadBackup(row.name, row.control);
       triggerDownload(blob, row.name);
     } catch (err: unknown) {
       const detail = err instanceof Error ? err.message : String(err);
@@ -370,9 +413,9 @@ export default function BackupRestorePanel() {
       okType: "danger",
       cancelText: t("common.cancel"),
       onOk: async () => {
-        await backupApi.deleteBackup(row.name);
+        await backupApi.deleteBackup(row.name, row.control);
         message.success(t("backup.deleteSuccess"));
-        await refresh();
+        await (row.control ? refreshControl() : refresh());
       },
     });
   };
@@ -423,7 +466,7 @@ export default function BackupRestorePanel() {
             type="link"
             size="small"
             icon={<Download size={14} />}
-            loading={downloading === row.name}
+            loading={downloading === archiveKey(row)}
             disabled={busy}
             onClick={() => void onDownload(row)}
           >
@@ -433,8 +476,9 @@ export default function BackupRestorePanel() {
             type="link"
             size="small"
             icon={<RotateCcw size={14} />}
-            loading={restoringThisName === row.name}
-            disabled={busy}
+            loading={!row.control && restoringThisName === row.name}
+            title={row.control ? t("backup.controlRestore") : undefined}
+            disabled={busy || row.control}
             onClick={() => {
               setPendingRestore(row);
               setRestoreConfig(row.includes_config !== false);
@@ -505,7 +549,10 @@ export default function BackupRestorePanel() {
           <Button
             icon={<RefreshCw size={14} />}
             disabled={busy}
-            onClick={() => void refresh()}
+            onClick={() => {
+              void refresh();
+              void refreshControl();
+            }}
           >
             {t("common.refresh")}
           </Button>
@@ -551,10 +598,12 @@ export default function BackupRestorePanel() {
               <div className={styles.cardGrid}>
                 {items.map((row) => (
                   <BackupFileCard
-                    key={row.name}
+                    key={archiveKey(row)}
                     row={row}
-                    downloading={downloading === row.name}
-                    restoringThis={restoringThisName === row.name}
+                    downloading={downloading === archiveKey(row)}
+                    restoringThis={
+                      !row.control && restoringThisName === row.name
+                    }
                     busy={busy}
                     timeZone={serverTimezone}
                     onDownload={onDownload}
@@ -572,7 +621,7 @@ export default function BackupRestorePanel() {
         ) : (
           <Table
             className={styles.table}
-            rowKey="name"
+            rowKey={archiveKey}
             size="middle"
             loading={loading}
             columns={columns}
@@ -595,7 +644,9 @@ export default function BackupRestorePanel() {
       <TabPanelHeader
         icon={<CalendarClock size={22} />}
         title={t("backup.autoTitle")}
-        description={t("backup.autoDesc")}
+        description={
+          controlArchives ? t("backup.controlScope") : t("backup.autoDesc")
+        }
       />
       <section className={styles.section}>
         <Spin spinning={autoLoading}>
@@ -693,14 +744,14 @@ export default function BackupRestorePanel() {
                 </Checkbox>
                 <Checkbox
                   checked={autoIncludeWorkspaces}
-                  disabled={busy}
+                  disabled={busy || controlArchives}
                   onChange={(e) => setAutoIncludeWorkspaces(e.target.checked)}
                 >
                   {t("backup.includeWorkspaces")}
                 </Checkbox>
                 <Checkbox
                   checked={autoIncludeSkillPackages}
-                  disabled={busy}
+                  disabled={busy || controlArchives}
                   onChange={(e) =>
                     setAutoIncludeSkillPackages(e.target.checked)
                   }
@@ -709,14 +760,14 @@ export default function BackupRestorePanel() {
                 </Checkbox>
                 <Checkbox
                   checked={autoIncludePlugins}
-                  disabled={busy}
+                  disabled={busy || controlArchives}
                   onChange={(e) => setAutoIncludePlugins(e.target.checked)}
                 >
                   {t("backup.includePlugins")}
                 </Checkbox>
                 <Checkbox
                   checked={autoIncludeKnowledge}
-                  disabled={busy}
+                  disabled={busy || controlArchives}
                   onChange={(e) => setAutoIncludeKnowledge(e.target.checked)}
                 >
                   {t("backup.includeKnowledge")}

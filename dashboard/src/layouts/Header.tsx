@@ -1,14 +1,10 @@
-import { productLogo } from "../utils/branding";
-import { Layout } from "antd";
-import { Menu as MenuIcon } from "lucide-react";
+import { Menu as MenuIcon, X } from "lucide-react";
 import PwaInstallPrompt from "../components/PwaInstallPrompt";
 import AppVersionBadge from "../components/AppVersionBadge";
 import EnterpriseBadge from "../components/EnterpriseBadge";
+import BrandLockup from "../components/BrandLockup";
 import { useTranslation } from "react-i18next";
-import { useTheme } from "../context/ThemeContext";
-import { typeSize } from "../utils/mobileTypeScale";
-
-const { Header: AntHeader } = Layout;
+import styles from "./Header.module.less";
 
 interface HeaderProps {
   selectedKey?: string;
@@ -17,103 +13,53 @@ interface HeaderProps {
   isMobile?: boolean;
 }
 
-/**
- * Mobile-only top chrome: brand + nav toggle + install.
- * Desktop GitHub / theme controls moved into the account popover.
- */
-export default function Header({ onToggle, isMobile }: HeaderProps) {
+/** Mobile brand and navigation controls share the workbench's visual treatment. */
+export default function Header({
+  onToggle,
+  isMobile,
+  collapsed = true,
+}: HeaderProps) {
   const { t } = useTranslation();
-  const { isDark } = useTheme();
-  const mobileLogoSrc = productLogo(isDark);
-
   if (!isMobile) return null;
-
-  // iOS PWA (`apple-mobile-web-app-status-bar-style: black-translucent`) draws
-  // under the status bar; pad the chrome so controls stay tappable (#664).
   const safeTop = "env(safe-area-inset-top, 0px)";
-
   return (
-    <AntHeader
+    <header
+      className={styles.header}
       style={{
-        height: `calc(var(--fn-header-height) + ${safeTop})`,
+        height: `calc(56px + ${safeTop})`,
         padding: `${safeTop} calc(12px + var(--window-controls-inset-end, 0px)) 0 12px`,
-        boxSizing: "border-box",
-        display: "flex",
-        alignItems: "center",
-        justifyContent: "space-between",
-        background: "var(--fn-header-bg)",
-        // Opaque inset: translucent blur under `black-translucent` frosts
-        // page content through the iOS status bar (#874).
         backdropFilter: "none",
         WebkitBackdropFilter: "none",
-        borderBottom: "1px solid var(--fn-border-primary)",
-        transition: "background var(--fn-transition)",
-        flexShrink: 0,
-        zIndex: 20,
       }}
     >
-      <div
-        style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0 }}
-      >
+      <div className={styles.identity}>
         {onToggle && (
           <button
             type="button"
+            className={styles.toggle}
             onClick={onToggle}
-            aria-label="Open navigation"
-            style={{
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "center",
-              width: typeSize(34, true),
-              height: typeSize(34, true),
-              border: "none",
-              borderRadius: "var(--fn-radius-md)",
-              background: "transparent",
-              color: "var(--fn-text-tertiary)",
-              cursor: "pointer",
-              transition: "all var(--fn-transition-fast)",
-              flexShrink: 0,
-            }}
+            aria-label={t(
+              collapsed ? "nav.expandSidebar" : "nav.collapseSidebar",
+            )}
+            aria-expanded={!collapsed}
+            aria-controls="mosswork-mobile-navigation"
           >
-            <MenuIcon size={20} strokeWidth={1.8} />
+            {collapsed ? (
+              <MenuIcon size={20} strokeWidth={1.75} aria-hidden />
+            ) : (
+              <X size={20} strokeWidth={1.75} aria-hidden />
+            )}
           </button>
         )}
-        <img
-          src={mobileLogoSrc}
-          alt={t("app.productName")}
-          style={{
-            height: 36,
-            width: "auto",
-            maxWidth: 160,
-            objectFit: "contain",
-            flexShrink: 0,
-            display: "block",
-          }}
-        />
-        <div
-          style={{
-            display: "flex",
-            alignItems: "center",
-            gap: 4,
-            minWidth: 0,
-            flexShrink: 1,
-          }}
-        >
+        <BrandLockup className={styles.brand} />
+        <div className={styles.badges}>
           <EnterpriseBadge isMobile />
           <AppVersionBadge isMobile />
         </div>
       </div>
-
-      <div
-        style={{
-          display: "flex",
-          alignItems: "center",
-          gap: 4,
-          flexShrink: 0,
-        }}
-      >
+      <div className={styles.actions}>
         <PwaInstallPrompt compact />
       </div>
-    </AntHeader>
+    </header>
   );
 }

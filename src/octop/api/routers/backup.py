@@ -19,15 +19,19 @@ from octop.config import DatabaseConfig, load_config
 from octop.infra.backup.auto import (
     AUTO_BACKUP_JOB_ID,
     backup_config_from_payload,
-    backup_status_payload,
+    backup_io,
+    control_backup_config,
     hold_backup_lock,
     raise_if_backup_busy,
     run_auto_backup,
+    save_control_backup_config,
+    site_backup_status,
     update_server_backup_config,
 )
 from octop.infra.backup.store import (
     BackupFileInfo,
     delete_backup_file,
+    is_auto_backup_filename,
     list_backup_files,
     normalize_backup_filename,
     place_backup_file,
@@ -43,6 +47,7 @@ from octop.infra.utils.paths import PathLayout
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
+control_archives = APIRouter()
 
 _MAX_IMPORT_BYTES = 512 * 1024 * 1024
 
@@ -74,12 +79,20 @@ def _agent_rows(server: Any) -> list[Any]:
 
 
 def _auto_settings_payload(server: Any) -> dict[str, Any]:
-    config = load_config(server.paths.config)
-    backup = config.backup
-    scheduled = False
-    runtime = getattr(server, "app_runtime", None)
-    if runtime is not None and runtime.cron_manager is not None:
-        scheduled = runtime.cron_manager.has_system_job(AUTO_BACKUP_JOB_ID)
+    control = getattr(server, "role", None) == "control"
+    if control:
+        backup = control_backup_config(server)
+        scheduled = backup.auto_enabled and server.services.settings_repo.control_backup_scheduled(
+            backup.schedule
+        )
+    else:
+        backup = load_config(server.paths.config).backup
+        runtime = getattr(server, "app_runtime", None)
+        scheduled = bool(
+            runtime
+            and runtime.cron_manager
+            and runtime.cron_manager.has_system_job(AUTO_BACKUP_JOB_ID)
+        )
     return {
         "auto_enabled": backup.auto_enabled,
         "schedule": backup.schedule,
@@ -91,6 +104,7 @@ def _auto_settings_payload(server: Any) -> dict[str, Any]:
         "include_knowledge": backup.include_knowledge,
         "include_chats": backup.include_chats,
         "scheduled": scheduled,
+        "control_archives": control,
     }
 
 
@@ -229,9 +243,10 @@ async def list_backups(
 @router.get("/backup/status", summary="Whether a backup or restore is in progress")
 async def get_backup_status(
     _: Any = Depends(require_permission("backup")),
+    server: Any = Depends(get_server),
 ) -> dict[str, Any]:
     """Return lock state for dashboard busy UI across navigation / refresh."""
-    return backup_status_payload()
+    return await site_backup_status(server.services.config.database)
 
 
 @router.get("/backup/auto", summary="Get automatic backup settings")
@@ -240,7 +255,7 @@ async def get_auto_backup_settings(
     server: Any = Depends(get_server),
 ) -> dict[str, Any]:
     """Return auto-backup config and whether the system job is currently scheduled."""
-    return _auto_settings_payload(server)
+    return await asyncio.to_thread(_auto_settings_payload, server)
 
 
 @router.put("/backup/auto", summary="Update automatic backup settings")
@@ -251,8 +266,11 @@ async def put_auto_backup_settings(
 ) -> dict[str, Any]:
     """Persist auto-backup settings and reschedule the in-process system job."""
     backup = backup_config_from_payload(body.model_dump())
-    update_server_backup_config(server, backup)
-    return {"ok": True, **_auto_settings_payload(server)}
+    if getattr(server, "role", None) == "control":
+        await server.management_io.run(save_control_backup_config, server, backup)
+    else:
+        update_server_backup_config(server, backup)
+    return {"ok": True, **await asyncio.to_thread(_auto_settings_payload, server)}
 
 
 @router.post("/backup/auto/run", summary="Run automatic backup now")
@@ -262,7 +280,12 @@ async def run_auto_backup_now(
 ) -> dict[str, Any]:
     """Create one automatic backup immediately (same path as the scheduled job)."""
     _raise_if_backup_busy()
-    entry = await run_auto_backup(server)
+    if getattr(server, "role", None) == "control":
+        from octop.infra.cron.control import ControlScheduler
+
+        entry = await ControlScheduler(server).backup()
+    else:
+        entry = await run_auto_backup(server)
     if entry is None:
         raise MossworkError(
             ErrorCode.BACKUP_IN_PROGRESS,
@@ -281,8 +304,8 @@ async def create_backup(
     assert server.services is not None
     options = body or CreateBackupBody()
     _raise_if_backup_busy()
-    async with hold_backup_lock("create"):
-        entry = await asyncio.to_thread(
+    async with hold_backup_lock("create", server.services.config.database):
+        entry = await backup_io(
             _create_and_store_manual_backup,
             paths=server.paths,
             agent_rows=_agent_rows(server),
@@ -338,8 +361,8 @@ async def restore_backup_file(
     assert server.services is not None
     _raise_if_backup_busy()
     safe = normalize_backup_filename(filename)
-    async with hold_backup_lock("restore"):
-        result = await asyncio.to_thread(
+    async with hold_backup_lock("restore", server.services.config.database):
+        result = await backup_io(
             _restore_stored_backup,
             paths=server.paths,
             filename=safe,
@@ -388,8 +411,8 @@ async def export_backup(
     """Create and stream a backup without persisting to ``backups_dir``."""
     assert server.services is not None
     _raise_if_backup_busy()
-    async with hold_backup_lock("export"):
-        tmp_path, filename = await asyncio.to_thread(
+    async with hold_backup_lock("export", server.services.config.database):
+        tmp_path, filename = await backup_io(
             _create_ephemeral_backup,
             paths=server.paths,
             agent_rows=_agent_rows(server),
@@ -430,3 +453,47 @@ async def import_backup(
     safe = normalize_backup_filename(name)
     entry = await asyncio.to_thread(write_backup_file, server.paths, safe, raw)
     return {"ok": True, "item": entry.to_dict()}
+
+
+@control_archives.get("/backup/auto/files", summary="List automatic archives on Control")
+async def list_control_archives(
+    _: Any = Depends(require_permission("backup")), server: Any = Depends(get_server)
+) -> dict[str, Any]:
+    files = await asyncio.to_thread(list_backup_files, server.paths)
+    return {
+        "dir": str(server.paths.backups_dir),
+        "items": [item.to_dict() for item in files if is_auto_backup_filename(item.name)],
+    }
+
+
+def _control_archive_name(filename: str) -> str:
+    safe = normalize_backup_filename(filename)
+    if not is_auto_backup_filename(safe):
+        raise MossworkError(ErrorCode.NOT_FOUND, "Automatic backup not found")
+    return safe
+
+
+@control_archives.get(
+    "/backup/auto/files/{filename}",
+    response_class=FileResponse,
+    summary="Download an automatic archive from Control",
+)
+async def download_control_archive(
+    filename: str,
+    user: Any = Depends(require_permission("backup")),
+    server: Any = Depends(get_server),
+) -> FileResponse:
+    return await download_backup_file(_control_archive_name(filename), user, server)
+
+
+@control_archives.delete(
+    "/backup/auto/files/{filename}",
+    status_code=204,
+    summary="Delete an automatic archive from Control",
+)
+async def delete_control_archive(
+    filename: str,
+    user: Any = Depends(require_permission("backup")),
+    server: Any = Depends(get_server),
+) -> None:
+    await remove_backup_file(_control_archive_name(filename), user, server)

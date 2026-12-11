@@ -26,6 +26,7 @@ from octop.api.routers import (
     invites,
     settings,
     setup,
+    user_roles,
     users,
 )
 from octop.api.routers.canonical_auth import build_identity_status_router
@@ -134,17 +135,37 @@ class WorkerRequest(BaseModel):
 @cache
 def shared_catalogs() -> list[tuple[str, APIRouter, list[tuple[re.Pattern[str], set[str]]]]]:
     from octop.api.routers import (
+        agents,
+        backup,
         experts,
         plugins,
         providers,
         resource_market,
         skill_market,
         skill_packages,
+        teams,
     )
 
     # Each selected endpoint works against shared records or the packaged expert library.
     # Copy its original FastAPI route, including dependencies, methods and response contract.
     groups = [
+        (
+            "/api/admin",
+            backup.router,
+            {
+                "get_backup_status",
+                "get_auto_backup_settings",
+                "put_auto_backup_settings",
+                "run_auto_backup_now",
+            },
+        ),
+        (
+            "/api/admin",
+            backup.control_archives,
+            {"list_control_archives", "download_control_archive", "delete_control_archive"},
+        ),
+        ("/api/agents", agents.router, {"list_agents"}),
+        ("/api", teams.router, {"list_teams", "team_template_files"}),
         ("/api", plugins.router, {"get_plugin_deployment", "list_plugins"}),
         (
             "/api/providers",
@@ -226,6 +247,7 @@ def build_control_app(server: Any) -> FastAPI:
         app.include_router(router, prefix="/api/auth")
     app.include_router(invites.public_router, prefix="/api/auth/invite")
     app.include_router(invites.admin_router, prefix="/api/users/invites")
+    app.include_router(user_roles.router, prefix="/api/users/roles")
     app.include_router(users.router, prefix="/api/users")
     app.include_router(expert_assignments.router, prefix="/api/admin/expert-assignments")
     app.include_router(

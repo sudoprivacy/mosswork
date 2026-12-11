@@ -354,111 +354,134 @@ export default function AvatarDropdown({
   );
 
   const menuContent = (
-    <div className={styles.menu}>
+    <div
+      className={styles.menu}
+      role="dialog"
+      aria-label={t("account.settings")}
+    >
       <div className={styles.menuHeader}>
-        <div className={styles.menuHeaderTop}>
-          <span className={styles.menuDisplayName}>{displayName}</span>
-          <Tag
-            color={role === "admin" ? "blue" : "default"}
-            className={styles.roleTag}
-          >
-            {roleLabel}
-          </Tag>
+        {avatar}
+        <div className={styles.menuIdentityText}>
+          <div className={styles.menuHeaderTop}>
+            <span className={styles.menuDisplayName} title={displayName}>
+              {displayName}
+            </span>
+            <Tag className={styles.roleTag}>{roleLabel}</Tag>
+          </div>
+          {user?.username && (
+            <span className={styles.menuHandle} title={user.username}>
+              @{user.username}
+            </span>
+          )}
         </div>
-        {user?.username && (
-          <span className={styles.menuHandle}>@{user.username}</span>
-        )}
       </div>
 
-      <Divider className={styles.menuDivider} />
-
-      <div className={styles.menuItemRow}>
-        <div className={styles.menuItemLabel}>
-          <Palette size={16} strokeWidth={1.8} />
-          <span>{t("account.appearance")}</span>
-        </div>
-        <ThemeSwitcher compact />
-      </div>
-
-      {onCustomizeNav ? (
-        <button
-          type="button"
-          className={styles.menuItem}
-          onClick={openCustomizeNav}
-        >
-          <SlidersHorizontal size={16} strokeWidth={1.8} />
-          <span>{t("nav.customize")}</span>
-        </button>
-      ) : null}
-
-      <button type="button" className={styles.menuItem} onClick={openSettings}>
-        <Settings size={16} strokeWidth={1.8} />
-        <span>{t("account.settings")}</span>
-      </button>
-      {!desktop.available && (
-        <button
-          type="button"
-          className={styles.menuItem}
-          onClick={() => {
-            setMenuOpen(false);
-            onBeforeOpenSettings?.();
-            navigate("/devices");
-          }}
-        >
-          <Monitor size={16} />
-          <span>{t("devices.title")}</span>
-        </button>
-      )}
-
-      <button type="button" className={styles.menuItem} onClick={openPassword}>
-        <KeyRound size={16} strokeWidth={1.8} />
-        <span>{t("account.changePassword")}</span>
-      </button>
-
-      {desktop.available && window.mossworkDesktopWorkspace?.showAbout && (
-        <button
-          type="button"
-          className={styles.menuItem}
-          onClick={() => {
-            setMenuOpen(false);
-            void window.mossworkDesktopWorkspace
-              ?.showAbout?.()
-              .catch((error) => {
-                message.error(
-                  apiErrorMessage(error, t("common.unknownError"), t),
-                );
-              });
-          }}
-        >
-          <Info size={16} strokeWidth={1.8} />
-          <span>{t("account.aboutClient")}</span>
-        </button>
-      )}
-
-      {!desktop.available && userCan(user, "update") && (
-        <button
-          type="button"
-          className={styles.menuItem}
-          onClick={() => {
-            setMenuOpen(false);
-            navigate("/admin/advanced?tab=updates");
-          }}
-        >
-          <RefreshCw size={16} strokeWidth={1.8} />
-          <span>{t("account.checkUpdates")}</span>
-        </button>
-      )}
-
-      <Divider className={styles.menuDivider} />
-
-      <button
-        type="button"
-        className={`${styles.menuItem} ${styles.menuItemDanger}`}
-        onClick={() => void handleLogout()}
+      <section
+        className={styles.menuSection}
+        aria-label={t("account.appearance")}
       >
-        <LogOut size={16} strokeWidth={1.8} />
-        <span>{t("auth.logout")}</span>
-      </button>
+        <div className={styles.menuItemRow}>
+          <div className={styles.menuItemLabel}>
+            <Palette size={16} strokeWidth={1.75} />
+            <span>{t("account.appearance")}</span>
+          </div>
+          <ThemeSwitcher compact />
+        </div>
+        {onCustomizeNav ? (
+          <button
+            type="button"
+            className={styles.menuItem}
+            onClick={openCustomizeNav}
+          >
+            <SlidersHorizontal size={16} strokeWidth={1.75} />
+            <span>{t("nav.customize")}</span>
+          </button>
+        ) : null}
+      </section>
+
+      <section
+        className={styles.menuSection}
+        aria-label={t("account.settings")}
+      >
+        <button
+          type="button"
+          className={styles.menuItem}
+          onClick={openSettings}
+        >
+          <Settings size={16} strokeWidth={1.75} />
+          <span>{t("account.settings")}</span>
+        </button>
+        <button
+          type="button"
+          className={styles.menuItem}
+          onClick={openPassword}
+        >
+          <KeyRound size={16} strokeWidth={1.75} />
+          <span>{t("account.changePassword")}</span>
+        </button>
+      </section>
+
+      {(!desktop.available || window.mossworkDesktopWorkspace?.showAbout) && (
+        <section className={styles.menuSection}>
+          {!desktop.available && (
+            <button
+              type="button"
+              className={styles.menuItem}
+              onClick={() => {
+                setMenuOpen(false);
+                onBeforeOpenSettings?.();
+                navigate("/devices");
+              }}
+            >
+              <Monitor size={16} strokeWidth={1.75} />
+              <span>{t("devices.title")}</span>
+            </button>
+          )}
+          {desktop.available && window.mossworkDesktopWorkspace?.showAbout && (
+            <button
+              type="button"
+              className={styles.menuItem}
+              onClick={() => {
+                setMenuOpen(false);
+                void window.mossworkDesktopWorkspace
+                  ?.showAbout?.()
+                  .catch((error) => {
+                    message.error(
+                      apiErrorMessage(error, t("common.unknownError"), t),
+                    );
+                  });
+              }}
+            >
+              <Info size={16} strokeWidth={1.75} />
+              <span>{t("account.aboutClient")}</span>
+            </button>
+          )}
+          {!desktop.available && userCan(user, "update") && (
+            <button
+              type="button"
+              className={styles.menuItem}
+              onClick={() => {
+                setMenuOpen(false);
+                navigate("/admin/advanced?tab=updates");
+              }}
+            >
+              <RefreshCw size={16} strokeWidth={1.75} />
+              <span>{t("account.checkUpdates")}</span>
+            </button>
+          )}
+        </section>
+      )}
+
+      <section className={styles.menuSection}>
+        <button
+          type="button"
+          className={`${styles.menuItem} ${styles.menuItemDanger}`}
+          onClick={() => void handleLogout()}
+        >
+          <LogOut size={16} strokeWidth={1.75} />
+          <span>{t("auth.logout")}</span>
+        </button>
+      </section>
     </div>
   );
 
@@ -467,25 +490,21 @@ export default function AvatarDropdown({
       <button
         type="button"
         className={styles.triggerExpanded}
-        onMouseEnter={(e) => {
-          e.currentTarget.style.background = "var(--fn-sidebar-item-hover)";
-        }}
-        onMouseLeave={(e) => {
-          e.currentTarget.style.background = "transparent";
-        }}
+        aria-expanded={menuOpen}
+        aria-haspopup="dialog"
       >
         {avatar}
         <span className={styles.triggerName}>{displayName}</span>
         {menuOpen ? (
           <ChevronUp
             size={14}
-            strokeWidth={1.8}
+            strokeWidth={1.75}
             className={styles.triggerChevron}
           />
         ) : (
           <ChevronDown
             size={14}
-            strokeWidth={1.8}
+            strokeWidth={1.75}
             className={styles.triggerChevron}
           />
         )}
@@ -496,9 +515,15 @@ export default function AvatarDropdown({
         placement="right"
         mouseEnterDelay={0.3}
       >
-        <span role="button" tabIndex={0} className={styles.triggerCompact}>
+        <button
+          type="button"
+          aria-label={displayName || t("account.settings")}
+          aria-expanded={menuOpen}
+          aria-haspopup="dialog"
+          className={styles.triggerCompact}
+        >
           {avatar}
-        </span>
+        </button>
       </Tooltip>
     );
 

@@ -56,9 +56,11 @@ def host_mcp(spec: Any) -> bool:
 
 
 def isolated_config(cfg: dict[str, Any]) -> dict[str, Any]:
-    """Remove host-path and host-runner overrides from the effective config."""
-    if not isolation_enabled():
-        return cfg
+    return docker_workspace_config(cfg) if isolation_enabled() else cfg
+
+
+def docker_workspace_config(cfg: dict[str, Any]) -> dict[str, Any]:
+    """Remove host-path and host-runner overrides from a Docker expert's config."""
     out = {
         key: value
         for key, value in cfg.items()

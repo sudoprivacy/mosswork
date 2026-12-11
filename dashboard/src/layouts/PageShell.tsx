@@ -82,7 +82,7 @@ function PathTabsSegmented({
  *  - Subtitle: 13px / secondary colour, 4px below title
  *  - Optional agent bar (`agentScoped`): below title, outside content card
  *  - Gap between title row and content: 24px (12px + agent bar when scoped)
- *  - Content: colorBgContainer background, 24px padding, 8px radius
+ *  - Content: open page surface; sections own their backgrounds and borders
  *  - Only the content area scrolls internally
  *  - `actions` slot: right-aligned in the title row
  *  - `pathTabs`: desktop in title row; mobile full-width bar in content
@@ -104,7 +104,7 @@ function PageShell({
   const { activeAgent } = useAgent();
   const outerPad = isMobile ? 12 : 24;
   const outerPadTop = isMobile ? 12 : 20;
-  const contentPad = isMobile ? 12 : 20;
+  const contentPad = 0;
   /** Fill layout, or mobile path-tabs that must stay pinned above the body. */
   const pinBody = Boolean(fill || (isMobile && pathTabs));
   /**
@@ -149,7 +149,8 @@ function PageShell({
           justifyContent: "space-between",
           gap: 12,
           flexShrink: 0,
-          marginBottom: agentScoped ? 12 : 24,
+          marginBottom: agentScoped ? 12 : 16,
+          flexWrap: "wrap",
           paddingRight: titleRowEndPadding(outerPad),
         }}
       >
@@ -159,7 +160,7 @@ function PageShell({
             style={{
               margin: 0,
               lineHeight: "28px",
-              fontSize: 20,
+              fontSize: isMobile ? 22 : 24,
               fontWeight: 600,
             }}
           >
@@ -175,7 +176,9 @@ function PageShell({
           )}
         </div>
         {titleActions && (
-          <div style={{ flexShrink: 0, paddingTop: 2 }}>{titleActions}</div>
+          <div style={{ minWidth: 0, maxWidth: "100%", paddingTop: 2 }}>
+            {titleActions}
+          </div>
         )}
       </div>
 
@@ -192,10 +195,7 @@ function PageShell({
         className={DESKTOP_NO_DRAG_CLASS}
         style={{
           flex: 1,
-          background: "var(--fn-bg-container, var(--fn-bg-elevated))",
-          border: "1px solid var(--fn-border-secondary)",
-          borderRadius: 8,
-          boxShadow: "var(--fn-shadow-xs)",
+          background: "transparent",
           padding: contentPad,
           paddingBottom: pinBody
             ? contentPad

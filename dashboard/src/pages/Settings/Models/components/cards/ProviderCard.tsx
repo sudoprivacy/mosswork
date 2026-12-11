@@ -219,13 +219,11 @@ export function ProviderCard({
         hoverable
         onMouseEnter={onMouseEnter}
         onMouseLeave={onMouseLeave}
-        className={
-          isHover
-            ? `${styles.providerCard} ${styles.hover}`
-            : statusReady
-            ? `${styles.providerCard} ${styles.enabled}`
-            : `${styles.providerCard} ${styles.normal}`
-        }
+        className={[
+          styles.providerCard,
+          statusReady ? styles.enabled : styles.normal,
+          isHover ? styles.hover : "",
+        ].join(" ")}
         style={{ opacity: provider.enabled ? 1 : 0.7 }}
       >
         <div className={styles.cardContent}>

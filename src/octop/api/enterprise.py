@@ -107,6 +107,7 @@ def build_web_app(
         raw: str | None,
         *,
         backfill: bool = False,
+        team_body: bytes | None = None,
     ) -> tuple[str, str | None]:
         if (
             control
@@ -171,6 +172,21 @@ def build_web_app(
                     ErrorCode.FORBIDDEN, "permission required", details={"permission": "experts"}
                 )
             await server.management_io.run(ExpertAccess(server.services).assert_create, user.id)
+            if team_body is not None:
+                from pydantic import ValidationError
+
+                from octop.api.routers.teams import TeamCreateBody
+                from octop.infra.agents.teams.service import TeamService
+
+                try:
+                    team = TeamCreateBody.model_validate_json(team_body)
+                except ValidationError as exc:
+                    raise MossworkError(
+                        ErrorCode.SLASH_BAD_ARGS, "invalid team", status=422
+                    ) from exc
+                return await server.management_io.run(
+                    TeamService(server.services.repos).member_origin, user, team.member_ids
+                ), None
             return await server.management_io.run(
                 server.services.execution_repo.route_creation, user.id
             ), None
@@ -265,9 +281,21 @@ def build_web_app(
             authorization=request.headers.get("authorization"),
             access_token=request.query_params.get("access_token"),
         )
+        team_body = None
+        if control and request.method == "POST" and path.rstrip("/") == "/api/teams":
+            try:
+                team_body = b"".join([chunk async for chunk in content()])
+            except ValueError:
+                return JSONResponse(status_code=413, content={"detail": "request_too_large"})
         try:
             selected, grant = await route(
-                path, request.method, user, request.query_params, request.headers, raw
+                path,
+                request.method,
+                user,
+                request.query_params,
+                request.headers,
+                raw,
+                team_body=team_body,
             )
         except ExecutionConflict as exc:
             return await execution_error_response(request, exc)
@@ -280,7 +308,12 @@ def build_web_app(
             url += "?" + request.url.query
         try:
             response = await client.send(
-                client.build_request(request.method, url, headers=headers, content=content()),
+                client.build_request(
+                    request.method,
+                    url,
+                    headers=headers,
+                    content=team_body if team_body is not None else content(),
+                ),
                 stream=True,
             )
         except (httpx.HTTPError, ValueError):

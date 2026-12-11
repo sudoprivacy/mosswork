@@ -13,12 +13,15 @@ from typing import Any
 
 from psycopg import AsyncConnection
 
-from octop.config import load_config
 from octop.infra.backup.auto import (
     AUTO_BACKUP_JOB_ID,
+    backup_io,
+    control_backup_config,
     create_and_store_auto_backup,
     hold_backup_lock,
+    require_control_backup_contents,
 )
+from octop.infra.backup.store import BackupFileInfo
 from octop.infra.communication.bridge import CommunicationBridge
 from octop.infra.cron.delivery import CronDeliveryCommand
 from octop.infra.cron.manager import CronManager
@@ -149,39 +152,34 @@ class ControlScheduler:
                             )
                             return await write.fetchone() is not None
 
-                        await self._lead(check_leader, reserve)
+                        async def report_backup(schedule: str) -> None:
+                            await conn.execute(
+                                "INSERT INTO settings(key,value) VALUES('control.backup.scheduled',%s) "
+                                "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                                (f"{conn.info.backend_pid}:{schedule}",),
+                            )
+
+                        await self._lead(check_leader, reserve, report_backup)
             except Exception:
                 logger.exception("Control scheduling interrupted")
             await asyncio.sleep(2)
 
-    async def _backup(self) -> None:
+    async def backup(self, *, scheduled: bool = False) -> BackupFileInfo | None:
         server = self.server
-        config = await server.management_io.run(load_config, server.paths.config)
-        backup = config.backup
-        if not backup.auto_enabled:
-            return
+        backup = await server.management_io.run(control_backup_config, server)
+        if scheduled and not backup.auto_enabled:
+            return None
         audit = server.services.audit_repo.system_event
-        if any(
-            (
-                backup.include_workspaces,
-                backup.include_skill_packages,
-                backup.include_plugins,
-                backup.include_knowledge,
-            )
-        ):
-            await server.management_io.run(
-                audit, "backup.auto_failed", payload="worker_volume_snapshot_required"
-            )
-            return
-        async with hold_backup_lock("auto"):
+        async with hold_backup_lock("auto", server.config.database):
             try:
+                require_control_backup_contents(backup)
                 rows = await server.management_io.run(server.services.agent_repo.list_all)
-                entry, _ = await asyncio.to_thread(
+                entry, _ = await backup_io(
                     create_and_store_auto_backup,
                     paths=server.paths,
                     agent_rows=rows,
                     pool=server.services.db,
-                    db_config=config.database,
+                    db_config=server.config.database,
                     retention_count=backup.retention_count,
                     include_config=backup.include_config,
                     include_chats=backup.include_chats,
@@ -194,12 +192,15 @@ class ControlScheduler:
                 await server.management_io.run(audit, "backup.auto_failed", payload=str(exc)[:500])
                 raise
             await server.management_io.run(audit, "backup.auto_ok", target=entry.name)
+            return entry
 
     async def _lead(
         self,
         check_leader: Callable[[], Awaitable[None]],
         reserve: Callable[[str, str], Awaitable[bool]],
+        report_backup: Callable[[str], Awaitable[None]],
     ) -> None:
+        await report_backup("")
         server = self.server
         repos = server.services.repos
         delivery: Any = ControlDelivery(server, check_leader)
@@ -229,17 +230,26 @@ class ControlScheduler:
             await cron.boot(paused=True)
             cron._scheduler.resume()
             install_auto_renewal_job(cron, paths=server.paths)
+
+            async def fire_backup() -> None:
+                await self.backup(scheduled=True)
+
             previous_backup = None
+            reported_schedule = ""
             while True:
                 await check_leader()
-                backup = (await server.management_io.run(load_config, server.paths.config)).backup
+                backup = await server.management_io.run(control_backup_config, server)
                 if backup != previous_backup:
                     cron.unschedule_system_job(AUTO_BACKUP_JOB_ID)
                     if backup.auto_enabled:
                         cron.schedule_system_job(
-                            AUTO_BACKUP_JOB_ID, trigger=backup.schedule, func=self._backup
+                            AUTO_BACKUP_JOB_ID, trigger=backup.schedule, func=fire_backup
                         )
                     previous_backup = backup
+                scheduled = backup.schedule if cron.has_system_job(AUTO_BACKUP_JOB_ID) else ""
+                if scheduled != reported_schedule:
+                    await report_backup(scheduled)
+                    reported_schedule = scheduled
                 rows = await server.management_io.run(
                     repos.cron_repo.list_all, include_disabled=False
                 )

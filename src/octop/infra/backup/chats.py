@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from pathlib import Path
 from typing import Any
@@ -12,6 +13,21 @@ from octop.infra.db.pool import DatabasePool
 
 # Child-first for DELETE; reverse for INSERT.
 CHAT_TABLES_CHILD_FIRST = (
+    "checkpoint_writes",
+    "checkpoint_blobs",
+    "checkpoints",
+    "execution_outbox",
+    "execution_commands",
+    "execution_events",
+    "execution_sessions",
+    "execution_reservations",
+    "execution_tools",
+    "execution_schedules",
+    "execution_reconciliations",
+    "execution_run_placements",
+    "execution_runs",
+    "thread_project_bindings",
+    "retained_session_projections",
     "desktop_file_threads",
     "company_runtime_operations",
     "company_runtime_writes",
@@ -115,7 +131,17 @@ def capture_chat_tables(pool: DatabasePool, dest: Path) -> Path:
                 while rows := cursor.fetchmany(500):
                     spool.executemany(
                         f'INSERT INTO "{table}" VALUES ({placeholders})',
-                        [tuple(row[col] for col in columns) for row in rows],
+                        [
+                            tuple(
+                                json.dumps(row[col])
+                                if pool.dialect == "postgresql"
+                                and table == "checkpoints"
+                                and col in {"checkpoint", "metadata"}
+                                else row[col]
+                                for col in columns
+                            )
+                            for row in rows
+                        ],
                     )
         spool.commit()
     finally:
@@ -147,12 +173,41 @@ def restore_preserved_chats(pool: DatabasePool, spool_path: Path) -> tuple[int, 
             kept_threads: set[str] = set()
             kept_company_threads: set[str] = set()
             kept_tasks: set[str] = set()
+            kept_runs: set[str] = set()
+            run_threads: set[str] = set()
+            # A queued run must retain its original workspace fence after a restore.
+            stale_runs: set[str] = set()
+            if _spool_columns(spool, "execution_run_placements"):
+                placements = (
+                    {
+                        str(r[0]): (r[1], r[2])
+                        for r in conn.execute(
+                            "SELECT agent_id,instance_id,version FROM execution_placements"
+                        ).fetchall()
+                    }
+                    if _table_exists(conn, "execution_placements", dialect=dialect)
+                    else {}
+                )
+                for run, agent, instance, version in spool.execute(
+                    "SELECT p.run_id,r.agent_id,p.instance_id,p.placement_version "
+                    "FROM execution_run_placements p JOIN execution_runs r ON r.run_id=p.run_id "
+                    "WHERE r.state NOT IN ('completed','failed','cancelled')"
+                ):
+                    if placements.get(agent) != (instance, version):
+                        stale_runs.add(run)
             for table in CHAT_TABLES_PARENT_FIRST:
                 columns = _spool_columns(spool, table)
                 if not columns or not _table_exists(conn, table, dialect=dialect):
                     continue
                 col_index = {name: i for i, name in enumerate(columns)}
-                placeholders = ", ".join("?" for _ in columns)
+                placeholders = ", ".join(
+                    "CAST(? AS jsonb)"
+                    if dialect == "postgresql"
+                    and table == "checkpoints"
+                    and col in {"checkpoint", "metadata"}
+                    else "?"
+                    for col in columns
+                )
                 col_sql = ", ".join(columns)
                 insert_sql = f"INSERT INTO {table}({col_sql}) VALUES ({placeholders})"
                 cursor = spool.execute(f'SELECT * FROM "{table}"')
@@ -171,6 +226,19 @@ def restore_preserved_chats(pool: DatabasePool, spool_path: Path) -> tuple[int, 
                         if mapped is None:
                             skipped += 1
                             continue
+                        if table.startswith("execution_"):
+                            run = str(mapped[col_index["run_id"]])
+                            if table == "execution_runs" and run not in stale_runs:
+                                kept_runs.add(run)
+                                run_threads.add(str(mapped[col_index["thread_id"]]))
+                            if run not in kept_runs:
+                                skipped += 1
+                                continue
+                        if table in {"checkpoints", "checkpoint_writes", "checkpoint_blobs"}:
+                            thread = str(mapped[col_index["thread_id"]])
+                            if thread not in kept_threads and thread not in run_threads:
+                                skipped += 1
+                                continue
                         if table.startswith("company_runtime_"):
                             if "thread_id" in col_index:
                                 parent = (
@@ -346,6 +414,8 @@ def _remap_chat_row(
             "thread_messages",
             "thread_history_projection",
             "desktop_file_threads",
+            "thread_project_bindings",
+            "retained_session_projections",
         )
         and "thread_id" in col_index
         and str(values[col_index["thread_id"]]) not in kept_threads

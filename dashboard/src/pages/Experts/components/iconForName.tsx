@@ -1,110 +1,72 @@
-/**
- * iconForName — map an expert's ``icon_name`` (a free-form string from the
- * manifest, e.g. ``"cpu"``, ``"trending-up"``, ``"baby"``) to a lucide-react
- * icon node. Returns a sensible default (``Layers``) when the key is missing
- * or unknown so cards never render blank.
- *
- * Ported from finnie's SceneTabContent + Personalization page so the mosswork
- * Experts page presents the same colourful, themed iconography.
- */
+/** Render configured expert icons with mosswork's geometric avatar family. */
 
 import type { ReactNode } from "react";
 import { useEffect, useState } from "react";
 import {
   Sparkles,
-  Globe,
   BookOpen,
   User,
   Rocket,
   Fingerprint,
   FileText,
-  Video,
-  Palette,
-  TrendingUp,
-  PenTool,
-  CandlestickChart,
-  Home,
-  Baby,
-  MessageSquare,
-  Cpu,
-  Server,
   Wrench,
   Heart,
   Layers,
-  Mail,
   Zap,
-  Terminal,
-  ListTodo,
-  Presentation,
-  Activity,
-  HardDrive,
   Bell,
-  BarChart3,
-  Network,
-  ShieldCheck,
-  RefreshCw,
-  Utensils,
-  Coffee,
-  ShoppingBag,
-  Users,
-  Cloudy,
-  Cloud,
-  CloudCog,
-  Laptop,
-  Monitor,
-  Wifi,
-  RadioTower,
-  Satellite,
-  MapPin,
 } from "lucide-react";
 import { useAuthImageSrc } from "../../../hooks/useAuthImageSrc";
 import { needsAuthBlobFetch } from "../../../utils/toolMediaBlocks";
+import { bundledExpertAvatarArtwork } from "../../../utils/bundledExpertAvatars";
+import GeometricAvatarIcon, {
+  type GeometricAvatarName,
+} from "../../../components/GeometricAvatarIcon";
 
-const iconMap: Record<string, (size: number) => ReactNode> = {
-  sparkles: (size) => <Sparkles size={size} />,
-  globe: (size) => <Globe size={size} />,
-  "book-open": (size) => <BookOpen size={size} />,
-  user: (size) => <User size={size} />,
-  users: (size) => <Users size={size} />,
-  rocket: (size) => <Rocket size={size} />,
-  fingerprint: (size) => <Fingerprint size={size} />,
-  "file-text": (size) => <FileText size={size} />,
-  video: (size) => <Video size={size} />,
-  palette: (size) => <Palette size={size} />,
-  "trending-up": (size) => <TrendingUp size={size} />,
-  "pen-tool": (size) => <PenTool size={size} />,
-  "candlestick-chart": (size) => <CandlestickChart size={size} />,
-  home: (size) => <Home size={size} />,
-  baby: (size) => <Baby size={size} />,
-  "message-square": (size) => <MessageSquare size={size} />,
-  cpu: (size) => <Cpu size={size} />,
-  server: (size) => <Server size={size} />,
-  wrench: (size) => <Wrench size={size} />,
-  heart: (size) => <Heart size={size} />,
-  mail: (size) => <Mail size={size} />,
-  zap: (size) => <Zap size={size} />,
-  terminal: (size) => <Terminal size={size} />,
-  "list-todo": (size) => <ListTodo size={size} />,
-  presentation: (size) => <Presentation size={size} />,
-  activity: (size) => <Activity size={size} />,
-  "hard-drive": (size) => <HardDrive size={size} />,
-  "bar-chart-3": (size) => <BarChart3 size={size} />,
-  network: (size) => <Network size={size} />,
-  "shield-check": (size) => <ShieldCheck size={size} />,
-  "refresh-cw": (size) => <RefreshCw size={size} />,
-  utensils: (size) => <Utensils size={size} />,
-  bell: (size) => <Bell size={size} />,
-  coffee: (size) => <Coffee size={size} />,
-  "shopping-bag": (size) => <ShoppingBag size={size} />,
-  cloudy: (size) => <Cloudy size={size} strokeWidth={1.75} />,
-  cloud: (size) => <Cloud size={size} strokeWidth={1.75} />,
-  "cloud-cog": (size) => <CloudCog size={size} strokeWidth={1.75} />,
-  laptop: (size) => <Laptop size={size} strokeWidth={1.75} />,
-  monitor: (size) => <Monitor size={size} strokeWidth={1.75} />,
-  wifi: (size) => <Wifi size={size} strokeWidth={1.75} />,
-  "radio-tower": (size) => <RadioTower size={size} strokeWidth={1.75} />,
-  satellite: (size) => <Satellite size={size} strokeWidth={1.75} />,
-  "map-pin": (size) => <MapPin size={size} strokeWidth={1.75} />,
+const iconMap: Record<string, GeometricAvatarName> = {
+  sparkles: "expert",
+  globe: "compass",
+  "book-open": "teach",
+  user: "user",
+  users: "member",
+  rocket: "expert",
+  fingerprint: "user",
+  "file-text": "teach",
+  video: "laptop",
+  palette: "design",
+  "trending-up": "chart",
+  "pen-tool": "pen",
+  "candlestick-chart": "chart",
+  home: "family",
+  baby: "family",
+  "message-square": "headset",
+  cpu: "coding",
+  server: "cloud",
+  wrench: "wrench",
+  heart: "medical",
+  mail: "headset",
+  zap: "expert",
+  terminal: "terminal",
+  "list-todo": "business",
+  presentation: "learner",
+  activity: "medical",
+  "hard-drive": "terminal",
+  "bar-chart-3": "chart",
+  network: "orchestrator",
+  "shield-check": "shield",
+  "refresh-cw": "wrench",
+  utensils: "business",
+  bell: "headset",
+  coffee: "business",
+  "shopping-bag": "business",
+  cloudy: "cloud",
+  cloud: "cloud",
+  "cloud-cog": "cloud",
+  laptop: "laptop",
+  monitor: "laptop",
+  wifi: "expert",
+  "radio-tower": "expert",
+  satellite: "expert",
+  "map-pin": "compass",
 };
 
 export const EXPERT_ICON_NAMES = Object.keys(iconMap);
@@ -113,12 +75,12 @@ export function iconForName(
   name: string | null | undefined,
   size = 22,
 ): ReactNode {
-  if (!name) return <Layers size={size} />;
-  const fn = iconMap[name];
-  return fn ? fn(size) : <Layers size={size} />;
+  return (
+    <GeometricAvatarIcon name={iconMap[name ?? ""] ?? "expert"} size={size} />
+  );
 }
 
-/** Prefer a remote ``icon_url`` (SkillHub / market) or uploaded avatar over Lucide. */
+/** Prefer a remote ``icon_url`` (SkillHub / market) or uploaded avatar over the geometric icon. */
 export function ExpertIcon({
   iconUrl,
   iconName,
@@ -131,6 +93,28 @@ export function ExpertIcon({
   className?: string;
 }): ReactNode {
   const url = resolveExpertAvatarUrl(iconUrl);
+  const artwork = bundledExpertAvatarArtwork(url);
+  if (artwork) {
+    return (
+      <span
+        className={className}
+        data-expert-avatar="bundled"
+        style={{
+          width: size,
+          height: size,
+          display: "inline-flex",
+          alignItems: "center",
+          justifyContent: "center",
+          flexShrink: 0,
+          borderRadius: "inherit",
+          background:
+            "var(--mosswork-avatar-background, var(--fn-color-brand-light))",
+        }}
+      >
+        <GeometricAvatarIcon name={artwork} size={Math.round(size * 0.67)} />
+      </span>
+    );
+  }
   if (url) {
     return (
       <ExpertIconImage

@@ -187,13 +187,11 @@ export function LocalServiceCard({
         hoverable
         onMouseEnter={onMouseEnter}
         onMouseLeave={onMouseLeave}
-        className={
-          isHover
-            ? `${styles.providerCard} ${styles.hover}`
-            : serviceEnabled
-            ? `${styles.providerCard} ${styles.enabled}`
-            : `${styles.providerCard} ${styles.normal}`
-        }
+        className={[
+          styles.providerCard,
+          serviceEnabled ? styles.enabled : styles.normal,
+          isHover ? styles.hover : "",
+        ].join(" ")}
       >
         <div className={styles.cardContent}>
           <div className={styles.cardHeader}>

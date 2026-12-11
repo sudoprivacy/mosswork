@@ -1,4 +1,5 @@
 import { App } from "antd";
+import { RefreshCw } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
@@ -15,7 +16,7 @@ import {
   prepareClientConfigRefresh,
   reloadClientConfig,
 } from "../../utils/clientConfigUpdate";
-import styles from "./index.module.less";
+import styles from "../UpdateNotice.module.less";
 
 /** Refresh company settings inside the running app; never install or restart. */
 export default function ClientConfigUpdatePrompt() {
@@ -201,27 +202,37 @@ export default function ClientConfigUpdatePrompt() {
   };
 
   return (
-    <section className={styles.banner} role="status" aria-live="polite">
+    <section
+      className={styles.banner}
+      role="status"
+      aria-live="polite"
+      aria-busy={busy || undefined}
+    >
+      <span className={styles.icon}>
+        <RefreshCw size={16} strokeWidth={1.75} aria-hidden />
+      </span>
       <div className={styles.copy}>
         <strong>{t("clientConfig.available")}</strong>
         <span>{notice.message || t("clientConfig.description")}</span>
       </div>
-      <button
-        type="button"
-        className={styles.primary}
-        disabled={busy}
-        onClick={() => void apply()}
-      >
-        {t(busy ? "clientConfig.applying" : "clientConfig.apply")}
-      </button>
-      <button
-        type="button"
-        className={styles.later}
-        disabled={busy}
-        onClick={() => setNotice(null)}
-      >
-        {t("clientConfig.later")}
-      </button>
+      <div className={styles.actions}>
+        <button
+          type="button"
+          className={styles.primary}
+          disabled={busy}
+          onClick={() => void apply()}
+        >
+          {t(busy ? "clientConfig.applying" : "clientConfig.apply")}
+        </button>
+        <button
+          type="button"
+          className={styles.secondary}
+          disabled={busy}
+          onClick={() => setNotice(null)}
+        >
+          {t("clientConfig.later")}
+        </button>
+      </div>
     </section>
   );
 }

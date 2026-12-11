@@ -161,6 +161,7 @@ class InviteService:
         display_name: str | None,
         locale: str | None,
         register_user: Callable[[User], None],
+        queue_default_expert: bool = False,
         email: str | None = None,
     ) -> User:
         from octop.infra.users.email import parse_optional_email
@@ -190,6 +191,7 @@ class InviteService:
                 locale=loc,
                 email=normalized_email,
                 account_role=account_role,
+                queue_default_expert=queue_default_expert,
                 permissions=perm_list,
                 policies=policy_pairs,
                 role_name=role_name,

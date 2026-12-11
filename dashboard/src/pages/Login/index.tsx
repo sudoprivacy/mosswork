@@ -43,6 +43,7 @@ import { isCompanyDesktop } from "../../api/desktopRuntime";
 import ClientDownloads from "./ClientDownloads";
 import { enterpriseReturn } from "./enterpriseReturn";
 import styles from "./Login.module.less";
+import LoginIntro from "./LoginIntro";
 
 function providerLabel(
   provider: OauthProviderStatus,
@@ -481,33 +482,30 @@ export function StandaloneLoginPage() {
 
   return (
     <div
+      className={styles.signInPage}
       style={{
         height: "100dvh",
         overflowY: "auto",
         boxSizing: "border-box",
-        display: "flex",
-        alignItems: "flex-start",
-        justifyContent: "center",
         padding:
           "max(24px, env(safe-area-inset-top, 0px)) max(16px, env(safe-area-inset-right, 0px)) max(24px, env(safe-area-inset-bottom, 0px)) max(16px, env(safe-area-inset-left, 0px))",
         background: "var(--fn-bg-layout)",
         transition: "background var(--fn-transition)",
       }}
     >
+      <LoginIntro />
       <div
         style={{
           width: "100%",
-          maxWidth: 360,
+          maxWidth: 400,
           padding: "40px 28px 32px",
           background: "var(--fn-bg-elevated)",
-          borderRadius: 12,
-          boxShadow: "var(--fn-shadow-lg)",
+          borderRadius: 6,
           border: "1px solid var(--fn-border-primary)",
           display: "flex",
           flexDirection: "column",
           alignItems: "center",
           gap: 16,
-          margin: "auto 16px",
         }}
       >
         <div
@@ -521,7 +519,7 @@ export function StandaloneLoginPage() {
         >
           <LanguageSwitcher guest />
         </div>
-        <BrandLockup showEnterprise />
+        <BrandLockup showEnterprise className={styles.signInFormBrand} />
 
         {isCompanyDesktop() ? (
           <>

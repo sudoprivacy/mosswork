@@ -156,8 +156,10 @@ interface HighlightedCodeProps {
 
 const plainCodeStyle: CSSProperties = {
   margin: 0,
-  borderRadius: "0 0 8px 8px",
+  fontFamily: "var(--fn-font-family-mono)",
+  borderRadius: "0 0 6px 6px",
   fontSize: 13,
+  lineHeight: 1.6,
   padding: "12px 16px",
   overflow: "auto",
 };
@@ -208,10 +210,13 @@ export function HighlightedCode({
       style={highlightStyle}
       language={language.toLowerCase()}
       PreTag="div"
+      codeTagProps={{ style: { fontFamily: "var(--fn-font-family-mono)" } }}
       customStyle={{
         margin: 0,
-        borderRadius: "0 0 8px 8px",
+        fontFamily: "var(--fn-font-family-mono)",
+        borderRadius: "0 0 6px 6px",
         fontSize: 13,
+        lineHeight: 1.6,
         padding: "12px 16px",
       }}
     >

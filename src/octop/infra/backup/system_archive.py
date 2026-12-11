@@ -30,7 +30,7 @@ from octop.infra.backup.chats import (
     strip_chat_tables_from_sqlite_file,
 )
 from octop.infra.backup.manifest import MANIFEST_VERSION, AgentBackupEntry, BackupManifest
-from octop.infra.backup.pg_dump import dump_postgres, restore_postgres
+from octop.infra.backup.pg_dump import dump_postgres, memory_schemas, restore_postgres
 from octop.infra.backup.snapshot import (
     capture_jwt_secret_from_pool,
     capture_users_from_pool,
@@ -279,7 +279,9 @@ def create_system_backup(
                 dump_postgres(
                     db_config.postgresql_conninfo(),
                     db_dest,
-                    exclude_table_data=() if include_chats else CHAT_TABLES_CHILD_FIRST,
+                    exclude_table_data=()
+                    if include_chats
+                    else (*CHAT_TABLES_CHILD_FIRST, *(f"{ns}.*" for ns in memory_schemas(pool))),
                 )
             else:
                 assert isinstance(pool, SqlitePool)
@@ -565,7 +567,11 @@ def restore_system_backup(
 
         ownership_remap: dict[str, int] | None = None
         if pool.dialect == "postgresql":
-            restore_postgres(db_config.postgresql_conninfo(), db_path)
+            restore_postgres(
+                db_config.postgresql_conninfo(),
+                db_path,
+                preserve_memory=not manifest.includes_chats,
+            )
         else:
             if isinstance(pool, SqlitePool):
                 restore_sqlite_into_pool(db_path, pool)

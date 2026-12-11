@@ -29,6 +29,7 @@ export interface AutoBackupSettings {
   include_knowledge: boolean;
   include_chats: boolean;
   scheduled?: boolean;
+  control_archives?: boolean;
 }
 
 export interface CreateBackupOptions {
@@ -49,6 +50,9 @@ export interface BackupStatusResponse {
 
 export const backupApi = {
   listBackups: () => request<BackupListResponse>("/admin/backup/list"),
+
+  listControlArchives: () =>
+    request<BackupListResponse>("/admin/backup/auto/files"),
 
   getStatus: () => request<BackupStatusResponse>("/admin/backup/status"),
 
@@ -81,8 +85,12 @@ export const backupApi = {
       body: JSON.stringify(options),
     }),
 
-  downloadBackup: (filename: string): Promise<Blob> =>
-    requestBlob(`/admin/backup/files/${encodeURIComponent(filename)}`),
+  downloadBackup: (filename: string, control = false): Promise<Blob> =>
+    requestBlob(
+      `/admin/backup/${control ? "auto/" : ""}files/${encodeURIComponent(
+        filename,
+      )}`,
+    ),
 
   restoreBackup: (
     filename: string,
@@ -102,10 +110,15 @@ export const backupApi = {
     );
   },
 
-  deleteBackup: (filename: string) =>
-    request<void>(`/admin/backup/files/${encodeURIComponent(filename)}`, {
-      method: "DELETE",
-    }),
+  deleteBackup: (filename: string, control = false) =>
+    request<void>(
+      `/admin/backup/${control ? "auto/" : ""}files/${encodeURIComponent(
+        filename,
+      )}`,
+      {
+        method: "DELETE",
+      },
+    ),
 
   /** Upload archive into backups dir (does not restore). */
   uploadBackup: (

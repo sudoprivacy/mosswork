@@ -1,12 +1,9 @@
 .markdownBody {
-  line-height: 1.7;
+  font-family: var(--fn-font-family);
+  line-height: 1.8;
   word-break: break-word;
-  font-size: 15px;
+  font-size: 16px;
   color: var(--fn-text-primary);
-
-  @media (max-width: 767px) {
-    font-size: 16px;
-  }
 
   > :first-child {
     margin-top: 0;
@@ -22,54 +19,69 @@
   h4,
   h5,
   h6 {
-    margin-top: 1em;
-    margin-bottom: 0.5em;
-    font-weight: 600;
+    margin: 24px 0 12px;
+    font-weight: 650;
     line-height: 1.4;
+    color: var(--fn-text-primary);
   }
 
   h1 {
-    font-size: 1.5em;
+    font-size: 22px;
   }
   h2 {
-    font-size: 1.3em;
+    font-size: 19px;
   }
   h3 {
-    font-size: 1.17em;
+    font-size: 17px;
+  }
+  h4,
+  h5,
+  h6 {
+    font-size: 16px;
   }
 
   p {
-    margin: 0.5em 0;
+    margin: 0 0 14px;
   }
 
   ul,
   ol {
-    padding-left: 1.5em;
-    margin: 0.5em 0;
+    padding-left: 24px;
+    margin: 12px 0 16px;
   }
 
   li {
-    margin: 0.25em 0;
+    padding-left: 2px;
+    margin: 6px 0;
 
-    // GFM task list checkbox
+    > p {
+      margin: 4px 0;
+    }
+    > ul,
+    > ol {
+      margin: 6px 0;
+    }
+
     input[type="checkbox"] {
-      margin-right: 6px;
+      margin-right: 8px;
     }
   }
 
   blockquote {
-    margin: 0.5em 0;
-    padding: 4px 12px;
-    border-left: 3px solid var(--fn-border-primary);
-    color: var(--fn-text-tertiary);
-    background: var(--fn-bg-secondary);
-    border-radius: 0 4px 4px 0;
+    margin: 16px 0;
+    padding: 8px 16px;
+    border-left: 2px solid var(--fn-border-strong);
+    color: var(--fn-text-secondary);
+
+    > :last-child {
+      margin-bottom: 0;
+    }
   }
 
   hr {
     border: none;
-    border-top: 1px solid var(--fn-border-secondary);
-    margin: 1em 0;
+    border-top: 1px solid var(--fn-border-primary);
+    margin: 24px 0;
   }
 
   img {
@@ -78,10 +90,17 @@
   }
 
   a {
-    color: var(--fn-primary);
-    text-decoration: none;
+    color: var(--fn-text-brand);
+    text-decoration: underline;
+    text-decoration-color: color-mix(
+      in srgb,
+      var(--fn-text-brand) 35%,
+      transparent
+    );
+    text-underline-offset: 3px;
+
     &:hover {
-      text-decoration: underline;
+      text-decoration-color: currentColor;
     }
   }
 }
@@ -91,7 +110,7 @@
   padding: 2px 6px;
   border-radius: 4px;
   background: var(--fn-bg-tertiary, rgba(0, 0, 0, 0.06));
-  font-family: "SFMono-Regular", Consolas, "Liberation Mono", Menlo, monospace;
+  font-family: var(--fn-font-family-mono);
   font-size: 0.9em;
   color: var(--fn-text-secondary);
 }
@@ -99,18 +118,18 @@
 /* ---- Code block ---- */
 .codeBlockWrapper {
   margin: 0.75em 0;
-  border-radius: 8px;
+  border-radius: 6px;
   overflow: hidden;
-  border: 1px solid var(--fn-border-secondary);
+  border: 1px solid var(--fn-border-primary);
 }
 
 .codeBlockHeader {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 4px 12px;
+  padding: 8px 12px;
   background: var(--fn-bg-tertiary, rgba(0, 0, 0, 0.04));
-  border-bottom: 1px solid var(--fn-border-secondary);
+  border-bottom: 1px solid var(--fn-border-primary);
   font-size: 12px;
 }
 
@@ -144,7 +163,7 @@
 
 .codeBlockLang {
   color: var(--fn-text-tertiary);
-  font-family: "SFMono-Regular", Consolas, monospace;
+  font-family: var(--fn-font-family-mono);
   text-transform: lowercase;
 }
 
@@ -172,12 +191,12 @@
 .codeBlock {
   margin: 0.75em 0;
   padding: 12px 16px;
-  border-radius: 8px;
+  border-radius: 6px;
   background: var(--fn-bg-secondary);
-  border: 1px solid var(--fn-border-secondary);
+  border: 1px solid var(--fn-border-primary);
   overflow-x: auto;
   font-size: 13px;
-  font-family: "SFMono-Regular", Consolas, "Liberation Mono", Menlo, monospace;
+  font-family: var(--fn-font-family-mono);
 
   code {
     background: none;
@@ -191,8 +210,8 @@
   margin: 0.75em 0;
   padding: 16px;
   background: var(--fn-bg-secondary);
-  border: 1px solid var(--fn-border-secondary);
-  border-radius: 8px;
+  border: 1px solid var(--fn-border-primary);
+  border-radius: 6px;
   overflow-x: auto;
   text-align: center;
 
@@ -206,19 +225,19 @@
 .tableWrapper {
   margin: 0.75em 0;
   overflow-x: auto;
-  border-radius: 8px;
-  border: 1px solid var(--fn-border-secondary);
+  border-radius: 6px;
+  border: 1px solid var(--fn-border-primary);
 
   table {
     width: 100%;
     border-collapse: collapse;
-    font-size: 13px;
+    font-size: 14px;
 
     th,
     td {
-      padding: 8px 12px;
+      padding: 10px 14px;
       text-align: left;
-      border-bottom: 1px solid var(--fn-border-secondary);
+      border-bottom: 1px solid var(--fn-border-primary);
     }
 
     th {

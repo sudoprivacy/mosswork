@@ -26,6 +26,11 @@ def _denied() -> MossworkError:
     return MossworkError(ErrorCode.FORBIDDEN, "runtime_grant_denied")
 
 
+def team_target(path: str) -> str | None:
+    match = re.fullmatch(r"/api/teams/([^/]+)/?", path)
+    return match[1] if match and match[1] != "template" else None
+
+
 def _check_target(agent: str, path: str, method: str) -> None:
     if (
         method not in {"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "WEBSOCKET"}
@@ -34,6 +39,11 @@ def _check_target(agent: str, path: str, method: str) -> None:
         or any(segment in {"", ".", ".."} for segment in path[1:].removesuffix("/").split("/"))
     ):
         raise _denied()
+    team = team_target(path)
+    if team is not None:
+        if team != agent or method not in {"GET", "PATCH", "DELETE"}:
+            raise _denied()
+        return
     match = re.match(r"^/api/(?:plugins/)?agents/([^/]+)(?:/|$)", path)
     if (
         not match
@@ -70,22 +80,41 @@ def _public_key() -> Ed25519PublicKey:
         raise MossworkError(ErrorCode.RUNTIME_UNAVAILABLE, "runtime_grant_key_unavailable") from exc
 
 
+async def _grant_subject(
+    server: Any, user: int, agent: str, path: str, method: str
+) -> tuple[int, int]:
+    # These management handlers allow an administrator to act on the owner's instance.
+    team = team_target(path)
+    if team or (method == "GET" and path.rstrip("/") == f"/api/agents/{agent}/status"):
+        row = await server.management_io.run(server.services.agent_repo.get, agent)
+        if row is None or row.user_id is None or (team and row.kind != "team"):
+            raise MossworkError(ErrorCode.NOT_FOUND, "Expert not available")
+        if row.user_id != user:
+            actor = await server.management_io.run(server.user_manager.get_by_id, user)
+            if actor is None or not actor.is_admin:
+                raise MossworkError(ErrorCode.NOT_FOUND, "Expert not available")
+            return int(row.user_id), int(row.id)
+    return user, await authorize_instance(server, user, agent)
+
+
 async def issue_runtime_grant(
     server: Any, *, user: int, agent: str, path: str, method: str
 ) -> dict[str, Any]:
     _check_target(agent, path, method)
-    instance = await authorize_instance(server, user, agent)
+    owner, instance = await _grant_subject(server, user, agent, path, method)
 
     def issue() -> dict[str, Any]:
-        placement = server.services.execution_repo.runtime_grant(user, agent)
+        placement = server.services.execution_repo.runtime_grant(owner, agent)
         if (placement["user_id"], placement["agent_id"], placement["instance_id"]) != (
-            user,
+            owner,
             agent,
             instance,
         ):
             raise _denied()
         now = int(time.time())
         claims = {name: placement[name] for name in _BINDINGS}
+        if owner != user:
+            claims["actor_id"] = user
         claims.update(iss=_ISSUER, aud=_AUDIENCE, iat=now, exp=now + _TTL, path=path, method=method)
         token = jwt.encode(claims, _private_key(), algorithm="EdDSA")
         return {"token": token, "origin": placement["origin"], "expires_at": now + _TTL}
@@ -126,7 +155,7 @@ async def verify_runtime_grant(
             or type(claims["exp"]) is not int
             or not 0 < claims["exp"] - claims["iat"] <= _TTL
             or (
-                claims["user_id"],
+                claims.get("actor_id", claims["user_id"]),
                 claims["agent_id"],
                 claims["node_id"],
                 claims["incarnation"],
@@ -139,10 +168,11 @@ async def verify_runtime_grant(
         return claims
 
     claims = await server.management_io.run(decode)
-    if await authorize_instance(server, user, agent) != claims["instance_id"]:
+    owner, instance = await _grant_subject(server, user, agent, path, method)
+    if (owner, instance) != (claims["user_id"], claims["instance_id"]):
         raise _denied()
     placement = await server.management_io.run(
-        server.services.execution_repo.runtime_grant, user, agent
+        server.services.execution_repo.runtime_grant, owner, agent
     )
     if any(claims[name] != placement[name] for name in _BINDINGS) or claims["exp"] <= time.time():
         raise _denied()

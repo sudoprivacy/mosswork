@@ -5,7 +5,7 @@
   position: relative;
   height: 100%;
   flex-shrink: 0;
-  background: var(--fn-bg-elevated, #fff);
+  background: var(--fn-sidebar-bg);
 }
 
 .sidebar {
@@ -15,7 +15,7 @@
   display: flex;
   flex-direction: column;
   position: relative;
-  background: var(--fn-bg-sidebar);
+  background: var(--fn-sidebar-bg);
   border-right: none;
   transition:
     width var(--fn-transition),
@@ -80,7 +80,7 @@
   &:hover::after,
   &.sidebarResizeHandleActive::after {
     opacity: 1;
-    background: #1890ff;
+    background: var(--fn-color-brand);
   }
 }
 

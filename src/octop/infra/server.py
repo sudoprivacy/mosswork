@@ -962,6 +962,8 @@ class MossworkServer:
                 cron_mgr.resume()
                 await proactive_scheduler.start_all()
             await self.runtime_shards.start()
+            if central:
+                await registry.publish_existing_team_directory()
 
         # Resume Bridge links that opted into auto-reconnect (best-effort).
         async def _resume_bridges() -> None:

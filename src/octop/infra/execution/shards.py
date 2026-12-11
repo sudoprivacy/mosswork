@@ -181,6 +181,37 @@ class RuntimeShards:
                 pressure = await self.service.io.run(self.repo.sandbox_pressure, self.node)
         return removed
 
+    async def bootstrap_invited_expert(self) -> None:
+        from octop.infra.agents.experts.default_agent import (
+            bootstrap_default_agent,
+            user_policy_workspace_root,
+        )
+        from octop.infra.users.expert_access import ExpertAccess
+
+        work = await self.service.io.run(
+            self.repo.claim_invited_expert, self.node, self.incarnation
+        )
+        if work is None:
+            return
+        user, agent = work
+        services = self.server.services
+        account = await self.service.io.run(services.user_repo.get, user)
+        if (
+            account
+            and not account.disabled
+            and not await self.service.io.run(ExpertAccess(services).assigned_only, user)
+        ):
+            root = await self.service.io.run(user_policy_workspace_root, self.server, user)
+            await bootstrap_default_agent(
+                self.server.app_runtime.agent_registry,
+                self.server.expert_catalog,
+                user_id=user,
+                agent_id=agent,
+                locale=account.locale,
+                root_dir=root,
+            )
+        await self.service.io.run(services.settings_repo.delete, f"invite.default.{user}.{agent}")
+
     async def _sweep(self) -> None:
         while True:
             await asyncio.sleep(min(5, self.idle_seconds))
@@ -195,6 +226,8 @@ class RuntimeShards:
                 await self.refresh_configuration()
                 for agent in tuple(registry._runtime_config_dirty):
                     await registry.reload(agent)
+                if self.service.node_channel is not None:
+                    await self.bootstrap_invited_expert()
             except Exception:
                 logger.exception("runtime refresh/reclamation failed; will retry")
 

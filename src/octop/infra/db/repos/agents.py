@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
 
 from octop.infra.db.pool import DatabasePool
 from octop.infra.db.repos._base import UNSET, DbRow, bool_int, map_rows, now_ts, optional_updates
+from octop.infra.db.repos.settings import SettingsRepo
 from octop.infra.db.retention import assert_agent_deletable
 
 
@@ -167,6 +169,36 @@ class AgentRepo:
             r = conn.execute("SELECT * FROM agents WHERE agent_id = ?", (agent_id,)).fetchone()
         return AgentRow.from_row(r) if r else None
 
+    # Worker-owned workspace facts for the Control directory. The row PK keeps
+    # a deleted/recreated public agent ID from inheriting the previous display.
+    def directory_bootstrapped(self, row_id: int) -> bool:
+        return SettingsRepo(self._db).get(f"agent.directory.{row_id}.bootstrapped") == "1"
+
+    def record_bootstrapped(self, row_id: int, ready: bool) -> None:
+        SettingsRepo(self._db).set(f"agent.directory.{row_id}.bootstrapped", "1" if ready else "0")
+
+    def record_directory_members(self, row_id: int, members: list[str]) -> None:
+        SettingsRepo(self._db).set(f"agent.directory.{row_id}.members", json.dumps(members))
+
+    def directory_members_snapshot(self, row_id: int) -> str | None:
+        return SettingsRepo(self._db).get(f"agent.directory.{row_id}.members")
+
+    def refresh_directory_members(
+        self, row_id: int, members: list[str], previous: str | None
+    ) -> bool:
+        with self._db.transaction() as conn:
+            updated = conn.execute(
+                "INSERT INTO settings(key,value) SELECT ?,? FROM agents WHERE id=? "
+                "ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE settings.value=?",
+                (f"agent.directory.{row_id}.members", json.dumps(members), row_id, previous),
+            )
+            return bool(updated.rowcount)
+
+    def directory_teams(self) -> list[AgentRow]:
+        with self._db.connect() as conn:
+            rows = conn.execute("SELECT * FROM agents WHERE kind='team' AND enabled=1").fetchall()
+        return map_rows(rows, AgentRow)
+
     def list_by_user(self, user_id: int, *, include_disabled: bool = True) -> list[AgentRow]:
         sql = "SELECT * FROM agents WHERE user_id = ?"
         if not include_disabled:
@@ -305,4 +337,11 @@ class AgentRepo:
     def delete(self, agent_id: str) -> None:
         with self._db.transaction() as conn:
             assert_agent_deletable(conn, agent_id)
+            row = conn.execute("SELECT id FROM agents WHERE agent_id=?", (agent_id,)).fetchone()
+            if row is not None:
+                prefix = f"agent.directory.{row['id']}."
+                conn.execute(
+                    "DELETE FROM settings WHERE key IN (?,?)",
+                    (prefix + "bootstrapped", prefix + "members"),
+                )
             conn.execute("DELETE FROM agents WHERE agent_id = ?", (agent_id,))

@@ -86,6 +86,7 @@ import ExpertComposerDefaultsFields from "./ExpertComposerDefaultsFields";
 import SkillCatalogDrawer from "./SkillCatalogDrawer";
 import SubagentCatalogDrawer from "./SubagentCatalogDrawer";
 import styles from "../index.module.less";
+import configStyles from "../../../components/ConfigurationDrawer.module.less";
 
 interface AgentDetail {
   id: string;
@@ -1397,18 +1398,19 @@ export default function EditAgentDrawer({
 
   return (
     <Drawer
+      rootClassName={`${styles.expertConfigDrawer} ${configStyles.drawer}`}
       open={open}
       title={t("experts.editExpert")}
-      width="calc(100vw - var(--fn-sidebar-width))"
+      width="min(1280px, calc(100vw - 32px))"
       onClose={onClose}
       destroyOnHidden
       footer={
-        <div style={{ display: "flex", gap: 8, justifyContent: "flex-end" }}>
+        <div className={styles.drawerFooter}>
           <button className={styles.drawerCancelBtn} onClick={onClose}>
             {t("common.cancel")}
           </button>
           <button
-            className={styles.drawerSaveBtn}
+            className={styles.drawerTestBtn}
             onClick={() => {
               void saveRef.current?.(true);
             }}

@@ -1,7 +1,7 @@
 // dashboard/src/pages/Experts/components/ExpertCard.tsx
 import { memo } from "react";
 import { useTranslation } from "react-i18next";
-import { CheckCircle } from "lucide-react";
+import { ArrowUpRight, CheckCircle } from "lucide-react";
 import { pickLocale } from "../../../utils/localizedText";
 import { ExpertIcon, resolveExpertAvatarUrl } from "./iconForName";
 import type { QuickPrompt } from "./welcomeManifest";
@@ -41,8 +41,9 @@ export const ExpertCard = memo(function ExpertCard({
   const hasPortrait = Boolean(portraitUrl);
 
   return (
-    <div
-      className={styles.expertTemplateCard}
+    <button
+      type="button"
+      className={styles.expertLibraryEntry}
       onClick={() => onCreate(expert)}
       style={
         {
@@ -50,47 +51,43 @@ export const ExpertCard = memo(function ExpertCard({
         } as React.CSSProperties
       }
     >
-      {/* Icon + title */}
-      <div className={styles.expertTemplateHeader}>
-        <div
-          className={`${styles.agentCardIcon} ${
-            hasPortrait ? styles.agentCardPortrait : ""
-          }`}
-          style={
-            hasPortrait
-              ? undefined
-              : {
-                  color: accent,
-                  background: `${accent}18`,
-                }
-          }
-        >
-          <ExpertIcon
-            iconUrl={portraitUrl}
-            iconName={expert.icon_name}
-            size={hasPortrait ? 44 : 20}
-          />
-        </div>
-        <div className={styles.agentCardTitleBlock}>
-          <div className={styles.agentCardName}>{label}</div>
+      <div
+        className={`${styles.agentCardIcon} ${
+          hasPortrait ? styles.agentCardPortrait : ""
+        }`}
+        style={
+          hasPortrait
+            ? undefined
+            : {
+                color: accent,
+                background: `${accent}18`,
+              }
+        }
+      >
+        <ExpertIcon
+          iconUrl={portraitUrl}
+          iconName={expert.icon_name}
+          size={hasPortrait ? 44 : 28}
+        />
+      </div>
+      <div className={styles.expertLibraryBody}>
+        <div className={styles.agentCardName}>{label}</div>
+        <div className={styles.expertLibraryDescription}>
+          {desc || "\u00a0"}
         </div>
       </div>
-
-      {/* Description */}
-      <div className={styles.agentCardDesc}>{desc || "\u00a0"}</div>
-
-      {/* Footer */}
-      <div className={styles.expertCardFooter}>
-        <div className={styles.expertCardHint}>
-          {t("experts.createFromTemplate")}
-        </div>
+      <div className={styles.expertLibraryAction}>
         {isInstalled && (
           <div className={styles.expertInstalledLabel}>
             <CheckCircle size={12} />
             {t("experts.installedBadge")}
           </div>
         )}
+        <span className={styles.expertLibraryCreate}>
+          {t("experts.createFromTemplate")}
+          <ArrowUpRight size={16} aria-hidden />
+        </span>
       </div>
-    </div>
+    </button>
   );
 });

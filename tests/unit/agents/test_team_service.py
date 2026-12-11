@@ -35,6 +35,9 @@ class _PathWorkspace:
             return None
         return target.read_text(encoding="utf-8")
 
+    async def aread_text(self, path: str) -> str | None:
+        return self.read_text(path)
+
     def write_text(self, path: str, content: str, *, force: bool = False) -> None:
         target = self.root / path
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -156,11 +159,43 @@ def test_roster_lives_in_workspace_manifest(team_env: dict[str, object]) -> None
     assert [item["agent_id"] for item in listed[0]["members"]] == ["a", "b"]
     teams.replace_members("host", ["a", "missing", "other-team", "b"])
     assert teams.member_ids("host") == ["a", "missing", "other-team", "b"]
-    assert teams.visible_member_ids("host") == ["a", "b"]
+    assert [m.agent_id for m in teams.visible_members(team_env["agents"].get("host"))] == ["a", "b"]
     host = team_env["agents"].get("host")
     assert host is not None
     assert teams.team_payload(host)["member_ids"] == ["a", "b"]
     assert teams.team_payload(host)["icon_url"] == TEAM_AVATAR_URL
+
+
+async def test_control_directory_backfills_existing_team_without_overwriting_edits(team_env):
+    agents, teams = team_env["agents"], team_env["teams"]
+    row = agents.get("host")
+    workspace = team_env["workspace_for"]("host")
+    manifest = ".mosswork/manifest.json"
+    await teams.publish_directory_members(row, workspace)
+    assert agents.directory_members_snapshot(row.id) is None
+    workspace.write_text(manifest, json.dumps({"members": ["b", "missing", "other-team", "a"]}))
+    await teams.publish_directory_members(row, workspace)
+    assert row in agents.directory_teams()
+    assert teams.team_payload(row, directory=True)["member_ids"] == ["b", "a"]
+    workspace.write_text(manifest, json.dumps({"members": ["c", "b"]}))
+    await teams.publish_directory_members(row, workspace)
+    assert teams.team_payload(row, directory=True)["member_ids"] == ["c", "b"]
+    stale = agents.directory_members_snapshot(row.id)
+    teams.replace_members("host", ["a", "c"])
+    assert not agents.refresh_directory_members(row.id, ["b", "a"], stale)
+    assert teams.team_payload(row, directory=True)["member_ids"] == ["a", "c"]
+    agents.delete("a")
+    assert teams.team_payload(row, directory=True)["member_ids"] == ["c"]
+    outsider = UserRepo(agents._db).create(username="other", password_hash="h", role="user")
+    agents.create(agent_id="a", user_id=outsider, name="Unrelated")
+    assert teams.team_payload(row, directory=True)["member_ids"] == ["c"]
+    agents.record_bootstrapped(row.id, True)
+    agents.delete("host")
+    agents.create(agent_id="host", user_id=1, name="New host", kind="team")
+    fresh = agents.get("host")
+    assert fresh.id != row.id
+    assert agents.directory_members_snapshot(fresh.id) is None
+    assert not agents.directory_bootstrapped(fresh.id)
 
 
 def test_team_icon_url_falls_back_to_cartoon() -> None:
@@ -190,3 +225,16 @@ async def test_seed_team_template_writes_mosswork_manifest() -> None:
     data = json.loads(raw.decode("utf-8"))
     assert data["kind"] == "team"
     assert data["members"] == ["a", "b"]
+
+
+def test_directory_serializes_each_checked_member_once(team_env, monkeypatch):
+    from unittest.mock import Mock
+
+    teams, agents = team_env["teams"], team_env["agents"]
+    team = agents.get("host")
+    agents.record_directory_members(team.id, ["a", "b"])
+    read = Mock(wraps=teams._repos.agent_repo.get)
+    monkeypatch.setattr(teams._repos.agent_repo, "get", read)
+    payload = teams.team_payload(team, directory=True)
+    assert payload["member_ids"] == [m["agent_id"] for m in payload["members"]] == ["a", "b"]
+    assert [call.args[0] for call in read.call_args_list] == ["a", "b"]

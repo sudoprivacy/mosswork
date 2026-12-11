@@ -302,9 +302,17 @@ async def logout(
     await asyncio.to_thread(
         server.services.communication_identity_repo.revoke_session, session, expires
     )
-    if server.devices is not None:
-        await server.devices.revoke_session(session)
-    server.services.audit_repo.write(actor=user.username, action="auth.logout")
+    devices = getattr(server, "devices", None)
+    if devices is None:
+        # Control shares device credentials with Workers but owns no live sockets.
+        await asyncio.to_thread(
+            server.services.device_repo.revoke_session, session, int(time.time())
+        )
+    else:
+        await devices.revoke_session(session)
+    await asyncio.to_thread(
+        server.services.audit_repo.write, actor=user.username, action="auth.logout"
+    )
     return Response(status_code=204)
 
 

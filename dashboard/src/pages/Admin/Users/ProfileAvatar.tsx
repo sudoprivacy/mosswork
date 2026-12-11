@@ -6,26 +6,10 @@ import {
   type CSSProperties,
 } from "react";
 import { Button } from "antd";
-import {
-  Award,
-  BookOpen,
-  Briefcase,
-  ChartColumn,
-  FlaskConical,
-  GraduationCap,
-  Headset,
-  ImagePlus,
-  Laptop,
-  Palette,
-  PenLine,
-  Scale,
-  SquareUser,
-  Stethoscope,
-  Terminal,
-  UserRound,
-  Wrench,
-  type LucideIcon,
-} from "lucide-react";
+import { ImagePlus } from "lucide-react";
+import GeometricAvatarIcon, {
+  type GeometricAvatarName,
+} from "../../../components/GeometricAvatarIcon";
 import { useTranslation } from "react-i18next";
 import { message } from "@/utils/antdMessage";
 import { request, requestUpload } from "../../../api/request";
@@ -40,126 +24,92 @@ export type AvatarKind = "user" | "role";
 interface AvatarPreset {
   id: string;
   labelKey: string;
-  bg: string;
-  fg: string;
-  Icon: LucideIcon;
+  artwork: GeometricAvatarName;
 }
 
 const USER_PRESETS: AvatarPreset[] = [
   {
     id: "user",
+    artwork: "user",
     labelKey: "adminUsers.avatarIconUser",
-    bg: "#e8f1ff",
-    fg: "#175cd3",
-    Icon: UserRound,
   },
   {
     id: "business",
+    artwork: "business",
     labelKey: "adminUsers.avatarIconBusiness",
-    bg: "#fff4d6",
-    fg: "#b54708",
-    Icon: Briefcase,
   },
   {
     id: "research",
+    artwork: "research",
     labelKey: "adminUsers.avatarIconResearch",
-    bg: "#f4ebff",
-    fg: "#6941c6",
-    Icon: FlaskConical,
   },
   {
     id: "medical",
+    artwork: "medical",
     labelKey: "adminUsers.avatarIconMedical",
-    bg: "#ffe4e8",
-    fg: "#c01048",
-    Icon: Stethoscope,
   },
   {
     id: "laptop",
+    artwork: "laptop",
     labelKey: "adminUsers.avatarIconLaptop",
-    bg: "#e0f2fe",
-    fg: "#026aa2",
-    Icon: Laptop,
   },
   {
     id: "teach",
+    artwork: "teach",
     labelKey: "adminUsers.avatarIconTeach",
-    bg: "#f3e8dd",
-    fg: "#93370d",
-    Icon: BookOpen,
   },
   {
     id: "design",
+    artwork: "design",
     labelKey: "adminUsers.avatarIconDesign",
-    bg: "#fce7f6",
-    fg: "#c11574",
-    Icon: Palette,
   },
   {
     id: "learner",
+    artwork: "learner",
     labelKey: "adminUsers.avatarIconLearner",
-    bg: "#fef7c3",
-    fg: "#a15c07",
-    Icon: GraduationCap,
   },
 ];
 
 const ROLE_PRESETS: AvatarPreset[] = [
   {
     id: "member",
+    artwork: "member",
     labelKey: "adminUsers.avatarIconMember",
-    bg: "",
-    fg: "",
-    Icon: SquareUser,
   },
   {
     id: "award",
+    artwork: "award",
     labelKey: "adminUsers.avatarIconAward",
-    bg: "",
-    fg: "",
-    Icon: Award,
   },
   {
     id: "terminal",
+    artwork: "terminal",
     labelKey: "adminUsers.avatarIconTerminal",
-    bg: "",
-    fg: "",
-    Icon: Terminal,
   },
   {
     id: "pen",
+    artwork: "pen",
     labelKey: "adminUsers.avatarIconPen",
-    bg: "",
-    fg: "",
-    Icon: PenLine,
   },
   {
     id: "chart",
+    artwork: "chart",
     labelKey: "adminUsers.avatarIconChart",
-    bg: "",
-    fg: "",
-    Icon: ChartColumn,
   },
   {
     id: "headset",
+    artwork: "headset",
     labelKey: "adminUsers.avatarIconHeadset",
-    bg: "",
-    fg: "",
-    Icon: Headset,
   },
   {
     id: "wrench",
+    artwork: "wrench",
     labelKey: "adminUsers.avatarIconWrench",
-    bg: "",
-    fg: "",
-    Icon: Wrench,
   },
   {
     id: "scale",
+    artwork: "scale",
     labelKey: "adminUsers.avatarIconScale",
-    bg: "",
-    fg: "",
-    Icon: Scale,
   },
 ];
 
@@ -205,13 +155,17 @@ export function ProfileAvatar({
   const { src, loadState } = useAuthImageSrc(trimmed);
   const photo = Boolean(trimmed) && loadState === "ready" && Boolean(src);
   const preset = resolveAvatarPreset(kind, icon ?? defaultIcon);
-  const tinted = !photo && kind !== "role";
-  const style: CSSProperties | undefined = tinted
-    ? { background: preset.bg, color: preset.fg }
-    : undefined;
+  const style: CSSProperties | undefined =
+    !photo && kind === "user"
+      ? { background: "var(--fn-bg-secondary)" }
+      : undefined;
   return (
     <span className={className} style={style}>
-      {photo ? <img src={src} alt="" /> : <preset.Icon />}
+      {photo ? (
+        <img src={src} alt="" />
+      ) : (
+        <GeometricAvatarIcon name={preset.artwork} />
+      )}
     </span>
   );
 }
@@ -346,7 +300,7 @@ export function ProfileAvatarPicker({
       <div className={styles.avatarPresetGrid}>
         {presets.map((preset, index) => {
           const selected =
-            !hasPhoto && (index === 0 ? !icon : icon === preset.id);
+            !hasPhoto && resolveAvatarPreset(kind, icon).id === preset.id;
           const label =
             index === 0 ? t("adminUsers.avatarDefault") : t(preset.labelKey);
           const plain = kind === "role";
@@ -361,9 +315,6 @@ export function ProfileAvatarPicker({
               ]
                 .filter(Boolean)
                 .join(" ")}
-              style={
-                plain ? undefined : { background: preset.bg, color: preset.fg }
-              }
               disabled={disabled}
               aria-pressed={selected}
               aria-label={label}
@@ -375,7 +326,7 @@ export function ProfileAvatarPicker({
                 ).catch(() => undefined);
               }}
             >
-              <preset.Icon size={18} />
+              <GeometricAvatarIcon name={preset.artwork} size={22} />
             </button>
           );
         })}

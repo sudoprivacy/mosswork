@@ -6,6 +6,7 @@ import re
 from typing import Any
 
 from octop.infra.bridge.ids import is_bridge_agent_id
+from octop.infra.execution.runtime_grants import team_target
 
 _CREATION_PATH = re.compile(
     r"/api/(?:agents|teams|agents/from-expert/[^/]+|experts/(?:market|published|hub)/[^/]+/install)"
@@ -22,15 +23,13 @@ def runtime_agent(path: str, query: Any) -> str | None:
     match = re.match(r"^/api/(?:plugins/)?agents/([^/]+)(?:/|$)", path)
     if match:
         return None if is_bridge_agent_id(match[1]) else match[1]
-    return None
+    return team_target(path)
 
 
 def placement_agent(path: str, query: Any) -> str | None:
     if re.fullmatch(r"/api/agents/[^/]+/(?:private-instance|read)/?", path):
         return None
-    if path.startswith(("/api/agents/", "/api/plugins/agents/")):
-        return runtime_agent(path, query)
-    return None
+    return runtime_agent(path, query)
 
 
 def grant_agent(method: str, path: str, query: Any) -> str | None:
