@@ -200,7 +200,7 @@ WORKERS='[{"id":"worker-a","ip":"192.168.10.10","port":18088,"slots":2},{"id":"w
 | `SITE_ID`、`DATA_ROOT` | 全站使用同一站点 ID。`DATA_ROOT=` 留空时解析为各机安装目录下的 `data/`，默认 `/data/moss-server/data`。自定义数据盘填写专用绝对路径，新站从空目录开始。 |
 | `PUBLIC_URL`、`CONTROL_URL`、`EDGE_IP` | PUBLIC_URL 供员工登录，CONTROL_URL 供 Worker 注册，两者都到 A 的 `EDGE_IP`，分别使用 8080、8091。B 必须能访问 A 的节点入口。 |
 | `PG_ENDPOINT`、`IM_ENDPOINT` | 本例都在 A，分别监听 5432、8090。允许执行机连接。 |
-| `WEB_ENDPOINT`、`CONTROL_ENDPOINT` | 本例都在 A，分别监听 18080、18081，由 Edge 转发。Web 也直接连接 Control。四个端点都写私网 IPv4 和端口。 |
+| `WEB_ENDPOINT`、`CONTROL_ENDPOINT` | 填 Edge 能访问的私网 IPv4 和端口。Web 取 `WEB_ENDPOINT` 的端口发布，例如 `18080:8088`，Docker 默认在所有网卡上发布。Control 绑定 `CONTROL_ENDPOINT` 指定的地址，Web 也通过该地址访问 Control。 |
 | `WORKERS` | `id` 对应部署参数和节点包名，`ip` 是节点本机私网地址，`port` 是 Web 必须能访问的监听端口，`slots` 是本节点的任务及沙箱槽位。相同端口可用于不同主机。 |
 | `RESOURCE_PROFILE` | 按站点可用资源选择 `4g`、`8g` 或 `16g`。本例用 `4g`，每个节点声明 2 个槽位。 |
 
@@ -700,6 +700,8 @@ sudo "$ROOT/deploy.sh" --install-dir "$ROOT" --role worker --node "$NODE"
 4. 在管理页刷新，核对每台 Worker 的集合摘要、实际插件摘要和加载结果，再让每个节点上的专家调用该插件。旧集合保存于节点应用目录的 `plugin-releases/`；需要回退时，使用上一份已核验的交付目录及其摘要，重复应用和启动步骤。已采用集合的单 Worker 站点也沿用此流程。
 
 ### 在维护窗口内升级三台主机
+
+原 Web 容器若绑定单个宿主机 IP，升级重建后会按端口发布。请核对 Web 机其他网卡上的同端口占用，以及各网段对该端口的访问权限。员工继续使用 `PUBLIC_URL` 登录。在 Web 机运行 `sudo docker compose --project-directory /data/moss-server port web 8088` 可查看实际发布地址；自定义安装时替换目录。
 
 把同一份新包和校验文件交给三台机器。例如将 `NEXT=/srv/delivery/moss-server-v0.0.18-linux-amd64.tar.gz` 设为各机实际路径，在该目录执行 `sha256sum -c "${NEXT##*/}.sha256"`。先记录原员工、专家 ID、旧会话及工作区标记文件的摘要。
 

@@ -121,6 +121,40 @@ def test_port_collision_and_published_port_ownership(helpers):
         )
 
 
+def test_web_owns_only_its_published_tcp_port(helpers):
+    checks, _ = helpers
+    port = 18080
+    bindings = [("web", "10.0.0.1", port)]
+
+    def publication(service, addresses, destination="8088/tcp"):
+        ports = {destination: [{"HostIp": ip, "HostPort": str(port)} for ip in addresses]}
+        return ("cid", COMPOSE[0], service, "False", "bridge", json.dumps(ports))
+
+    wildcard = publication("web", ["0.0.0.0", "::"])
+    tcp = [["-", "00000000:46A0", "-", "0A"]]
+    tcp6 = [["-", "00000000000000000000000000000000:46A0", "-", "0A"]]
+    checks.check_ports(bindings, COMPOSE[0], [wildcard], {}, tcp, tcp6)
+    # The old mapping on 10.0.0.1 can be replaced, even with docker-proxy disabled.
+    legacy = publication("web", ["10.0.0.1"])
+    checks.check_ports(bindings, COMPOSE[0], [legacy], {}, [])
+    checks.check_ports(bindings, COMPOSE[0], [legacy], {}, [["-", "0100000A:46A0", "-", "0A"]])
+    with pytest.raises(ValueError, match="another interface"):
+        checks.check_ports(bindings, COMPOSE[0], [legacy], {}, [["-", "0200000A:46A0", "-", "0A"]])
+    for other in (publication("pg", ["10.0.0.2"]), publication("web", ["::1"], "9000/tcp")):
+        with pytest.raises(ValueError, match="published by"):
+            checks.check_ports(bindings, COMPOSE[0], [wildcard, other], {}, [])
+
+
+def test_web_port_conflicts_with_host_listener_and_planned_local_role(helpers):
+    checks, _ = helpers
+    rows = [["-", "0100007F:46A0", "-", "0A"]]
+    with pytest.raises(ValueError, match="another interface"):
+        checks.check_ports([("web", "10.0.0.1", 18080)], COMPOSE[0], [], {}, rows)
+    settings = {"WORKERS": {}, "WEB_ENDPOINT": "10.0.0.1:8080", "IM_ENDPOINT": "10.0.0.2:8080"}
+    with pytest.raises(ValueError, match="both publish port 8080"):
+        checks.host_ports(settings, ["web"], ["communication", "web"])
+
+
 @pytest.mark.skipif(os.name != "posix", reason="POSIX socket reuse semantics")
 def test_port_preflight_after_a_listener_with_recent_connections_stops(helpers):
     checks, _ = helpers

@@ -209,6 +209,8 @@ def test_render_web_mounts_installed_clients_read_only(tmp_path, monkeypatch, pr
         {"app": {"ref": "test"}},
         "1000",
     )["services"]["web"]
+    assert web["ports"] == ["18080:8088"]
+    assert web["environment"]["MOSSWORK_CONTROL_URL"] == "http://" + settings["CONTROL_ENDPOINT"]
     source = web["environment"]["MOSSWORK_ENTERPRISE_RELEASE_SOURCE"]
     assert source == "/data/.mosswork/desktop-clients"
     assert f"{root}/desktop-clients:{source}:ro" in web["volumes"]

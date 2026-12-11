@@ -154,15 +154,14 @@ def main():
         settings["PG_MODE"] != "customer" or "pg" not in selected,
         "Customer PG cannot run a local pg role",
     )
-    if action == "ports":
-        host_ports(settings, selected)
-        return
-
     record = STATE / "installed.json"
     journal = STATE / "pending-render.json"
     prior = json.loads(record.read_bytes()) if record.exists() else []
     pending = json.loads(journal.read_bytes()) if journal.exists() else []
     targets = list(dict.fromkeys([*prior, *selected]))
+    if action == "ports":
+        host_ports(settings, selected, targets)
+        return
     require(
         settings["PG_MODE"] != "customer" or "pg" not in targets,
         "Existing pg role requires a database migration",

@@ -206,7 +206,8 @@ def render(settings, targets, root, bundle, images, gid, *, check_only=False):
                     },
                 )
             else:
-                service["ports"] = [address + ":8088"]
+                published = address.rsplit(":", 1)[1] if role == "web" else address
+                service["ports"] = [published + ":8088"]
                 if role == "web":
                     first = next(iter(settings["WORKERS"].values()))
                     clients = "/data/.mosswork/desktop-clients"

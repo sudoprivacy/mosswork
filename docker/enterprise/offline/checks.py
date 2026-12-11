@@ -1,10 +1,12 @@
 """Local install checks. Role probes also run on stdin inside the Compose service."""
 
+import errno
 import hashlib
 import json
 import os
 import socket
 import ssl
+import struct
 import sys
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -29,10 +31,39 @@ def listeners(settings, targets):
             yield target, host, int(port)
 
 
-def check_ports(bindings, project, containers, owned_sockets, kernel_tcp):
+def check_web_bind(port, family, published_hosts, kernel_rows):
+    wildcard = "0.0.0.0" if family == socket.AF_INET else "::"
+    owned = set()
+    for host in published_hosts:
+        host = host or "0.0.0.0"
+        if (":" in host) == (family == socket.AF_INET6):
+            packed = socket.inet_pton(family, host)
+            owned.add("".join(f"{word:08X}" for (word,) in struct.iter_unpack("=I", packed)))
+    # The live Web may still publish just one IP. Check other interfaces
+    # before Compose replaces it; Docker can publish without docker-proxy.
+    for row in kernel_rows:
+        address, hex_port = row[1].split(":")
+        if row[3] == "0A" and int(hex_port, 16) == port and address not in owned:
+            raise ValueError(f"web cannot publish port {port}: another interface is listening")
+    if owned:
+        return
+    try:
+        with socket.socket(family) as probe:
+            probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            if family == socket.AF_INET6:
+                probe.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+            probe.bind((wildcard, port))
+            probe.listen(1)
+    except OSError as exc:
+        if family == socket.AF_INET6 and exc.errno in {errno.EAFNOSUPPORT, errno.EADDRNOTAVAIL}:
+            return
+        raise ValueError(f"web cannot bind {wildcard}:{port}: {exc}") from exc
+
+
+def check_ports(bindings, project, containers, owned_sockets, kernel_tcp, kernel_tcp6=None):
     # Docker can publish via NAT without a listening docker-proxy process.
     for target, host, port in bindings:
-        published = False
+        published_hosts = set()
         host_mode_sockets = set()
         for cid, owner, service, oneoff, network, ports in containers:
             own = (owner, service, oneoff) == (project, target, "False")
@@ -42,18 +73,24 @@ def check_ports(bindings, project, containers, owned_sockets, kernel_tcp):
                 if not destination.endswith("/tcp"):
                     continue
                 for entry in entries or ():
-                    if int(entry["HostPort"]) == port and entry["HostIp"] in {
-                        host,
-                        "",
-                        "0.0.0.0",
-                        "::",
-                    }:
-                        if not own or entry["HostIp"] != host:
-                            raise ValueError(
-                                f"{target} {host}:{port} is published by container {cid}"
-                            )
-                        published = True
-        if published:
+                    ip = entry["HostIp"]
+                    if int(entry["HostPort"]) != port:
+                        continue
+                    if target == "web":
+                        matches = destination == "8088/tcp"
+                    elif ip in {host, "", "0.0.0.0", "::"}:
+                        matches = ip == host
+                    else:
+                        continue
+                    if not own or not matches:
+                        raise ValueError(f"{target} port {port} is published by container {cid}")
+                    published_hosts.add(ip)
+        if target == "web":
+            check_web_bind(port, socket.AF_INET, published_hosts, kernel_tcp)
+            if kernel_tcp6 is not None:
+                check_web_bind(port, socket.AF_INET6, published_hosts, kernel_tcp6)
+            continue
+        if published_hosts:
             continue
         with socket.socket() as probe:
             try:
@@ -72,7 +109,12 @@ def check_ports(bindings, project, containers, owned_sockets, kernel_tcp):
                     raise ValueError(f"{target} cannot bind {host}:{port}: {exc}") from exc
 
 
-def host_ports(settings, targets):
+def host_ports(settings, targets, local_roles):
+    if "web" in local_roles:
+        web_port = int(settings["WEB_ENDPOINT"].rsplit(":", 1)[1])
+        for target, _, port in listeners(settings, local_roles):
+            if target != "web" and port == web_port:
+                raise ValueError(f"web and {target} both publish port {port} on this host")
     containers = []
     owned_sockets = {}
     for line in sys.stdin:
@@ -82,8 +124,15 @@ def host_ports(settings, targets):
         else:
             containers.append(fields)
     rows = [line.split() for line in Path("/proc/net/tcp").read_text().splitlines()[1:]]
+    tcp6 = Path("/proc/net/tcp6")
+    rows6 = [line.split() for line in tcp6.read_text().splitlines()[1:]] if tcp6.exists() else None
     check_ports(
-        listeners(settings, targets), "moss-" + settings["SITE_ID"], containers, owned_sockets, rows
+        listeners(settings, targets),
+        "moss-" + settings["SITE_ID"],
+        containers,
+        owned_sockets,
+        rows,
+        rows6,
     )
 
 
