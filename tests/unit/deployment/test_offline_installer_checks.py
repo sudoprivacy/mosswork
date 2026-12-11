@@ -95,48 +95,96 @@ def test_recovery_names_original_generation(helpers, state, running, missing):
     assert "unknown" in str(error.value)
 
 
-def test_port_collision_and_published_port_ownership(helpers):
+@pytest.mark.parametrize("target", ["edge", NODE])
+def test_host_network_listener_ownership(helpers, target):
     checks, _ = helpers
-    host = "127.0.0.1"
+    host = "0.0.0.0"
     with socket.socket() as listener:
         listener.bind((host, 0))
         listener.listen()
         port = listener.getsockname()[1]
-        bindings = [(NODE, host, port)]
+        bindings = [(target, port)]
+        row = ["-", f"00000000:{port:04X}", "-", "0A", "-", "-", "-", "-", "-", "456"]
         with pytest.raises(ValueError, match="cannot bind"):
-            checks.check_ports(bindings, COMPOSE[0], [], {}, [])
-        row = ["-", f"0100007F:{port:04X}", "-", "0A", "-", "-", "-", "-", "-", "456"]
-        owned = [("cid", COMPOSE[0], NODE, "False", "host", "null")]
+            checks.check_ports(bindings, COMPOSE[0], [], {}, [row])
+        owned = [("cid", COMPOSE[0], target, "False", "host", "null")]
         checks.check_ports(bindings, COMPOSE[0], owned, {"cid": {"456"}}, [row])
         with pytest.raises(ValueError, match="cannot bind"):
             checks.check_ports(bindings, COMPOSE[0], owned, {"cid": {"789"}}, [row])
     checks.check_ports(bindings, COMPOSE[0], [], {}, [])
-    ports = json.dumps({"8088/tcp": [{"HostIp": host, "HostPort": str(port)}]})
+
+
+@pytest.mark.parametrize(
+    ("role", "internal"), [("web", 8088), ("control", 8088), ("communication", 8090), ("pg", 5432)]
+)
+def test_bridge_role_owns_only_its_published_tcp_port(helpers, role, internal):
+    checks, _ = helpers
+    port = 18080
+    bindings = [(role, port)]
+
+    def publication(service, addresses, destination=None):
+        ports = {
+            destination or f"{internal}/tcp": [
+                {"HostIp": ip, "HostPort": str(port)} for ip in addresses
+            ]
+        }
+        return ("cid", COMPOSE[0], service, "False", "bridge", json.dumps(ports))
+
+    wildcard = publication(role, ["0.0.0.0", "::"])
+    tcp = [["-", "00000000:46A0", "-", "0A", "-", "-", "-", "-", "-", "456"]]
+    tcp6 = [
+        ["-", "00000000000000000000000000000000:46A0", "-", "0A", "-", "-", "-", "-", "-", "456"]
+    ]
+    checks.check_ports(bindings, COMPOSE[0], [wildcard], {}, tcp, tcp6)
+    # The old mapping on 10.0.0.1 can be replaced, even with docker-proxy disabled.
+    legacy = publication(role, ["10.0.0.1"])
+    checks.check_ports(bindings, COMPOSE[0], [legacy], {}, [])
     checks.check_ports(
-        bindings, COMPOSE[0], [("cid", COMPOSE[0], NODE, "False", "net", ports)], {}, []
+        bindings,
+        COMPOSE[0],
+        [legacy],
+        {},
+        [["-", "0100000A:46A0", "-", "0A", "-", "-", "-", "-", "-", "456"]],
     )
-    with pytest.raises(ValueError, match="published by"):
+    with pytest.raises(ValueError, match="another interface"):
         checks.check_ports(
-            bindings, COMPOSE[0], [("cid", "other", NODE, "False", "net", ports)], {}, []
+            bindings,
+            COMPOSE[0],
+            [legacy],
+            {},
+            [["-", "0200000A:46A0", "-", "0A", "-", "-", "-", "-", "-", "456"]],
         )
+    for other in (publication("other", ["10.0.0.2"]), publication(role, ["::1"], "9000/tcp")):
+        with pytest.raises(ValueError, match="published by"):
+            checks.check_ports(bindings, COMPOSE[0], [wildcard, other], {}, [])
+
+
+def test_foreign_listener_and_planned_local_role_conflicts(helpers):
+    checks, _ = helpers
+    rows = [["-", "0100007F:46A0", "-", "0A", "-", "-", "-", "-", "-", "456"]]
+    with pytest.raises(ValueError, match="another interface"):
+        checks.check_ports([("web", 18080)], COMPOSE[0], [], {}, rows)
+    settings = {"WORKERS": {}, "CONTROL_ENDPOINT": "10.0.0.1:8080", "IM_ENDPOINT": "10.0.0.2:8080"}
+    with pytest.raises(ValueError, match="both publish port 8080"):
+        checks.host_ports(settings, ["control"], ["communication", "control"])
 
 
 @pytest.mark.skipif(os.name != "posix", reason="POSIX socket reuse semantics")
 def test_port_preflight_after_a_listener_with_recent_connections_stops(helpers):
     checks, _ = helpers
-    host = "127.0.0.1"
+    host = "0.0.0.0"
     with socket.socket() as listener:
         listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         listener.bind((host, 0))
         listener.listen()
         port = listener.getsockname()[1]
-        with socket.create_connection((host, port), timeout=3) as client:
+        with socket.create_connection(("127.0.0.1", port), timeout=3) as client:
             accepted, _ = listener.accept()
             accepted.close()
             assert client.recv(1) == b""
         with pytest.raises(ValueError, match="cannot bind"):
-            checks.check_ports([(NODE, host, port)], COMPOSE[0], [], {}, [])
-    checks.check_ports([(NODE, host, port)], COMPOSE[0], [], {}, [])
+            checks.check_ports([(NODE, port)], COMPOSE[0], [], {}, [])
+    checks.check_ports([(NODE, port)], COMPOSE[0], [], {}, [])
 
 
 def test_pgdata_and_worker_volume_protection(helpers, tmp_path, monkeypatch):
