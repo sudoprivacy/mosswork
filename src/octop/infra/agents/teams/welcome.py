@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 from octop.infra.agents.experts.catalog import (
@@ -11,7 +12,6 @@ from octop.infra.agents.experts.catalog import (
     welcome_payload_from_manifest_data,
 )
 from octop.infra.agents.settings.profile import welcome_from_row
-from octop.infra.agents.teams.service import is_team_agent
 from octop.infra.db.repos.agents import AgentRow
 
 _TEAM_INTRO = {
@@ -107,15 +107,20 @@ async def team_host_welcome_payload(
     prompts: list[dict[str, Any]] = []
     seen: set[tuple[str, str, str, str, str]] = set()
     teams = getattr(registry, "teams", None)
-    member_ids = teams.visible_member_ids(row.agent_id) if teams is not None else []
-    for member_id in member_ids:
-        if member_id == row.agent_id:
+    members = await asyncio.to_thread(teams.visible_members, row) if teams is not None else []
+    for member in members:
+        cards = await _member_quick_prompts(registry, member, catalog)
+        # Workspace reads span awaits; a public id can now belong to a new instance.
+        current = await asyncio.to_thread(registry.get_row, member.agent_id)
+        if current is None or (current.id, current.user_id, current.is_shared, current.enabled) != (
+            member.id,
+            member.user_id,
+            member.is_shared,
+            member.enabled,
+        ):
             continue
-        member = registry.get_row(member_id)
-        if member is None or is_team_agent(member):
-            continue
-        expert_name = str(getattr(member, "name", "") or "").strip()
-        for card in await _member_quick_prompts(registry, member, catalog):
+        expert_name = str(member.name or "").strip()
+        for card in cards:
             key = (*_card_key(card), member.agent_id)
             if not any(key[:4]) or key in seen:
                 continue

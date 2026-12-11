@@ -41,6 +41,10 @@ MANAGEMENT_SKILLS = frozenset({"skill-manager", "install-skill", "skill-creator"
 logger = logging.getLogger(__name__)
 
 
+def shared_clone_id(source: str, user: int) -> str:
+    return "P" + hashlib.sha256(f"{user}:{source}".encode()).hexdigest()[:15].upper()
+
+
 class _ResourceCapture(TypedDict):
     revision: str
     content_revision: str
@@ -183,6 +187,8 @@ class EmployeeResources:
                 if value is None:
                     raise denied("resource_source_unavailable", 409)
                 return dict(copy.deepcopy(value))
+        if getattr(getattr(self.server, "execution", None), "node_channel", None) is not None:
+            raise denied("resource_source_unavailable", 409)
         try:
             return await self._workspace_io.run_async(lambda: self._definition(source_id))
         except ReadQueueFull as exc:
@@ -551,9 +557,12 @@ class EmployeeResources:
 
     async def cancel_streams(self, user_ids: list[int]) -> None:
         execution = getattr(self.server, "execution", None)
-        if execution is not None:
+        repo = execution.repo if execution is not None else None
+        if getattr(self.server, "role", None) == "control":
+            repo = self.services.execution_repo
+        if repo is not None:
             for user_id in user_ids:
-                await self._read(execution.repo.cancel_user, user_id)
+                await self._read(repo.cancel_user, user_id)
         runtime = getattr(self.server, "app_runtime", None)
         processor = getattr(getattr(runtime, "gateway", None), "processor", None)
         if processor is None:

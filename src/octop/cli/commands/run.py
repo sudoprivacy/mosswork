@@ -146,7 +146,7 @@ def _save_configfile_overrides(host: str | None, port: int | None) -> None:
 @click.option("--workers", default=1, type=int, help="Worker process count (default 1).")
 @click.option(
     "--role",
-    type=click.Choice(["monolith", "init", "web", "worker"]),
+    type=click.Choice(["monolith", "init", "web", "control", "worker"]),
     default="monolith",
     envvar="MOSSWORK_PROCESS_ROLE",
     help="Process role; each container runs one process.",

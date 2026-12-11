@@ -23,7 +23,8 @@ vi.mock("../../../../api/modules/credentials", () => ({
     rotateCredential: (...args: unknown[]) => rotateCredential(...(args as [])),
   },
   credentialAdminApi: {
-    createCredential: (...args: unknown[]) => createAdminCredential(...(args as [])),
+    createCredential: (...args: unknown[]) =>
+      createAdminCredential(...(args as [])),
   },
 }));
 

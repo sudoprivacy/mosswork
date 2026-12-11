@@ -134,6 +134,7 @@ class InviteRepo:
         permissions: list[str] | None = None,
         policies: list[tuple[str, str]] | None = None,
         role_name: str | None = None,
+        queue_default_expert: bool = False,
     ) -> tuple[int, InviteRow]:
         """Create a user and mark the invite used in one transaction.
 
@@ -194,6 +195,11 @@ class InviteRepo:
             )
             if getattr(updated, "rowcount", 1) == 0:
                 raise ValueError("used")
+            if queue_default_expert:
+                conn.execute(
+                    "INSERT INTO settings(key,value) VALUES (?, '0')",
+                    (f"invite.default.{user_id}.{new_ulid()}",),
+                )
             fresh = conn.execute("SELECT * FROM user_invites WHERE id = ?", (invite.id,)).fetchone()
             assert fresh is not None
             return user_id, InviteRow.from_row(fresh)

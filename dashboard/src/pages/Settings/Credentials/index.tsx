@@ -1,7 +1,14 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Button, Modal, Popconfirm, Select, Table, Tag } from "antd";
 import { useTranslation } from "react-i18next";
-import { KeyRound, LogIn, RefreshCw, ShieldOff, Trash2, Zap } from "lucide-react";
+import {
+  KeyRound,
+  LogIn,
+  RefreshCw,
+  ShieldOff,
+  Trash2,
+  Zap,
+} from "lucide-react";
 import { message } from "@/utils/antdMessage";
 import PageShell from "../../../layouts/PageShell";
 import { MossworkEmptyMascot } from "../../../components/EmptyState/MossworkEmptyMascot";
@@ -14,7 +21,10 @@ import {
   type CredentialTemplate,
   type OwnerType,
 } from "../../../api/modules/credentials";
-import { NewCredentialDrawer, type DrawerMode } from "./components/NewCredentialDrawer";
+import {
+  NewCredentialDrawer,
+  type DrawerMode,
+} from "./components/NewCredentialDrawer";
 
 const DAY = 86400_000;
 
@@ -86,7 +96,9 @@ export default function CredentialsPage() {
 
   const templatesFor = useCallback(
     (scope: OwnerType): CredentialTemplate[] =>
-      templates.filter((tpl) => tpl.owner_type === scope && tpl.status === "active"),
+      templates.filter(
+        (tpl) => tpl.owner_type === scope && tpl.status === "active",
+      ),
     [templates],
   );
 
@@ -104,7 +116,8 @@ export default function CredentialsPage() {
   );
 
   const openCreate = (scope: OwnerType) => {
-    const tplId = selectedTemplate[scope] ?? templatesFor(scope)[0]?.template_id;
+    const tplId =
+      selectedTemplate[scope] ?? templatesFor(scope)[0]?.template_id;
     const tpl = templatesFor(scope).find((x) => x.template_id === tplId);
     if (!tpl) {
       message.warning(
@@ -142,7 +155,10 @@ export default function CredentialsPage() {
       const text = exc instanceof Error ? exc.message : "";
       if (text.includes("active bindings")) {
         message.error(
-          t("credentials.deleteBlocked", "凭证仍被使用中，请先解除绑定或强制删除"),
+          t(
+            "credentials.deleteBlocked",
+            "凭证仍被使用中，请先解除绑定或强制删除",
+          ),
         );
       } else {
         message.error(t("credentials.deleteFailed", "删除失败"));
@@ -157,12 +173,18 @@ export default function CredentialsPage() {
           ? credentialAdminApi.testCredential
           : credentialApi.testCredential;
       const res = await call(row.credential_id);
-      setTestResult({ name: row.display_name, status: res.status, result: res.result });
+      setTestResult({
+        name: row.display_name,
+        status: res.status,
+        result: res.result,
+      });
     } catch (exc) {
       const server = (exc as Error & { serverMessage?: string }).serverMessage;
       message.error(
         server ??
-          (exc instanceof Error ? exc.message : t("credentials.testFailed", "测试失败")),
+          (exc instanceof Error
+            ? exc.message
+            : t("credentials.testFailed", "测试失败")),
       );
     }
   };
@@ -179,7 +201,9 @@ export default function CredentialsPage() {
       const server = (exc as Error & { serverMessage?: string }).serverMessage;
       message.error(
         server ??
-          (exc instanceof Error ? exc.message : t("credentials.authorizeFailed", "发起授权失败")),
+          (exc instanceof Error
+            ? exc.message
+            : t("credentials.authorizeFailed", "发起授权失败")),
       );
     }
   };
@@ -207,7 +231,13 @@ export default function CredentialsPage() {
         >
           <h3 style={{ margin: 0, fontSize: 15 }}>
             {t(titleKey[scope])}
-            <span style={{ marginLeft: 8, color: "var(--ant-color-text-tertiary)", fontSize: 13 }}>
+            <span
+              style={{
+                marginLeft: 8,
+                color: "var(--ant-color-text-tertiary)",
+                fontSize: 13,
+              }}
+            >
               {rows.length}
             </span>
           </h3>
@@ -216,7 +246,9 @@ export default function CredentialsPage() {
               <Select
                 size="small"
                 style={{ minWidth: 200 }}
-                value={selectedTemplate[scope] ?? scopeTemplates[0]?.template_id}
+                value={
+                  selectedTemplate[scope] ?? scopeTemplates[0]?.template_id
+                }
                 onChange={(v) =>
                   setSelectedTemplate((prev) => ({ ...prev, [scope]: v }))
                 }
@@ -248,7 +280,12 @@ export default function CredentialsPage() {
               scopeTemplates.length > 0 ? (
                 <div style={{ padding: "18px 0" }}>
                   <MossworkEmptyMascot size={96} />
-                  <div style={{ color: "var(--ant-color-text-tertiary)", marginTop: 8 }}>
+                  <div
+                    style={{
+                      color: "var(--ant-color-text-tertiary)",
+                      marginTop: 8,
+                    }}
+                  >
                     {t("credentials.pendingTemplates", {
                       defaultValue: "已有 {count} 个可用模板待配置",
                       count: scopeTemplates.length,
@@ -266,7 +303,12 @@ export default function CredentialsPage() {
               ) : (
                 <div style={{ padding: "18px 0" }}>
                   <MossworkEmptyMascot size={96} />
-                  <div style={{ color: "var(--ant-color-text-tertiary)", marginTop: 8 }}>
+                  <div
+                    style={{
+                      color: "var(--ant-color-text-tertiary)",
+                      marginTop: 8,
+                    }}
+                  >
                     {t("credentials.emptySection", "暂无凭证")}
                   </div>
                 </div>
@@ -300,8 +342,16 @@ export default function CredentialsPage() {
               render: (_: unknown, row: CredentialRow) => {
                 const s = statusOf(row);
                 return (
-                  <span style={{ display: "inline-flex", gap: 4, alignItems: "center" }}>
-                    <Tag color={s.color}>{t(`credentials.status_${s.key}`)}</Tag>
+                  <span
+                    style={{
+                      display: "inline-flex",
+                      gap: 4,
+                      alignItems: "center",
+                    }}
+                  >
+                    <Tag color={s.color}>
+                      {t(`credentials.status_${s.key}`)}
+                    </Tag>
                     {row.kind === "oauth2" ? (
                       <Tag color={row.oauth2_authorized ? "green" : "orange"}>
                         {row.oauth2_authorized
@@ -380,7 +430,10 @@ export default function CredentialsPage() {
                       }
                     />
                     <Popconfirm
-                      title={t("credentials.revokeConfirm", "撤销后使用该凭证的调用将立即失败")}
+                      title={t(
+                        "credentials.revokeConfirm",
+                        "撤销后使用该凭证的调用将立即失败",
+                      )}
                       onConfirm={() => handleRevoke(row)}
                       disabled={row.status !== "active"}
                     >
@@ -451,7 +504,13 @@ export default function CredentialsPage() {
         onCancel={() => setTestResult(null)}
       >
         <div style={{ marginBottom: 8 }}>
-          <Tag color={testResult && testResult.status >= 200 && testResult.status < 300 ? "green" : "red"}>
+          <Tag
+            color={
+              testResult && testResult.status >= 200 && testResult.status < 300
+                ? "green"
+                : "red"
+            }
+          >
             HTTP {testResult?.status ?? "-"}
           </Tag>
         </div>

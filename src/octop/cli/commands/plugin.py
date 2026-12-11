@@ -23,6 +23,27 @@ def _manager() -> PluginManager:
     return PluginManager(plugins_dir=paths.plugins_dir, config_path=paths.config)
 
 
+@plugin.command("pack-set")
+@click.argument("source", type=click.Path(exists=True, file_okay=False, path_type=Path))
+@click.argument("destination", type=click.Path(path_type=Path))
+@click.option("--disable", multiple=True, help="Keep this plugin installed but disabled.")
+def pack_plugin_set(source: Path, destination: Path, disable: tuple[str, ...]) -> None:
+    """Prepare an offline Worker plugin set and print its SHA-256."""
+    from octop.infra.agents.plugins.delivery import pack_set
+
+    click.echo(pack_set(source, destination, set(disable)))
+
+
+@plugin.command("apply-set")
+@click.argument("source", type=click.Path(exists=True, file_okay=False, path_type=Path))
+@click.option("--sha256", required=True)
+def apply_plugin_set(source: Path, sha256: str) -> None:
+    """Verify and select a complete set for the next Worker start."""
+    from octop.infra.agents.plugins.delivery import apply_set
+
+    apply_set(source, PathLayout.from_env().ensure_root(), sha256)
+
+
 @plugin.command("list")
 @click.pass_context
 def list_plugins(ctx: click.Context) -> None:

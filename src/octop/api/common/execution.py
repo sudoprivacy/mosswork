@@ -24,6 +24,8 @@ async def execution_error_response(request: Request, exc: Exception) -> JSONResp
         "executor_stop_unconfirmed",
         "runtime_host_stop_unconfirmed",
         "runtime_owner_mismatch",
+        "workspace_migration_required",
+        "workspace_placement_unavailable",
         "sandbox_memory_exhausted",
         "sandbox_budget_uninitialized",
     }:

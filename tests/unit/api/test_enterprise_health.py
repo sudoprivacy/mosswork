@@ -1,5 +1,5 @@
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import httpx
 import pytest
@@ -7,6 +7,17 @@ from fastapi import FastAPI
 
 from octop.api.deps import current_user, get_server
 from octop.api.routers.health import router
+
+
+def test_sandbox_probe_requires_swap_accounting(monkeypatch):
+    from octop.infra.diagnostics import _sandbox_ready
+
+    client = Mock()
+    client.info.return_value = {"MemoryLimit": True, "SwapLimit": False}
+    monkeypatch.setattr("docker.from_env", lambda **kwargs: client)
+    with pytest.raises(RuntimeError, match="SwapLimit=False"):
+        _sandbox_ready()
+    client.close.assert_called_once()
 
 
 @pytest.mark.asyncio

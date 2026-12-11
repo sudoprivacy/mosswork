@@ -33,7 +33,7 @@ export function HumanReviewFrame({
   const binding = useMemo(
     () => ({
       shareId: identity.target.reviewId, // SDK correlation, never a share grant.
-      channel: `${crypto.randomUUID()}:${document.record.record_sha256}`,
+      channel: `${createRuntimeTaskId()}:${document.record.record_sha256}`,
       endpoint: `${reviewDocumentPath(identity.target)}/page`,
     }),
     [identity],
@@ -68,3 +68,4 @@ export function HumanReviewFrame({
     />
   );
 }
+import { createRuntimeTaskId } from "../../api/desktopRuntime";

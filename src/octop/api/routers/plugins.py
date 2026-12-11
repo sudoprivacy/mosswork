@@ -96,11 +96,36 @@ def _plugin_manager(server: MossworkServer) -> PluginManager:
     return mgr
 
 
+def _mutable_manager(server: MossworkServer) -> PluginManager:
+    from octop.infra.agents.plugins.delivery import managed_site
+
+    if getattr(server, "role", None) == "worker" and managed_site(server.services):
+        raise MossworkError.localized(ErrorCode.PLUGIN_NODE_MANAGED)
+    return _plugin_manager(server)
+
+
+@router.get("/deployment", summary="Inspect verified plugin sets by execution node")
+async def get_plugin_deployment(
+    server: Any = Depends(get_server), _user: Any = Depends(require_permission("plugins"))
+) -> dict[str, Any]:
+    from octop.api.common.reads import management_read
+    from octop.infra.agents.plugins.delivery import deployment_status
+
+    if getattr(server, "role", None) != "control":
+        return {"managed": False, "nodes": []}
+    return await management_read(server, deployment_status, server.services)
+
+
 @router.get("", summary="List installed plugins")
 async def list_plugins(
     server: MossworkServer = Depends(get_server),
     _user: Any = Depends(current_user),
 ) -> list[dict[str, Any]]:
+    if getattr(server, "role", None) == "control":
+        from octop.api.common.reads import management_read
+        from octop.infra.agents.plugins.delivery import shared_plugins
+
+        return await management_read(server, shared_plugins, server.services)
     return _plugin_manager(server).list_installed()
 
 
@@ -114,7 +139,7 @@ async def reload_plugins(
     Use after a CLI ``mosswork plugin install`` while ``mosswork run`` is already up —
     disk install does not update the running server until reload or restart.
     """
-    mgr = _plugin_manager(server)
+    mgr = _mutable_manager(server)
     loaded = mgr.load_installed(install_deps=True)
     if server.app_runtime is not None:
         await server.app_runtime.agent_registry.reload_all()
@@ -137,7 +162,7 @@ async def install_plugin(
     server: MossworkServer = Depends(get_server),
     _user: Any = Depends(require_permission("plugins")),
 ) -> dict[str, Any]:
-    mgr = _plugin_manager(server)
+    mgr = _mutable_manager(server)
     try:
         loaded = mgr.install_url(body.url)
     except MossworkError:
@@ -170,7 +195,7 @@ async def upload_plugin(
 
     ``force=True`` overwrites an already-installed plugin with the same id.
     """
-    mgr = _plugin_manager(server)
+    mgr = _mutable_manager(server)
     raw = await file.read()
     if not raw:
         raise MossworkError(ErrorCode.PLUGIN_INVALID_ARCHIVE, "empty plugin archive")
@@ -221,7 +246,7 @@ async def install_market_plugin(
     _user: Any = Depends(require_permission("plugins")),
 ) -> dict[str, Any]:
     """Copy a catalog plugin into ``~/.mosswork/plugins`` (future: download ZIP)."""
-    mgr = _plugin_manager(server)
+    mgr = _mutable_manager(server)
     loop = asyncio.get_running_loop()
     try:
         loaded = await loop.run_in_executor(
@@ -286,7 +311,7 @@ async def patch_plugin(
     Disabled plugins are unloaded from the process registry so their tools /
     skills / hooks are unavailable to all agents until re-enabled.
     """
-    mgr = _plugin_manager(server)
+    mgr = _mutable_manager(server)
     item = mgr.set_enabled(plugin_id, body.enabled)
     if server.app_runtime is not None:
         await server.app_runtime.agent_registry.reload_all()
@@ -299,7 +324,7 @@ async def uninstall_plugin(
     server: MossworkServer = Depends(get_server),
     _user: Any = Depends(require_permission("plugins")),
 ) -> dict[str, str]:
-    _plugin_manager(server).uninstall(plugin_id)
+    _mutable_manager(server).uninstall(plugin_id)
     if server.app_runtime is not None:
         await server.app_runtime.agent_registry.reload_all()
     return {"status": "ok", "id": plugin_id}

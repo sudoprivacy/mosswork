@@ -78,6 +78,7 @@ export const USERS_TAB_PERMISSIONS = {
 export const ADVANCED_TAB_PERMISSIONS = {
   "env-vars": "envs",
   observability: "observability",
+  "execution-nodes": "admin",
   backup: "backup",
   https: "tls",
   updates: "update",
@@ -135,6 +136,7 @@ export function userCanKey(
   user: PermissionHolder | null | undefined,
   key: string | readonly string[],
 ): boolean {
+  if (key === "admin") return canAccessKeys(user, key);
   return typeof key === "string" ? userCan(user, key) : userCanAny(user, key);
 }
 

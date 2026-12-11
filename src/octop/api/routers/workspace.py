@@ -39,6 +39,19 @@ logger = logging.getLogger(__name__)
 _PROTECTED_PREFIX = "_builtin_skills"
 
 
+async def _refresh_team_roster(server: Any, agent: str, workspace: Any, *paths: str) -> None:
+    from octop.infra.agents.teams.service import TEAM_MANIFEST_WORKSPACE, is_team_agent
+
+    if not any(path in {".", ".mosswork", TEAM_MANIFEST_WORKSPACE} for path in paths):
+        return
+    from octop.api.common.reads import management_read
+
+    registry = server.app_runtime.agent_registry
+    row = await management_read(server, registry.get_row, agent)
+    if row is not None and is_team_agent(row):
+        await registry.teams.publish_directory_members(row, workspace)
+
+
 def _assert_workspace_mutable(path: str) -> str:
     """Mutating ops always treat paths as workspace-relative (``from_workspace=true``)."""
     rel = _workspace_io_path(path, from_workspace=True)
@@ -216,6 +229,9 @@ async def write_file(
         await ws.aupload_bytes(_workspace_io_path(path, from_workspace=from_workspace), data)
     except Exception as exc:
         raise MossworkError(ErrorCode.NOT_FOUND, f"cannot write {path!r}: {exc}") from exc
+    await _refresh_team_roster(
+        server, agent_id, ws, _workspace_io_path(path, from_workspace=from_workspace)
+    )
     return {"path": path, "size": len(data)}
 
 
@@ -282,6 +298,7 @@ async def delete_workspace_file(
         await ws.adelete(rel)
     except Exception as exc:
         raise _map_workspace_fs_error(exc, operation="delete", path=path) from exc
+    await _refresh_team_roster(server, agent_id, ws, rel)
     return Response(status_code=204)
 
 
@@ -314,6 +331,7 @@ async def move_workspace_file(
         await ws.amove(src, dest)
     except Exception as exc:
         raise _map_workspace_fs_error(exc, operation="move", path=path) from exc
+    await _refresh_team_roster(server, agent_id, ws, src, dest)
     dest_api = body.destination if body.destination.startswith("/") else f"/{body.destination}"
     return {"path": dest_api}
 
@@ -349,6 +367,9 @@ async def upload_file(
         )
     except Exception as exc:
         raise MossworkError(ErrorCode.NOT_FOUND, f"cannot upload to {target!r}: {exc}") from exc
+    await _refresh_team_roster(
+        server, agent_id, ws, _workspace_io_path(target, from_workspace=from_workspace)
+    )
     return {"path": target, "size": len(data)}
 
 
@@ -618,4 +639,5 @@ async def import_workspace_archive(
         mode=mode,
         local_workspace_dir=local_ws,
     )
+    await _refresh_team_roster(server, agent_id, ws, ".")
     return {"ok": True, **result}

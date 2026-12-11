@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from octop.api.routers import backup as backup_router
+from octop.config import DatabaseConfig
 from octop.infra.backup.auto import BACKUP_LOCK
 from octop.infra.backup.store import BackupFileInfo
 from octop.infra.errors import ErrorCode, MossworkError
@@ -139,7 +140,7 @@ async def test_create_backup_offloads_to_thread(monkeypatch: pytest.MonkeyPatch)
     server = MagicMock()
     server.services = MagicMock()
     server.services.db = object()
-    server.services.config.database = object()
+    server.services.config.database = DatabaseConfig()
     server.paths = object()
     server.app_runtime = MagicMock()
 
@@ -168,7 +169,7 @@ async def test_create_backup_passes_selected_content(monkeypatch: pytest.MonkeyP
     monkeypatch.setattr(backup_router, "_agent_rows", lambda _server: [])
     server = MagicMock()
     server.services.db = object()
-    server.services.config.database = object()
+    server.services.config.database = DatabaseConfig()
 
     body = backup_router.CreateBackupBody(
         include_config=False,
@@ -212,9 +213,11 @@ async def test_restore_backup_rejects_when_lock_held(monkeypatch: pytest.MonkeyP
 async def test_backup_status_reports_idle_and_busy() -> None:
     from octop.infra.backup.auto import hold_backup_lock
 
-    idle = await backup_router.get_backup_status(_=None)
+    server = MagicMock()
+    server.services.config.database = DatabaseConfig()
+    idle = await backup_router.get_backup_status(_=None, server=server)
     assert idle == {"busy": False, "operation": None}
 
     async with hold_backup_lock("create"):
-        busy = await backup_router.get_backup_status(_=None)
+        busy = await backup_router.get_backup_status(_=None, server=server)
         assert busy == {"busy": True, "operation": "create"}

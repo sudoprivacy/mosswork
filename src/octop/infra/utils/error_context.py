@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
@@ -20,6 +21,28 @@ _IDENTIFIER = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,199}")
 
 def valid_identifier(value: object) -> str:
     return value if isinstance(value, str) and _IDENTIFIER.fullmatch(value) else ""
+
+
+def originating_request_id(metadata: Mapping[str, Any]) -> str:
+    return (
+        valid_identifier(metadata.get("source_request_id"))
+        or valid_identifier(metadata.get("request_id"))
+        or valid_identifier(metadata.get("client_request_id"))
+    )
+
+
+def execution_request_id(key: object, request_json: str) -> str:
+    """Recover the originating UI request for a separately admitted continuation."""
+    request = json.loads(request_json)
+    if source := valid_identifier(request.get("source_request_id")):
+        return source
+    # Older dashboard runs stored the UI identifier inside the inbound message.
+    message = request.get("message")
+    if request.get("mode") == "dashboard" and isinstance(message, dict):
+        metadata = message.get("metadata")
+        if isinstance(metadata, dict) and (source := originating_request_id(metadata)):
+            return source
+    return valid_identifier(key)
 
 
 @contextmanager

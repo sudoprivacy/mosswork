@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from collections.abc import Callable
 from pathlib import Path
@@ -172,15 +173,44 @@ class TeamService:
     def member_ids(self, team_agent_id: str) -> list[str]:
         return _member_ids_from_manifest(self._read_manifest(team_agent_id))
 
-    def visible_member_ids(self, team_agent_id: str) -> list[str]:
-        """Persisted roster minus deleted / team-host ids. Does not rewrite disk."""
-        out: list[str] = []
-        for member_id in self.member_ids(team_agent_id):
-            row = self._repos.agent_repo.get(member_id)
-            if row is None or is_team_agent(row):
-                continue
-            out.append(member_id)
-        return out
+    async def publish_directory_members(self, row: AgentRow, workspace: Any) -> None:
+        repo = self._repos.agent_repo
+        for _ in range(2):
+            previous = await asyncio.to_thread(repo.directory_members_snapshot, row.id)
+            try:
+                text = await workspace.aread_text(TEAM_MANIFEST_WORKSPACE)
+                manifest = json.loads(text) if text else {}
+            except FileNotFoundError:
+                manifest = {}
+            except Exception:
+                # A backend read failure cannot authoritatively clear the last known roster.
+                return
+            if not isinstance(manifest, dict):
+                return
+            members = _member_ids_from_manifest(manifest)
+            if previous == json.dumps(members) or (previous is None and not manifest):
+                return
+            if await asyncio.to_thread(repo.refresh_directory_members, row.id, members, previous):
+                return
+
+    def visible_members(self, team: AgentRow, *, directory: bool = False) -> list[AgentRow]:
+        """Return authorized row snapshots in the order of the workspace roster."""
+        from octop.infra.backend.isolation import isolation_enabled
+
+        repo = self._repos.agent_repo
+        ids = (
+            json.loads(repo.directory_members_snapshot(team.id) or "[]")
+            if directory
+            else self.member_ids(team.agent_id)
+        )
+        restricted = directory or isolation_enabled()
+        return [
+            row
+            for member in ids
+            if (row := repo.get(member)) is not None
+            and not is_team_agent(row)
+            and (not restricted or (row.enabled and (row.user_id == team.user_id or row.is_shared)))
+        ]
 
     def validate_member_ids(self, user: Any, member_ids: list[str]) -> list[str]:
         """Treat *member_ids* as the complete next roster, not incremental adds.
@@ -253,6 +283,33 @@ class TeamService:
 
     def replace_members(self, team_agent_id: str, member_ids: list[str]) -> None:
         self._write_manifest(team_agent_id, list(member_ids))
+        row = self._repos.agent_repo.get(team_agent_id)
+        if row is not None:
+            self._repos.agent_repo.record_directory_members(row.id, list(member_ids))
+
+    def member_origin(self, user: Any, member_ids: list[str]) -> str:
+        """A team host dispatches through its local harness registry."""
+        from octop.infra.db.repos.execution import ExecutionConflict
+        from octop.infra.users.employee_resources import shared_clone_id
+
+        origins: set[str] = set()
+        for member in self.validate_member_ids(user, member_ids):
+            row = self._repos.agent_repo.get(member)
+            if row is None or not row.enabled or (row.user_id != user.id and not row.is_shared):
+                raise MossworkError.localized(ErrorCode.TEAM_MEMBER_INVALID)
+            if row.is_shared and row.user_id != user.id:
+                clone = self._repos.agent_repo.get(shared_clone_id(member, user.id))
+                if clone is not None:
+                    if clone.user_id != user.id or not clone.enabled:
+                        raise MossworkError.localized(ErrorCode.TEAM_MEMBER_INVALID)
+                    row = clone
+            origin = self._repos.execution_repo.route_agent(row.user_id, row.agent_id)
+            if not origin:
+                raise ExecutionConflict("workspace_placement_unavailable")
+            origins.add(origin)
+        if len(origins) != 1:
+            raise MossworkError.localized(ErrorCode.TEAM_MEMBER_PLACEMENT)
+        return origins.pop()
 
     async def resolve_member_ids(
         self, user: Any, member_ids: list[str], registry: Any
@@ -260,6 +317,11 @@ class TeamService:
         """Materialize shared templates as the team's owner's private experts."""
         from octop.infra.backend.isolation import isolation_enabled
 
+        shards = getattr(registry, "runtime_shards", None)
+        if shards is not None and getattr(shards.service, "node_channel", None) is not None:
+            origin = await asyncio.to_thread(self.member_origin, user, member_ids)
+            if origin != shards.workers[shards.node]:
+                raise MossworkError.localized(ErrorCode.TEAM_MEMBER_PLACEMENT)
         members = self.validate_member_ids(user, member_ids)
         if not isolation_enabled():
             return members
@@ -284,9 +346,8 @@ class TeamService:
             changed.append(row.agent_id)
         return changed
 
-    def team_payload(self, row: AgentRow) -> dict[str, Any]:
-        ids = self.visible_member_ids(row.agent_id)
-        member_rows = [self._repos.agent_repo.get(member_id) for member_id in ids]
+    def team_payload(self, row: AgentRow, *, directory: bool = False) -> dict[str, Any]:
+        member_rows = self.visible_members(row, directory=directory)
         return {
             "team_id": row.agent_id,
             "agent_id": row.agent_id,
@@ -299,7 +360,7 @@ class TeamService:
             "welcome_message": row.welcome_message,
             "state": row.last_state or "unknown",
             "kind": TEAM_KIND,
-            "member_ids": ids,
+            "member_ids": [member.agent_id for member in member_rows],
             "members": [
                 {
                     "agent_id": member.agent_id,
@@ -312,13 +373,12 @@ class TeamService:
                     "user_id": member.user_id,
                 }
                 for member in member_rows
-                if member is not None
             ],
         }
 
-    def list_for_user(self, user_id: int) -> list[dict[str, Any]]:
+    def list_for_user(self, user_id: int, *, directory: bool = False) -> list[dict[str, Any]]:
         return [
-            self.team_payload(row)
+            self.team_payload(row, directory=directory)
             for row in self._repos.agent_repo.list_by_user(user_id)
             if is_team_agent(row)
         ]

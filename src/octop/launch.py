@@ -73,26 +73,26 @@ async def run_foreground(
     """Boot the domain server, serve the HTTP API, then shut down cleanly."""
     import uvicorn
 
-    if role not in {"monolith", "init", "web", "worker"}:
+    if role not in {"monolith", "init", "web", "control", "worker"}:
         raise ValueError("unsupported process role")
     if canonical_configuration is not None and (role != "monolith" or workers != 1 or reload):
         raise ValueError("Canonical Product startup requires one monolith without reload")
     if role != "monolith" and (workers != 1 or reload):
         raise ValueError("distributed roles run one process per container")
-    if role in {"web", "worker"}:
+    if role in {"web", "control", "worker"}:
         from concurrent.futures import ThreadPoolExecutor
 
         from octop.infra.execution.profiles import profile
 
         asyncio.get_running_loop().set_default_executor(
             ThreadPoolExecutor(
-                max_workers=4 if role == "web" else profile().threads,
+                max_workers=profile().threads if role == "worker" else 4,
                 thread_name_prefix="mosswork-io",
             )
         )
 
-    if role in {"init", "web"}:
-        from octop.infra.execution.roles import WebProcess, initialize
+    if role in {"init", "web", "control"}:
+        from octop.infra.execution.roles import ControlProcess, WebProcess, initialize
         from octop.infra.utils.paths import PathLayout
 
         if role == "init":
@@ -102,15 +102,28 @@ async def run_foreground(
             raise ValueError("web roles run one process per container")
         import uuid
 
+        from octop.api.control import build_control_app
         from octop.api.enterprise import build_web_app
 
-        process = WebProcess(
-            PathLayout.from_env().root,
-            node=os.environ.get("MOSSWORK_NODE_ID") or "web-" + uuid.uuid4().hex,
+        home = PathLayout.from_env().root
+        process = (
+            ControlProcess(home)
+            if role == "control"
+            else WebProcess(
+                home, node=os.environ.get("MOSSWORK_NODE_ID") or "web-" + uuid.uuid4().hex
+            )
         )
         app = None
         try:
-            app = build_web_app(process, os.environ.get("MOSSWORK_WORKER_URL", ""))
+            app = (
+                build_control_app(process)
+                if role == "control"
+                else build_web_app(
+                    process,
+                    os.environ.get("MOSSWORK_WORKER_URL", ""),
+                    control_url=os.environ.get("MOSSWORK_CONTROL_URL"),
+                )
+            )
             await process.start()
             await _serve(
                 uvicorn.Server(
@@ -128,7 +141,7 @@ async def run_foreground(
                 )
             )
         finally:
-            if app is not None:
+            if app is not None and role == "web":
                 await app.state.runtime_client.aclose()
             await process.stop()
         return
@@ -156,7 +169,7 @@ async def run_foreground(
             await _serve(
                 uvicorn.Server(
                     uvicorn.Config(
-                        build_app(srv),
+                        await asyncio.to_thread(build_app, srv),
                         host=host or "0.0.0.0",
                         port=port or 8088,
                         log_level=log_level or srv.config.log_level,

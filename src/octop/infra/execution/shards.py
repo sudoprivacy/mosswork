@@ -19,6 +19,10 @@ logger = logging.getLogger(__name__)
 def worker_topology() -> dict[str, str]:
     raw = os.environ.get("MOSSWORK_WORKER_URLS") or '{"runtime-worker":"http://worker:8088"}'
     value = json.loads(raw)
+    return validate_topology(value)
+
+
+def validate_topology(value: Any) -> dict[str, str]:
     if not isinstance(value, dict) or not 1 <= len(value) <= 16:
         raise ValueError("MOSSWORK_WORKER_URLS must map node IDs to fixed HTTP origins")
     for node, origin in value.items():
@@ -53,10 +57,11 @@ class RuntimeShards:
             raise ValueError("worker node is absent from the initialized topology")
         from octop.infra.execution.profiles import profile
 
-        self.service.capacity = max(
-            1, (profile().running + len(self.workers) - 1) // len(self.workers)
-        )
-        self.primary = self.node == sorted(self.workers)[0]
+        if self.service.node_channel is None:
+            self.service.capacity = max(
+                1, (profile().running + len(self.workers) - 1) // len(self.workers)
+            )
+        self.primary = self.node == self.repo.worker_for(None)
         self.idle_seconds = float(os.environ.get("MOSSWORK_RUNTIME_IDLE_SECONDS", "300"))
         if not 1 <= self.idle_seconds <= 86400:
             raise ValueError("MOSSWORK_RUNTIME_IDLE_SECONDS must be between 1 and 86400")
@@ -66,6 +71,7 @@ class RuntimeShards:
         self._task: asyncio.Task[None] | None = None
         self._revision = ""
         self._plugins_revision: str | None = None
+        self._plugins_reported = False
 
     def owns_user(self, user: int | None) -> bool:
         return bool(
@@ -75,6 +81,18 @@ class RuntimeShards:
 
     def assert_user(self, user: int | None) -> None:
         self.repo.own_user(int(user or 0), self.node, self.incarnation)
+
+    def assert_agent(self, user: int | None, agent: str) -> None:
+        self.repo.own_agent(int(user or 0), self.node, self.incarnation, agent)
+
+    def owns_agent(self, user: int | None, agent: str) -> bool:
+        from octop.infra.db.repos.execution import ExecutionConflict
+
+        try:
+            self.assert_agent(user, agent)
+        except ExecutionConflict:
+            return False
+        return True
 
     @asynccontextmanager
     async def activity(self, user: int | None, agent: str | None = None) -> AsyncIterator[None]:
@@ -122,6 +140,16 @@ class RuntimeShards:
         if plugins_changed:
             await self.service.io.run(self.server.plugin_manager.load_installed, install_deps=False)
             self._plugins_revision = plugins_revision
+        if self.service.node_channel is not None and (
+            not self._plugins_reported or plugins_changed
+        ):
+            from octop.infra.agents.plugins.delivery import node_report
+
+            report = await self.service.io.run(node_report, self.server.plugin_manager)
+            await self.service.io.run(
+                self.repo.record_plugin_report, self.node, self.incarnation, report
+            )
+            self._plugins_reported = True
         revision = await self.service.io.run(self.repo.runtime_revision)
         if revision != self._revision or plugins_changed:
             await registry.on_provider_changed()
@@ -133,7 +161,7 @@ class RuntimeShards:
     async def reap(self) -> list[str]:
         registry = self.server.app_runtime.agent_registry
         removed = []
-        pressure = await self.service.io.run(self.repo.sandbox_pressure)
+        pressure = await self.service.io.run(self.repo.sandbox_pressure, self.node)
         for agent, used in sorted(registry.runtime_last_used.items(), key=lambda item: item[1]):
             age = 0 if pressure else self.idle_seconds
             if time.monotonic() - used < age:
@@ -150,8 +178,39 @@ class RuntimeShards:
                 if await registry.evict_idle(agent, before=time.monotonic() - age):
                     removed.append(agent)
             if pressure:
-                pressure = await self.service.io.run(self.repo.sandbox_pressure)
+                pressure = await self.service.io.run(self.repo.sandbox_pressure, self.node)
         return removed
+
+    async def bootstrap_invited_expert(self) -> None:
+        from octop.infra.agents.experts.default_agent import (
+            bootstrap_default_agent,
+            user_policy_workspace_root,
+        )
+        from octop.infra.users.expert_access import ExpertAccess
+
+        work = await self.service.io.run(
+            self.repo.claim_invited_expert, self.node, self.incarnation
+        )
+        if work is None:
+            return
+        user, agent = work
+        services = self.server.services
+        account = await self.service.io.run(services.user_repo.get, user)
+        if (
+            account
+            and not account.disabled
+            and not await self.service.io.run(ExpertAccess(services).assigned_only, user)
+        ):
+            root = await self.service.io.run(user_policy_workspace_root, self.server, user)
+            await bootstrap_default_agent(
+                self.server.app_runtime.agent_registry,
+                self.server.expert_catalog,
+                user_id=user,
+                agent_id=agent,
+                locale=account.locale,
+                root_dir=root,
+            )
+        await self.service.io.run(services.settings_repo.delete, f"invite.default.{user}.{agent}")
 
     async def _sweep(self) -> None:
         while True:
@@ -167,6 +226,8 @@ class RuntimeShards:
                 await self.refresh_configuration()
                 for agent in tuple(registry._runtime_config_dirty):
                     await registry.reload(agent)
+                if self.service.node_channel is not None:
+                    await self.bootstrap_invited_expert()
             except Exception:
                 logger.exception("runtime refresh/reclamation failed; will retry")
 

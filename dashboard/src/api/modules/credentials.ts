@@ -74,7 +74,10 @@ export interface CredentialTemplate {
   target_policy: TargetPolicy;
   consumer_types: string[];
   test_operation: { method: string; path: string } | null;
-  rotation_policy: { remind_after_days?: number | null; expires_after_days?: number | null };
+  rotation_policy: {
+    remind_after_days?: number | null;
+    expires_after_days?: number | null;
+  };
   status: "active" | "deprecated" | "disabled";
   created_at: number;
   updated_at: number;
@@ -211,7 +214,10 @@ export function missingAuthRoles(
  * With ``allowLoopback`` the server's loopback_test whitelist applies:
  * http://127.0.0.1, http://localhost and http://[::1] are also accepted.
  */
-export function validateHttpsUrl(url: string, allowLoopback = false): string | null {
+export function validateHttpsUrl(
+  url: string,
+  allowLoopback = false,
+): string | null {
   if (!url) return null;
   const loopbackOk =
     allowLoopback &&
@@ -243,13 +249,15 @@ export function validateTemplateFields(
   const rolesSeen = new Set<string>();
   for (const f of fields) {
     if (!FIELD_KEY_RE.test(f.key)) return `字段标识 ${f.key} 不合法`;
-    if (RESERVED_FIELD_KEYS.includes(f.key)) return `字段标识 ${f.key} 为保留字`;
+    if (RESERVED_FIELD_KEYS.includes(f.key))
+      return `字段标识 ${f.key} 为保留字`;
     if (seen.has(f.key)) return `字段标识 ${f.key} 重复`;
     seen.add(f.key);
     if (f.secret && f.input_type !== "password")
       return `敏感字段 ${f.key} 必须使用密码输入`;
     if (f.auth_role) {
-      if (!AUTH_ROLES.includes(f.auth_role)) return `认证用途 ${f.auth_role} 不合法`;
+      if (!AUTH_ROLES.includes(f.auth_role))
+        return `认证用途 ${f.auth_role} 不合法`;
       if (rolesSeen.has(f.auth_role))
         return `认证用途 ${f.auth_role} 只能由一个字段承担`;
       rolesSeen.add(f.auth_role);
@@ -278,22 +286,34 @@ export const credentialApi = {
       body: JSON.stringify(body),
     }),
 
-  rotateCredential: (credentialId: string, fieldValues: Record<string, string>) =>
+  rotateCredential: (
+    credentialId: string,
+    fieldValues: Record<string, string>,
+  ) =>
     request<CredentialRow>(`/credentials/${credentialId}/rotate`, {
       method: "POST",
       body: JSON.stringify({ field_values: fieldValues }),
     }),
 
-  testCredential: (credentialId: string, fieldValues?: Record<string, string>) =>
-    request<{ status: number; result: string }>(`/credentials/${credentialId}/test`, {
-      method: "POST",
-      body: JSON.stringify({ field_values: fieldValues ?? {} }),
-    }),
+  testCredential: (
+    credentialId: string,
+    fieldValues?: Record<string, string>,
+  ) =>
+    request<{ status: number; result: string }>(
+      `/credentials/${credentialId}/test`,
+      {
+        method: "POST",
+        body: JSON.stringify({ field_values: fieldValues ?? {} }),
+      },
+    ),
 
   oauth2Authorize: (credentialId: string) =>
-    request<{ authorize_url: string }>(`/credentials/${credentialId}/oauth2/authorize`, {
-      method: "POST",
-    }),
+    request<{ authorize_url: string }>(
+      `/credentials/${credentialId}/oauth2/authorize`,
+      {
+        method: "POST",
+      },
+    ),
 
   revokeCredential: (credentialId: string) =>
     request<CredentialRow>(`/credentials/${credentialId}/revoke`, {
@@ -307,14 +327,24 @@ export const credentialApi = {
 
   listBindings: (agentId?: string) =>
     request<CredentialBinding[]>(
-      agentId ? `/credential-bindings?agent_id=${encodeURIComponent(agentId)}` : "/credential-bindings",
+      agentId
+        ? `/credential-bindings?agent_id=${encodeURIComponent(agentId)}`
+        : "/credential-bindings",
     ),
 
   bindingOptions: (templateId: string) =>
     request<{
       template_id: string;
-      options: { mine: CredentialRow[]; department: CredentialRow[]; company: CredentialRow[] };
-    }>(`/credential-bindings/options?template_id=${encodeURIComponent(templateId)}`),
+      options: {
+        mine: CredentialRow[];
+        department: CredentialRow[];
+        company: CredentialRow[];
+      };
+    }>(
+      `/credential-bindings/options?template_id=${encodeURIComponent(
+        templateId,
+      )}`,
+    ),
 
   createBinding: (body: {
     credential_id: string;
@@ -359,7 +389,9 @@ export const credentialAdminApi = {
 
   listCredentials: (scopeType?: "department" | "company") =>
     request<CredentialRow[]>(
-      scopeType ? `/admin/credentials?scope_type=${scopeType}` : "/admin/credentials",
+      scopeType
+        ? `/admin/credentials?scope_type=${scopeType}`
+        : "/admin/credentials",
     ),
 
   createCredential: (body: {
@@ -378,17 +410,26 @@ export const credentialAdminApi = {
       method: "POST",
     }),
 
-  rotateCredential: (credentialId: string, fieldValues: Record<string, string>) =>
+  rotateCredential: (
+    credentialId: string,
+    fieldValues: Record<string, string>,
+  ) =>
     request<CredentialRow>(`/admin/credentials/${credentialId}/rotate`, {
       method: "POST",
       body: JSON.stringify({ field_values: fieldValues }),
     }),
 
-  testCredential: (credentialId: string, fieldValues?: Record<string, string>) =>
-    request<{ status: number; result: string }>(`/admin/credentials/${credentialId}/test`, {
-      method: "POST",
-      body: JSON.stringify({ field_values: fieldValues ?? {} }),
-    }),
+  testCredential: (
+    credentialId: string,
+    fieldValues?: Record<string, string>,
+  ) =>
+    request<{ status: number; result: string }>(
+      `/admin/credentials/${credentialId}/test`,
+      {
+        method: "POST",
+        body: JSON.stringify({ field_values: fieldValues ?? {} }),
+      },
+    ),
 
   oauth2Authorize: (credentialId: string) =>
     request<{ authorize_url: string }>(
@@ -397,12 +438,20 @@ export const credentialAdminApi = {
     ),
 
   deleteCredential: (credentialId: string, force = false) =>
-    request<{ ok: boolean }>(`/admin/credentials/${credentialId}?force=${force}`, {
-      method: "DELETE",
-    }),
+    request<{ ok: boolean }>(
+      `/admin/credentials/${credentialId}?force=${force}`,
+      {
+        method: "DELETE",
+      },
+    ),
 
   audit: (limit = 100) =>
-    request<{ ts: number; actor: string | null; action: string; target: string | null }[]>(
-      `/admin/credential-audit?limit=${limit}`,
-    ),
+    request<
+      {
+        ts: number;
+        actor: string | null;
+        action: string;
+        target: string | null;
+      }[]
+    >(`/admin/credential-audit?limit=${limit}`),
 };

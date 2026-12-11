@@ -39,6 +39,7 @@ from octop.infra.agents.providers.reasoning import reasoning_capability
 from octop.infra.agents.providers.resolved import list_resolved_models as _list_resolved_models
 from octop.infra.agents.providers.store import (
     clear_stale_pins_for_provider,
+    find_agents_using_provider,
     merge_stream_usage_extra,
     resolve_provider_stream_usage,
 )
@@ -258,8 +259,8 @@ async def set_active_model(
 ) -> dict[str, str]:
     """Set the globally preferred model used when no agent override applies."""
     server.services.settings_repo.set_active_model(body.provider_name, body.model)
-    if server.app_runtime is not None:
-        await server.app_runtime.agent_registry.on_provider_changed(active_model_changed=True)
+    if (registry := getattr(server.app_runtime, "agent_registry", None)) is not None:
+        await registry.on_provider_changed(active_model_changed=True)
     return {"provider_name": body.provider_name, "model": body.model}
 
 
@@ -306,8 +307,8 @@ async def admin_create_provider(
         models_json=models_json,
         note=body.note,
     )
-    if server.app_runtime:
-        await server.app_runtime.agent_registry.on_provider_changed(provider_name=body.name)
+    if (registry := getattr(server.app_runtime, "agent_registry", None)) is not None:
+        await registry.on_provider_changed(provider_name=body.name)
     return _row_to_dict(server.services.provider_repo.get(pid))
 
 
@@ -332,8 +333,10 @@ async def admin_patch_provider(
             provider_name=row.name,
             models=body.models,
         )
-    if server.app_runtime and _patch_requires_provider_rehydrate(body):
-        await server.app_runtime.agent_registry.on_provider_changed(provider_name=row.name)
+    if (
+        registry := getattr(server.app_runtime, "agent_registry", None)
+    ) is not None and _patch_requires_provider_rehydrate(body):
+        await registry.on_provider_changed(provider_name=row.name)
     return _row_to_dict(server.services.provider_repo.get(provider_id))
 
 
@@ -355,7 +358,12 @@ async def admin_delete_provider(
             ErrorCode.PROVIDER_LOCAL_PROTECTED,
             "local runtime providers cannot be deleted",
         )
-    refs = server.app_runtime.agent_registry.find_agents_using_provider(row.name)
+    refs = await management_read(
+        server,
+        find_agents_using_provider,
+        agent_repo=server.services.agent_repo,
+        provider_name=row.name,
+    )
     if refs:
         raise MossworkError(
             ErrorCode.PROVIDER_REFERENCED,
@@ -364,8 +372,8 @@ async def admin_delete_provider(
         )
     name = row.name
     server.services.provider_repo.delete(provider_id)
-    if server.app_runtime:
-        await server.app_runtime.agent_registry.on_provider_changed(provider_name=name)
+    if (registry := getattr(server.app_runtime, "agent_registry", None)) is not None:
+        await registry.on_provider_changed(provider_name=name)
 
 
 @admin_router.post("/test-draft", summary="Test unsaved provider draft")

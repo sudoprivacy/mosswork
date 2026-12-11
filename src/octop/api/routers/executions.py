@@ -9,10 +9,12 @@ from pydantic import BaseModel, Field
 
 from octop.api.common.reads import management_read
 from octop.api.deps import current_user, get_server
+from octop.api.routers.chat.durable import router as dashboard_router
 from octop.infra.errors import ErrorCode, MossworkError
 from octop.infra.execution.service import ExecutionConflict
 
 router = APIRouter()
+router.include_router(dashboard_router)
 
 
 async def _owned(server: Any, user: Any, run_id: str) -> tuple[Any, dict[str, Any]]:

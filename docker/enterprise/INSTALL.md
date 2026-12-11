@@ -1,5 +1,7 @@
 # moss-server 镜像部署
 
+Web、Control 与独立 Worker 的离线部署包、凭据配置和启动步骤见[三层多机部署手册](MULTIHOST.md)。
+
 服务端通过 Docker Compose 运行 moss-server、通信服务和 PostgreSQL。客户端名称为 **mosswork**。安装器将同版本的 macOS ARM64 DMG 和 Windows x64 EXE 部署到服务端文件系统。服务端为首次安装提供原生安装包，为自动更新提供 ZIP。员工从内网登录页下载完整安装包，桌面客户端也从当前连接的服务端检查和下载更新。
 
 ## 客户端默认服务器地址

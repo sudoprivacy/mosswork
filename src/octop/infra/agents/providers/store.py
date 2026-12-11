@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Callable, Iterator
+from collections.abc import Iterator
 from typing import TYPE_CHECKING, Any
 
 from moss_harness.config import ModelConfig, ProviderConfig
@@ -11,6 +11,7 @@ from moss_harness.config import ModelConfig, ProviderConfig
 from octop.infra.agents.providers.model_flags import is_chat_eligible_model, is_vision_model
 from octop.infra.agents.providers.opencode_session import session_header_for_provider
 from octop.infra.agents.providers.reasoning import reasoning_capability
+from octop.infra.agents.settings.profile import parse_config_json
 
 if TYPE_CHECKING:
     from octop.infra.db.repos.agents import AgentRow
@@ -162,6 +163,26 @@ def clear_stale_pins_for_provider(
         if ref not in valid:
             settings_repo.delete("active_model")
     return cleared
+
+
+def find_agents_using_provider(
+    *,
+    agent_repo: Any,
+    provider_name: str,
+) -> list[dict[str, str]]:
+    """Return agents referencing *provider_name* in config or default_model."""
+    refs: list[dict[str, str]] = []
+    prefix = f"{provider_name}/"
+    for row in agent_repo.list_all():
+        cfg = parse_config_json(row.config_json)
+        if provider_name in (cfg.get("providers") or []):
+            refs.append({"agent_id": row.agent_id, "name": row.name})
+            continue
+        if row.default_model and (
+            row.default_model == provider_name or row.default_model.startswith(prefix)
+        ):
+            refs.append({"agent_id": row.agent_id, "name": row.name})
+    return refs
 
 
 class ProviderStore:
@@ -342,27 +363,6 @@ class ProviderStore:
             if ref and ref.lower() != "auto" and self.is_model_ref_usable(ref):
                 return ref
         return None
-
-    def find_agents_using_provider(
-        self,
-        *,
-        agent_repo: Any,
-        get_config: Callable[[str], dict[str, Any]],
-        provider_name: str,
-    ) -> list[dict[str, str]]:
-        """Return agents referencing *provider_name* in config or default_model."""
-        refs: list[dict[str, str]] = []
-        prefix = f"{provider_name}/"
-        for row in agent_repo.list_all():
-            cfg = get_config(row.agent_id)
-            if provider_name in (cfg.get("providers") or []):
-                refs.append({"agent_id": row.agent_id, "name": row.name})
-                continue
-            if row.default_model and (
-                row.default_model == provider_name or row.default_model.startswith(prefix)
-            ):
-                refs.append({"agent_id": row.agent_id, "name": row.name})
-        return refs
 
 
 __all__ = [

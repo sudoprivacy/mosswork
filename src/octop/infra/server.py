@@ -533,12 +533,22 @@ class MossworkServer:
         self.subagent_catalog = SubagentCatalog(default_package_root())
         self.subagent_catalog.refresh()
 
-        self.plugin_manager = PluginManager(
-            plugins_dir=self.paths.plugins_dir,
-            config_path=self.paths.config,
-        )
-        if self.role == "monolith":
-            self.plugin_manager.seed_bundled()
+        from octop.infra.agents.plugins.delivery import use_dependencies
+
+        managed_plugins = self.paths.root / "plugin-releases" / "current"
+        if self.role == "worker" and managed_plugins.is_symlink():
+            release = managed_plugins.resolve(strict=True)
+            use_dependencies(release)
+            self.plugin_manager = PluginManager(
+                plugins_dir=release / "plugins", config_path=release / "policy.json"
+            )
+        else:
+            self.plugin_manager = PluginManager(
+                plugins_dir=self.paths.plugins_dir,
+                config_path=self.paths.config,
+            )
+            if self.role == "monolith":
+                self.plugin_manager.seed_bundled()
         self.plugin_manager.load_installed(install_deps=self.role == "monolith")
 
         import time  # noqa: PLC0415
@@ -583,6 +593,7 @@ class MossworkServer:
         if self.role == "worker":
             from docker.client import DockerClient
 
+            from octop.infra.backend.isolation import require_sandbox_memory_limits
             from octop.infra.execution.profiles import profile
             from octop.infra.execution.service import ExecutionService
             from octop.infra.execution.stop_verifier import worker_identity
@@ -592,6 +603,7 @@ class MossworkServer:
 
             def inspect_identity() -> tuple[str, str]:
                 with closing(DockerClient.from_env(timeout=5)) as client:
+                    require_sandbox_memory_limits(client)
                     return worker_identity(
                         client,
                         os.environ.get("MOSSWORK_CONTAINER_ID") or os.environ.get("HOSTNAME", ""),
@@ -610,24 +622,34 @@ class MossworkServer:
                 container_id=container_id,
                 capacity=profile().running,
             )
-            await self.execution.io.run(
-                self.execution.repo.register,
-                self.execution.node,
-                self.execution.incarnation,
-                "worker",
-                container_id=self.execution.container_id,
-                ttl=300,
-            )
+            control_url = os.environ.get("MOSSWORK_CONTROL_URL")
+            placed = self.services.settings_repo.get("execution.placement_cutoff") is not None
+            if placed != bool(control_url):
+                raise ValueError("worker control channel must match the initialized placement mode")
+            if control_url:
+                from octop.infra.execution.node_channel import NodeChannel
+
+                self.execution.node_channel = NodeChannel(control_url, node, incarnation)
+            else:
+                await self.execution.io.run(
+                    self.execution.repo.register,
+                    node,
+                    incarnation,
+                    "worker",
+                    container_id=container_id,
+                    ttl=300,
+                )
             from octop.infra.execution.shards import RuntimeShards
 
             self.runtime_shards = RuntimeShards(self)
-            if self.runtime_shards.primary:
+            if not control_url and self.runtime_shards.primary:
                 await self.execution.io.run(
                     self.execution.repo.reserve_runtime_host,
                     self.execution.node,
                     self.execution.incarnation,
                 )
-            await self.execution.start_lease()
+            if not control_url:
+                await self.execution.start_lease()
             from octop.infra.backend.isolation import configure_execution_tracking
 
             configure_execution_tracking(
@@ -773,11 +795,16 @@ class MossworkServer:
             agent_manager=registry,
             repos=self.services.repos,
         )
+        central = self.role == "worker" and self.execution.node_channel is not None
+        local_maintenance = not central and (
+            self.runtime_shards is None or self.runtime_shards.primary
+        )
         cron_mgr = CronManager(
             gateway=gateway,
             delivery_service=cron_delivery,
             repos=self.services.repos,
             timezone=config.default_timezone,
+            schedules_enabled=not central,
         )
         if self.canonical_configuration is not None:
             self._canonical_boot_cleanup.push_async_callback(cron_mgr.shutdown)
@@ -791,12 +818,12 @@ class MossworkServer:
 
         from octop.infra.setup.tls.renewal import install_auto_renewal_job
 
-        if self.runtime_shards is None or self.runtime_shards.primary:
+        if local_maintenance:
             install_auto_renewal_job(cron_mgr, paths=self.paths)
 
         from octop.infra.backup.auto import install_auto_backup_job
 
-        if self.runtime_shards is None or self.runtime_shards.primary:
+        if local_maintenance:
             install_auto_backup_job(cron_mgr, server=self)
 
         registry.set_cron_manager(cron_mgr)
@@ -821,6 +848,8 @@ class MossworkServer:
             default_timezone=config.default_timezone,
         )
         registry.set_proactive_scheduler(proactive_scheduler)
+        if central:
+            proactive_scheduler.suspend()
         if self.runtime_shards is not None:
             proactive_scheduler.owns_user = self.runtime_shards.owns_user
 
@@ -882,19 +911,17 @@ class MossworkServer:
         )
         from octop.infra.knowledge.jobs import resume_pending_index_jobs  # noqa: PLC0415
 
-        if self.runtime_shards is None or self.runtime_shards.primary:
+        if local_maintenance:
             resume_pending_index_jobs(self.services)
         from octop.infra.communication.bridge import CommunicationBridge
 
         self.communication = CommunicationBridge(self.services)
         if self.canonical_configuration is None:
-            await self.communication.start(
-                background=self.runtime_shards is None or self.runtime_shards.primary
-            )
+            await self.communication.start(background=local_maintenance)
         from octop.infra.users.employee_resources import EmployeeResources
 
         self.employee_resources = EmployeeResources(self)
-        if self.runtime_shards is None or self.runtime_shards.primary:
+        if local_maintenance:
             await self.employee_resources.recover_temporary_files()
         registry.employee_resources = self.employee_resources
         if self.role == "worker":
@@ -906,8 +933,9 @@ class MossworkServer:
             self.employee_resources.publication = SourcePublication(
                 self.employee_resources,
                 executor=(self.execution.node, self.execution.incarnation),
+                shared=central,
             )
-            if self.runtime_shards.primary:
+            if not central and self.runtime_shards.primary:
                 await self.employee_resources.publication.start()
         if config.device_channel_enabled:
             from octop.infra.devices.manager import DeviceManager
@@ -923,12 +951,19 @@ class MossworkServer:
             registry.execution = adapter
             if self.canonical_configuration is not None:
                 self._canonical_boot_cleanup.push_async_callback(self.execution.close, grace=0)
+            if central:
+                await self.execution.start_lease()
+                await self.employee_resources.recover_temporary_files()
+                await self.employee_resources.publication.start()
             await self.execution.start()
         if self.role == "worker":
             await gateway.reload_channels_from_db()
-            cron_mgr.resume()
-            await proactive_scheduler.start_all()
+            if not central:
+                cron_mgr.resume()
+                await proactive_scheduler.start_all()
             await self.runtime_shards.start()
+            if central:
+                await registry.publish_existing_team_directory()
 
         # Resume Bridge links that opted into auto-reconnect (best-effort).
         async def _resume_bridges() -> None:

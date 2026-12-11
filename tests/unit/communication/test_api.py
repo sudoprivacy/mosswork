@@ -183,6 +183,26 @@ def test_client_disconnect_does_not_send_another_close(api, monkeypatch):
     assert closed == []
 
 
+def test_web_public_origin_on_http_upstream(api):
+    from unittest.mock import AsyncMock
+
+    client, services, bridge, _, _, headers = api
+    client.app.state.mosswork_server.role = "web"
+    from dataclasses import replace
+
+    client.app.state.mosswork_server.services = replace(
+        services, config=replace(services.config, company_url="https://office.example:443")
+    )
+    bridge.realtime = AsyncMock()
+    ticket = client.post("/api/im/realtime-ticket", headers=headers).json()["ticket"]
+    with client.websocket_connect(
+        f"/api/im/realtime?ticket={ticket}",
+        headers={"Host": "office.example", "Origin": "https://office.example"},
+    ):
+        pass
+    bridge.realtime.assert_awaited_once()
+
+
 @pytest.mark.asyncio
 async def test_transport_close_race_is_harmless(api):
     from unittest.mock import AsyncMock

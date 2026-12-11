@@ -21,12 +21,20 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from starlette.background import BackgroundTask
 
 from octop.api.common.execution import execution_error_response
-from octop.api.common.runtime_routing import runtime_owner
-from octop.api.deps import extract_raw_token, resolve_user_from_token
+from octop.api.common.runtime_routing import (
+    creates_agent,
+    grant_agent,
+    private_copy_source,
+    runtime_agent,
+    runtime_owner,
+)
+from octop.api.control import management_path
+from octop.api.deps import extract_raw_token, is_desktop_update_path, resolve_user_from_token
 from octop.api.middleware.jwt_auth import install as install_jwt_auth
 from octop.api.routers import communication, executions, users
 from octop.branding import SERVER_NAME
-from octop.infra.errors import MossworkError
+from octop.infra.errors import ErrorCode, MossworkError
+from octop.infra.execution.runtime_grants import GRANT_HEADER
 from octop.infra.execution.service import ExecutionConflict
 
 _HOP = frozenset(
@@ -44,20 +52,29 @@ _HOP = frozenset(
 _LOCAL_USERS = re.compile(r"^/api/users(?:/(?:page|permissions|[0-9]+))?$")
 
 
-def build_web_app(
-    server: Any, upstream: str, *, runtime_client: httpx.AsyncClient | None = None
-) -> FastAPI:
+def _origin(upstream: str, setting: str) -> str:
     parsed = urlsplit(upstream)
     if (
         parsed.scheme not in {"http", "https"}
         or not parsed.hostname
-        or parsed.username
+        or parsed.username is not None
         or parsed.query
         or parsed.fragment
         or parsed.path not in {"", "/"}
     ):
-        raise ValueError("MOSSWORK_WORKER_URL must be a fixed HTTP(S) origin")
-    origin = upstream.rstrip("/")
+        raise ValueError(f"{setting} must be a fixed HTTP(S) origin")
+    return upstream.rstrip("/")
+
+
+def build_web_app(
+    server: Any,
+    upstream: str,
+    *,
+    runtime_client: httpx.AsyncClient | None = None,
+    control_url: str | None = None,
+) -> FastAPI:
+    origin = _origin(upstream, "MOSSWORK_WORKER_URL")
+    control = _origin(control_url, "MOSSWORK_CONTROL_URL") if control_url is not None else None
     client = runtime_client or httpx.AsyncClient(
         timeout=httpx.Timeout(120, connect=3, pool=2),
         # Streaming model calls hold a connection until completion. A fixed
@@ -73,10 +90,123 @@ def build_web_app(
     app.include_router(users.router, prefix="/api/users")
     app.include_router(executions.router, prefix="/api/executions")
     app.include_router(communication.router, prefix="/api/im")
+    local_clients = server.services.config.desktop_update_source == "local"
+    if local_clients:
+        from octop.api.routers.auth import client_download_router
+        from octop.api.routers.update import desktop_router
 
-    async def route(path: str, user: Any = None, query: Any = None, headers: Any = None) -> str:
-        owner = await runtime_owner(server, path, user, query or {}, headers=headers)
-        return await server.management_io.run(server.services.execution_repo.route, owner) or origin
+        app.include_router(client_download_router, prefix="/api/auth")
+        app.include_router(desktop_router, prefix="/api/update")
+
+    async def route(
+        path: str,
+        method: str,
+        user: Any,
+        query: Any,
+        headers: Any,
+        raw: str | None,
+        *,
+        backfill: bool = False,
+        team_body: bytes | None = None,
+    ) -> tuple[str, str | None]:
+        if (
+            control
+            and method in {"POST", "PATCH", "DELETE", "PUT"}
+            and path.startswith("/api/plugins/")
+            and not path.startswith("/api/plugins/agents/")
+            and user
+        ):
+            from octop.infra.agents.plugins.delivery import managed_site
+            from octop.infra.users.permissions import user_has_permission
+
+            if user_has_permission(user, "plugins") and await server.management_io.run(
+                managed_site, server.services
+            ):
+                raise MossworkError.localized(ErrorCode.PLUGIN_NODE_MANAGED)
+        if control and (
+            management_path(path, method)
+            or (
+                not backfill
+                and method == "GET"
+                and re.fullmatch(r"/api/agents/[^/]+/threads/[^/]+/history/?", path)
+            )
+        ):
+            return control, None
+        agent = grant_agent(method, path, query) if control else None
+        if control is not None and agent:
+            if user is None or not raw:
+                raise MossworkError(ErrorCode.AUTH_FAILED, "missing credentials")
+            try:
+                response = await client.post(
+                    control + "/_cluster/runtime-grant",
+                    headers={"Authorization": "Bearer " + raw},
+                    json={"agent_id": agent, "path": path, "method": method},
+                    follow_redirects=False,
+                )
+                if response.status_code in {401, 403, 404}:
+                    raise MossworkError(
+                        ErrorCode.FORBIDDEN, "runtime grant denied", status=response.status_code
+                    )
+                response.raise_for_status()
+                data = response.json()
+                target = _origin(data["origin"], "runtime grant")
+                token = data["token"]
+                if (
+                    not isinstance(token, str)
+                    or not token
+                    or not token.isascii()
+                    or not token.isprintable()
+                ):
+                    raise ValueError("invalid runtime grant")
+            except (httpx.HTTPError, KeyError, ValueError, TypeError, AttributeError) as exc:
+                raise ExecutionConflict("executor_fenced") from exc
+            return target, token
+        if control and creates_agent(method, path):
+            if user is None:
+                raise MossworkError(ErrorCode.AUTH_FAILED, "missing credentials")
+            from octop.infra.users.expert_access import ExpertAccess
+            from octop.infra.users.permissions import user_has_permission
+
+            if not user_has_permission(user, "experts"):
+                raise MossworkError(
+                    ErrorCode.FORBIDDEN, "permission required", details={"permission": "experts"}
+                )
+            await server.management_io.run(ExpertAccess(server.services).assert_create, user.id)
+            if team_body is not None:
+                from pydantic import ValidationError
+
+                from octop.api.routers.teams import TeamCreateBody
+                from octop.infra.agents.teams.service import TeamService
+
+                try:
+                    team = TeamCreateBody.model_validate_json(team_body)
+                except ValidationError as exc:
+                    raise MossworkError(
+                        ErrorCode.SLASH_BAD_ARGS, "invalid team", status=422
+                    ) from exc
+                return await server.management_io.run(
+                    TeamService(server.services.repos).member_origin, user, team.member_ids
+                ), None
+            return await server.management_io.run(
+                server.services.execution_repo.route_creation, user.id
+            ), None
+        if control and method == "POST" and path.rstrip("/").endswith("/private-instance") and user:
+            source = runtime_agent(path, query)
+            if source:
+                owner = await server.management_io.run(
+                    private_copy_source, server.services, user.id, source
+                )
+                if owner is not None:
+                    target = await server.management_io.run(
+                        server.services.execution_repo.route_agent, owner, source
+                    )
+                    if target is None:
+                        raise ExecutionConflict("workspace_placement_unavailable")
+                    return target, None
+        owner = await runtime_owner(server, path, user, query, headers=headers)
+        return await server.management_io.run(
+            server.services.execution_repo.route, owner
+        ) or origin, None
 
     @app.exception_handler(MossworkError)
     async def mosswork_error(_: Request, exc: MossworkError) -> JSONResponse:
@@ -97,8 +227,12 @@ def build_web_app(
                     server.execution.node,
                     server.execution.incarnation,
                 )
-                and await server.management_io.run(server.execution.repo.runtime_ready)
             )
+            if ok and control:
+                probe = await client.get(control + "/api/health/ready", timeout=3)
+                ok = probe.status_code == 200 and probe.json() == {"ok": True, "role": "control"}
+            elif ok:
+                ok = await server.management_io.run(server.execution.repo.runtime_ready)
         except Exception:
             ok = False
         return JSONResponse(
@@ -108,11 +242,23 @@ def build_web_app(
     @app.middleware("http")
     async def dispatch(request: Request, call_next: Any) -> Any:
         path = request.url.path
+        if path == "/_cluster" or path.startswith("/_cluster/"):
+            return JSONResponse(status_code=404, content={"detail": "Not Found"})
         local = (
             path in {"/api/health", "/api/health/ready"}
+            or (
+                local_clients
+                and request.method == "GET"
+                and (
+                    path == "/api/auth/client-downloads"
+                    or path.startswith("/api/auth/client-downloads/")
+                    or is_desktop_update_path(path)
+                )
+            )
             or path.startswith("/api/im/")
-            or path.startswith("/api/executions/")
-            or (request.method == "GET" and _LOCAL_USERS.fullmatch(path))
+            or (not control and path.startswith("/api/executions/"))
+            or (not control and request.method == "GET" and _LOCAL_USERS.fullmatch(path))
+            or (control and not path.startswith(("/api/", "/ws/")))
         )
         if local:
             return await call_next(request)
@@ -130,23 +276,44 @@ def build_web_app(
                     raise ValueError("request_too_large")
                 yield chunk
 
+        user = getattr(request.state, "mosswork_user", None)
+        raw = extract_raw_token(
+            authorization=request.headers.get("authorization"),
+            access_token=request.query_params.get("access_token"),
+        )
+        team_body = None
+        if control and request.method == "POST" and path.rstrip("/") == "/api/teams":
+            try:
+                team_body = b"".join([chunk async for chunk in content()])
+            except ValueError:
+                return JSONResponse(status_code=413, content={"detail": "request_too_large"})
         try:
-            selected = await route(
+            selected, grant = await route(
                 path,
-                getattr(request.state, "mosswork_user", None),
+                request.method,
+                user,
                 request.query_params,
                 request.headers,
+                raw,
+                team_body=team_body,
             )
         except ExecutionConflict as exc:
             return await execution_error_response(request, exc)
         except MossworkError as exc:
             return JSONResponse(status_code=exc.status, content=exc.to_envelope())
-        url = selected + request.url.path
+        url = selected + request.scope.get("raw_path", request.url.path.encode()).decode("ascii")
+        if grant:
+            headers.append((GRANT_HEADER.lower().encode(), grant.encode("ascii")))
         if request.url.query:
             url += "?" + request.url.query
         try:
             response = await client.send(
-                client.build_request(request.method, url, headers=headers, content=content()),
+                client.build_request(
+                    request.method,
+                    url,
+                    headers=headers,
+                    content=team_body if team_body is not None else content(),
+                ),
                 stream=True,
             )
         except (httpx.HTTPError, ValueError):
@@ -155,6 +322,37 @@ def build_web_app(
                 content={"detail": "runtime_temporarily_unavailable"},
                 headers={"Retry-After": "1"},
             )
+        if (
+            selected == control
+            and response.status_code == 200
+            and response.headers.get("X-Mosswork-History-Backfill") == "worker"
+        ):
+            try:
+                target, ticket = await route(
+                    path,
+                    request.method,
+                    user,
+                    request.query_params,
+                    request.headers,
+                    raw,
+                    backfill=True,
+                )
+                if ticket:
+                    live = await client.send(
+                        client.build_request(
+                            "GET",
+                            target + url[len(selected) :],
+                            headers=[*headers, (GRANT_HEADER.encode(), ticket.encode())],
+                        ),
+                        stream=True,
+                    )
+                    if live.is_success:
+                        await response.aclose()
+                        response = live
+                    else:
+                        await live.aclose()
+            except (ExecutionConflict, MossworkError, httpx.HTTPError):
+                pass
         # Stream raw bytes: preserve encoding headers and bound buffering to a chunk.
         result = StreamingResponse(
             response.aiter_raw(),
@@ -173,6 +371,10 @@ def build_web_app(
 
         first_frame = None
         accepted = False
+        grant = None
+        if path == "_cluster" or path.startswith("_cluster/"):
+            await websocket.close(code=1008)
+            return
         try:
             if path == "api/devices/ws":
                 if websocket.headers.get("origin"):
@@ -217,7 +419,23 @@ def build_web_app(
                     if raw
                     else None
                 )
-                selected = await route("/" + path, user, websocket.query_params)
+                chat = re.fullmatch(r"api/agents/([A-Za-z0-9_-]+)/chat/ws", path)
+                if (
+                    control
+                    and chat
+                    and raw
+                    and user
+                    and grant_agent("WEBSOCKET", "/" + path, websocket.query_params)
+                ):
+                    from octop.api.routers.chat.durable_edge import control_chat
+
+                    first_frame = await control_chat(websocket, client, control, chat[1], raw)
+                    if first_frame is None:
+                        return
+                    accepted = True
+                selected, grant = await route(
+                    "/" + path, "WEBSOCKET", user, websocket.query_params, websocket.headers, raw
+                )
         except ExecutionConflict:
             await websocket.close(code=1013)
             return
@@ -241,6 +459,8 @@ def build_web_app(
                 b"sec-websocket-protocol",
             }
         ]
+        if grant:
+            headers.append((GRANT_HEADER, grant))
         try:
             async with connect(
                 target,
@@ -298,11 +518,16 @@ def build_web_app(
             with suppress(Exception):
                 await websocket.close(code=1013)
 
+    if control:
+        from octop.api.app import install_dashboard
+
+        install_dashboard(app, server.config)
     return app
 
 
 def _headers(headers: list[tuple[bytes, bytes]]) -> list[tuple[bytes, bytes]]:
     excluded = set(_HOP)
+    excluded.add(GRANT_HEADER.lower())
     for name, value in headers:
         if name.lower() == b"connection":
             excluded.update(x.strip().lower() for x in value.decode("latin1").split(","))

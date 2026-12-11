@@ -105,6 +105,53 @@ def test_real_postgres_company_archive_relations(tmp_path, include_chats):
             session_key="thread",
             last_active=0,
         )
+        from moss_memory.storage.backends.postgres import PostgresMemoryBackend
+
+        from octop.infra.db.migrate import initialize_checkpoints
+
+        initialize_checkpoints(pool, dsn)
+        PostgresMemoryBackend("agent_expert", dsn).close()
+        namespaces = ("moss_memory", "agent_oldexpert", "agent_migrated__old")
+
+        def add_turn(conn, message):
+            conn.execute(
+                "INSERT INTO moss_memory.raw_events(namespace,id,host,timestamp,event_type,content) "
+                "VALUES ('agent_expert',?,'test',now(),'user',?)",
+                (message, message),
+            )
+
+        with pool.transaction() as conn:
+            add_turn(conn, "archived-turn")
+            for ns in namespaces[1:]:
+                conn.execute(f"CREATE SCHEMA {ns}")
+                conn.execute(f"CREATE TABLE {ns}.raw_events(content TEXT)")
+                conn.execute(f"INSERT INTO {ns}.raw_events VALUES ('archived-turn')")
+        with pool.transaction() as conn:
+            conn.execute(
+                "INSERT INTO thread_project_bindings(thread_id,owner_user_id,agent_id,project_id,"
+                "display_name,created_at,updated_at) VALUES ('thread',?,'expert','proj','local',1,1)",
+                (owner,),
+            )
+            conn.execute(
+                "INSERT INTO retained_session_projections VALUES "
+                "('thread','expert','auth','org','owner','app','native','durable','/repo',1)"
+            )
+            conn.execute(
+                "INSERT INTO execution_runs(run_id,user_id,agent_id,thread_id,operation,request_key,"
+                "request_json,state,created_at,updated_at) VALUES ('r',?,'expert','thread','chat',"
+                "'req','review-prompt','completed',1,1)",
+                (owner,),
+            )
+            conn.execute("INSERT INTO execution_events VALUES ('r',1,'answer','review-reply',1)")
+            conn.execute(
+                "INSERT INTO checkpoints(thread_id,checkpoint_id,checkpoint,metadata) VALUES "
+                "('thread','cp','{\"message\":\"review-body\"}','{}')"
+            )
+            conn.execute(
+                "INSERT INTO checkpoint_blobs(thread_id,channel,version,type,blob) "
+                "VALUES ('thread','messages','v','bytes',?)",
+                (b"review-bytes",),
+            )
         repo = CompanyRuntimeRepo(pool)
         repo.acquire(
             task_id="task",
@@ -133,6 +180,46 @@ def test_real_postgres_company_archive_relations(tmp_path, include_chats):
             dest=archive,
             include_chats=include_chats,
         )
+        # Inspect the actual archive by restoring its dump into an empty schema.
+        import tarfile
+
+        from tests.integration.test_postgresql_control_plane import _reset_public_schema
+
+        from octop.infra.backup.chats import capture_chat_tables, restore_preserved_chats
+
+        preserved = capture_chat_tables(pool, tmp_path / "chat-spool.db")
+        with tarfile.open(archive) as tar:
+            dump = next(m for m in tar.getmembers() if m.name.endswith(".dump"))
+            unpacked = tmp_path / "database.dump"
+            unpacked.write_bytes(tar.extractfile(dump).read())
+        with pool.transaction() as conn:
+            for ns in namespaces:
+                conn.execute(f"DROP SCHEMA {ns} CASCADE")
+        _reset_public_schema(pool)
+        restore_postgres(dsn, unpacked)
+        with pool.connect() as conn:
+            for ns in namespaces:
+                assert conn.execute(f"SELECT COUNT(*) FROM {ns}.raw_events").fetchone()[0] == int(
+                    include_chats
+                )
+        PostgresMemoryBackend("agent_expert", dsn).close()
+        with pool.transaction() as conn:
+            add_turn(conn, "live-turn")
+        with pool.connect() as conn:
+            for table in (
+                "threads",
+                "execution_runs",
+                "execution_events",
+                "checkpoints",
+                "checkpoint_blobs",
+                "thread_project_bindings",
+                "retained_session_projections",
+            ):
+                assert conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] == int(
+                    include_chats
+                )
+        if not include_chats:
+            assert restore_preserved_chats(pool, preserved)[1] == 0
         repo.transition("task", "completed")
         restore_system_backup(
             archive, paths=paths, pool=pool, db_config=config, restore_config=False
@@ -142,7 +229,48 @@ def test_real_postgres_company_archive_relations(tmp_path, include_chats):
         assert repo.checkpoint("thread", "", None)["pending_writes"] == ["write"]
         assert repo.begin_operation("task", "operation", "hash")["status"] == "running"
         with pool.connect() as conn:
+            memory = {
+                r[0] for r in conn.execute("SELECT content FROM moss_memory.raw_events").fetchall()
+            }
+            assert memory == ({"archived-turn"} if include_chats else {"live-turn"})
+            assert (
+                conn.execute("SELECT request_json FROM execution_runs").fetchone()[0]
+                == "review-prompt"
+            )
+            assert (
+                conn.execute("SELECT payload FROM execution_events").fetchone()[0] == "review-reply"
+            )
+            assert conn.execute("SELECT checkpoint FROM checkpoints").fetchone()[0] == {
+                "message": "review-body"
+            }
+            assert (
+                conn.execute("SELECT blob FROM checkpoint_blobs").fetchone()[0] == b"review-bytes"
+            )
             assert conn.execute("SELECT COUNT(*) FROM desktop_file_threads").fetchone()[0] == 1
+        if include_chats:
+            # Earlier no-chat archives also contain these schema entries.
+            with pool.transaction() as conn:
+                add_turn(conn, "keep-target")
+                conn.execute("INSERT INTO agent_migrated__old.raw_events VALUES ('keep-target')")
+                conn.execute("DROP SCHEMA agent_oldexpert CASCADE")
+            restore_postgres(dsn, unpacked, preserve_memory=True)
+            with pool.connect() as conn:
+                assert (
+                    conn.execute(
+                        "SELECT COUNT(*) FROM moss_memory.raw_events WHERE content='keep-target'"
+                    ).fetchone()[0]
+                    == 1
+                )
+                assert (
+                    conn.execute(
+                        "SELECT COUNT(*) FROM agent_migrated__old.raw_events WHERE content='keep-target'"
+                    ).fetchone()[0]
+                    == 1
+                )
+                assert (
+                    conn.execute("SELECT COUNT(*) FROM agent_oldexpert.raw_events").fetchone()[0]
+                    == 0
+                )
     finally:
         pool.close()
         with psycopg.connect(admin_url, autocommit=True) as admin:

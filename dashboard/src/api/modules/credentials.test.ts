@@ -3,6 +3,7 @@ import {
   DEFAULT_FIELDS_BY_KIND,
   KIND_OPTIONS,
   RESERVED_FIELD_KEYS,
+  missingAuthRoles,
   validateTemplateFields,
   type CredentialKind,
   type TemplateField,
@@ -74,11 +75,12 @@ describe("validateTemplateFields (dual validation, client half)", () => {
     ).toBeNull();
   });
 
-  it("allows templates to omit suggested preset fields", () => {
-    expect(
-      validateTemplateFields("http_basic", clone("http_basic").slice(0, 1)),
-    ).toBeNull();
+  it("reports missing authentication roles as warnings on a valid template", () => {
+    const partial = clone("http_basic").slice(0, 1);
+    expect(validateTemplateFields("http_basic", partial)).toBeNull();
+    expect(missingAuthRoles("http_basic", partial)).toEqual(["password"]);
     expect(validateTemplateFields("bearer_token", [])).toBeNull();
+    expect(missingAuthRoles("bearer_token", [])).toEqual(["token"]);
   });
 
   it("rejects reserved, duplicate and malformed keys", () => {

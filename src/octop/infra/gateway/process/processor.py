@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator, AsyncIterator
+from contextlib import aclosing
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -259,6 +260,31 @@ class GlobalProcessor:
                 await self._record_turn_history(thread_id, tracker)
         finally:
             await self._finish_history(tracker, completed=completed)
+
+    async def record_harness_turn(
+        self,
+        stream: AsyncGenerator[dict[str, Any], None],
+        *,
+        agent_id: str,
+        thread_id: str,
+        request: dict[str, Any],
+        resume: bool,
+    ) -> AsyncIterator[dict[str, Any]]:
+        """Record a raw Control text stream before its Worker publishes completion."""
+        from octop.infra.history.recorder import flush_tracker
+
+        async with aclosing(stream):
+            tracker = await self._begin_history(agent_id, thread_id, request, resume=resume)
+            completed = False
+            try:
+                async for frame in stream:
+                    tracker.observe(frame)
+                    await flush_tracker(tracker)
+                    yield frame
+                await self._record_turn_history(thread_id, tracker)
+                completed = True
+            finally:
+                await self._finish_history(tracker, completed=completed)
 
     @property
     def hitl_coordinator(self) -> HitlChannelCoordinator:
@@ -1032,7 +1058,9 @@ class GlobalProcessor:
                 agent_id=agent_id,
                 user_id=user_id,
             )
-            if ask_record is not None:
+            if ask_record is not None and (
+                not meta.get("thread_id") or meta["thread_id"] == ask_record.thread_id
+            ):
                 usage_tracker = UsageTracker()
                 history_tracker = await self._begin_history(
                     agent_id, ask_record.thread_id, {}, resume=True
@@ -1797,6 +1825,11 @@ class GlobalProcessor:
                 await tracker.finish(completed=False)
             return
         if self._thread_message_repo is None:
+            return
+        if self.execution is not None and not self.execution.should_submit:
+            await asyncio.to_thread(
+                self._thread_message_repo.append_if_ready, thread_id, tracker.inputs
+            )
             return
         try:
             self._thread_message_repo.append_if_ready(thread_id, tracker.inputs)

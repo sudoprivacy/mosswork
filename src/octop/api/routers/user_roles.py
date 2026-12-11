@@ -217,11 +217,7 @@ def _name_taken(exc: ValueError) -> None:
     raise MossworkError(ErrorCode.FORBIDDEN, "role name already exists", status=409) from exc
 
 
-@router.get("", summary="List role templates")
-async def list_user_roles(
-    _: Any = Depends(require_permission("users")),
-    server: Any = Depends(get_server),
-) -> list[dict[str, Any]]:
+def list_role_templates(server: Any) -> list[dict[str, Any]]:
     return [_public(server, row) for row in _repo(server).list_all()]
 
 

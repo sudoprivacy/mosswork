@@ -14,10 +14,12 @@ from typing import Any
 
 from octop.infra.db.pool import DatabasePool
 from octop.infra.db.repos.usage import enterprise_token_total
+from octop.infra.utils.error_context import execution_request_id
 from octop.infra.utils.ulid import new_ulid
 
 TERMINAL = frozenset({"completed", "failed", "cancelled"})
 MAX_PAYLOAD = 1024 * 1024
+NODE_LEASE_SECONDS = 30
 
 
 class ExecutionConflict(ValueError):
@@ -46,11 +48,11 @@ class ExecutionRepo:
         return int(conn.execute(sql).fetchone()[0])
 
     @contextmanager
-    def _transaction(self) -> Iterator[tuple[Any, int]]:
+    def _transaction(self, *, notify: bool = True) -> Iterator[tuple[Any, int]]:
         with self.db.transaction() as conn:
             conn.execute("UPDATE execution_control SET id=id WHERE id=1")
             yield conn, self._now(conn)
-            if self.db.dialect == "postgresql":
+            if notify and self.db.dialect == "postgresql":
                 # Payload is intentionally constant: no content, identity or secrets.
                 conn.execute("SELECT pg_notify('mosswork_execution','changed')")
 
@@ -95,17 +97,27 @@ class ExecutionRepo:
             ).fetchone()
             return {key: int(value) for key, value in dict(row).items()}
 
-    def sandbox_pressure(self) -> bool:
+    def sandbox_pressure(self, node: str | None = None) -> bool:
         with self.db.connect() as conn:
             row = conn.execute(
                 "SELECT 1 FROM execution_sandbox_budget WHERE id=1 AND pressure_until>=? "
-                "AND (SELECT COALESCE(SUM(memory_bytes),0) FROM execution_sandboxes)+sandbox_bytes>limit_bytes",
-                (self._now(conn),),
+                "AND ((SELECT COALESCE(SUM(memory_bytes),0) FROM execution_sandboxes)+sandbox_bytes>limit_bytes "
+                "OR EXISTS (SELECT 1 FROM execution_node_capacity c WHERE c.node_id=? AND c.sandbox_slots <= "
+                "(SELECT COUNT(*) FROM execution_sandboxes s WHERE s.node_id=c.node_id) "
+                "AND EXISTS (SELECT 1 FROM settings WHERE key='execution.placement_cutoff')))",
+                (self._now(conn), node),
             ).fetchone()
             return bool(row)
 
     def reserve_sandbox(
-        self, node: str, incarnation: str, agent: str, name: str, memory: int
+        self,
+        node: str,
+        incarnation: str,
+        agent: str,
+        name: str,
+        memory: int,
+        *,
+        volume: str | None = None,
     ) -> str | None:
         """Reserve the full cgroup limit before Docker I/O, including initialization.
 
@@ -119,7 +131,18 @@ class ExecutionRepo:
             self._node(conn, now, node, incarnation, ready=True)
             row = conn.execute("SELECT user_id FROM agents WHERE agent_id=?", (agent,)).fetchone()
             if row and self._topology(conn):
-                self._own_user(conn, now, int(row[0] or 0), node, incarnation)
+                self._own_agent(conn, now, int(row[0] or 0), node, incarnation, agent)
+                if volume is not None:
+                    placement = conn.execute(
+                        "SELECT volume_name FROM execution_placements WHERE agent_id=?", (agent,)
+                    ).fetchone()
+                    if placement and placement[0] not in (None, volume):
+                        raise ExecutionConflict("workspace_volume_mismatch")
+                    if placement and placement[0] is None:
+                        conn.execute(
+                            "UPDATE execution_placements SET volume_name=? WHERE agent_id=?",
+                            (volume, agent),
+                        )
             budget = conn.execute("SELECT * FROM execution_sandbox_budget WHERE id=1").fetchone()
             if memory != budget["sandbox_bytes"] or not budget["limit_bytes"]:
                 raise ExecutionConflict("sandbox_budget_uninitialized")
@@ -138,7 +161,13 @@ class ExecutionRepo:
             used = conn.execute(
                 "SELECT COALESCE(SUM(memory_bytes),0) FROM execution_sandboxes"
             ).fetchone()[0]
-            if used + memory > budget["limit_bytes"]:
+            local_full = conn.execute(
+                "SELECT 1 FROM execution_node_capacity c WHERE c.node_id=? AND "
+                "(SELECT COUNT(*) FROM execution_sandboxes s WHERE s.node_id=c.node_id)>=c.sandbox_slots "
+                "AND EXISTS (SELECT 1 FROM settings WHERE key='execution.placement_cutoff')",
+                (node,),
+            ).fetchone()
+            if used + memory > budget["limit_bytes"] or local_full:
                 conn.execute(
                     "UPDATE execution_sandbox_budget SET pressure_until=? WHERE id=1", (now + 30,)
                 )
@@ -210,7 +239,7 @@ class ExecutionRepo:
             )
 
     def _worker_for(self, conn: Any, user: int | None) -> str | None:
-        nodes = sorted(self._topology(conn))
+        nodes = self._employee_topology(conn)
         if not nodes:
             return None
         row = (
@@ -224,16 +253,470 @@ class ExecutionRepo:
         with self.db.connect() as conn:
             return self._worker_for(conn, user)
 
+    def enable_placements(self) -> None:
+        with self._transaction() as (conn, _):
+            if not conn.execute(
+                "SELECT 1 FROM settings WHERE key='execution.placement_cutoff'"
+            ).fetchone():
+                for old in conn.execute(
+                    "SELECT n.node_id,n.incarnation FROM execution_nodes n JOIN execution_stops s ON s.node_id=n.node_id AND s.incarnation=n.incarnation WHERE n.role='worker' AND n.state='stopped'"
+                ).fetchall():
+                    conn.execute(
+                        "INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO NOTHING",
+                        (f"execution.legacy_stop.{old['node_id']}", old["incarnation"]),
+                    )
+            conn.execute(
+                "INSERT INTO settings(key,value) VALUES('execution.cluster_id',?) ON CONFLICT(key) DO NOTHING",
+                (new_ulid(),),
+            )
+            highest = conn.execute("SELECT COALESCE(MAX(id),0) FROM agents").fetchone()[0]
+            conn.execute(
+                "INSERT INTO settings(key,value) VALUES('execution.employee_nodes',?) ON CONFLICT(key) DO NOTHING",
+                (wire(sorted(self._topology(conn))),),
+            )
+            conn.execute(
+                "INSERT INTO settings(key,value) VALUES('execution.placement_cutoff',?) ON CONFLICT(key) DO NOTHING",
+                (str(highest),),
+            )
+
+    def _employee_topology(self, conn: Any) -> list[str]:
+        row = conn.execute(
+            "SELECT value FROM settings WHERE key='execution.employee_nodes'"
+        ).fetchone()
+        return list(json.loads(row[0])) if row else sorted(self._topology(conn))
+
+    def stage_legacy(self, agents: tuple[str, ...]) -> int:
+        """Keep a maintenance batch on its original shards, requiring its original volumes."""
+        if not agents or len(agents) > 1000 or len(set(agents)) != len(agents):
+            raise ValueError("invalid_workspace_batch")
+        with self._transaction() as (conn, _):
+            cutoff = conn.execute(
+                "SELECT value FROM settings WHERE key='execution.placement_cutoff'"
+            ).fetchone()
+            if not cutoff:
+                raise ExecutionConflict("workspace_migration_required")
+            for agent in agents:
+                row = conn.execute(
+                    "SELECT id,user_id FROM agents WHERE agent_id=?", (agent,)
+                ).fetchone()
+                if not row or row["id"] > int(cutoff[0]):
+                    raise ExecutionConflict("workspace_placement_unavailable")
+                user = int(row["user_id"] or 0)
+                node = self._worker_for(conn, user)
+                if (
+                    not node
+                    or not conn.execute(
+                        "SELECT 1 FROM execution_stops s JOIN settings x ON x.value=s.incarnation WHERE s.node_id=? AND x.key=?",
+                        (node, f"execution.legacy_stop.{node}"),
+                    ).fetchone()
+                ):
+                    raise ExecutionConflict("executor_stop_unconfirmed")
+                previous = conn.execute(
+                    "SELECT node_id,version,state FROM execution_placements WHERE instance_id=?",
+                    (row["id"],),
+                ).fetchone()
+                if previous and (previous[0], previous[1], previous[2]) != (node, 1, "active"):
+                    raise ExecutionConflict("workspace_placement_unavailable")
+                if not previous:
+                    conn.execute(
+                        "INSERT INTO execution_placements(agent_id,instance_id,user_id,node_id,version,state) VALUES(?,?,?,?,1,'active')",
+                        (agent, row["id"], user, node),
+                    )
+                conn.execute(
+                    "INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO NOTHING",
+                    (f"execution.legacy.{row['id']}", node),
+                )
+                conn.execute(
+                    "INSERT INTO execution_run_placements SELECT run_id,?,1 FROM execution_runs WHERE agent_id=? AND state='queued' AND operation<>'desktop' AND node_id IS NULL ON CONFLICT(run_id) DO NOTHING",
+                    (row["id"], agent),
+                )
+            return len(agents)
+
+    def add_worker(self, node: str, origin: str) -> None:
+        with self._transaction() as (conn, _):
+            if not conn.execute(
+                "SELECT 1 FROM settings WHERE key='execution.placement_cutoff'"
+            ).fetchone():
+                raise ExecutionConflict("workspace_migration_required")
+            topology = self._topology(conn)
+            if topology.get(node) == origin:
+                return
+            if not node or node in topology or origin in topology.values() or len(topology) >= 16:
+                raise ValueError("invalid_worker_topology")
+            topology[node] = origin
+            conn.execute(
+                "UPDATE settings SET value=? WHERE key='execution.workers'", (wire(topology),)
+            )
+
+    def _placement(self, conn: Any, now: int, agent: str, user: int | None) -> Any:
+        cutoff = conn.execute(
+            "SELECT value FROM settings WHERE key='execution.placement_cutoff'"
+        ).fetchone()
+        if not cutoff or not agent:
+            return None
+        instance = conn.execute(
+            "SELECT id,user_id FROM agents WHERE agent_id=?", (agent,)
+        ).fetchone()
+        if instance is None:
+            return None
+        if int(instance[1] or 0) != int(user or 0):
+            raise ExecutionConflict("runtime_owner_mismatch")
+        placed = conn.execute(
+            "SELECT * FROM execution_placements WHERE agent_id=?", (agent,)
+        ).fetchone()
+        if placed:
+            if (placed["instance_id"], placed["user_id"], placed["state"]) != (
+                instance[0],
+                int(user or 0),
+                "active",
+            ):
+                raise ExecutionConflict("workspace_placement_unavailable")
+            return placed
+        if instance[0] <= int(cutoff[0]):
+            raise ExecutionConflict("workspace_migration_required")
+        target = self._placement_candidate(conn, now, user)
+        conn.execute(
+            "INSERT INTO execution_placements(agent_id,instance_id,user_id,node_id,version,state) VALUES(?,?,?,?,1,'active')",
+            (agent, instance[0], int(user or 0), target),
+        )
+        return conn.execute(
+            "SELECT * FROM execution_placements WHERE agent_id=?", (agent,)
+        ).fetchone()
+
+    def _placement_candidate(
+        self, conn: Any, now: int, user: int | None, *, required: str | None = None
+    ) -> str:
+        rows = conn.execute(
+            "SELECT n.node_id, COALESCE(c.running_slots,1) - (SELECT COUNT(*) FROM execution_runs r "
+            "WHERE r.node_id=n.node_id AND r.state IN ('running','cancel_requested','unknown') AND r.operation<>'desktop') AS free_runs, "
+            "COALESCE(c.sandbox_slots,1) - (SELECT COUNT(*) FROM execution_sandboxes s WHERE s.node_id=n.node_id) AS free_sandboxes, "
+            "(SELECT COUNT(*) FROM execution_placements p WHERE p.node_id=n.node_id AND p.user_id=?) AS affinity, "
+            "(SELECT COUNT(*) FROM execution_placements p WHERE p.node_id=n.node_id) AS assigned "
+            "FROM execution_nodes n LEFT JOIN execution_node_capacity c ON c.node_id=n.node_id "
+            "WHERE n.role='worker' AND n.state='ready' AND n.lease_until>?",
+            (user, now),
+        ).fetchall()
+        topology = self._topology(conn)
+        eligible = [
+            row
+            for row in rows
+            if row["node_id"] in topology
+            and (required is None or row["node_id"] == required)
+            and min(row["free_runs"], row["free_sandboxes"]) > 0
+        ]
+        if not eligible:
+            raise ExecutionConflict("execution_capacity_exceeded" if rows else "executor_fenced")
+        chosen = min(
+            eligible,
+            key=lambda row: (
+                not row["affinity"],
+                -row["free_runs"],
+                -row["free_sandboxes"],
+                row["assigned"],
+                row["node_id"],
+            ),
+        )
+        return str(chosen["node_id"])
+
+    def claim_invited_expert(self, node: str, incarnation: str) -> tuple[int, str] | None:
+        """Lease one signup to a live Worker with space for its new instance."""
+        with self.db.connect() as conn:
+            if not conn.execute(
+                "SELECT 1 FROM settings WHERE key LIKE 'invite.default.%' LIMIT 1"
+            ).fetchone():
+                return None
+        with self._transaction(notify=False) as (conn, now):
+            self._node(conn, now, node, incarnation, ready=True)
+            deadline = f"{now:020d}"
+            row = conn.execute(
+                "SELECT key FROM settings WHERE key LIKE ? AND value<=? ORDER BY value,key LIMIT 1",
+                ("invite.default.%", deadline),
+            ).fetchone()
+            if row is None:
+                return None
+            key = row[0]
+            _, _, account, agent = key.split(".")
+            user = int(account)
+            try:
+                self._placement_candidate(conn, now, user, required=node)
+            except ExecutionConflict as exc:
+                if str(exc) == "execution_capacity_exceeded":
+                    return None
+                raise
+            conn.execute("UPDATE settings SET value=? WHERE key=?", (f"{now + 60:020d}", key))
+            return user, agent
+
+    def route_creation(self, user: int) -> str:
+        with self._transaction(notify=False) as (conn, now):
+            node = self._placement_candidate(conn, now, user)
+            return self._topology(conn)[node]
+
+    def bind_new_instance(
+        self, conn: Any, user: int, agent: str, node: str, incarnation: str
+    ) -> None:
+        conn.execute("UPDATE execution_control SET id=id WHERE id=1")
+        now = self._now(conn)
+        if self._node(conn, now, node, incarnation, ready=True)["role"] != "worker":
+            raise ExecutionConflict("executor_role_invalid")
+        self._placement_candidate(conn, now, user, required=node)
+        conn.execute(
+            "INSERT INTO execution_placements(agent_id,instance_id,user_id,node_id,version,state) SELECT agent_id,id,?,?,1,'active' FROM agents WHERE agent_id=? AND COALESCE(user_id,0)=?",
+            (user, node, agent, user),
+        )
+
+    def runtime_grant(self, user: int, agent: str) -> dict[str, Any]:
+        with self._transaction(notify=False) as (conn, now):
+            placed = self._placement(conn, now, agent, user)
+            if not placed:
+                raise ExecutionConflict("workspace_placement_unavailable")
+            node = placed["node_id"]
+            origin = self._route_node(conn, now, node)
+            incarnation = conn.execute(
+                "SELECT incarnation FROM execution_nodes WHERE node_id=?", (node,)
+            ).fetchone()[0]
+            return {
+                **{
+                    key: placed[key]
+                    for key in ("user_id", "agent_id", "instance_id", "node_id", "version")
+                },
+                "origin": origin,
+                "incarnation": incarnation,
+            }
+
+    def workspace_inventory(self, node: str | None = None) -> list[dict[str, Any]]:
+        with self.db.connect() as conn:
+            result = []
+            installed = conn.execute(
+                "SELECT 1 FROM information_schema.tables WHERE table_schema=current_schema() AND table_name='execution_placements'"
+                if self.db.dialect == "postgresql"
+                else "SELECT 1 FROM sqlite_master WHERE type='table' AND name='execution_placements'"
+            ).fetchone()
+            for row in conn.execute(
+                "SELECT a.agent_id,a.id AS instance_id,a.user_id,p.node_id,p.volume_name,p.version,p.state "
+                "FROM agents a LEFT JOIN execution_placements p ON p.instance_id=a.id ORDER BY a.id"
+                if installed
+                else "SELECT agent_id,id AS instance_id,user_id,NULL AS node_id,NULL AS volume_name,NULL AS version,NULL AS state FROM agents ORDER BY id"
+            ).fetchall():
+                item = dict(row)
+                item["legacy_node"] = self._worker_for(conn, row["user_id"])
+                if node is None or (item["node_id"] or item["legacy_node"]) == node:
+                    result.append(item)
+            return result
+
+    def freeze_workspace(self, agent: str, target: str, source_boot: str) -> dict[str, Any]:
+        with self._transaction() as (conn, now):
+            cluster = conn.execute(
+                "SELECT value FROM settings WHERE key='execution.cluster_id'"
+            ).fetchone()
+            cutoff = conn.execute(
+                "SELECT value FROM settings WHERE key='execution.placement_cutoff'"
+            ).fetchone()
+            instance = conn.execute(
+                "SELECT id,user_id FROM agents WHERE agent_id=?", (agent,)
+            ).fetchone()
+            if not cluster or not cutoff or not instance or target not in self._topology(conn):
+                raise ExecutionConflict("workspace_placement_unavailable")
+            key = f"execution.freeze.{instance[0]}"
+            previous = conn.execute("SELECT value FROM settings WHERE key=?", (key,)).fetchone()
+            if previous:
+                challenge = json.loads(previous[0])
+                if (target, source_boot) != (challenge["target_node"], challenge["source_boot"]):
+                    raise ExecutionConflict("recovery_identity_conflict")
+                return dict(challenge)
+            placed = conn.execute(
+                "SELECT * FROM execution_placements WHERE instance_id=?", (instance[0],)
+            ).fetchone()
+            if not placed and instance[0] > int(cutoff[0]):
+                raise ExecutionConflict("workspace_placement_unavailable")
+            source = placed["node_id"] if placed else self._worker_for(conn, instance[1])
+            observed = conn.execute(
+                "SELECT incarnation,state FROM execution_nodes WHERE node_id=? AND role='worker'",
+                (source,),
+            ).fetchone()
+            stopped = conn.execute(
+                "SELECT 1 FROM execution_stops WHERE node_id=? AND incarnation=?",
+                (source, source_boot),
+            ).fetchone()
+            if not observed or observed[0] != source_boot and not (not placed and stopped):
+                raise ExecutionConflict("executor_stop_unconfirmed")
+            if conn.execute(
+                "SELECT 1 FROM execution_runs WHERE agent_id=? AND state IN ('running','awaiting_approval','cancel_requested')",
+                (agent,),
+            ).fetchone():
+                raise ExecutionConflict("workspace_busy")
+            if placed:
+                conn.execute(
+                    "UPDATE execution_placements SET state='frozen' WHERE instance_id=?",
+                    (instance[0],),
+                )
+            else:
+                conn.execute(
+                    "INSERT INTO execution_placements(agent_id,instance_id,user_id,node_id,version,state) VALUES(?,?,?,?,1,'frozen')",
+                    (agent, instance[0], int(instance[1] or 0), source),
+                )
+            challenge = {
+                "cluster": cluster[0],
+                "recovery_id": new_ulid(),
+                "agent_id": agent,
+                "instance_id": instance[0],
+                "user_id": int(instance[1] or 0),
+                "source_node": source,
+                "source_boot": source_boot,
+                "source_version": int(placed["version"]) if placed else 1,
+                "target_node": target,
+                "frozen_at": now,
+            }
+            conn.execute("INSERT INTO settings(key,value) VALUES(?,?)", (key, wire(challenge)))
+            return challenge
+
+    def activate_restored_workspace(self, proof: dict[str, Any], receipt: str) -> int:
+        """Commit a restoration certificate verified by the offline recovery command."""
+        challenge = proof["challenge"]
+        instance = challenge["instance_id"]
+        version = challenge["source_version"]
+        with self._transaction() as (conn, now):
+            prior = conn.execute(
+                "SELECT evidence FROM execution_workspace_recoveries WHERE recovery_id=?",
+                (challenge["recovery_id"],),
+            ).fetchone()
+            if prior:
+                if prior[0] != receipt:
+                    raise ExecutionConflict("recovery_identity_conflict")
+                return int(version) + 1
+            key = f"execution.freeze.{instance}"
+            frozen = conn.execute("SELECT value FROM settings WHERE key=?", (key,)).fetchone()
+            if (
+                not frozen
+                or json.loads(frozen[0]) != challenge
+                or not challenge["frozen_at"] <= proof["verified_at"] <= now
+                or now - proof["verified_at"] > 900
+            ):
+                raise ExecutionConflict("recovery_evidence_invalid")
+            placed = conn.execute(
+                "SELECT * FROM execution_placements WHERE instance_id=?", (instance,)
+            ).fetchone()
+            if (
+                not placed
+                or (
+                    placed["state"],
+                    placed["version"],
+                    placed["agent_id"],
+                    placed["user_id"],
+                    placed["node_id"],
+                )
+                != (
+                    "frozen",
+                    version,
+                    challenge["agent_id"],
+                    challenge["user_id"],
+                    challenge["source_node"],
+                )
+                or placed["volume_name"] not in (None, proof["volume_name"])
+            ):
+                raise ExecutionConflict("workspace_volume_mismatch")
+            if not conn.execute(
+                "SELECT 1 FROM execution_stops WHERE node_id=? AND incarnation=?",
+                (challenge["source_node"], challenge["source_boot"]),
+            ).fetchone():
+                raise ExecutionConflict("executor_stop_unconfirmed")
+            target = self._node(
+                conn, now, challenge["target_node"], proof["target_boot"], ready=True
+            )
+            if target["role"] != "worker" or (target["node_id"], target["incarnation"]) == (
+                challenge["source_node"],
+                challenge["source_boot"],
+            ):
+                raise ExecutionConflict("executor_fenced")
+            self._placement_candidate(conn, now, placed["user_id"], required=target["node_id"])
+            conn.execute(
+                "INSERT INTO execution_workspace_recoveries VALUES(?,?,?,?,?,?,?)",
+                (
+                    challenge["recovery_id"],
+                    instance,
+                    version,
+                    challenge["source_node"],
+                    challenge["target_node"],
+                    receipt,
+                    now,
+                ),
+            )
+            conn.execute(
+                "UPDATE execution_placements SET state='active',version=version+1,node_id=?,volume_name=? WHERE instance_id=?",
+                (target["node_id"], proof["volume_name"], instance),
+            )
+            queued = conn.execute(
+                "SELECT run_id FROM execution_runs WHERE agent_id=? AND state='queued' AND node_id IS NULL",
+                (challenge["agent_id"],),
+            ).fetchall()
+            for row in queued:
+                conn.execute(
+                    "INSERT INTO execution_run_placements VALUES(?,?,?) ON CONFLICT(run_id) DO UPDATE SET placement_version=excluded.placement_version WHERE execution_run_placements.instance_id=excluded.instance_id",
+                    (row[0], instance, version + 1),
+                )
+            conn.execute("DELETE FROM settings WHERE key=?", (key,))
+            return int(version) + 1
+
+    def requires_restored_volume(self, agent: str) -> bool:
+        with self.db.connect() as conn:
+            return bool(
+                conn.execute(
+                    "SELECT 1 FROM execution_placements p WHERE p.agent_id=? AND (EXISTS "
+                    "(SELECT 1 FROM execution_workspace_recoveries r WHERE r.instance_id=p.instance_id) "
+                    "OR EXISTS (SELECT 1 FROM settings s WHERE s.key IN ('execution.volume.' || CAST(p.instance_id AS TEXT), 'execution.legacy.' || CAST(p.instance_id AS TEXT))))",
+                    (agent,),
+                ).fetchone()
+            )
+
+    def record_volume(self, agent: str, volume: str, node: str, incarnation: str) -> None:
+        with self._transaction(notify=False) as (conn, now):
+            placed = conn.execute(
+                "SELECT instance_id,user_id,volume_name FROM execution_placements WHERE agent_id=?",
+                (agent,),
+            ).fetchone()
+            if placed:
+                self._own_agent(conn, now, placed["user_id"], node, incarnation, agent)
+                if placed["volume_name"] != volume:
+                    raise ExecutionConflict("workspace_volume_mismatch")
+                conn.execute(
+                    "INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO NOTHING",
+                    (f"execution.volume.{placed['instance_id']}", volume),
+                )
+
+    def route_agent(self, user: int | None, agent: str) -> str | None:
+        with self._transaction() as (conn, now):
+            placed = self._placement(conn, now, agent, user)
+            node = placed["node_id"] if placed else self._worker_for(conn, user)
+            return self._route_node(conn, now, node)
+
+    def own_agent(self, user: int, node: str, incarnation: str, agent: str) -> None:
+        with self._transaction() as (conn, now):
+            self._own_agent(conn, now, user, node, incarnation, agent)
+
+    def _own_agent(
+        self, conn: Any, now: int, user: int, node: str, incarnation: str, agent: str
+    ) -> int:
+        placed = self._placement(conn, now, agent, user)
+        if placed is None:
+            return self._own_user(conn, now, user, node, incarnation)
+        self._node(conn, now, node, incarnation, ready=True)
+        if placed["node_id"] != node:
+            raise ExecutionConflict("runtime_owner_mismatch")
+        return int(placed["version"])
+
     def route(self, user: int | None) -> str | None:
         with self.db.connect() as conn:
             node = self._worker_for(conn, user)
-            if node is None:
-                return None
-            row = conn.execute("SELECT * FROM execution_nodes WHERE node_id=?", (node,)).fetchone()
-            if not row:
-                raise ExecutionConflict("executor_fenced")
-            self._node(conn, self._now(conn), node, row["incarnation"], ready=True)
-            return self._topology(conn)[node]
+            return self._route_node(conn, self._now(conn), node)
+
+    def _route_node(self, conn: Any, now: int, node: str | None) -> str | None:
+        if node is None:
+            return None
+        row = conn.execute("SELECT * FROM execution_nodes WHERE node_id=?", (node,)).fetchone()
+        origin = self._topology(conn).get(node)
+        if not row or not origin or row["role"] != "worker":
+            raise ExecutionConflict("executor_fenced")
+        self._node(conn, now, node, row["incarnation"], ready=True)
+        return origin
 
     def own_user(self, user: int, node: str, incarnation: str) -> None:
         with self._transaction() as (conn, now):
@@ -286,11 +769,25 @@ class ExecutionRepo:
                 ).fetchone()
             )
 
+    def record_plugin_report(self, node: str, incarnation: str, report: dict[str, Any]) -> None:
+        with self._transaction(notify=False) as (conn, now):
+            self._node(conn, now, node, incarnation, ready=True)
+            conn.execute(
+                "INSERT INTO settings(key, value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                (
+                    "execution.plugin-report." + node,
+                    json.dumps({**report, "incarnation": incarnation}),
+                ),
+            )
+
     def runtime_revision(self) -> str:
         """Digest small shared configuration tables; secrets never leave the repository."""
         digest = hashlib.sha256()
         with self.db.connect() as conn:
             for table in ("providers", "settings", "connectors", "skill_packages"):
+                query = f"SELECT * FROM {table}"
+                if table == "settings":
+                    query += " WHERE key NOT LIKE 'execution.plugin-report.%'"
                 rows = sorted(
                     wire(
                         {
@@ -300,7 +797,7 @@ class ExecutionRepo:
                             for key, value in dict(row).items()
                         }
                     )
-                    for row in conn.execute(f"SELECT * FROM {table}").fetchall()
+                    for row in conn.execute(query).fetchall()
                 )
                 digest.update(wire(rows, limit=16 * MAX_PAYLOAD).encode())
         return digest.hexdigest()
@@ -331,6 +828,44 @@ class ExecutionRepo:
                 ).fetchall()
             ]
 
+    def node_overview(self) -> list[dict[str, Any]]:
+        with self.db.connect() as conn:
+            rows = conn.execute(
+                "WITH work AS (SELECT node_id,COUNT(*) AS spaces,COUNT(DISTINCT user_id) AS employees "
+                "FROM execution_placements GROUP BY node_id), "
+                "pending AS (SELECT p.node_id,COUNT(*) AS total,MIN(r.created_at) AS oldest FROM execution_runs r "
+                "JOIN execution_placements p ON p.agent_id=r.agent_id WHERE r.state='queued' GROUP BY p.node_id), "
+                "active AS (SELECT node_id,COUNT(*) AS total FROM execution_runs WHERE state IN "
+                "('running','unknown','cancel_requested') AND operation<>'desktop' GROUP BY node_id), "
+                "sandboxes AS (SELECT node_id,COUNT(*) AS total FROM execution_sandboxes GROUP BY node_id) "
+                "SELECT n.node_id,n.incarnation,n.role,n.state,n.container_id,n.lease_until,n.updated_at, "
+                "COALESCE(c.running_slots,0) AS running_slots,COALESCE(c.sandbox_slots,0) AS sandbox_slots, "
+                "COALESCE(active.total,0) AS running_count,COALESCE(sandboxes.total,0) AS sandbox_count, "
+                "COALESCE(work.employees,0) AS employee_count,COALESCE(work.spaces,0) AS workspace_count, "
+                "COALESCE(pending.total,0) AS queued_count,pending.oldest AS oldest_queued_at "
+                "FROM execution_nodes n LEFT JOIN execution_node_capacity c ON c.node_id=n.node_id "
+                "LEFT JOIN work ON work.node_id=n.node_id LEFT JOIN pending ON pending.node_id=n.node_id "
+                "LEFT JOIN active ON active.node_id=n.node_id LEFT JOIN sandboxes ON sandboxes.node_id=n.node_id ORDER BY n.node_id"
+            ).fetchall()
+            return [dict(row) for row in rows]
+
+    def review_node(
+        self, node: str, after: str = "", *, workspace_after: str = ""
+    ) -> dict[str, Any]:
+        with self.db.connect() as conn:
+            workspaces = conn.execute(
+                "SELECT * FROM execution_placements WHERE node_id=? AND agent_id>? ORDER BY agent_id LIMIT 500",
+                (node, workspace_after),
+            ).fetchall()
+            runs = conn.execute(
+                "SELECT r.run_id,r.user_id,r.agent_id,r.state,r.updated_at FROM execution_runs r LEFT JOIN execution_placements p ON r.agent_id=p.agent_id WHERE COALESCE(r.node_id,p.node_id)=? AND r.run_id>? AND r.state NOT IN ('completed','cancelled','failed') ORDER BY r.run_id LIMIT 500",
+                (node, after),
+            ).fetchall()
+            return {
+                "workspaces": [dict(row) for row in workspaces],
+                "runs": [dict(row) for row in runs],
+            }
+
     def list_runs(
         self, *, state: str = "unknown", after: str = "", limit: int = 100
     ) -> list[dict[str, Any]]:
@@ -354,7 +889,7 @@ class ExecutionRepo:
     def reconciliation(self, run: str) -> dict[str, Any]:
         with self.db.connect() as conn:
             row = conn.execute(
-                "SELECT run_id,user_id,state,node_id,incarnation FROM execution_runs WHERE run_id=?",
+                "SELECT run_id,user_id,agent_id,thread_id,state,node_id,incarnation,updated_at FROM execution_runs WHERE run_id=?",
                 (run,),
             ).fetchone()
             if not row:
@@ -364,13 +899,32 @@ class ExecutionRepo:
                 (run,),
             ).fetchall()
             operations = conn.execute(
-                "SELECT operation_id,device_id,generation,state FROM execution_tools WHERE run_id=? AND state<>'completed'",
+                "SELECT operation_id,device_id,generation,state,request_json FROM execution_tools WHERE run_id=? AND state<>'completed'",
                 (run,),
             ).fetchall()
+            checkpoint = None
+            if (
+                self.db.dialect == "postgresql"
+                and conn.execute("SELECT to_regclass('checkpoints')").fetchone()[0]
+            ):
+                checkpoint = conn.execute(
+                    "SELECT checkpoint_id FROM checkpoints WHERE thread_id=? AND metadata->>'run_id'=? ORDER BY checkpoint_id DESC LIMIT 1",
+                    (row["thread_id"], run),
+                ).fetchone()
             return {
                 "run": dict(row),
+                "last_checkpoint": checkpoint[0] if checkpoint else None,
                 "models": [dict(item) for item in models],
-                "tools": [dict(item) for item in operations],
+                "tools": [
+                    {
+                        **{
+                            key: item[key]
+                            for key in ("operation_id", "device_id", "generation", "state")
+                        },
+                        **(json.loads(item["request_json"]) if item["device_id"] == "" else {}),
+                    }
+                    for item in operations
+                ],
             }
 
     def reconcile(self, run: str, *, outcome: str, evidence: dict[str, Any]) -> None:
@@ -435,17 +989,51 @@ class ExecutionRepo:
             )
 
     def register(
-        self, node: str, incarnation: str, role: str, *, container_id: str = "", ttl: int = 30
+        self,
+        node: str,
+        incarnation: str,
+        role: str,
+        *,
+        container_id: str = "",
+        ttl: int = NODE_LEASE_SECONDS,
+        capacity: int = 1,
+        sandbox_slots: int = 1,
     ) -> None:
         if (
             not node
             or not incarnation
             or role not in {"web", "worker", "monolith"}
             or not 5 <= ttl <= 300
+            or not 1 <= min(capacity, sandbox_slots) <= max(capacity, sandbox_slots) <= 4096
         ):
             raise ValueError("invalid_execution_node")
         with self._transaction() as (conn, now):
             old = conn.execute("SELECT * FROM execution_nodes WHERE node_id=?", (node,)).fetchone()
+            if (
+                role == "worker"
+                and conn.execute(
+                    "SELECT 1 FROM settings WHERE key=?", (f"execution.quarantine.{node}",)
+                ).fetchone()
+            ):
+                raise ExecutionConflict("executor_fenced")
+            if old and old["incarnation"] == incarnation and old["lease_until"] <= now:
+                raise ExecutionConflict("executor_fenced")
+            if old and old["incarnation"] == incarnation and not container_id:
+                container_id = old["container_id"]
+            if old and (
+                old["role"] != role
+                or (
+                    role == "worker"
+                    and old["incarnation"] == incarnation
+                    and old["container_id"] != container_id
+                )
+            ):
+                raise ExecutionConflict("executor_fenced")
+            if conn.execute(
+                "SELECT 1 FROM execution_stops WHERE node_id=? AND incarnation=?",
+                (node, incarnation),
+            ).fetchone():
+                raise ExecutionConflict("executor_fenced")
             if (
                 old
                 and (old["incarnation"] != incarnation or old["state"] != "ready")
@@ -475,6 +1063,11 @@ class ExecutionRepo:
                 "lease_until=excluded.lease_until,stop_evidence=NULL,updated_at=excluded.updated_at",
                 (node, incarnation, role, container_id, now + ttl, now),
             )
+            if role == "worker":
+                conn.execute(
+                    "INSERT INTO execution_node_capacity VALUES(?,?,?) ON CONFLICT(node_id) DO UPDATE SET running_slots=excluded.running_slots,sandbox_slots=excluded.sandbox_slots",
+                    (node, capacity, sandbox_slots),
+                )
 
     def _node(
         self, conn: Any, now: int, node: str, incarnation: str, *, ready: bool = False
@@ -489,7 +1082,7 @@ class ExecutionRepo:
             raise ExecutionConflict("executor_fenced")
         return row
 
-    def heartbeat(self, node: str, incarnation: str, *, ttl: int = 30) -> None:
+    def heartbeat(self, node: str, incarnation: str, *, ttl: int = NODE_LEASE_SECONDS) -> None:
         if not 5 <= ttl <= 300:
             raise ValueError("invalid_execution_lease")
         with self._transaction() as (conn, now):
@@ -543,7 +1136,7 @@ class ExecutionRepo:
             self._node(conn, now, node, incarnation)
             row = conn.execute("SELECT user_id FROM agents WHERE agent_id=?", (agent,)).fetchone()
             if row and self._topology(conn):
-                self._own_user(conn, now, int(row[0] or 0), node, incarnation)
+                self._own_agent(conn, now, int(row[0] or 0), node, incarnation, agent)
             conn.execute(
                 "INSERT INTO execution_workspaces VALUES(?,?,?,?) ON CONFLICT(node_id,incarnation,container_id) DO NOTHING",
                 (node, incarnation, container, agent),
@@ -579,6 +1172,31 @@ class ExecutionRepo:
             (node, incarnation),
         ).fetchall()
         for run in runs:
+            attempt = self._attempt_key(node, incarnation, run["token"])
+            if (
+                run["state"] == "running"
+                and conn.execute(
+                    "SELECT 1 FROM execution_events WHERE run_id=? AND event_key=? AND NOT EXISTS "
+                    "(SELECT 1 FROM execution_events WHERE run_id=? AND event_key=?)",
+                    (run["run_id"], attempt, run["run_id"], attempt + ".begun"),
+                ).fetchone()
+            ):
+                conn.execute(
+                    "UPDATE execution_runs SET state='queued',node_id=NULL,incarnation=NULL,token=NULL,updated_at=? WHERE run_id=?",
+                    (now, run["run_id"]),
+                )
+                self._event(
+                    conn,
+                    now,
+                    run["run_id"],
+                    attempt + ".released",
+                    {
+                        "type": "execution.state",
+                        "state": "queued",
+                        "reason": "executor_lost_before_start",
+                    },
+                )
+                continue
             conn.execute(
                 "UPDATE execution_runs SET state='unknown',updated_at=? WHERE run_id=?",
                 (now, run["run_id"]),
@@ -591,7 +1209,9 @@ class ExecutionRepo:
                 {
                     "type": "execution.state",
                     "state": "unknown",
-                    "failure": {"request_id": run["request_key"]},
+                    "failure": {
+                        "request_id": execution_request_id(run["request_key"], run["request_json"])
+                    },
                 },
             )
             conn.execute(
@@ -607,7 +1227,9 @@ class ExecutionRepo:
             (node, incarnation),
         )
 
-    def record_stop(self, node: str, incarnation: str, evidence: dict[str, Any]) -> None:
+    def record_stop(
+        self, node: str, incarnation: str, evidence: dict[str, Any], *, quarantine: bool = False
+    ) -> None:
         """Only the infrastructure stop verifier calls this, never a public payload."""
         with self._transaction() as (conn, now):
             row = conn.execute("SELECT * FROM execution_nodes WHERE node_id=?", (node,)).fetchone()
@@ -631,6 +1253,13 @@ class ExecutionRepo:
             )
             if {item[0] for item in reserved} != set(evidence.get("sandboxes", [])):
                 raise ExecutionConflict("workspace_stop_unconfirmed")
+            if quarantine:
+                if row["state"] not in ("suspect", "draining", "stopped"):
+                    raise ExecutionConflict("executor_stop_unconfirmed")
+                conn.execute(
+                    "INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO NOTHING",
+                    (f"execution.quarantine.{node}", wire(evidence)),
+                )
             self._lose_node(conn, now, node, incarnation)
             if has_budget:
                 conn.execute(
@@ -720,10 +1349,16 @@ class ExecutionRepo:
             if queued >= limits["max_queued"] or user_queued >= limits["max_user_queued"]:
                 raise ExecutionConflict("execution_queue_full")
             run = new_ulid()
+            placement = self._placement(conn, now, agent, user) if operation != "desktop" else None
             conn.execute(
                 "INSERT INTO execution_runs(run_id,user_id,agent_id,thread_id,operation,request_key,request_json,state,created_at,updated_at) VALUES(?,?,?,?,?,?,?,'queued',?,?)",
                 (run, user, agent, thread, operation, key, encoded, now, now),
             )
+            if placement:
+                conn.execute(
+                    "INSERT INTO execution_run_placements VALUES(?,?,?)",
+                    (run, placement["instance_id"], placement["version"]),
+                )
             conn.execute(
                 "INSERT INTO execution_sessions(thread_id,run_id) VALUES(?,?)", (thread, run)
             )
@@ -745,6 +1380,7 @@ class ExecutionRepo:
         *,
         run_id: str | None = None,
         eligible_run_ids: tuple[str, ...] | None = None,
+        guarded: bool = False,
     ) -> dict[str, Any] | None:
         if eligible_run_ids is not None and not eligible_run_ids:
             return None
@@ -759,7 +1395,7 @@ class ExecutionRepo:
         if eligible_run_ids is not None:
             admission_filter = "AND r.run_id IN (" + ",".join("?" for _ in eligible_run_ids) + ") "
             admission_parameters = eligible_run_ids
-        with self._transaction() as (conn, now):
+        with self._transaction(notify=False) as (conn, now):
             process = self._node(conn, now, node, incarnation, ready=True)
             if process["role"] == "web":
                 raise ExecutionConflict("executor_role_invalid")
@@ -771,23 +1407,37 @@ class ExecutionRepo:
             ).fetchone()[0]
             if active >= limit:
                 return None
-            nodes = sorted(self._topology(conn))
-            if nodes and node not in nodes:
+            if conn.execute(
+                "SELECT 1 FROM execution_node_capacity c WHERE c.node_id=? AND "
+                "(SELECT COUNT(*) FROM execution_runs r WHERE r.node_id=c.node_id AND r.operation<>'desktop' "
+                "AND r.state IN ('running','cancel_requested','unknown'))>=c.running_slots "
+                "AND EXISTS (SELECT 1 FROM settings WHERE key='execution.placement_cutoff')",
+                (node,),
+            ).fetchone():
                 return None
-            index = nodes.index(node) if nodes else 0
+            topology = self._topology(conn)
+            nodes = self._employee_topology(conn)
+            if topology and node not in topology:
+                return None
+            index = nodes.index(node) if node in nodes else -1
             runs = conn.execute(
                 "SELECT r.* FROM execution_runs r JOIN execution_fairness f ON f.user_id=r.user_id "
                 "JOIN users u ON u.id=r.user_id "
                 "LEFT JOIN execution_owners o ON o.user_id=r.user_id "
                 "LEFT JOIN execution_nodes n ON n.node_id=o.node_id "
+                "LEFT JOIN execution_run_placements b ON b.run_id=r.run_id "
+                "LEFT JOIN execution_placements p ON p.instance_id=b.instance_id AND p.agent_id=r.agent_id "
                 "WHERE r.state='queued' AND (CAST(? AS TEXT) IS NULL OR r.run_id=?) "
+                "AND ((p.node_id=? AND p.state='active' AND p.user_id=r.user_id AND p.version=b.placement_version) OR "
+                "(b.run_id IS NULL AND (r.operation='desktop' OR NOT EXISTS (SELECT 1 FROM settings WHERE key='execution.placement_cutoff')) "
                 "AND (o.node_id IS NULL OR (o.node_id=? AND o.incarnation=?) OR (n.state='stopped' AND n.incarnation=o.incarnation)) "
-                "AND (?=0 OR (u.role='admin' AND ?=0) OR (u.role<>'admin' AND MOD(r.user_id-1,?)=?)) "
+                "AND (?=0 OR (u.role='admin' AND ?=0) OR (u.role<>'admin' AND MOD(r.user_id-1,?)=?)))) "
                 + admission_filter
                 + "ORDER BY f.last_dispatch,r.created_at,r.run_id LIMIT 32",
                 (
                     run_id,
                     run_id,
+                    node,
                     node,
                     incarnation,
                     len(nodes),
@@ -799,9 +1449,6 @@ class ExecutionRepo:
             ).fetchall()
             run = None
             for candidate in runs:
-                target = self._worker_for(conn, candidate["user_id"])
-                if target is not None and target != node:
-                    continue
                 try:
                     self._thread(
                         conn, candidate["user_id"], candidate["agent_id"], candidate["thread_id"]
@@ -830,17 +1477,15 @@ class ExecutionRepo:
                 break
             if run is None:
                 return None
-            self._own_user(conn, now, run["user_id"], node, incarnation)
-            owner = conn.execute(
-                "SELECT * FROM execution_owners WHERE user_id=?", (run["user_id"],)
+            binding = conn.execute(
+                "SELECT placement_version FROM execution_run_placements WHERE run_id=?",
+                (run["run_id"],),
             ).fetchone()
-            token = int(owner["token"]) if owner else 0
-            if not owner or owner["node_id"] != node or owner["incarnation"] != incarnation:
-                token += 1
-                conn.execute(
-                    "INSERT INTO execution_owners VALUES(?,?,?,?) ON CONFLICT(user_id) DO UPDATE SET node_id=excluded.node_id,incarnation=excluded.incarnation,token=excluded.token",
-                    (run["user_id"], node, incarnation, token),
-                )
+            token = (
+                int(binding[0])
+                if binding
+                else self._own_user(conn, now, run["user_id"], node, incarnation)
+            )
             conn.execute(
                 "UPDATE execution_runs SET state='running',node_id=?,incarnation=?,token=?,updated_at=? WHERE run_id=?",
                 (node, incarnation, token, now, run["run_id"]),
@@ -855,10 +1500,36 @@ class ExecutionRepo:
             self._event(
                 conn, now, run["run_id"], "claimed", {"type": "execution.state", "state": "running"}
             )
-            return dict(
+            result = dict(
                 conn.execute(
                     "SELECT * FROM execution_runs WHERE run_id=?", (run["run_id"],)
                 ).fetchone()
+            )
+            if guarded:
+                self._event(
+                    conn,
+                    now,
+                    run["run_id"],
+                    self._attempt_key(node, incarnation, token),
+                    {"type": "execution.claim", "started": False},
+                )
+                result["guarded_claim"] = True
+            return result
+
+    @staticmethod
+    def _attempt_key(node: str, incarnation: str, token: int) -> str:
+        return "attempt." + hashlib.sha256(wire([node, incarnation, token]).encode()).hexdigest()
+
+    def begin_claim(self, run: str, node: str, incarnation: str, token: int) -> None:
+        with self._transaction(notify=False) as (conn, now):
+            self._fence(conn, now, run, node, incarnation, token)
+            key = self._attempt_key(node, incarnation, token)
+            if not conn.execute(
+                "SELECT 1 FROM execution_events WHERE run_id=? AND event_key=?", (run, key)
+            ).fetchone():
+                raise ExecutionConflict("executor_fenced")
+            self._event(
+                conn, now, run, key + ".begun", {"type": "execution.claim", "started": True}
             )
 
     def _fence(
@@ -866,7 +1537,12 @@ class ExecutionRepo:
     ) -> Any:
         self._node(conn, now, node, incarnation)
         run = conn.execute(
-            "SELECT r.* FROM execution_runs r JOIN execution_owners o ON o.user_id=r.user_id WHERE r.run_id=? AND r.node_id=? AND r.incarnation=? AND r.token=? AND o.node_id=r.node_id AND o.incarnation=r.incarnation AND o.token=r.token",
+            "SELECT r.* FROM execution_runs r LEFT JOIN execution_owners o ON o.user_id=r.user_id "
+            "LEFT JOIN execution_run_placements b ON b.run_id=r.run_id "
+            "LEFT JOIN execution_placements p ON p.agent_id=r.agent_id AND p.instance_id=b.instance_id "
+            "WHERE r.run_id=? AND r.node_id=? AND r.incarnation=? AND r.token=? AND "
+            "((b.run_id IS NULL AND o.node_id=r.node_id AND o.incarnation=r.incarnation AND o.token=r.token) OR "
+            "(p.node_id=r.node_id AND p.user_id=r.user_id AND p.state='active' AND p.version=b.placement_version AND p.version=r.token))",
             (run_id, node, incarnation, token),
         ).fetchone()
         if not run or run["state"] in TERMINAL or run["state"] == "unknown":
@@ -956,6 +1632,8 @@ class ExecutionRepo:
         key: str,
         payload: dict[str, Any],
     ) -> int:
+        if key.startswith("attempt."):
+            raise ExecutionConflict("event_identity_conflict")
         with self._transaction() as (conn, now):
             self._fence(conn, now, run, node, incarnation, token)
             return self._event(conn, now, run, key, payload)
@@ -1408,6 +2086,46 @@ class ExecutionRepo:
                 "SELECT * FROM execution_tools WHERE run_id=? AND operation_id=?", (run, operation)
             ).fetchone()
             return dict(row) if row else None
+
+    def start_harness_tool(
+        self,
+        run: str,
+        node: str,
+        incarnation: str,
+        token: int,
+        operation: str,
+        name: str,
+        arguments_sha256: str,
+    ) -> None:
+        with self._transaction() as (conn, now):
+            owner = self._fence(conn, now, run, node, incarnation, token)
+            if owner["state"] != "running":
+                raise ExecutionConflict("execution_not_running")
+            inserted = conn.execute(
+                "INSERT INTO execution_tools(run_id,operation_id,device_id,generation,request_json,state) "
+                "VALUES(?,?,'',0,?,'sent') ON CONFLICT(run_id,operation_id) DO NOTHING",
+                (run, operation, wire({"tool_name": name, "arguments_sha256": arguments_sha256})),
+            )
+            if inserted.rowcount != 1:
+                raise ExecutionConflict("tool_result_unconfirmed")
+
+    def finish_harness_tool(
+        self,
+        run: str,
+        node: str,
+        incarnation: str,
+        token: int,
+        operation: str,
+    ) -> None:
+        with self._transaction() as (conn, now):
+            self._fence(conn, now, run, node, incarnation, token)
+            updated = conn.execute(
+                "UPDATE execution_tools SET state='completed',result_json=? "
+                "WHERE run_id=? AND operation_id=? AND device_id='' AND state='sent'",
+                (wire({"returned": True}), run, operation),
+            )
+            if updated.rowcount != 1:
+                raise ExecutionConflict("tool_result_unconfirmed")
 
     def request_tool(
         self,

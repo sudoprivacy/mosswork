@@ -1,0 +1,108 @@
+name: moss-control
+x-app: &app
+  platform: linux/amd64
+  image: ${MOSSWORK_APP_IMAGE:?Set the loaded application image}
+  pull_policy: never
+  user: '1000:1000'
+  init: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  secrets: [im_identity]
+  volumes: ['${MOSSWORK_DATA_ROOT:?Set the data root}/app:/data/.mosswork']
+x-env: &env
+  HOME: /data
+  MOSSWORK_HOME: /data/.mosswork
+  MOSSWORK_DATABASE_URL: postgresql://mosswork_app:${MOSSWORK_APP_PASSWORD:?Run prepare.sh}@postgres:5432/mosswork
+  MOSSWORK_DATABASE_POOL_MIN: '1'
+  MOSSWORK_DATABASE_POOL_MAX: '4'
+  MOSSWORK_IM_URL: http://communication:8090
+  MOSSWORK_IM_IDENTITY_KEY_FILE: /run/secrets/im_identity
+  MOSSWORK_RESOURCE_PROFILE: ${MOSSWORK_RESOURCE_PROFILE:?Set the cluster profile}
+  MOSSWORK_COMPANY_RUNTIME_ENABLED: 'true'
+  MOSSWORK_COMPANY_URL: ${MOSSWORK_COMPANY_URL:-}
+  MOSSWORK_DEFAULT_TIMEZONE: ${MOSSWORK_DEFAULT_TIMEZONE:-Asia/Shanghai}
+x-ready: &ready
+  test: [CMD, curl, -fsS, 'http://127.0.0.1:8088/api/health/ready']
+  interval: 10s
+  timeout: 5s
+  retries: 12
+services:
+  postgres:
+    platform: linux/amd64
+    image: postgres:17.11-bookworm
+    pull_policy: never
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: mosswork_bootstrap
+      POSTGRES_PASSWORD: ${MOSSWORK_PG_BOOTSTRAP_PASSWORD:?Run prepare.sh}
+      MOSSWORK_APP_PASSWORD: ${MOSSWORK_APP_PASSWORD}
+      IM_APP_PASSWORD: ${IM_APP_PASSWORD:?Run prepare.sh}
+    ports: ['${MOSSWORK_CONTROL_IP:?Set private control host IP}:5432:5432']
+    volumes:
+      - ${MOSSWORK_DATA_ROOT}/postgres:/var/lib/postgresql/data
+      - ./init-databases.sh:/docker-entrypoint-initdb.d/10-databases.sh:ro
+    healthcheck:
+      test: [CMD-SHELL, 'pg_isready -U $$POSTGRES_USER -d postgres']
+      interval: 5s
+      timeout: 3s
+      retries: 24
+  communication:
+    platform: linux/amd64
+    image: ${MOSSWORK_IM_IMAGE:?Set the loaded communication image}
+    pull_policy: never
+    restart: unless-stopped
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    depends_on:
+      postgres: {condition: service_healthy}
+    ports: ['${MOSSWORK_CONTROL_IP}:8090:8090']
+    secrets: [im_identity, im_cursor]
+    volumes: ['${MOSSWORK_DATA_ROOT}/media:/data/media']
+    environment:
+      MOSSWORK_IM_DATABASE_URL: postgresql://im_app:${IM_APP_PASSWORD}@postgres:5432/mosswork_im
+      MOSSWORK_IM_MEDIA_ROOT: /data/media
+      MOSSWORK_IM_IDENTITY_KEY_FILE: /run/secrets/im_identity
+      MOSSWORK_IM_CURSOR_KEY_FILE: /run/secrets/im_cursor
+  initialize:
+    <<: *app
+    profiles: [bootstrap]
+    command: [mosswork, run, --role, init]
+    environment:
+      <<: *env
+      MOSSWORK_CONTROL_URL: http://control:8088
+      MOSSWORK_WORKER_URLS: ${MOSSWORK_REMOTE_WORKER_URLS:?Set the remote node map}
+      MOSSWORK_MODEL_CONCURRENCY: ${MOSSWORK_MODEL_CONCURRENCY:-0}
+  control:
+    <<: *app
+    labels:
+      org.mosswork.expected-source: ${MOSSWORK_SOURCE_SHA256:?Set final source archive SHA-256}
+    restart: unless-stopped
+    command: [mosswork, run, --role, control, --host, 0.0.0.0, --port, '8088']
+    depends_on:
+      postgres: {condition: service_healthy}
+      communication: {condition: service_started}
+    environment:
+      <<: *env
+      MOSSWORK_NODE_REGISTRY_FILE: /run/secrets/node_registry
+      MOSSWORK_RUNTIME_GRANT_PRIVATE_KEY_FILE: /run/secrets/runtime_grant_private
+    secrets: [im_identity, node_registry, runtime_grant_private]
+    ports: ['127.0.0.1:8091:8088']
+    healthcheck: *ready
+  web:
+    <<: *app
+    restart: unless-stopped
+    command: [mosswork, run, --role, web, --host, 0.0.0.0, --port, '8088']
+    depends_on:
+      control: {condition: service_healthy}
+    volumes: ['${MOSSWORK_DATA_ROOT}/app:/data/.mosswork:ro']
+    environment:
+      <<: *env
+      MOSSWORK_CONTROL_URL: http://control:8088
+      MOSSWORK_WORKER_URL: ${MOSSWORK_PRIMARY_WORKER_URL:?Set first registered worker origin}
+    ports: ['127.0.0.1:${MOSSWORK_PORT:-8088}:8088']
+    healthcheck: *ready
+secrets:
+  im_identity: {file: '${MOSSWORK_DATA_ROOT}/secrets/im_identity'}
+  im_cursor: {file: '${MOSSWORK_DATA_ROOT}/secrets/im_cursor'}
+  node_registry: {file: '${MOSSWORK_DATA_ROOT}/secrets/node-registry.json'}
+  runtime_grant_private: {file: '${MOSSWORK_DATA_ROOT}/secrets/runtime-grant-private.pem'}

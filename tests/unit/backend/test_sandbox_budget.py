@@ -89,7 +89,7 @@ def test_v29_repair_is_idempotent_and_preserves_live_reservations(budget):
     run_migrations(pool)
     assert repo.sandbox_budget()["limit_bytes"] == 0
     with pool.connect() as conn:
-        assert conn.execute("SELECT version FROM _schema_version").fetchone()[0] == 35
+        assert conn.execute("SELECT version FROM _schema_version").fetchone()[0] == 38
 
 
 def test_new_stop_verifier_can_confirm_old_workers_before_schema_repair(budget):
@@ -184,6 +184,7 @@ class Container:
 def docker(budget, monkeypatch):
     _, repo, _ = budget
     fake = SimpleNamespace(items={}, repo=repo, fail_start=False, fail_stop=False, close=Mock())
+    fake.info = Mock(return_value={"MemoryLimit": True, "SwapLimit": True})
 
     def get(name):
         if name not in fake.items:
@@ -239,6 +240,55 @@ def test_docker_initialization_reuse_hibernation_and_resume_share_budget(budget,
     first.hibernate()  # A stale closed handle cannot stop a new incarnation.
     assert restarted._container.status == "running"
     restarted.release()
+    assert repo.sandbox_budget()["used_bytes"] == 0
+
+
+@pytest.mark.parametrize("missing", ["MemoryLimit", "SwapLimit"])
+@pytest.mark.parametrize("reported", [False, None])
+def test_unsupported_engine_rejected_before_reservation_or_creation(
+    budget, docker, missing, reported
+):
+    _, repo, _ = budget
+    info = {"MemoryLimit": True, "SwapLimit": True}
+    if reported is None:
+        del info[missing]
+    else:
+        info[missing] = reported
+    docker.info.return_value = info
+    with pytest.raises(RuntimeError, match="MemoryLimit=true and SwapLimit=true"):
+        backend()
+    assert not docker.items
+    assert repo.sandbox_budget()["used_bytes"] == 0
+
+
+@pytest.mark.parametrize("initializer", [True, False])
+def test_normalized_swap_limit_blocks_first_start(docker, monkeypatch, initializer):
+    create = docker.containers.create
+
+    def normalize_swap(**options):
+        container = create(**options)
+        if container.name.endswith("_init") == initializer:
+            container.attrs["HostConfig"]["MemorySwap"] = -1
+        return container
+
+    monkeypatch.setattr(docker.containers, "create", normalize_swap)
+    with pytest.raises(RuntimeError, match="MemorySwap=-1"):
+        backend()
+    assert all(
+        item.status == "created"
+        for item in docker.items.values()
+        if item.name.endswith("_init") == initializer
+    )
+
+
+def test_rejects_idle_sandbox_with_unlimited_swap_before_reserving(budget, docker):
+    _, repo, _ = budget
+    sandbox = backend()
+    sandbox.hibernate()
+    sandbox._container.attrs["HostConfig"]["MemorySwap"] = -1
+    with pytest.raises(RuntimeError, match="MemorySwap=-1"):
+        backend()
+    assert sandbox._container.status == "exited"
     assert repo.sandbox_budget()["used_bytes"] == 0
 
 

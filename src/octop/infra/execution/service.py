@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import uuid
 from collections.abc import AsyncGenerator, AsyncIterator, Callable
 from contextlib import suppress
@@ -17,10 +18,16 @@ from octop.infra.db.repos.execution import TERMINAL, ExecutionRepo
 from octop.infra.db.repos.execution import ExecutionConflict as ExecutionConflict
 from octop.infra.error_diagnostics import log_exception
 from octop.infra.execution.admission import CanonicalRunAdmissions
+from octop.infra.execution.node_channel import NodeChannel
 from octop.infra.execution.notifications import ExecutionNotifications
 from octop.infra.identity.request_principal import CanonicalAuthenticatedRequest
 from octop.infra.utils.bounded_io import BoundedIO
-from octop.infra.utils.error_context import error_scope, valid_identifier
+from octop.infra.utils.error_context import (
+    error_scope,
+    execution_request_id,
+    request_id,
+    valid_identifier,
+)
 from octop.infra.utils.execution_context import execution_run_id
 
 logger = logging.getLogger(__name__)
@@ -80,7 +87,38 @@ class ActiveExecution:
         return (self.run["run_id"], self.run["node_id"], self.run["incarnation"], self.run["token"])
 
     async def check(self) -> None:
-        await self.service.io.run(self.service.repo.check, *self.fence)
+        if self.service.node_channel is not None:
+            await self.service.node_channel.request(
+                "check", run_id=self.run["run_id"], token=self.run["token"]
+            )
+        else:
+            await self.service.io.run(self.service.repo.check, *self.fence)
+
+    async def state(self) -> str:
+        if self.service.node_channel is not None:
+            return str((await self.request("state"))["state"])
+        row = await self.service.io.run(self.service.repo.get, self.run["run_id"])
+        if row is None:
+            raise ExecutionConflict("executor_fenced")
+        return str(row["state"])
+
+    async def request(self, action: str, **data: Any) -> Any:
+        channel = self.service.node_channel
+        assert channel is not None
+        return await channel.request(
+            action, run_id=self.run["run_id"], token=self.run["token"], **data
+        )
+
+    async def pending_commands(self) -> list[dict[str, Any]]:
+        if self.service.node_channel is not None:
+            return cast(list[dict[str, Any]], await self.request("commands"))
+        return await self.service.io.run(self.service.repo.commands, *self.fence)
+
+    async def acknowledge(self, key: str) -> None:
+        if self.service.node_channel is not None:
+            await self.request("applied", key=key)
+        else:
+            await self.service.io.run(self.service.repo.applied, *self.fence, key)
 
     async def canonical_principal(self) -> CanonicalAuthenticatedRequest | None:
         admissions = self.service.human_admissions
@@ -120,6 +158,7 @@ class ExecutionService:
         self._active: dict[str, asyncio.Task[None]] = {}
         self._paused: set[str] = set()
         self._accepting = False
+        self.node_channel: NodeChannel | None = None
 
     async def start(self) -> None:
         await self.start_lease()
@@ -131,13 +170,23 @@ class ExecutionService:
     async def start_lease(self) -> None:
         if self._loops:
             return
-        await self.io.run(
-            self.repo.register,
-            self.node,
-            self.incarnation,
-            self.role,
-            container_id=self.container_id,
-        )
+        if self.node_channel is not None:
+            self.capacity = int(os.environ.get("MOSSWORK_NODE_CAPACITY", self.capacity))
+            sandbox_slots = int(os.environ.get("MOSSWORK_NODE_SANDBOX_SLOTS", self.capacity))
+            await self.node_channel.request(
+                "register",
+                container_id=self.container_id,
+                capacity=self.capacity,
+                sandbox_slots=sandbox_slots,
+            )
+        else:
+            await self.io.run(
+                self.repo.register,
+                self.node,
+                self.incarnation,
+                self.role,
+                container_id=self.container_id,
+            )
         self._accepting = True
         self.notifications.start()
         self._loops.append(asyncio.create_task(self._heartbeat(), name="execution-heartbeat"))
@@ -146,8 +195,11 @@ class ExecutionService:
         while True:
             await asyncio.sleep(5)
             try:
-                await self.io.run(self.repo.heartbeat, self.node, self.incarnation)
-                await self.io.run(self.repo.expire_nodes)
+                if self.node_channel is not None:
+                    await self.node_channel.request("heartbeat")
+                else:
+                    await self.io.run(self.repo.heartbeat, self.node, self.incarnation)
+                    await self.io.run(self.repo.expire_nodes)
             except Exception:
                 self._accepting = False
                 # Cancel local coroutine work too. Stopping children still requires
@@ -164,6 +216,10 @@ class ExecutionService:
                     run = (
                         await self.human_admissions.claim(self.node, self.incarnation)
                         if self.human_admissions is not None
+                        else await self.node_channel.request(
+                            "claim", guarded_claim=True, checkpoint_resume=True
+                        )
+                        if self.node_channel is not None
                         else await self.io.run(self.repo.claim, self.node, self.incarnation)
                     )
                     if run is None:
@@ -186,22 +242,49 @@ class ExecutionService:
 
     async def _commands(self, active: ActiveExecution) -> None:
         while True:
-            commands = await self.io.run(self.repo.commands, *active.fence)
+            commands = await active.pending_commands()
             for command in commands:
                 if command["kind"] == "cancel" and self.cancel:
                     self.cancel(active.run["agent_id"], active.run["thread_id"])
-                    await self.io.run(self.repo.applied, *active.fence, command["command_key"])
+                    await active.acknowledge(command["command_key"])
             await asyncio.sleep(0.2)
 
     async def _emit(self, active: ActiveExecution, frames: list[dict[str, Any]]) -> None:
         if frames:
-            await self.io.run(
-                self.repo.append,
-                *active.fence,
-                key=uuid.uuid4().hex,
-                payload={"type": "execution.frames", "frames": list(frames)},
-            )
+            key = uuid.uuid4().hex
+            payload = {"type": "execution.frames", "frames": list(frames)}
+            if self.node_channel is None:
+                await self.io.run(self.repo.append, *active.fence, key=key, payload=payload)
+            else:
+                await active.request("event", key=key, payload=payload)
             frames.clear()
+
+    async def _transition(
+        self,
+        active: ActiveExecution,
+        state: str,
+        *,
+        approval_id: str | None = None,
+        final_frames: list[dict[str, Any]] | None = None,
+        failure: dict[str, str] | None = None,
+    ) -> None:
+        if self.node_channel is None:
+            await self.io.run(
+                self.repo.transition,
+                *active.fence,
+                state,
+                approval_id=approval_id,
+                final_frames=final_frames,
+                failure=failure,
+            )
+        else:
+            await active.request(
+                "transition",
+                state=state,
+                approval_id=approval_id,
+                final_frames=final_frames or [],
+                payload=failure or {},
+            )
 
     async def _stream(
         self,
@@ -291,7 +374,10 @@ class ExecutionService:
             await asyncio.gather(producer, return_exceptions=True)
 
     async def _execute(self, run: dict[str, Any]) -> None:
-        with error_scope(request=run.get("request_key", ""), thread=run["thread_id"]):
+        with error_scope(
+            request=execution_request_id(run.get("request_key"), run.get("request_json", "{}")),
+            thread=run["thread_id"],
+        ):
             await self._execute_scoped(run)
 
     async def _execute_scoped(self, run: dict[str, Any]) -> None:
@@ -301,22 +387,22 @@ class ExecutionService:
         commands = asyncio.create_task(self._commands(active))
         reported: BaseException | None = None
         try:
-            decision = None
+            decision = run["checkpoint_decision"] if "checkpoint_resume" in run else None
+            if self.node_channel is not None and run.get("guarded_claim"):
+                await self.node_channel.request("begin", run_id=run["run_id"], token=run["token"])
             while True:
                 await active.check()
                 failed, approval, final_frames = await self._stream(active, decision, commands)
-                latest = await self.io.run(self.repo.get, run["run_id"])
+                run.pop("checkpoint_resume", None)
+                state = await active.state()
                 if commands.done():
                     await commands
-                if latest and latest["state"] == "cancel_requested":
-                    await self.io.run(
-                        self.repo.transition, *active.fence, "cancelled", final_frames=final_frames
-                    )
+                if state == "cancel_requested":
+                    await self._transition(active, "cancelled", final_frames=final_frames)
                     break
                 if approval and not failed:
-                    await self.io.run(
-                        self.repo.transition,
-                        *active.fence,
+                    await self._transition(
+                        active,
                         "awaiting_approval",
                         approval_id=approval,
                         final_frames=final_frames,
@@ -329,9 +415,8 @@ class ExecutionService:
                     if decision is None:
                         break
                     continue
-                await self.io.run(
-                    self.repo.transition,
-                    *active.fence,
+                await self._transition(
+                    active,
                     "failed" if failed else "completed",
                     final_frames=final_frames,
                 )
@@ -340,7 +425,7 @@ class ExecutionService:
             # Exceptions/cancellation can happen after external writes. Never infer
             # failure or release occupancy from a lost coroutine alone.
             reported = exc
-            failure = {"request_id": valid_identifier(run.get("request_key"))}
+            failure = {"request_id": request_id.get()}
             if isinstance(exc, Exception):
                 log_exception(
                     logger,
@@ -357,7 +442,7 @@ class ExecutionService:
                     exc_info=True,
                 )
             with suppress(Exception):
-                await self.io.run(self.repo.transition, *active.fence, "unknown", failure=failure)
+                await self._transition(active, "unknown", failure=failure)
         finally:
             commands.cancel()
             try:
@@ -378,16 +463,15 @@ class ExecutionService:
         while True:
             if commands.done():
                 await commands
-            row = await self.io.run(self.repo.get, active.run["run_id"])
-            if row and row["state"] == "cancel_requested":
-                await self.io.run(self.repo.transition, *active.fence, "cancelled")
+            if await active.state() == "cancel_requested":
+                await self._transition(active, "cancelled")
                 return None
-            for command in await self.io.run(self.repo.commands, *active.fence):
+            for command in await active.pending_commands():
                 if command["kind"] == "approval":
                     if len(self._active) - len(self._paused) >= self.capacity:
                         continue
                     try:
-                        await self.io.run(self.repo.applied, *active.fence, command["command_key"])
+                        await active.acknowledge(command["command_key"])
                     except ExecutionConflict as exc:
                         if str(exc) == "execution_capacity_exceeded":
                             continue
@@ -464,7 +548,10 @@ class ExecutionService:
     async def close(self, *, grace: float = 10) -> None:
         self._accepting = False
         with suppress(Exception):
-            await self.io.run(self.repo.drain, self.node, self.incarnation)
+            if self.node_channel is not None:
+                await self.node_channel.request("drain")
+            else:
+                await self.io.run(self.repo.drain, self.node, self.incarnation)
         if self._active:
             _, pending = await asyncio.wait(list(self._active.values()), timeout=grace)
             for task in pending:
@@ -473,6 +560,8 @@ class ExecutionService:
         for task in self._loops:
             task.cancel()
         await asyncio.gather(*self._loops, return_exceptions=True)
+        if self.node_channel is not None:
+            await self.node_channel.close()
         await self.notifications.close()
         if self.human_admissions is not None:
             self.human_admissions.clear()

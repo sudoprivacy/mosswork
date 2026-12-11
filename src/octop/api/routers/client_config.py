@@ -22,9 +22,10 @@ class PublishBody(BaseModel):
 
 async def notify_config_changed(server: Any, user_id: int | None = None) -> None:
     runtime = getattr(server, "app_runtime", None)
-    if runtime is None:
+    gateway = getattr(runtime, "gateway", None)
+    if gateway is None:
         return
-    hub = runtime.gateway.ws_hub
+    hub = gateway.ws_hub
     user_ids = (
         [user_id]
         if user_id is not None

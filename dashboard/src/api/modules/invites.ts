@@ -15,6 +15,7 @@ export interface InviteRow {
   status: InviteStatus;
   invite_path: string;
   invite_url: string;
+  public_origin_configured?: boolean;
   role_name?: string | null;
   /** Role-template public id applied at redeem time. */
   role?: string | null;
@@ -48,10 +49,13 @@ export interface InviteRedeemResponse {
   };
 }
 
-/** Prefer the browser origin so copied links match how admins reach the UI. */
-export function localInviteUrl(code: string): string {
+/** A provisioned employee origin also works when admins use an internal address. */
+export function inviteShareUrl(
+  row: Pick<InviteRow, "code" | "invite_url" | "public_origin_configured">,
+): string {
+  if (row.public_origin_configured) return row.invite_url;
   const origin = typeof window !== "undefined" ? window.location.origin : "";
-  return `${origin}/invite?code=${encodeURIComponent(code)}`;
+  return `${origin}/invite?code=${encodeURIComponent(row.code)}`;
 }
 
 export const invitesApi = {

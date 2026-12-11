@@ -61,7 +61,9 @@ function templateToValues(tpl: CredentialTemplate): TemplateFormValues {
     fields: tpl.fields ?? [],
     base_url: tpl.target_policy?.base_url ?? "",
     network_scope: tpl.target_policy?.network_scope ?? "public_https",
-    allowed_path_prefixes: (tpl.target_policy?.allowed_path_prefixes ?? []).join("\n"),
+    allowed_path_prefixes: (
+      tpl.target_policy?.allowed_path_prefixes ?? []
+    ).join("\n"),
     allowed_methods: tpl.target_policy?.allowed_methods ?? ["GET"],
     header_name: tpl.target_policy?.header_name ?? undefined,
     authorization_url: tpl.target_policy?.authorization_url ?? undefined,
@@ -75,7 +77,10 @@ function templateToValues(tpl: CredentialTemplate): TemplateFormValues {
 
 /** moss-style editor: switching the kind replaces the field set wholesale. */
 function applyKindDefaults(kind: CredentialKind, form: FormInstance): void {
-  form.setFieldValue("fields", DEFAULT_FIELDS_BY_KIND[kind].map((f) => ({ ...f })));
+  form.setFieldValue(
+    "fields",
+    DEFAULT_FIELDS_BY_KIND[kind].map((f) => ({ ...f })),
+  );
   if (kind === "api_key_header" && !form.getFieldValue("header_name")) {
     form.setFieldValue("header_name", "X-API-Key");
   }
@@ -86,14 +91,21 @@ export default function CredentialTemplatesPanel() {
   const [form] = Form.useForm();
   const [templates, setTemplates] = useState<CredentialTemplate[]>([]);
   const [auditRows, setAuditRows] = useState<
-    { ts: number; actor: string | null; action: string; target: string | null }[]
+    {
+      ts: number;
+      actor: string | null;
+      action: string;
+      target: string | null;
+    }[]
   >([]);
   const [loading, setLoading] = useState(false);
   const [editing, setEditing] = useState<CredentialTemplate | null>(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const kind = Form.useWatch("kind", form) as CredentialKind | undefined;
-  const networkScope = (Form.useWatch("network_scope", form) as string | undefined) ?? "public_https";
+  const networkScope =
+    (Form.useWatch("network_scope", form) as string | undefined) ??
+    "public_https";
 
   const reload = useCallback(async () => {
     setLoading(true);
@@ -153,7 +165,8 @@ export default function CredentialTemplatesPanel() {
     if (missingRoles.length) {
       message.warning(
         t("credentials.missingRolesWarn", {
-          defaultValue: "注意：该模板缺少认证用途字段（{roles}），凭证调用时会失败",
+          defaultValue:
+            "注意：该模板缺少认证用途字段（{roles}），凭证调用时会失败",
           roles: missingRoles.join("、"),
         }),
       );
@@ -201,9 +214,11 @@ export default function CredentialTemplatesPanel() {
       void reload();
     } catch (exc) {
       const server = (exc as Error & { serverMessage?: string }).serverMessage;
-      const detail = server ?? (exc instanceof Error ? exc.message : String(exc));
+      const detail =
+        server ?? (exc instanceof Error ? exc.message : String(exc));
       message.error(
-        t("credentials.templateSaveFailed", "保存失败") + (detail ? `：${detail}` : ""),
+        t("credentials.templateSaveFailed", "保存失败") +
+          (detail ? `：${detail}` : ""),
       );
     } finally {
       setSaving(false);
@@ -264,9 +279,7 @@ export default function CredentialTemplatesPanel() {
             title: t("credentials.colOwnerType", "归属类型"),
             dataIndex: "owner_type",
             width: 100,
-            render: (v: OwnerType) => (
-              <Tag>{t(`credentials.scope_${v}`)}</Tag>
-            ),
+            render: (v: OwnerType) => <Tag>{t(`credentials.scope_${v}`)}</Tag>,
           },
           {
             title: t("credentials.colKind", "认证类型"),
@@ -376,9 +389,15 @@ export default function CredentialTemplatesPanel() {
             name="template_id"
             label={t("credentials.templateId", "模板 ID")}
             rules={[{ required: true }]}
-            extra={t("credentials.templateIdHelp", "创建后不可修改，如 orders-readonly-v1")}
+            extra={t(
+              "credentials.templateIdHelp",
+              "创建后不可修改，如 orders-readonly-v1",
+            )}
           >
-            <Input disabled={Boolean(editing)} placeholder="orders-readonly-v1" />
+            <Input
+              disabled={Boolean(editing)}
+              placeholder="orders-readonly-v1"
+            />
           </Form.Item>
           <Form.Item
             name="owner_type"
@@ -389,10 +408,7 @@ export default function CredentialTemplatesPanel() {
               "用户类型由用户自己配置；部门/公司类型仅管理员配置",
             )}
           >
-            <Select
-              disabled={Boolean(editing)}
-              options={OWNER_TYPE_OPTIONS}
-            />
+            <Select disabled={Boolean(editing)} options={OWNER_TYPE_OPTIONS} />
           </Form.Item>
           <Form.Item
             name="kind"
@@ -416,7 +432,10 @@ export default function CredentialTemplatesPanel() {
           >
             <Input />
           </Form.Item>
-          <Form.Item name="description_zh" label={t("credentials.templateDesc", "说明")}>
+          <Form.Item
+            name="description_zh"
+            label={t("credentials.templateDesc", "说明")}
+          >
             <Input.TextArea rows={2} />
           </Form.Item>
 
@@ -441,7 +460,10 @@ export default function CredentialTemplatesPanel() {
                 },
                 {
                   value: "loopback_test",
-                  label: t("credentials.scopeLoopbackTest", "本机回环测试（http 限 127.0.0.1）"),
+                  label: t(
+                    "credentials.scopeLoopbackTest",
+                    "本机回环测试（http 限 127.0.0.1）",
+                  ),
                 },
               ]}
             />
@@ -457,7 +479,9 @@ export default function CredentialTemplatesPanel() {
                     value ?? "",
                     networkScope === "loopback_test",
                   );
-                  return err ? Promise.reject(new Error(err)) : Promise.resolve();
+                  return err
+                    ? Promise.reject(new Error(err))
+                    : Promise.resolve();
                 },
               },
             ]}
@@ -503,8 +527,13 @@ export default function CredentialTemplatesPanel() {
                     { required: true },
                     {
                       validator: (_: unknown, value: string) => {
-                        const err = validateHttpsUrl(value ?? "", networkScope === "loopback_test");
-                        return err ? Promise.reject(new Error(err)) : Promise.resolve();
+                        const err = validateHttpsUrl(
+                          value ?? "",
+                          networkScope === "loopback_test",
+                        );
+                        return err
+                          ? Promise.reject(new Error(err))
+                          : Promise.resolve();
                       },
                     },
                   ]}
@@ -519,8 +548,13 @@ export default function CredentialTemplatesPanel() {
                   { required: true },
                   {
                     validator: (_: unknown, value: string) => {
-                      const err = validateHttpsUrl(value ?? "", networkScope === "loopback_test");
-                      return err ? Promise.reject(new Error(err)) : Promise.resolve();
+                      const err = validateHttpsUrl(
+                        value ?? "",
+                        networkScope === "loopback_test",
+                      );
+                      return err
+                        ? Promise.reject(new Error(err))
+                        : Promise.resolve();
                     },
                   },
                 ]}
@@ -627,7 +661,10 @@ function FieldsEditor({
             value={f.input_type}
             options={[
               { value: "text", label: t("credentials.inputText", "文本") },
-              { value: "password", label: t("credentials.inputPassword", "密码") },
+              {
+                value: "password",
+                label: t("credentials.inputPassword", "密码"),
+              },
             ]}
             onChange={(v: TemplateField["input_type"]) => {
               const next = [...fields];

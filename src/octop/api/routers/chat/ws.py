@@ -31,7 +31,7 @@ from octop.infra.execution.service import ExecutionConflict, public_frames
 from octop.infra.gateway.steer import SteerAdmitOk, SteerAdmitReject, SteerCoordinator
 from octop.infra.gateway.steer.types import preview_text
 from octop.infra.gateway.ws import WS_CHANNEL_ID
-from octop.infra.utils.error_context import error_scope, request_id
+from octop.infra.utils.error_context import error_scope, execution_request_id, request_id
 
 logger = logging.getLogger(__name__)
 
@@ -81,6 +81,7 @@ async def dashboard_chat_ws(
 
     connection_id = uuid.uuid4().hex
     send_lock = asyncio.Lock()
+    queued_receipt: tuple[str, int] | None = None
     await websocket.accept()
 
     async def send_frame(frame: dict[str, Any]) -> None:
@@ -92,6 +93,8 @@ async def dashboard_chat_ws(
 
     async def send_live_frame(frame: dict[str, Any]) -> None:
         async with send_lock:
+            if queued_receipt == (frame.get("execution_id"), frame.get("event_seq")):
+                return
             await send_frame(frame)
 
     hub.register(connection_id, send_live_frame)
@@ -100,7 +103,9 @@ async def dashboard_chat_ws(
     async def replay_execution(run: dict[str, Any], after: int, index: int) -> None:
         service = server.execution
         with error_scope(
-            request=run.get("request_key", ""), thread=run["thread_id"], run=run["run_id"]
+            request=execution_request_id(run.get("request_key"), run.get("request_json", "{}")),
+            thread=run["thread_id"],
+            run=run["run_id"],
         ):
             try:
                 async for event in service.replay(
@@ -325,6 +330,7 @@ async def dashboard_chat_ws(
                         for accepted in public_frames(
                             event, run=run["run_id"], thread=prepared_early.thread_id
                         ):
+                            queued_receipt = (run["run_id"], event["seq"])
                             await send_frame(accepted)
             elif prepared_early.cloud_task:
                 if not hub.begin_cloud_turn(

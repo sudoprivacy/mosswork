@@ -15,7 +15,7 @@ from octop.api.common.agent_runtime import AgentRuntimeFields, runtime_field_upd
 from octop.api.common.reads import management_read
 from octop.api.common.validators import assert_user_backend_root_dirs
 from octop.api.common.workspace import require_agent_workspace
-from octop.api.deps import current_user, get_server
+from octop.api.deps import current_user, get_server, require_permission
 from octop.infra.agents.experts.avatar import (
     agent_avatar_api_path,
     delete_workspace_avatar,
@@ -147,10 +147,12 @@ def _row_dict(
     server: Any | None = None,
 ) -> dict[str, Any]:
     cfg = parse_config_json(row.config_json)
-    from octop.infra.backend.isolation import isolated_config, isolation_enabled
+    from octop.infra.backend.isolation import docker_workspace_config, isolation_enabled
 
-    if isolation_enabled():
-        cfg = isolated_config(cfg)
+    control_directory = getattr(server, "role", None) == "control"
+    isolated = control_directory or isolation_enabled()
+    if isolated:
+        cfg = docker_workspace_config(cfg)
         cfg["backend"] = {"type": "docker"}
     public_cfg = {
         key: value
@@ -205,14 +207,19 @@ def _row_dict(
         registry = getattr(getattr(server, "app_runtime", None), "agent_registry", None)
         teams = getattr(registry, "teams", None)
         if teams is not None:
-            payload["member_ids"] = teams.visible_member_ids(row.agent_id)
+            payload["member_ids"] = [member.agent_id for member in teams.visible_members(row)]
+        elif server is not None and control_directory:
+            from octop.infra.agents.teams.service import TeamService
+
+            members = TeamService(server.services.repos).visible_members(row, directory=True)
+            payload["member_ids"] = [member.agent_id for member in members]
         else:
             payload["member_ids"] = []
     if bootstrap_pending is not None:
         payload["bootstrap_pending"] = bootstrap_pending
-    payload["isolated"] = isolation_enabled()
+    payload["isolated"] = isolated
     payload["requires_private_instance"] = (
-        isolation_enabled() and payload["is_shared"] and not payload["is_owner"]
+        isolated and payload["is_shared"] and not payload["is_owner"]
     )
     services = getattr(server, "services", None)
     assignments = getattr(services, "expert_assignment_repo", None)
@@ -321,11 +328,20 @@ def _list_agents(
             details={"permission": "users"},
         )
 
-    assert server.app_runtime is not None
-    registry = server.app_runtime.agent_registry
     from octop.infra.users.expert_access import ExpertAccess
 
     access = ExpertAccess(server.services)
+    repo = server.services.agent_repo
+    registry = getattr(server.app_runtime, "agent_registry", None)
+
+    def bootstrap_pending(row: Any) -> bool:
+        if registry is not None:
+            return not registry.is_bootstrapped_for_display(row.agent_id)
+        mapping = access.repo.instance(row.agent_id)
+        if row.kind == "team" or (mapping is not None and mapping["state"] == "ready"):
+            return False
+        return not repo.directory_bootstrapped(row.id)
+
     if access.assigned_only(user.id):
         if scope != "mine":
             raise MossworkError(ErrorCode.FORBIDDEN, "assigned experts only")
@@ -336,11 +352,11 @@ def _list_agents(
             if not access.repo.granted(user.id, source_id):
                 continue
             mapping = mappings.get(source_id)
-            instance = registry.get_row(mapping["instance_agent_id"]) if mapping else None
+            instance = repo.get(mapping["instance_agent_id"]) if mapping else None
             if mapping is not None and instance is not None and mapping["state"] == "ready":
                 payloads.append(_row_dict(instance, viewer_user_id=user.id, server=server))
             else:
-                source = registry.get_row(source_id)
+                source = repo.get(source_id)
                 if source is not None:
                     payloads.append(_assigned_source_dict(source))
         # Assignment changes revoke execution, not ownership of past chats.
@@ -366,7 +382,7 @@ def _list_agents(
         rows = (
             server.services.agent_repo.list_by_user(owner_user_id)
             if owner_user_id is not None
-            else registry.list_rows()
+            else repo.list_all(include_disabled=False)
         )
         user_ids = {r.user_id for r in rows if r.user_id is not None}
         username_by_id: dict[int, str] = {}
@@ -379,14 +395,14 @@ def _list_agents(
                 r,
                 viewer_user_id=user.id,
                 owner_username=username_by_id.get(r.user_id) if r.user_id is not None else None,
-                bootstrap_pending=not registry.is_bootstrapped_for_display(r.agent_id),
+                bootstrap_pending=bootstrap_pending(r),
                 server=server,
             )
             for r in rows
         ]
         return _attach_unread_counts(server, user.id, payloads)
 
-    owned = registry.list_agents(user.id)
+    owned = repo.list_by_user(user.id, include_disabled=False)
     shared = server.services.agent_repo.list_shared(exclude_user_id=user.id)
     rows = list({row.agent_id: row for row in [*shared, *owned]}.values())
     visible_rows = []
@@ -415,7 +431,7 @@ def _list_agents(
                 owner_username=(
                     shared_owner_username_by_id.get(r.user_id) if r.user_id is not None else None
                 ),
-                bootstrap_pending=not registry.is_bootstrapped_for_display(r.agent_id),
+                bootstrap_pending=bootstrap_pending(r),
                 server=server,
             )
             for r in rows
@@ -445,7 +461,7 @@ async def private_instance(
 @router.post("", status_code=201, summary="Create agent")
 async def create_agent(
     body: AgentCreateBody,
-    user: Any = Depends(current_user),
+    user: Any = Depends(require_permission("experts")),
     server: Any = Depends(get_server),
 ) -> dict[str, Any]:
     """Create a new agent from a template or custom config for the current user."""

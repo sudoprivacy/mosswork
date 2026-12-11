@@ -167,8 +167,7 @@ def test_permission_policy_and_offline_release_changes_have_stable_revisions(env
 @pytest.mark.asyncio
 async def test_admin_permission_edit_automatically_notifies_only_target(environment, monkeypatch):
     env = environment
-    row = SimpleNamespace(id=2, username="employee", role="user")
-    env.server.user_manager.get_row = lambda uid: row
+    env.server.user_manager.get_row = lambda uid: env.employee
     env.server.user_manager.set_permissions = AsyncMock()
     monkeypatch.setattr(users, "_row_to_dict", lambda *args: {"id": 2})
     await users.patch_user(

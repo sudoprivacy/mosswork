@@ -23,6 +23,18 @@ def nodes() -> None:
         click.echo(json.dumps(services.execution_repo.nodes(), ensure_ascii=False, indent=2))
 
 
+@execution.command("add-worker")
+@click.option("--node", required=True)
+@click.option("--origin", required=True)
+def add_worker(node: str, origin: str) -> None:
+    """登记新执行节点的可信地址，保留已有员工、设备与工作区归属。"""
+    from octop.infra.execution.shards import validate_topology
+
+    selected = validate_topology({node: origin})
+    with open_cli_services(migrate=False) as services:
+        services.execution_repo.add_worker(node, selected[node])
+
+
 @execution.command("inspect")
 @click.argument("run_id")
 def inspect_run(run_id: str) -> None:
@@ -31,6 +43,54 @@ def inspect_run(run_id: str) -> None:
         click.echo(
             json.dumps(services.execution_repo.reconciliation(run_id), ensure_ascii=False, indent=2)
         )
+
+
+@execution.command("workspaces")
+@click.option("--node")
+def workspaces(node: str | None) -> None:
+    """按节点核对员工、专家、原拓扑与当前工作区卷。"""
+    with open_cli_services(migrate=False) as services:
+        click.echo(
+            json.dumps(
+                services.execution_repo.workspace_inventory(node), ensure_ascii=False, indent=2
+            )
+        )
+
+
+@execution.command("freeze-workspace")
+@click.argument("agent")
+@click.option("--target", required=True)
+@click.option("--source-boot", required=True)
+def freeze_workspace(agent: str, target: str, source_boot: str) -> None:
+    """冻结实例并签发一次迁移编号，供独立恢复服务核验。"""
+    with open_cli_services(migrate=False) as services:
+        click.echo(
+            json.dumps(
+                services.execution_repo.freeze_workspace(agent, target, source_boot), indent=2
+            )
+        )
+
+
+@execution.command("stage-legacy")
+@click.argument("agents", nargs=-1, required=True)
+def stage_legacy(agents: tuple[str, ...]) -> None:
+    """让已核对的存量实例沿用原节点和原卷，供分批切换。"""
+    with open_cli_services(migrate=False) as services:
+        click.echo(json.dumps({"staged": services.execution_repo.stage_legacy(agents)}))
+
+
+@execution.command("apply-certificate")
+@click.argument("certificate", type=click.Path(exists=True, dir_okay=False, path_type=Path))
+def apply_certificate(certificate: Path) -> None:
+    """根据独立机构签名的隔离或恢复证明执行切换。"""
+    from octop.infra.execution.recovery import apply_certificate as apply
+
+    with open_cli_services(migrate=False) as services:
+        try:
+            result = apply(services.execution_repo, certificate)
+        except (ValueError, OSError, KeyError) as exc:
+            raise click.ClickException(str(exc)) from exc
+        click.echo(json.dumps(result, indent=2))
 
 
 @execution.command("list")

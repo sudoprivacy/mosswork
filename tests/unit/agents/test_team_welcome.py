@@ -100,7 +100,7 @@ async def test_team_welcome_uses_member_cards_not_host_cards() -> None:
             "nested": _row(agent_id="nested", kind="team"),
         }
         registry = SimpleNamespace(
-            teams=SimpleNamespace(visible_member_ids=lambda _id: ["doc", "nurse", "nested"]),
+            teams=SimpleNamespace(visible_members=lambda _: [rows["doc"], rows["nurse"]]),
             get_row=lambda agent_id: rows.get(agent_id),
             workspace_for_agent=lambda agent_id: workspaces.get(agent_id),
         )
@@ -131,7 +131,7 @@ async def test_team_welcome_prefers_db_welcome_message() -> None:
             {"welcome_message": {"zh": "清单介绍", "en": "Manifest"}, "quick_prompts": []},
         )
         registry = SimpleNamespace(
-            teams=SimpleNamespace(visible_member_ids=lambda _id: []),
+            teams=SimpleNamespace(visible_members=lambda _: []),
             get_row=lambda _id: None,
             workspace_for_agent=lambda _id: host_ws,
         )
@@ -148,7 +148,9 @@ async def test_team_welcome_uses_member_default_cards_when_workspace_has_none() 
     with tempfile.TemporaryDirectory() as empty_dir:
         empty_ws = _workspace(empty_dir)
         registry = SimpleNamespace(
-            teams=SimpleNamespace(visible_member_ids=lambda _id: ["doc", "clone"]),
+            teams=SimpleNamespace(
+                visible_members=lambda _: [_row(agent_id="doc"), _row(agent_id="clone")]
+            ),
             get_row=lambda agent_id: _row(agent_id=agent_id),
             workspace_for_agent=lambda _id: empty_ws,
         )
@@ -159,3 +161,25 @@ async def test_team_welcome_uses_member_default_cards_when_workspace_has_none() 
     assert titles
     assert set(experts) == {"doc", "clone"}
     assert experts.count("doc") == experts.count("clone")
+
+
+@pytest.mark.asyncio
+async def test_team_welcome_discards_cards_when_member_instance_changes(monkeypatch):
+    from dataclasses import replace
+
+    member = _row(agent_id="member")
+    current = member
+
+    async def read_cards(*args):
+        nonlocal current
+        current = replace(member, id=member.id + 1)
+        return [_prompt("old member")]
+
+    monkeypatch.setattr("octop.infra.agents.teams.welcome._member_quick_prompts", read_cards)
+    registry = SimpleNamespace(
+        teams=SimpleNamespace(visible_members=lambda _: [member]),
+        workspace_for_agent=lambda _: None,
+        get_row=lambda _: current,
+    )
+    result = await team_host_welcome_payload(_row(agent_id="host", kind="team"), registry)
+    assert result["quick_prompts"] == []

@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field, replace
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 from apscheduler.events import EVENT_JOB_SUBMITTED
@@ -65,11 +66,15 @@ class CronManager:
         delivery_service: CronDeliveryService,
         repos: RepoBundle,
         timezone: str = "Asia/Shanghai",
+        schedules_enabled: bool = True,
+        reserve_system_fire: Callable[[str, str], Awaitable[bool]] | None = None,
     ) -> None:
         self._gateway = gateway
         self._delivery_service = delivery_service
         self._repos = repos
         self._timezone = timezone
+        self._schedules_enabled = schedules_enabled
+        self._reserve_system_fire = reserve_system_fire
         self._scheduler: AsyncIOScheduler = AsyncIOScheduler(timezone=timezone)
         self._scheduled_times: dict[str, str] = {}
         self._scheduler.add_listener(self._submitted, EVENT_JOB_SUBMITTED)
@@ -266,14 +271,25 @@ class CronManager:
             audit_repo=self._repos.audit_repo,
         )
 
-    def _schedule(self, row: Any) -> None:
-        if not self.owns_user(row.user_id):
+    async def register_control_job(self, row: CronJobRow) -> None:
+        if not row.trigger.startswith("agently:"):
+            self._schedule(row)
+            return
+        try:
+            source = await asyncio.to_thread(self._mail_source, row.trigger, row.user_id)
+        except MossworkError:
+            logger.warning("Control cannot open mail watch for cron %s", row.cron_id)
+            return
+        self._schedule(row, mail_source=source)
+
+    def _schedule(self, row: Any, *, mail_source: ConnectorRow | None = None) -> None:
+        if not self._schedules_enabled or not self.owns_user(row.user_id):
             return
         if not row.enabled:
             return
         try:
             trigger = build_trigger(row.trigger, timezone=self._timezone)
-            source = self._mail_source(row.trigger, row.user_id)
+            source = mail_source or self._mail_source(row.trigger, row.user_id)
         except MossworkError:
             logger.warning(
                 "CronJob %s has invalid trigger %r; skipping schedule",
@@ -292,6 +308,13 @@ class CronManager:
 
             self._mail_watch.subscribe(source.instance_id, row.cron_id, creds, on_mail)
             return
+        if self._reserve_system_fire is not None and row.trigger.startswith("interval:"):
+            from apscheduler.triggers.interval import IntervalTrigger
+
+            seconds = int(row.trigger.partition(":")[2])
+            trigger = IntervalTrigger(
+                seconds=seconds, start_date=datetime.fromtimestamp(row.created_at + seconds, UTC)
+            )
         job = self._make_job(row)
 
         async def scheduled() -> None:
@@ -352,11 +375,11 @@ class CronManager:
         return source
 
     async def _run_mail_event(self, cron_id: str, message_id: str) -> None:
-        row = self._repos.cron_repo.get(cron_id)
+        row = await asyncio.to_thread(self._repos.cron_repo.get, cron_id)
         if row is None or not row.enabled:
             return
         # Recheck visibility after sharing, credentials, or the job has changed.
-        source = self._mail_source(row.trigger, row.user_id)
+        source = await asyncio.to_thread(self._mail_source, row.trigger, row.user_id)
         if source is None:
             return
         locale = resolve_user_locale(user_repo=self._repos.user_repo, user_id=row.user_id)
@@ -440,14 +463,22 @@ class CronManager:
 
     def schedule_system_job(self, job_id: str, *, trigger: str, func: Any) -> None:
         """Register a process-level job that is not stored in the cron DB."""
+        if not self._schedules_enabled:
+            return
         built = build_trigger(trigger, timezone=self._timezone)
         if isinstance(built, AgentlyMailTrigger):
             raise MossworkError(
                 ErrorCode.CRON_TRIGGER_INVALID, "system jobs cannot use Agent Mail triggers"
             )
         self._system_job_ids.add(job_id)
+
+        async def reserved() -> None:
+            at = self._scheduled_times.pop(job_id)
+            if self._reserve_system_fire and await self._reserve_system_fire(job_id, at):
+                await func()
+
         self._scheduler.add_job(
-            func,
+            reserved if self._reserve_system_fire is not None else func,
             trigger=built,
             id=job_id,
             replace_existing=True,

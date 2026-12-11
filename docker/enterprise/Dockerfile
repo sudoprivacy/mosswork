@@ -3,7 +3,7 @@ ARG APP_IMAGE=moss-server-base:source
 FROM ${APP_IMAGE}
 LABEL org.opencontainers.image.title="moss-server"
 USER root
-ENV PLAYWRIGHT_BROWSERS_PATH=/opt/moss-browser
+ENV PLAYWRIGHT_BROWSERS_PATH=/opt/moss-browser BROWSER_USE_LAUNCH_RETRIES=120
 RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg \
     && python -m playwright install --with-deps chromium \
     && rm -rf /var/lib/apt/lists/* \

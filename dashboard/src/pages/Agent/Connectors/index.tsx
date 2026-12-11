@@ -355,7 +355,10 @@ function ConnectorConfigDrawer({
     try {
       await connectorsApi.migrateCredential(instance.instance_id);
       message.success(
-        t("connectors.migrateVaultDone", "已迁移到凭证库，原凭证保留作为回滚备份"),
+        t(
+          "connectors.migrateVaultDone",
+          "已迁移到凭证库，原凭证保留作为回滚备份",
+        ),
       );
     } catch (exc) {
       const text = exc instanceof Error ? exc.message : "";

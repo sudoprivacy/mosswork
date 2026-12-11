@@ -238,7 +238,6 @@ def build_app(
     ):
         raise ValueError("Canonical recovery requires the same configured managed queue")
     cfg = server.services.config if server.services else getattr(server, "config", None)
-    enable_dashboard = cfg.enable_dashboard if cfg else True
     enable_api_docs = cfg.enable_api_docs if cfg else False
     enable_mobile = (
         cfg.capabilities.mobile.enabled if cfg and cfg.capabilities.mobile.enabled else False
@@ -616,7 +615,12 @@ def build_app(
 
             app.include_router(terminal_router)
 
-    if enable_dashboard:
+    install_dashboard(app, cfg)
+    return app
+
+
+def install_dashboard(app: FastAPI, cfg: Any) -> None:
+    if cfg is None or cfg.enable_dashboard:
         dashboard_dir = Path(__file__).parent.parent / "dashboard"
         index_file = dashboard_dir / "index.html"
         if index_file.exists():
@@ -659,5 +663,3 @@ def build_app(
                 return _dashboard_fallback(
                     selected_index, full_path, public_edge_cache=public_edge_cache
                 )
-
-    return app

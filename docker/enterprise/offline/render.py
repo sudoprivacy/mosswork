@@ -1,0 +1,351 @@
+"""Generate a host-local Compose project from verified recipient materials."""
+
+import json
+import os
+import secrets
+from urllib.parse import urlsplit
+
+from provisioning import STATE, atomic, encode, fingerprint, material, require
+
+
+def health_command(command):
+    return {
+        "test": command,
+        "interval": "5s",
+        "timeout": "4s",
+        "retries": 36,
+        "start_period": "20s",
+    }
+
+
+def health(url):
+    return health_command(["CMD", "curl", "-fsS", url + "/api/health/ready"])
+
+
+def proxy(settings, role_root):
+    blocks = ["map $http_upgrade $connection_upgrade { default upgrade; '' close; }"]
+    for side in ("public", "control"):
+        url = urlsplit(settings[side.upper() + "_URL"])
+        tls = url.scheme == "https"
+        port = url.port or (443 if tls else 80)
+        lines = [
+            "server {",
+            f"listen {settings['EDGE_IP']}:{port}" + (" ssl;" if tls else ";"),
+            f"server_name {url.hostname};",
+        ]
+        if tls:
+            for kind in ("cert", "key"):
+                require(
+                    (STATE / "tls" / f"{side}-{kind}.pem").is_file(),
+                    f"Missing tls/{side}-{kind}.pem",
+                )
+            lines += [
+                f"ssl_certificate /tls/{side}-cert.pem;",
+                f"ssl_certificate_key /tls/{side}-key.pem;",
+            ]
+        if side == "public":
+            lines += [
+                "location = /_cluster { return 404; }",
+                "location ^~ /_cluster/ { return 404; }",
+                "location / {",
+                "client_max_body_size 512m;",
+                f"proxy_pass http://{settings['WEB_ENDPOINT']};",
+                "proxy_set_header Upgrade $http_upgrade;",
+                "proxy_set_header Connection $connection_upgrade;",
+                "proxy_set_header X-Forwarded-Proto $scheme;",
+                "proxy_set_header X-Forwarded-For $remote_addr;",
+            ]
+        else:
+            lines += (
+                ["location / { return 404; }", "location ^~ /_cluster/worker/ {"]
+                + [
+                    f"allow {host};"
+                    for host in sorted({item["ip"] for item in settings["WORKERS"].values()})
+                ]
+                + [
+                    "deny all;",
+                    "client_max_body_size 2m;",
+                    f"proxy_pass http://{settings['CONTROL_ENDPOINT']};",
+                ]
+            )
+        lines += [
+            "proxy_set_header Host $http_host;",
+            "proxy_http_version 1.1;",
+            "proxy_buffering off;",
+            "proxy_request_buffering off;",
+            "proxy_next_upstream off;",
+            "proxy_read_timeout 3600s;",
+            "}",
+            "}",
+        ]
+        blocks.extend(lines)
+    atomic(role_root / "nginx" / "site.conf", ("\n".join(blocks) + "\n").encode(), 0o644)
+
+
+def pg_connection(settings, value, files, purpose):
+    business = purpose == "business"
+    variable = "MOSSWORK_DATABASE_URL" if business else "MOSSWORK_IM_DATABASE_URL"
+    if settings["PG_MODE"] == "issued":
+        user, secret, db = (
+            ("mosswork_app", "db", "mosswork") if business else ("im_app", "im_db", "mosswork_im")
+        )
+        return {variable: f"postgresql://{user}:{value[secret]}@{settings['PG_ENDPOINT']}/{db}"}, []
+    connection = value[purpose + "_pg"]
+    name = purpose + "-pg.url"
+    atomic(files / name, connection["url"].encode(), 0o400, 1000)
+    volumes = [f"{files / name}:/run/secrets/{name}:ro"]
+    if "ca" in connection:
+        ca = purpose + "-pg-ca.pem"
+        atomic(files / ca, connection["ca"].encode(), 0o400, 1000)
+        volumes.append(f"{files / ca}:/run/secrets/{ca}:ro")
+    return {
+        variable + "_FILE": "/run/secrets/" + name,
+        "MOSSWORK_OFFLINE_PG_FINGERPRINT": fingerprint(value["issuer"]),
+    }, volumes
+
+
+def render(settings, targets, root, bundle, images, gid, *, check_only=False):
+    services = {}
+    for target in targets:
+        value = material(settings, target)
+        worker = target in settings["WORKERS"]
+        role = "worker" if worker else target
+        folder = root / target
+        folder.mkdir(parents=True, exist_ok=True)
+        files = folder / "secrets"
+        volumes = []
+        env = {}
+
+        def mount(field, name, variable, files=files, value=value, volumes=volumes, env=env):
+            atomic(files / name, value[field].encode(), 0o400, 1000)
+            path = "/run/secrets/" + name
+            volumes.append(f"{files / name}:{path}:ro")
+            env[variable] = path
+
+        service = {
+            "image": images[{"pg": "pg", "communication": "im", "edge": "edge"}.get(role, "app")][
+                "ref"
+            ],
+            "pull_policy": "never",
+            "platform": "linux/amd64",
+            "restart": "unless-stopped",
+        }
+        services[target] = service
+        if role in ("control", "web", "worker"):
+            app = folder / "app"
+            app.mkdir(exist_ok=True)
+            os.chown(app, 1000, 1000)
+            if role == "web" and not (app / "config.json").exists():
+                atomic(app / "config.json", b"{}\n", 0o600, 1000)
+            volumes.append(f"{app}:/data/.mosswork" + (":ro" if role == "web" else ""))
+            mount("identity", "im_identity", "MOSSWORK_IM_IDENTITY_KEY_FILE")
+            business_env, business_volumes = pg_connection(settings, value, files, "business")
+            volumes.extend(business_volumes)
+            env.update(
+                **business_env,
+                HOME="/data",
+                MOSSWORK_HOME="/data/.mosswork",
+                MOSSWORK_DATABASE_POOL_MIN="1",
+                MOSSWORK_DATABASE_POOL_MAX="4",
+                MOSSWORK_IM_URL="http://" + settings["IM_ENDPOINT"],
+                MOSSWORK_RESOURCE_PROFILE=settings["RESOURCE_PROFILE"],
+                MOSSWORK_COMPANY_RUNTIME_ENABLED="true",
+                MOSSWORK_COMPANY_URL=settings["PUBLIC_URL"],
+            )
+            address = settings.get(role.upper() + "_ENDPOINT")
+            bind, port = "0.0.0.0", "8088"
+            service.update(
+                user="1000:1000",
+                init=True,
+                cap_drop=["ALL"],
+                security_opt=["no-new-privileges:true"],
+            )
+            if worker:
+                entry = value["worker"]
+                service["container_name"] = f"moss-{settings['SITE_ID']}-{target}"
+                env["MOSSWORK_CONTAINER_ID"] = service["container_name"]
+                bind, port = entry["ip"], str(entry["port"])
+                url = value["control"]
+                env["MOSSWORK_CONTROL_URL"] = url
+                if url.startswith("http:"):
+                    env.update(
+                        MOSSWORK_CONTROL_HTTP_IP=value["edge"], MOSSWORK_TRUSTED_HTTP_ORIGIN=url
+                    )
+                else:
+                    if "ca" in value:
+                        mount("ca", "control-ca.pem", "MOSSWORK_CONTROL_CA_FILE")
+                    service["extra_hosts"] = (
+                        [urlsplit(url).hostname + ":" + value["edge"]]
+                        if urlsplit(url).hostname != value["edge"]
+                        else []
+                    )
+                boot = folder / "incarnation"
+                if not boot.exists():
+                    atomic(boot, secrets.token_hex(16).encode())
+                env.update(
+                    MOSSWORK_NODE_ID=target,
+                    MOSSWORK_NODE_INCARNATION=boot.read_text(),
+                    MOSSWORK_NODE_CAPACITY=str(entry["slots"]),
+                    MOSSWORK_NODE_SANDBOX_SLOTS=str(entry["slots"]),
+                    MOSSWORK_AGENT_ISOLATION="docker",
+                    MOSSWORK_SANDBOX_IMAGE=images["app"]["ref"],
+                    MOSSWORK_SANDBOX_HOST_DATA_DIR=str(app),
+                    MOSSWORK_DEVICE_CHANNEL_ENABLED="true",
+                )
+                mount("token", "node.token", "MOSSWORK_NODE_TOKEN_FILE")
+                mount("public", "grant.pem", "MOSSWORK_RUNTIME_GRANT_PUBLIC_KEY_FILE")
+                volumes.append("/var/run/docker.sock:/var/run/docker.sock")
+                service.update(
+                    network_mode="host",
+                    group_add=[gid],
+                    restart="no",
+                    stop_grace_period="60s",
+                    labels={
+                        "org.mosswork.node": target,
+                        "org.mosswork.incarnation": boot.read_text(),
+                    },
+                )
+            else:
+                service["ports"] = [address + ":8088"]
+                if role == "web":
+                    first = next(iter(settings["WORKERS"].values()))
+                    clients = "/data/.mosswork/desktop-clients"
+                    # root is DATA_ROOT for deployment and a scratch directory for check-model.
+                    (app / "desktop-clients").mkdir(exist_ok=True)
+                    volumes.append(f"{root}/desktop-clients:{clients}:ro")
+                    env.update(
+                        MOSSWORK_ENTERPRISE_RELEASE_SOURCE=clients,
+                        MOSSWORK_DESKTOP_UPDATE_SOURCE="local",
+                        MOSSWORK_CONTROL_URL="http://" + settings["CONTROL_ENDPOINT"],
+                        MOSSWORK_WORKER_URL=f"http://{first['ip']}:{first['port']}",
+                    )
+                else:
+                    mount("key", "grant.pem", "MOSSWORK_RUNTIME_GRANT_PRIVATE_KEY_FILE")
+                    registry = folder / "registry"
+                    atomic(registry / "nodes.json", encode(value["registry"]), 0o400, 1000)
+                    registry.chmod(0o711)
+                    volumes.append(f"{registry}:/run/registry:ro")
+                    env["MOSSWORK_NODE_REGISTRY_FILE"] = "/run/registry/nodes.json"
+            service["command"] = ["mosswork", "run", "--role", role, "--host", bind, "--port", port]
+            service["healthcheck"] = health(f"http://{bind if worker else '127.0.0.1'}:{port}")
+            if role == "control":
+                init_env = {
+                    **env,
+                    "MOSSWORK_ADMIN_PASSWORD": value["admin"],
+                    "MOSSWORK_CONTROL_URL": "http://" + settings["CONTROL_ENDPOINT"],
+                    "MOSSWORK_WORKER_URLS": json.dumps(
+                        {
+                            name: f"http://{entry['ip']}:{entry['port']}"
+                            for name, entry in settings["WORKERS"].items()
+                        }
+                    ),
+                    "MOSSWORK_OFFLINE_SITE": settings["SITE_ID"],
+                }
+                services["initialize"] = {
+                    "image": service["image"],
+                    "pull_policy": "never",
+                    "user": "1000:1000",
+                    "environment": init_env,
+                    "volumes": [
+                        *business_volumes,
+                        str(app) + ":/data/.mosswork",
+                        f"{bundle}/compose/initialize.py:/initialize.py:ro",
+                        f"{bundle}/compose/restore_monolith.py:/restore_monolith.py:ro",
+                    ],
+                    "command": ["python", "/initialize.py"],
+                    "profiles": ["bootstrap"],
+                }
+                im_env, im_volumes = pg_connection(settings, value, files, "communication")
+                services["pg-preflight"] = {
+                    "image": service["image"],
+                    "pull_policy": "never",
+                    "user": "1000:1000",
+                    "environment": {**business_env, **im_env},
+                    "volumes": [
+                        *business_volumes,
+                        *im_volumes,
+                        f"{bundle}/compose/check_customer_pg.py:/check_customer_pg.py:ro",
+                    ],
+                    "command": ["python", "/check_customer_pg.py", "--check"],
+                    "profiles": ["bootstrap"],
+                }
+                services["im-migrate"] = {
+                    "image": images["im"]["ref"],
+                    "pull_policy": "never",
+                    "environment": {
+                        **im_env,
+                        "MOSSWORK_IM_IDENTITY_KEY_FILE": "/run/migration-key",
+                        "MOSSWORK_IM_CURSOR_KEY_FILE": "/run/migration-key",
+                    },
+                    "volumes": [*im_volumes, f"{files}/im_identity:/run/migration-key:ro"],
+                    "command": ["--migrate"],
+                    "profiles": ["bootstrap"],
+                }
+                if not check_only:
+                    atomic(STATE / "initial-admin", ("admin\n" + value["admin"] + "\n").encode())
+        elif role == "pg":
+            pgdata = folder / "data"
+            pgdata.mkdir(exist_ok=True)
+            service.update(
+                ports=[settings["PG_ENDPOINT"] + ":5432"],
+                healthcheck={
+                    "test": [
+                        "CMD-SHELL",
+                        "PGPASSWORD=$$MOSSWORK_APP_PASSWORD psql -X -w -h pg -U mosswork_app -d mosswork -Atqc 'SELECT 1' >/dev/null && "
+                        "PGPASSWORD=$$IM_APP_PASSWORD psql -X -w -h pg -U im_app -d mosswork_im -Atqc 'SELECT 1' >/dev/null",
+                    ],
+                    "interval": "3s",
+                    "timeout": "3s",
+                    "retries": 40,
+                },
+            )
+            env.update(
+                POSTGRES_USER="mosswork_bootstrap",
+                POSTGRES_PASSWORD=value["pg"],
+                MOSSWORK_APP_PASSWORD=value["db"],
+                IM_APP_PASSWORD=value["im_db"],
+            )
+            volumes += [
+                f"{pgdata}:/var/lib/postgresql/data",
+                f"{bundle}/compose/init-databases.sh:/docker-entrypoint-initdb.d/10-databases.sh:ro",
+            ]
+        elif role == "communication":
+            media = folder / "media"
+            media.mkdir(exist_ok=True)
+            os.chown(media, 1000, 1000)
+            volumes.append(f"{media}:/data/media")
+            mount("identity", "identity", "MOSSWORK_IM_IDENTITY_KEY_FILE")
+            mount("cursor", "cursor", "MOSSWORK_IM_CURSOR_KEY_FILE")
+            im_env, im_volumes = pg_connection(settings, value, files, "communication")
+            volumes.extend(im_volumes)
+            env.update(
+                **im_env,
+                MOSSWORK_IM_MEDIA_ROOT="/data/media",
+            )
+            service["healthcheck"] = health_command(
+                ["CMD", "/usr/local/bin/im-server", "--healthcheck"]
+            )
+            service["ports"] = [settings["IM_ENDPOINT"] + ":8090"]
+        else:
+            proxy(settings, folder)
+            address = settings["PUBLIC_URL"].rstrip("/")
+            public = urlsplit(address)
+            port = public.port or (443 if public.scheme == "https" else 80)
+            ca = "--cacert /tls/public-cert.pem " if public.scheme == "https" else ""
+            service["healthcheck"] = health_command(
+                [
+                    "CMD-SHELL",
+                    "nginx -t && curl --noproxy '*' --fail --silent --show-error --max-time 3 "
+                    + ca
+                    + f"--resolve {public.hostname}:{port}:{settings['EDGE_IP']} "
+                    + f"{address}/api/health/ready"
+                    + """ | grep -Fq '"web":true'""",
+                ]
+            )
+            service.update(network_mode="host", entrypoint=["nginx"], command=["-g", "daemon off;"])
+            volumes.append(f"{folder}/nginx:/etc/nginx/conf.d:ro")
+            tls = STATE / "tls"
+            if tls.exists():
+                volumes.append(f"{os.environ['HOST_SITE']}/tls:/tls:ro")
+        service.update(environment=env, volumes=volumes)
+    return {"services": services}

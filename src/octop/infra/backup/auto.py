@@ -6,13 +6,15 @@ import asyncio
 import json
 import logging
 import tempfile
-from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
-from dataclasses import replace
+from collections.abc import AsyncIterator, Callable
+from contextlib import AsyncExitStack, asynccontextmanager
+from dataclasses import asdict, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, cast
 
-from octop.config import BackupConfig, MossworkConfig, load_config
+from psycopg import AsyncConnection
+
+from octop.config import BackupConfig, DatabaseConfig, MossworkConfig, load_config
 from octop.infra.backup.store import (
     BackupFileInfo,
     is_auto_backup_filename,
@@ -20,12 +22,11 @@ from octop.infra.backup.store import (
     prune_auto_backups,
 )
 from octop.infra.backup.system_archive import create_system_backup
-from octop.infra.cron.trigger import build_trigger
+from octop.infra.cron.trigger import AgentlyMailTrigger, build_trigger
 from octop.infra.db.repos.audit import ACTOR_SYSTEM
 from octop.infra.errors import ErrorCode, MossworkError
 
 if TYPE_CHECKING:
-    from octop.config import DatabaseConfig
     from octop.infra.cron.manager import CronManager
     from octop.infra.db.pool import DatabasePool
     from octop.infra.server import MossworkServer
@@ -58,16 +59,63 @@ def backup_status_payload() -> dict[str, Any]:
     return {"busy": op is not None, "operation": op}
 
 
+# The same database can be backed up by Control or by the archive-owning Worker.
+_BACKUP_ADVISORY_LOCK = 724036
+
+
+async def site_backup_status(database: DatabaseConfig) -> dict[str, Any]:
+    if database.driver != "postgresql":
+        return backup_status_payload()
+    async with await AsyncConnection.connect(
+        database.postgresql_conninfo(), autocommit=True, connect_timeout=5
+    ) as conn:
+        result = await conn.execute(
+            "SELECT a.application_name FROM pg_locks l JOIN pg_stat_activity a ON a.pid=l.pid "
+            "WHERE l.locktype='advisory' AND l.granted AND l.classid=0 AND l.objid=%s "
+            "AND l.objsubid=1 AND l.database=(SELECT oid FROM pg_database WHERE datname=current_database())",
+            (_BACKUP_ADVISORY_LOCK,),
+        )
+        row = await result.fetchone()
+        return {
+            "busy": row is not None,
+            "operation": row[0].removeprefix("mosswork-backup/") if row else None,
+        }
+
+
 @asynccontextmanager
-async def hold_backup_lock(operation: BackupOperation) -> AsyncIterator[None]:
-    """Acquire ``BACKUP_LOCK`` and publish *operation* for status polling."""
+async def hold_backup_lock(
+    operation: BackupOperation, database: DatabaseConfig | None = None
+) -> AsyncIterator[None]:
     global _active_operation
-    async with _lock:
+    raise_if_backup_busy()
+    async with _lock, AsyncExitStack() as stack:
+        if database is not None and database.driver == "postgresql":
+            conn = await stack.enter_async_context(
+                await AsyncConnection.connect(
+                    database.postgresql_conninfo(),
+                    autocommit=True,
+                    connect_timeout=5,
+                    application_name=f"mosswork-backup/{operation}",
+                )
+            )
+            result = await conn.execute("SELECT pg_try_advisory_lock(%s)", (_BACKUP_ADVISORY_LOCK,))
+            if not (await result.fetchone() or (False,))[0]:
+                raise MossworkError.localized(ErrorCode.BACKUP_IN_PROGRESS)
         _active_operation = operation
         try:
             yield
         finally:
             _active_operation = None
+
+
+async def backup_io[T, **P](func: Callable[P, T], *args: P.args, **kwargs: P.kwargs) -> T:
+    """A disconnected client must not release the site lock while pg_dump/restore is running."""
+    work = asyncio.create_task(asyncio.to_thread(func, *args, **kwargs))
+    try:
+        return await asyncio.shield(work)
+    except asyncio.CancelledError:
+        await work
+        raise
 
 
 def raise_if_backup_busy() -> None:
@@ -124,7 +172,8 @@ def backup_config_from_payload(payload: dict[str, Any]) -> BackupConfig:
     defaults = BackupConfig()
     schedule = str(payload.get("schedule", defaults.schedule)).strip() or defaults.schedule
     try:
-        build_trigger(schedule)
+        if isinstance(build_trigger(schedule), AgentlyMailTrigger):
+            raise MossworkError(ErrorCode.CRON_TRIGGER_INVALID, "backup requires a time schedule")
     except MossworkError as exc:
         raise MossworkError(
             ErrorCode.SLASH_BAD_ARGS, f"invalid backup schedule: {schedule}"
@@ -148,6 +197,41 @@ def backup_config_from_payload(payload: dict[str, Any]) -> BackupConfig:
         include_knowledge=bool(payload.get("include_knowledge", defaults.include_knowledge)),
         include_chats=bool(payload.get("include_chats", defaults.include_chats)),
     )
+
+
+def control_backup_config(server: Any) -> BackupConfig:
+    """The elected scheduler and all Control API processes read the same plan."""
+    raw = server.services.settings_repo.get("control.backup.plan")
+    if raw is not None:
+        return BackupConfig(**json.loads(raw))
+    backup = load_config(server.paths.config).backup
+    if backup.auto_enabled:
+        return backup
+    return replace(
+        backup,
+        include_workspaces=False,
+        include_skill_packages=False,
+        include_plugins=False,
+        include_knowledge=False,
+    )
+
+
+def require_control_backup_contents(backup: BackupConfig) -> None:
+    if any(
+        (
+            backup.include_workspaces,
+            backup.include_skill_packages,
+            backup.include_plugins,
+            backup.include_knowledge,
+        )
+    ):
+        raise MossworkError.localized(ErrorCode.BACKUP_WORKER_SNAPSHOT_REQUIRED)
+
+
+def save_control_backup_config(server: Any, backup: BackupConfig) -> None:
+    if backup.auto_enabled:
+        require_control_backup_contents(backup)
+    server.services.settings_repo.set("control.backup.plan", json.dumps(asdict(backup)))
 
 
 def create_and_store_auto_backup(
@@ -192,11 +276,11 @@ async def run_auto_backup(server: MossworkServer) -> BackupFileInfo | None:
         logger.info("auto backup skipped: another backup is already running")
         return None
 
-    async with hold_backup_lock("auto"):
+    if server.services is None:
+        logger.warning("auto backup skipped: server services not ready")
+        return None
+    async with hold_backup_lock("auto", server.services.config.database):
         config = load_config(server.paths.config)
-        if server.services is None:
-            logger.warning("auto backup skipped: server services not ready")
-            return None
 
         retention = config.backup.retention_count
         try:
@@ -204,7 +288,7 @@ async def run_auto_backup(server: MossworkServer) -> BackupFileInfo | None:
                 agent_rows = cast(list[Any], server.app_runtime.agent_registry.list_rows())
             else:
                 agent_rows = cast(list[Any], server.services.agent_repo.list_all())
-            entry, deleted = await asyncio.to_thread(
+            entry, deleted = await backup_io(
                 create_and_store_auto_backup,
                 paths=server.paths,
                 agent_rows=agent_rows,
