@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import logging
+import uuid
 from typing import Any
 
 from moss_gateway.channel import BaseChannel, MessageProcessor
@@ -107,7 +108,8 @@ class WebSocketChannel(BaseChannel):
         message = self.parse_inbound(raw_payload)
         metadata = message.metadata or {}
         with error_scope(
-            request=metadata.get("client_request_id"), thread=metadata.get("thread_id")
+            request=metadata.get("request_id") or metadata.get("client_request_id"),
+            thread=metadata.get("thread_id"),
         ):
             await self._handle_turn(message)
 
@@ -496,6 +498,15 @@ def _media_kind(media: ContentPart) -> str:
     return "file"
 
 
+def _continuation_metadata(original: dict[str, Any]) -> dict[str, Any]:
+    metadata = dict(original)
+    # Keep the originating UI request for diagnostics and give the new input its own key.
+    if correlation := metadata.get("request_id") or metadata.get("client_request_id"):
+        metadata["request_id"] = correlation
+    metadata["client_request_id"] = uuid.uuid4().hex
+    return metadata
+
+
 def _continuation_inbound(
     original: InboundMessage,
     *,
@@ -503,7 +514,7 @@ def _continuation_inbound(
     blocks: tuple[dict[str, Any], ...] = (),
 ) -> InboundMessage:
     """Clone inbound for a steer continuation (same thread / connection)."""
-    meta = dict(original.metadata or {})
+    meta = _continuation_metadata(original.metadata or {})
     content = _content_from_steer(text, blocks)
     attachments = inbound_attachments_from_parts(content)
     if attachments:
@@ -558,7 +569,7 @@ async def resume_parked_steers(
         steer.release_staged_hitl(thread_id)
         logger.error("steer resume has no dashboard queue thread=%s", thread_id)
         return
-    meta = steer.continuation_metadata(thread_id)
+    meta = _continuation_metadata(steer.continuation_metadata(thread_id))
     meta["thread_id"] = thread_id
     meta["session_key"] = session_key
     # Subscribers already on the thread receive the turn. This id only

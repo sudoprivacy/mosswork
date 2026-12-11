@@ -232,16 +232,14 @@ class CompanyChatModel(BaseChatModel):
                             _IDLE_TIMEOUT_SECONDS if received else _FIRST_BYTE_TIMEOUT_SECONDS
                         ):
                             pending.cancel()
-                            try:
-                                await pending
-                            except asyncio.CancelledError as exc:
-                                raise CompanyModelError(
-                                    "company_model_timeout",
-                                    retryable=not received,
-                                    stage="model.client.idle"
-                                    if received
-                                    else "model.client.first_byte",
-                                ) from exc
+                            outcome = (await asyncio.gather(pending, return_exceptions=True))[0]
+                            raise CompanyModelError(
+                                "company_model_timeout",
+                                retryable=True,
+                                stage="model.client.idle"
+                                if received
+                                else "model.client.first_byte",
+                            ) from (outcome if isinstance(outcome, BaseException) else None)
                         if self.progress:
                             self.progress({"status": "waiting"})
                         continue
@@ -257,7 +255,7 @@ class CompanyChatModel(BaseChatModel):
                     if "error" in value:
                         failure = CompanyModelError(
                             value["error"],
-                            retryable=bool(value.get("retryable")) and not received,
+                            retryable=bool(value.get("retryable")),
                             request_id=value.get("request_id", ""),
                             stage=value.get("stage", ""),
                         )
@@ -283,7 +281,7 @@ class CompanyChatModel(BaseChatModel):
                     # Reasoning-only output may exhaust the remaining context
                     # without an HTTP error. Do not accept it as task completion.
                     raise ContextOverflowError("company_model_context_exhausted")
-                # Partial text/tool arguments cannot safely be replayed silently.
+                # Retrying an explicit output limit with the same budget won't help.
                 raise CompanyModelError("company_model_output_truncated")
         except httpx.HTTPStatusError as exc:
             status = exc.response.status_code
@@ -300,7 +298,7 @@ class CompanyChatModel(BaseChatModel):
                 "company_model_timeout"
                 if isinstance(exc, httpx.TimeoutException)
                 else "company_model_connection_lost",
-                retryable=not received,
+                retryable=True,
                 stage="model.client.idle" if received else "model.client.first_byte",
             ) from exc
         finally:

@@ -30,6 +30,7 @@ export interface RuntimeEvent {
   data?: HarnessChunk;
   frame?: Record<string, unknown>;
   status?:
+    | "started"
     | "completed"
     | "failed"
     | "cancelled"

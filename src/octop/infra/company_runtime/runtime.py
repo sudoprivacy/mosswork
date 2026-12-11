@@ -622,6 +622,16 @@ class EnterpriseRuntime:
         agent = None
         watcher = None
         history = None
+        # Display deltas live and keep them provisional for history until the attempt ends.
+        model_deltas: list[dict[str, Any]] | None = None
+
+        def commit_model_deltas() -> None:
+            nonlocal model_deltas
+            if history is not None and model_deltas is not None:
+                for delta in model_deltas:
+                    history.observe(delta)
+            model_deltas = None
+
         status, error, artifacts = "completed", "", []
         request_id = operation_request_id.get()
         error_code = ""
@@ -1143,16 +1153,6 @@ class EnterpriseRuntime:
                         max_delay=10.0,
                         retry_on=lambda exc: isinstance(exc, CompanyModelError) and exc.retryable,
                         on_failure="error",
-                        on_retry=lambda exc, attempt, max_attempts: self.emit(
-                            {
-                                "event": "model_status",
-                                "thread_id": thread,
-                                "status": "retrying",
-                                "attempt": attempt,
-                                "max_attempts": max_attempts,
-                                "error": str(exc),
-                            }
-                        ),
                     ),
                     ReceiptMiddleware(
                         OperationJournal(self.state / "threads" / thread / "operations"),
@@ -1209,6 +1209,7 @@ class EnterpriseRuntime:
             async def persist_steer(steer_message: HumanMessage) -> None:
                 nonlocal history
                 # Commit the preceding segment before inserting its next user row.
+                commit_model_deltas()
                 messages = await agent.aget_history(thread)
                 if history is not None:
                     history.observe({"type": "state_snapshot", "data": {"messages": messages}})
@@ -1251,6 +1252,23 @@ class EnterpriseRuntime:
             async for chunk in self.steering.stream(
                 agent, thread, message, persist_steer, options=stream_options
             ):
+                attempt = chunk.get("data") if chunk.get("type") == "custom" else None
+                if isinstance(attempt, dict) and attempt.get("type") == "model_attempt":
+                    if attempt["status"] == "retrying":
+                        model_deltas = None
+                    else:
+                        commit_model_deltas()
+                        if attempt["status"] == "started":
+                            model_deltas = []
+                    self.emit(
+                        {
+                            "event": "model_status",
+                            "thread_id": thread,
+                            "phase": "model_attempt",
+                            **{key: value for key, value in attempt.items() if key != "type"},
+                        }
+                    )
+                    continue
                 ui_chunk = project_ui_chunk(chunk)
                 if ui_chunk is not None:
                     # Collect visible deltas only. Graph snapshots can carry
@@ -1259,7 +1277,14 @@ class EnterpriseRuntime:
                         "state_update",
                         "state_snapshot",
                     }:
-                        history.observe(ui_chunk)
+                        if model_deltas is not None and ui_chunk["type"] in {
+                            "token",
+                            "reasoning",
+                            "tool_call_chunk",
+                        }:
+                            model_deltas.append(ui_chunk)
+                        else:
+                            history.observe(ui_chunk)
                     self.emit({"event": "chunk", "thread_id": thread, "data": ui_chunk})
             messages = await agent.aget_history(thread)
             await self.event(
@@ -1357,6 +1382,7 @@ class EnterpriseRuntime:
                 with contextlib.suppress(Exception):
                     if history is not None:
                         # Partial visible text is independent of checkpoint reads.
+                        commit_model_deltas()
                         with contextlib.suppress(Exception):
                             messages = await agent.aget_history(thread)
                             history.observe(
