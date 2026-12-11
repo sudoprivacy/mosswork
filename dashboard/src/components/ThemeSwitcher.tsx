@@ -30,12 +30,14 @@ export default function ThemeSwitcher({ compact }: ThemeSwitcherProps) {
 
   return (
     <div
+      role="group"
+      aria-label={t("account.appearance")}
       style={{
         display: "inline-flex",
         alignItems: "center",
         gap: 2,
         padding: compact ? 2 : 3,
-        borderRadius: "var(--fn-radius-full, 999px)",
+        borderRadius: 6,
         background: "var(--fn-bg-tertiary)",
       }}
     >
@@ -44,6 +46,9 @@ export default function ThemeSwitcher({ compact }: ThemeSwitcherProps) {
         return (
           <Tooltip key={key} title={labelMap[key]} mouseEnterDelay={0.4}>
             <button
+              type="button"
+              aria-label={labelMap[key]}
+              aria-pressed={active}
               onClick={() => setPreference(key)}
               style={{
                 display: "flex",
@@ -52,17 +57,17 @@ export default function ThemeSwitcher({ compact }: ThemeSwitcherProps) {
                 width: btnSize,
                 height: btnSize,
                 border: "none",
-                borderRadius: "var(--fn-radius-full, 999px)",
+                borderRadius: 4,
                 background: active ? "var(--fn-bg-elevated)" : "transparent",
                 color: active
-                  ? "var(--fn-text-primary)"
+                  ? "var(--fn-text-brand)"
                   : "var(--fn-text-secondary)",
-                boxShadow: active ? "0 1px 3px rgba(0,0,0,0.1)" : "none",
+                boxShadow: "none",
                 cursor: "pointer",
                 transition: "all 0.2s ease",
               }}
             >
-              <Icon size={iconSize} strokeWidth={1.8} />
+              <Icon size={iconSize} strokeWidth={1.75} />
             </button>
           </Tooltip>
         );

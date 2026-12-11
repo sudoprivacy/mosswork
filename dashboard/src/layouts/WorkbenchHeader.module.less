@@ -1,0 +1,73 @@
+.header {
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+  min-height: 60px;
+  gap: 24px;
+  padding: 0 max(24px, var(--window-controls-inset-end, 0px)) 0 24px;
+  background: var(--fn-bg-primary);
+  border-bottom: 1px solid var(--fn-border-primary);
+}
+
+.brand {
+  --mosswork-brand-mark-width: 26px;
+  --mosswork-brand-mark-height: 30px;
+  --mosswork-brand-font-size: 20px;
+  --mosswork-brand-gap: 10px;
+  flex-shrink: 0;
+}
+
+.navigation {
+  display: flex;
+  align-self: stretch;
+  flex: 1;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+
+.workspace {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 220px;
+  min-width: 0;
+  padding: 8px 12px;
+  border: 1px solid var(--fn-border-primary);
+  border-radius: 6px;
+  background: var(--fn-bg-secondary);
+  color: var(--fn-text-secondary);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+
+  svg {
+    flex-shrink: 0;
+  }
+
+  span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  &:hover {
+    border-color: var(--fn-color-brand);
+  }
+
+  &:focus-visible {
+    outline: 2px solid var(--fn-color-brand);
+    outline-offset: 2px;
+  }
+}
+
+@media (max-width: 1100px) {
+  .header {
+    gap: 12px;
+    padding-left: 16px;
+  }
+
+  .workspace {
+    max-width: 140px;
+  }
+}

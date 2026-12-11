@@ -4067,6 +4067,14 @@
     "timeRangeError": "Care hours start must be earlier than end",
     "viewEpisodes": "Open Episodes →"
   },
+  "workbenchUi": {
+    "signInHeading": "Start with a goal.",
+    "navigation": "Main navigation",
+    "context": "Workspace",
+    "startLabel": "MOSSWORK · GET STARTED",
+    "heading": "What would you like to get done?",
+    "description": "Describe your goal. Work through it with mosswork."
+  },
   "chatWelcome": {
     "greeting": "Hi! Your personal AI sidekick is here",
     "teamHeading": "{{name}}",

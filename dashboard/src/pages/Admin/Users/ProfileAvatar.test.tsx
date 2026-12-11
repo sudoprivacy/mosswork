@@ -108,3 +108,51 @@ describe.each([
     ).toBeInTheDocument();
   });
 });
+
+describe("configurable avatar compatibility", () => {
+  it.each([
+    ["user", "research", "adminUsers.avatarIconResearch"],
+    ["role", "terminal", "adminUsers.avatarIconTerminal"],
+  ] as const)(
+    "keeps saved %s avatar identifiers and the default reset",
+    (kind, icon, label) => {
+      const onSelectIcon = vi.fn();
+      const view = render(
+        <ProfileAvatarPicker
+          kind={kind}
+          icon={icon}
+          onPick={vi.fn()}
+          onSelectIcon={onSelectIcon}
+        />,
+      );
+      expect(screen.getByRole("button", { name: label })).toHaveAttribute(
+        "aria-pressed",
+        "true",
+      );
+      fireEvent.click(screen.getByRole("button", { name: label }));
+      expect(onSelectIcon).toHaveBeenLastCalledWith(icon);
+      fireEvent.click(
+        screen.getByRole("button", { name: "adminUsers.avatarDefault" }),
+      );
+      expect(onSelectIcon).toHaveBeenLastCalledWith(null);
+      view.rerender(
+        <ProfileAvatarPicker
+          kind={kind}
+          icon={null}
+          onPick={vi.fn()}
+          onSelectIcon={onSelectIcon}
+        />,
+      );
+      expect(
+        screen.getByRole("button", { name: "adminUsers.avatarDefault" }),
+      ).toHaveAttribute("aria-pressed", "true");
+    },
+  );
+
+  it("recognizes an explicitly stored default user avatar", () => {
+    render(<ProfileAvatarPicker icon="user" onPick={vi.fn()} />);
+    expect(
+      screen.getByRole("button", { name: "adminUsers.avatarDefault" }),
+    ).toHaveAttribute("aria-pressed", "true");
+  });
+});

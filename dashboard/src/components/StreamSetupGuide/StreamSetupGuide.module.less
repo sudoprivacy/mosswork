@@ -1,11 +1,12 @@
 .wrap {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: center;
   width: 100%;
-  height: 100%;
-  min-height: 240px;
-  padding: 24px;
+  height: auto;
+  min-height: 0;
+  flex: 1 0 auto;
+  padding: 20px 16px;
   box-sizing: border-box;
 }
 
@@ -13,60 +14,62 @@
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 14px;
-  width: min(100%, 420px);
-  padding: 36px 32px 32px;
+  gap: 10px;
+  width: min(100%, 520px);
+  min-width: 0;
+  padding: 20px 24px;
+  box-sizing: border-box;
   background: var(--fn-bg-primary);
   border: 1px solid var(--fn-border-secondary);
-  border-radius: 14px;
+  border-radius: var(--fn-radius-lg);
   box-shadow: 0 4px 24px rgba(0, 0, 0, 0.06);
   text-align: center;
 }
 
 .wide .card {
-  width: min(100%, 480px);
+  width: min(100%, 640px);
 }
 
 /* Tasks-like empty tip: no card border / shadow / fill. */
 .plain {
   box-sizing: border-box;
   width: 100%;
-  height: 100%;
+  height: auto;
   align-items: flex-start;
   justify-content: center;
-  padding: 64px 24px 48px;
+  padding: 24px 16px 20px;
 }
 
 .plain .card {
-  width: min(100%, 440px);
+  width: min(100%, 520px);
   padding: 0;
   background: transparent;
   border: none;
   border-radius: 0;
   box-shadow: none;
-  gap: 12px;
+  gap: 10px;
 }
 
 .plain.wide .card {
-  width: min(100%, 440px);
+  width: min(100%, 640px);
 }
 
 .plain .title {
-  font-size: 18px;
-  margin-top: 8px;
+  font-size: 16px;
+  margin-top: 0;
 }
 
 .plain .description {
-  margin-bottom: 8px;
+  margin-bottom: 0;
 }
 
 .plain .steps {
-  margin-top: 8px;
-  margin-bottom: 8px;
+  margin-top: 4px;
+  margin-bottom: 0;
 }
 
 .plain .actions {
-  margin-top: 12px;
+  margin-top: 8px;
 }
 
 .icon {
@@ -74,11 +77,17 @@
   align-items: center;
   justify-content: center;
   color: var(--fn-text-quaternary, #c0c4cc);
+
+  img {
+    max-width: 80px;
+    max-height: 80px;
+    object-fit: contain;
+  }
 }
 
 .title {
   margin: 0;
-  font-size: 17px;
+  font-size: 16px;
   font-weight: 600;
   line-height: 1.4;
   color: var(--fn-text-primary);
@@ -157,11 +166,11 @@
   }
 
   .plain {
-    padding: 40px 16px 32px;
+    padding: 16px 12px;
   }
 
   .card {
-    padding: 28px 20px 24px;
+    padding: 16px;
   }
 
   .plain .card {
@@ -172,6 +181,10 @@
     flex-direction: column;
 
     :global(.ant-btn) {
+      width: 100%;
+    }
+
+    :global(.mosswork-btn) {
       width: 100%;
     }
   }

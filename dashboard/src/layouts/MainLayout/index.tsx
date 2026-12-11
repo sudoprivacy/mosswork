@@ -2,6 +2,7 @@ import { Layout } from "antd";
 import { lazy, Suspense, useEffect, useState, useCallback } from "react";
 import { Routes, Route, useLocation } from "react-router-dom";
 import Sidebar from "../Sidebar";
+import WorkbenchHeader from "../WorkbenchHeader";
 import Header from "../Header";
 import RailEdgeControl from "../../components/RailEdgeControl";
 import PageLoading from "../../components/PageLoading";
@@ -38,15 +39,19 @@ const WorkbenchPage = lazy(() => import("../../pages/Control/Workbench"));
 const { Content } = Layout;
 
 const SIDEBAR_COLLAPSED_KEY = "mosswork:sidebar:collapsed";
+const CHAT_NAV_COLLAPSED_KEY = "mosswork:chat-nav:collapsed";
 
-function getSavedCollapsed(): boolean {
+function getSavedCollapsed(
+  key = SIDEBAR_COLLAPSED_KEY,
+  defaultCollapsed = false,
+): boolean {
   try {
-    const saved = localStorage.getItem(SIDEBAR_COLLAPSED_KEY);
+    const saved = localStorage.getItem(key);
     if (saved !== null) return saved === "true";
   } catch {
     // localStorage may be unavailable (e.g. private browsing restrictions)
   }
-  return false; // Default: expanded on both desktop and mobile.
+  return defaultCollapsed;
 }
 
 /**
@@ -78,9 +83,17 @@ export default function MainLayout() {
     [...FULLSCREEN_PATHS].some((p) => currentPath.startsWith(p + "/")) ||
     (isMobile && MOBILE_FULLSCREEN_PATHS.has(currentPath));
   const onWorkbench = isWorkbenchPath(currentPath);
+  const isChatRoute = isChatPath(currentPath);
+  const hasSeparateChatNav = isChatRoute && !isMinimalLayout;
 
-  const [collapsed, setCollapsed] = useState(() => getSavedCollapsed());
-  const [chatSidebarOpen, setChatSidebarOpen] = useChatSidebarOpen();
+  const [navCollapsed, setCollapsed] = useState(() => getSavedCollapsed());
+  const [chatNavCollapsed, setChatNavCollapsed] = useState(() =>
+    getSavedCollapsed(CHAT_NAV_COLLAPSED_KEY, true),
+  );
+  const collapsed =
+    !isMobile && hasSeparateChatNav ? chatNavCollapsed : navCollapsed;
+  const [topNavHost, setTopNavHost] = useState<HTMLElement | null>(null);
+  const [, setChatSidebarOpen] = useChatSidebarOpen();
   const [workbenchMounted, setWorkbenchMounted] = useState(() => onWorkbench);
 
   useEffect(() => {
@@ -89,42 +102,30 @@ export default function MainLayout() {
     }
   }, [onWorkbench]);
 
-  const persistNavCollapsed = useCallback((next: boolean) => {
-    setCollapsed(next);
-    try {
-      localStorage.setItem(SIDEBAR_COLLAPSED_KEY, String(next));
-    } catch {
-      /* ignore */
-    }
-  }, []);
+  const persistNavCollapsed = useCallback(
+    (next: boolean) => {
+      const chatNav = !isMobile && hasSeparateChatNav;
+      if (chatNav) {
+        setChatNavCollapsed(next);
+      } else {
+        setCollapsed(next);
+      }
+      try {
+        localStorage.setItem(
+          chatNav ? CHAT_NAV_COLLAPSED_KEY : SIDEBAR_COLLAPSED_KEY,
+          String(next),
+        );
+      } catch {
+        /* ignore */
+      }
+    },
+    [hasSeparateChatNav, isMobile],
+  );
 
   /** Mobile header / overlay: simple nav toggle. */
   const toggleCollapsed = useCallback(() => {
     persistNavCollapsed(!collapsed);
   }, [collapsed, persistNavCollapsed]);
-
-  /**
-   * Desktop nav rail edge:
-   * - expand: open nav; if classic chat history is also closed, open both
-   * - collapse: collapse nav only
-   */
-  const handleNavRailToggle = useCallback(() => {
-    if (collapsed) {
-      persistNavCollapsed(false);
-      if (!isMinimalLayout && isChatPath(currentPath) && !chatSidebarOpen) {
-        setChatSidebarOpen(true);
-      }
-      return;
-    }
-    persistNavCollapsed(true);
-  }, [
-    collapsed,
-    chatSidebarOpen,
-    currentPath,
-    isMinimalLayout,
-    persistNavCollapsed,
-    setChatSidebarOpen,
-  ]);
 
   // When switching to mobile, always collapse; restore saved preference on desktop
   useEffect(() => {
@@ -145,24 +146,21 @@ export default function MainLayout() {
   // Listen for custom event from ChatPage mobile header to toggle the global
   // navigation sidebar (since the global Header is hidden on mobile fullscreen).
   useEffect(() => {
-    const handler = () => setCollapsed((prev) => !prev);
+    const handler = toggleCollapsed;
     window.addEventListener("mosswork:toggle-nav", handler);
     return () => window.removeEventListener("mosswork:toggle-nav", handler);
-  }, []);
+  }, [toggleCollapsed]);
 
-  // Chat history rail expand: if nav is also collapsed, open both rails.
+  // Chat history opens independently of the workspace navigation.
   // Minimal layout has no second rail — Sidebar handles records pane itself.
   useEffect(() => {
     if (isMinimalLayout) return;
     const handler = () => {
       setChatSidebarOpen(true);
-      if (collapsed) {
-        persistNavCollapsed(false);
-      }
     };
     window.addEventListener(EXPAND_CHAT_RAIL_EVENT, handler);
     return () => window.removeEventListener(EXPAND_CHAT_RAIL_EVENT, handler);
-  }, [collapsed, isMinimalLayout, persistNavCollapsed, setChatSidebarOpen]);
+  }, [isMinimalLayout, setChatSidebarOpen]);
 
   const routeElements = routeConfigs.map((rc) => {
     let el = rc.useWrapper ? <ChatWithKey /> : rc.element;
@@ -178,8 +176,6 @@ export default function MainLayout() {
       <Routes>{routeElements}</Routes>
     </Suspense>
   );
-
-  const isChatRoute = isChatPath(currentPath);
 
   useEffect(() => {
     document.documentElement.classList.toggle(
@@ -203,7 +199,7 @@ export default function MainLayout() {
             paddingLeft: "env(safe-area-inset-left, 0px)",
             paddingRight: "env(safe-area-inset-right, 0px)",
             display: "flex",
-            flexDirection: "row",
+            flexDirection: "column",
             background: isChatRoute
               ? "var(--fn-bg-elevated, #fff)"
               : "var(--fn-bg-primary)",
@@ -211,178 +207,182 @@ export default function MainLayout() {
             overflow: "hidden",
           }}
         >
-          {/* Mobile overlay backdrop */}
-          {isMobile && !collapsed && (
-            <div
-              onClick={toggleCollapsed}
-              style={{
-                position: "fixed",
-                inset: 0,
-                background: "rgba(0, 0, 0, 0.40)",
-                zIndex: 99,
-              }}
-            />
-          )}
-
-          <div
-            style={{
-              position: "relative",
-              flexShrink: 0,
-              alignSelf: "stretch",
-              display: "flex",
-              minHeight: 0,
-            }}
-          >
-            <Sidebar
-              selectedKey={selectedKey}
-              collapsed={collapsed}
-              onToggle={toggleCollapsed}
-              isMobile={isMobile}
-            />
-            {!isMobile && (
-              <RailEdgeControl
-                expanded={!collapsed}
-                onToggle={handleNavRailToggle}
-                side="end"
+          {!isMobile && <WorkbenchHeader onNavMount={setTopNavHost} />}
+          <div style={{ display: "flex", flex: 1, minHeight: 0, minWidth: 0 }}>
+            {/* Mobile overlay backdrop */}
+            {isMobile && !collapsed && (
+              <div
+                onClick={toggleCollapsed}
+                style={{
+                  position: "fixed",
+                  inset: 0,
+                  background: "rgba(0, 0, 0, 0.40)",
+                  zIndex: 99,
+                }}
               />
             )}
-          </div>
 
-          <div
-            style={{
-              flex: 1,
-              minWidth: 0,
-              minHeight: 0,
-              display: "flex",
-              flexDirection: "column",
-              overflow: "hidden",
-            }}
-          >
             <div
               style={{
+                position: "relative",
+                flexShrink: 0,
+                alignSelf: "stretch",
                 display: "flex",
-                flex: 1,
                 minHeight: 0,
+              }}
+            >
+              <Sidebar
+                selectedKey={selectedKey}
+                collapsed={collapsed}
+                onToggle={toggleCollapsed}
+                isMobile={isMobile}
+                topNavHost={isMobile ? null : topNavHost}
+              />
+              {!isMobile && (
+                <RailEdgeControl
+                  expanded={!collapsed}
+                  onToggle={toggleCollapsed}
+                  side="end"
+                />
+              )}
+            </div>
+
+            <div
+              style={{
+                flex: 1,
                 minWidth: 0,
+                minHeight: 0,
+                display: "flex",
+                flexDirection: "column",
                 overflow: "hidden",
               }}
             >
-              {isConversationRoute && !isMinimalLayout && (
-                <div
-                  id={CHAT_HISTORY_RAIL_ID}
-                  style={{
-                    flexShrink: 0,
-                    display: isChatRoute ? "flex" : "none",
-                    alignSelf: "stretch",
-                    minHeight: 0,
-                    height: "100%",
-                    position: "relative",
-                  }}
-                />
-              )}
-
-              {/* Right column: mobile header (if any) + page content */}
               <div
                 style={{
-                  flex: 1,
-                  minWidth: 0,
-                  minHeight: 0,
                   display: "flex",
-                  flexDirection: "column",
+                  flex: 1,
+                  minHeight: 0,
+                  minWidth: 0,
                   overflow: "hidden",
                 }}
               >
-                {isMobile &&
-                  !(
-                    SELF_HEADER_PATHS.has(currentPath) ||
-                    [...SELF_HEADER_PATHS].some((p) =>
-                      currentPath.startsWith(p + "/"),
-                    )
-                  ) && (
-                    <Header
-                      selectedKey={selectedKey}
-                      collapsed={collapsed}
-                      onToggle={toggleCollapsed}
-                      isMobile={isMobile}
-                    />
-                  )}
+                {isConversationRoute && !isMinimalLayout && (
+                  <div
+                    id={CHAT_HISTORY_RAIL_ID}
+                    style={{
+                      flexShrink: 0,
+                      display: isChatRoute ? "flex" : "none",
+                      alignSelf: "stretch",
+                      minHeight: 0,
+                      height: "100%",
+                      position: "relative",
+                    }}
+                  />
+                )}
 
-                <Layout
+                {/* Right column: mobile header (if any) + page content */}
+                <div
                   style={{
-                    background: "transparent",
                     flex: 1,
+                    minWidth: 0,
+                    minHeight: 0,
                     display: "flex",
                     flexDirection: "column",
                     overflow: "hidden",
-                    minWidth: 0,
-                    minHeight: 0,
                   }}
                 >
-                  <Content
-                    className="page-container"
+                  {isMobile &&
+                    !(
+                      SELF_HEADER_PATHS.has(currentPath) ||
+                      [...SELF_HEADER_PATHS].some((p) =>
+                        currentPath.startsWith(p + "/"),
+                      )
+                    ) && (
+                      <Header
+                        selectedKey={selectedKey}
+                        collapsed={collapsed}
+                        onToggle={toggleCollapsed}
+                        isMobile={isMobile}
+                      />
+                    )}
+
+                  <Layout
                     style={{
-                      background: isChatRoute
-                        ? "var(--fn-bg-elevated, #fff)"
-                        : "var(--fn-bg-layout)",
-                      transition: "background var(--fn-transition)",
+                      background: "transparent",
                       flex: 1,
-                      overflow: "hidden",
                       display: "flex",
                       flexDirection: "column",
+                      overflow: "hidden",
+                      minWidth: 0,
                       minHeight: 0,
                     }}
                   >
-                    <PwaUpdatePrompt />
-                    <ClientConfigUpdatePrompt />
-                    <PwaAutoPrompt />
-
-                    {workbenchMounted && (
-                      <div
-                        style={{
-                          flex: 1,
-                          minHeight: 0,
-                          overflow: "hidden",
-                          display: onWorkbench ? "flex" : "none",
-                          flexDirection: "column",
-                        }}
-                      >
-                        <RequirePermission>
-                          <Suspense fallback={<PageLoading />}>
-                            <WorkbenchPage isVisible={onWorkbench} />
-                          </Suspense>
-                        </RequirePermission>
-                      </div>
-                    )}
-
-                    {/* Keep Routes mounted when visiting Workbench so leaving/re-entering
-                  does not remount every lazy page (lag + lost UI state). */}
-                    <div
+                    <Content
+                      className="page-container"
                       style={{
+                        background: isChatRoute
+                          ? "var(--fn-bg-elevated, #fff)"
+                          : "var(--fn-bg-layout)",
+                        transition: "background var(--fn-transition)",
                         flex: 1,
-                        minHeight: 0,
                         overflow: "hidden",
-                        display: onWorkbench ? "none" : "flex",
+                        display: "flex",
                         flexDirection: "column",
+                        minHeight: 0,
                       }}
                     >
-                      {isFullscreen ? (
+                      <PwaUpdatePrompt />
+                      <ClientConfigUpdatePrompt />
+                      <PwaAutoPrompt />
+
+                      {workbenchMounted && (
                         <div
                           style={{
                             flex: 1,
                             minHeight: 0,
                             overflow: "hidden",
-                            display: "flex",
+                            display: onWorkbench ? "flex" : "none",
                             flexDirection: "column",
                           }}
                         >
-                          {routes}
+                          <RequirePermission>
+                            <Suspense fallback={<PageLoading />}>
+                              <WorkbenchPage isVisible={onWorkbench} />
+                            </Suspense>
+                          </RequirePermission>
                         </div>
-                      ) : (
-                        <div className="page-content">{routes}</div>
                       )}
-                    </div>
-                  </Content>
-                </Layout>
+
+                      {/* Keep Routes mounted when visiting Workbench so leaving/re-entering
+                  does not remount every lazy page (lag + lost UI state). */}
+                      <div
+                        style={{
+                          flex: 1,
+                          minHeight: 0,
+                          overflow: "hidden",
+                          display: onWorkbench ? "none" : "flex",
+                          flexDirection: "column",
+                        }}
+                      >
+                        {isFullscreen ? (
+                          <div
+                            style={{
+                              flex: 1,
+                              minHeight: 0,
+                              overflow: "hidden",
+                              display: "flex",
+                              flexDirection: "column",
+                            }}
+                          >
+                            {routes}
+                          </div>
+                        ) : (
+                          <div className="page-content">{routes}</div>
+                        )}
+                      </div>
+                    </Content>
+                  </Layout>
+                </div>
               </div>
             </div>
           </div>

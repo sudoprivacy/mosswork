@@ -5,9 +5,9 @@ import {
   Button,
   Descriptions,
   Drawer,
-  Empty,
   Input,
   Modal,
+  Popover,
   Segmented,
   Select,
   Space,
@@ -17,7 +17,15 @@ import {
   Tag,
   Typography,
 } from "antd";
-import { Bot, Download, Package, Plus, RefreshCw } from "lucide-react";
+import {
+  ArrowUpRight,
+  Bot,
+  Download,
+  HelpCircle,
+  Package,
+  Plus,
+  RefreshCw,
+} from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { useCurrentUser } from "../../hooks/useCurrentUser";
 import { userCan } from "../../utils/permissions";
@@ -30,6 +38,7 @@ import {
   type MarketVersion,
 } from "../../api/modules/resourceMarket";
 import PageShell from "../../layouts/PageShell";
+import { EmptyState, LoadingState } from "../../components/EmptyState";
 import { apiErrorMessage, parseApiError } from "../../utils/apiError";
 import { useServerTimezone } from "../../hooks/useServerTimezone";
 import { formatServerDateTime } from "../../utils/formatMessageTime";
@@ -430,6 +439,27 @@ export default function ResourceMarketPage() {
       subtitle={t("resourceMarket.subtitle")}
       actions={
         <Space wrap>
+          <Input.Search
+            className={styles.search}
+            allowClear
+            placeholder={t("resourceMarket.search")}
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+          />
+          <Popover
+            trigger="click"
+            placement="bottomRight"
+            title={t("resourceMarket.flow")}
+            content={
+              <p className={styles.guide}>{t("resourceMarket.scope")}</p>
+            }
+          >
+            <Button
+              type="text"
+              icon={<HelpCircle size={16} />}
+              aria-label={t("resourceMarket.flow")}
+            />
+          </Popover>
           <Button
             icon={<RefreshCw size={15} />}
             disabled={busy}
@@ -450,12 +480,6 @@ export default function ResourceMarketPage() {
         </Space>
       }
     >
-      <Alert
-        type="info"
-        showIcon
-        message={t("resourceMarket.flow")}
-        description={t("resourceMarket.scope")}
-      />
       <div className={styles.toolbar}>
         <Segmented
           value={kind}
@@ -466,86 +490,92 @@ export default function ResourceMarketPage() {
             { value: "skill", label: t("resourceMarket.skill") },
           ]}
         />
-        <Input.Search
-          style={{ maxWidth: 300 }}
-          allowClear
-          placeholder={t("resourceMarket.search")}
-          value={query}
-          onChange={(event) => setQuery(event.target.value)}
-        />
       </div>
-      <Spin spinning={loading}>
-        {!loading && visible.length === 0 ? (
-          <Empty description={t("resourceMarket.empty")} />
-        ) : (
-          <div className={styles.grid}>
-            {visible.map((item) => (
-              <button
-                type="button"
-                key={item.resource_id}
-                className={styles.card}
-                onClick={() => {
-                  setActiveTab("versions");
-                  setSelected(item.resource_id);
-                }}
-              >
-                <div className={styles.cardHead}>
-                  <MarketIcon
-                    src={item.icon_url}
-                    size={40}
-                    fallback={
-                      item.kind === "expert" ? (
-                        <Bot size={22} />
-                      ) : (
-                        <Package size={22} />
-                      )
-                    }
-                  />
-                  <span>{item.name}</span>
-                </div>
-                <div className={styles.description}>{item.description}</div>
-                <div className={styles.meta}>
-                  <Space>
-                    <Tag>{t(`resourceMarket.${item.kind}`)}</Tag>
-                    <Tag
-                      color={
-                        !item.listed
-                          ? "default"
-                          : item.recommended_version
-                          ? "green"
-                          : "orange"
+      {loading && visible.length === 0 ? (
+        <LoadingState />
+      ) : (
+        <Spin spinning={loading}>
+          {!loading && visible.length === 0 ? (
+            <EmptyState variant="mascot" title={t("resourceMarket.empty")} />
+          ) : (
+            <div className={styles.grid}>
+              {visible.map((item) => (
+                <button
+                  type="button"
+                  key={item.resource_id}
+                  className={styles.card}
+                  onClick={() => {
+                    setActiveTab("versions");
+                    setSelected(item.resource_id);
+                  }}
+                >
+                  <div className={styles.icon}>
+                    <MarketIcon
+                      src={item.icon_url}
+                      size={40}
+                      fallback={
+                        item.kind === "expert" ? (
+                          <Bot size={22} />
+                        ) : (
+                          <Package size={22} />
+                        )
                       }
-                    >
-                      {!item.listed
-                        ? t("resourceMarket.unlisted")
-                        : item.latest_version ?? item.recommended_version
-                        ? t("localSkillMarket.latestVersion", {
-                            version:
-                              item.latest_version ?? item.recommended_version,
-                          })
-                        : t("resourceMarket.unpublished")}
-                    </Tag>
-                    {item.listed &&
-                      item.recommended_version &&
-                      item.latest_version &&
-                      item.recommended_version !== item.latest_version && (
-                        <Tag>
-                          {t("resourceMarket.recommended")} v
-                          {item.recommended_version}
-                        </Tag>
-                      )}
-                  </Space>
-                  <span>
-                    {t("resourceMarket.versionCount", {
-                      count: item.version_count,
-                    })}
-                  </span>
-                </div>
-              </button>
-            ))}
-          </div>
-        )}
-      </Spin>
+                    />
+                  </div>
+                  <div className={styles.body}>
+                    <div className={styles.cardHead}>
+                      <span>{item.name}</span>
+                      <Tag>{t(`resourceMarket.${item.kind}`)}</Tag>
+                    </div>
+                    <div className={styles.description}>{item.description}</div>
+                  </div>
+                  <div className={styles.meta}>
+                    <Space>
+                      <Tag
+                        color={
+                          !item.listed
+                            ? "default"
+                            : item.recommended_version
+                            ? "green"
+                            : "orange"
+                        }
+                      >
+                        {!item.listed
+                          ? t("resourceMarket.unlisted")
+                          : item.latest_version ?? item.recommended_version
+                          ? t("localSkillMarket.latestVersion", {
+                              version:
+                                item.latest_version ?? item.recommended_version,
+                            })
+                          : t("resourceMarket.unpublished")}
+                      </Tag>
+                      {item.listed &&
+                        item.recommended_version &&
+                        item.latest_version &&
+                        item.recommended_version !== item.latest_version && (
+                          <Tag>
+                            {t("resourceMarket.recommended")} v
+                            {item.recommended_version}
+                          </Tag>
+                        )}
+                    </Space>
+                    <span>
+                      {t("resourceMarket.versionCount", {
+                        count: item.version_count,
+                      })}
+                    </span>
+                  </div>
+                  <ArrowUpRight
+                    className={styles.openIcon}
+                    size={18}
+                    aria-hidden
+                  />
+                </button>
+              ))}
+            </div>
+          )}
+        </Spin>
+      )}
       {hasMore && (
         <Button
           loading={busy}
@@ -580,7 +610,7 @@ export default function ResourceMarketPage() {
         }}
       >
         {!detail ? (
-          <Spin />
+          <LoadingState />
         ) : (
           <div className={styles.stack}>
             {installation ? (
@@ -741,7 +771,10 @@ export default function ResourceMarketPage() {
                         key: "drafts",
                         label: t("resourceMarket.drafts"),
                         children: draftContent || (
-                          <Empty description={t("resourceMarket.noDrafts")} />
+                          <EmptyState
+                            variant="mascot"
+                            title={t("resourceMarket.noDrafts")}
+                          />
                         ),
                       },
                     ]

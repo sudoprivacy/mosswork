@@ -1,0 +1,62 @@
+.header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  box-sizing: border-box;
+  flex-shrink: 0;
+  z-index: 20;
+  background: var(--fn-bg-primary);
+  border-bottom: 1px solid var(--fn-border-primary);
+}
+.identity {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+.brand {
+  flex-shrink: 0;
+}
+.badges {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  overflow: hidden;
+}
+.actions {
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+.toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 40px;
+  flex-shrink: 0;
+  padding: 0;
+  border: 1px solid var(--fn-border-primary);
+  border-radius: 6px;
+  background: var(--fn-bg-primary);
+  color: var(--fn-text-secondary);
+  cursor: pointer;
+
+  &:hover,
+  &[aria-expanded="true"] {
+    color: var(--fn-text-brand);
+    background: var(--fn-color-brand-light);
+    border-color: var(--fn-color-brand-shadow);
+  }
+  &:focus-visible {
+    outline: 2px solid var(--fn-color-brand);
+    outline-offset: 2px;
+  }
+}
+@media (max-width: 400px) {
+  .badges {
+    display: none;
+  }
+}

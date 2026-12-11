@@ -16,6 +16,7 @@ import { customProviderLogo, getProviderLogo } from "../../../assets/providers";
 import { apiErrorMessage } from "../../../utils/apiError";
 import { TabPanelHeader } from "../AdvancedSettings/TabPanelHeader";
 import styles from "./index.module.less";
+import configStyles from "../../../components/ConfigurationDrawer.module.less";
 
 const { Text } = Typography;
 
@@ -185,6 +186,7 @@ function ConfigureDrawer({
 
   return (
     <Drawer
+      rootClassName={configStyles.drawer}
       title={t("advancedSettings.search.configureTitle", {
         name: provider.name,
       })}
@@ -194,7 +196,7 @@ function ConfigureDrawer({
       placement="right"
       destroyOnHidden
       footer={
-        <div className={styles.drawerFooter}>
+        <div className={configStyles.footer}>
           <Button onClick={onClose}>{t("common.cancel")}</Button>
           <Button
             icon={<Activity size={14} />}
@@ -213,54 +215,57 @@ function ConfigureDrawer({
         </div>
       }
     >
-      <div className={styles.drawerHint}>{t(provider.descriptionKey)}</div>
-      <Form form={form} layout="vertical" requiredMark={false}>
-        {provider.required_keys.map((key) => (
-          <Form.Item
-            key={key}
-            name={key}
-            label={key}
-            rules={[
-              {
-                required: true,
-                message: t("setupWizard.search.required", { key }),
-              },
-            ]}
-            extra={
-              key === "GOOGLE_CSE_ID" ? (
-                <span>
-                  {t("setupWizard.search.googleCseIdHint")}
-                  {provider.docs_url ? (
-                    <>
-                      {" · "}
-                      <a
-                        href={provider.docs_url}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                      >
-                        {t("setupWizard.search.getApiKey")}
-                      </a>
-                    </>
-                  ) : null}
-                </span>
-              ) : provider.docs_url && key === provider.required_keys[0] ? (
-                <a
-                  href={provider.docs_url}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                >
-                  {t("setupWizard.search.getApiKey")}
-                </a>
-              ) : undefined
-            }
-          >
-            <Input.Password
-              placeholder={t("setupWizard.search.required", { key })}
-              autoComplete="off"
-            />
-          </Form.Item>
-        ))}
-      </Form>
+      <div className={configStyles.intro}>{t(provider.descriptionKey)}</div>
+      <section className={configStyles.section}>
+        <h3 className={configStyles.sectionTitle}>{t("models.apiKey")}</h3>
+        <Form form={form} layout="vertical" requiredMark={false}>
+          {provider.required_keys.map((key) => (
+            <Form.Item
+              key={key}
+              name={key}
+              label={key}
+              rules={[
+                {
+                  required: true,
+                  message: t("setupWizard.search.required", { key }),
+                },
+              ]}
+              extra={
+                key === "GOOGLE_CSE_ID" ? (
+                  <span>
+                    {t("setupWizard.search.googleCseIdHint")}
+                    {provider.docs_url ? (
+                      <>
+                        {" · "}
+                        <a
+                          href={provider.docs_url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                        >
+                          {t("setupWizard.search.getApiKey")}
+                        </a>
+                      </>
+                    ) : null}
+                  </span>
+                ) : provider.docs_url && key === provider.required_keys[0] ? (
+                  <a
+                    href={provider.docs_url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                  >
+                    {t("setupWizard.search.getApiKey")}
+                  </a>
+                ) : undefined
+              }
+            >
+              <Input.Password
+                placeholder={t("setupWizard.search.required", { key })}
+                autoComplete="off"
+              />
+            </Form.Item>
+          ))}
+        </Form>
+      </section>
       {provider.configured ? (
         <Button
           danger

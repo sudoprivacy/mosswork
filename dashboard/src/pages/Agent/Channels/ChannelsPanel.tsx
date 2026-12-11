@@ -9,7 +9,7 @@ import { message } from "@/utils/antdMessage";
 import { RefreshCw } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
-import { CardSkeleton } from "../../../components/Skeleton";
+import { LoadingState } from "../../../components/EmptyState";
 import {
   ChannelCard,
   ChannelDrawer,
@@ -469,7 +469,7 @@ export default function ChannelsPanel({ agentId }: ChannelsPanelProps) {
 
       {loading && channels.length === 0 ? (
         <div className={styles.channelsBody}>
-          <CardSkeleton count={10} />
+          <LoadingState />
         </div>
       ) : (
         <div className={styles.channelsBody}>

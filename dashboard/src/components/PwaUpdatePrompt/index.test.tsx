@@ -1,5 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, render, screen } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+} from "@testing-library/react";
 
 const state = vi.hoisted(() => ({
   user: { role: "user", permissions: [] as string[] },
@@ -25,8 +31,8 @@ describe("managed update prompts", () => {
     state.getUpdateStatus
       .mockReset()
       .mockResolvedValue({ service_mode: "systemd" });
-    state.restartService.mockReset();
-    state.applyUpdate.mockReset();
+    state.restartService.mockReset().mockResolvedValue(undefined);
+    state.applyUpdate.mockReset().mockResolvedValue(undefined);
   });
   afterEach(() => {
     cleanup();
@@ -63,5 +69,31 @@ describe("managed update prompts", () => {
     });
     expect(screen.getByRole("alert")).toBeTruthy();
     expect(state.getUpdateStatus).toHaveBeenCalledOnce();
+  });
+
+  it("dismisses the notice without applying an update", async () => {
+    state.user.role = "admin";
+    render(<PwaUpdatePrompt />);
+    await act(async () =>
+      window.dispatchEvent(new CustomEvent("pwa:update-ready")),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "pwa.later" }));
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(state.applyUpdate).not.toHaveBeenCalled();
+    expect(state.restartService).not.toHaveBeenCalled();
+  });
+
+  it("preserves the authorized service restart and frontend update action", async () => {
+    state.user.role = "admin";
+    render(<PwaUpdatePrompt />);
+    await act(async () =>
+      window.dispatchEvent(new CustomEvent("pwa:update-ready")),
+    );
+    await act(async () =>
+      fireEvent.click(screen.getByRole("button", { name: "pwa.updateNow" })),
+    );
+    expect(state.restartService).toHaveBeenCalledOnce();
+    expect(state.applyUpdate).toHaveBeenCalledOnce();
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 });

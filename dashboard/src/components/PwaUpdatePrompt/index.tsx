@@ -1,11 +1,12 @@
 import { useEffect, useState } from "react";
+import { RefreshCw, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { applyUpdate } from "../../pwa";
 import { updateApi } from "../../api/modules/update";
 import { isCompanyDesktop } from "../../api/desktopRuntime";
 import { useCurrentUser } from "../../hooks/useCurrentUser";
 import { userCan } from "../../utils/permissions";
-import styles from "./index.module.less";
+import styles from "../UpdateNotice.module.less";
 
 /**
  * Listens for the "pwa:update-ready" event (dispatched by sw-register.ts) and
@@ -56,19 +57,30 @@ export default function PwaUpdatePrompt() {
   const handleDismiss = () => setVisible(false);
 
   return (
-    <div className={styles.banner} role="alert" aria-live="polite">
-      <span className={styles.icon}>✨</span>
-      <span className={styles.text}>{t("pwa.updateReady")}</span>
-      <button className={styles.btnPrimary} onClick={handleUpdate}>
-        {t("pwa.updateNow")}
-      </button>
-      <button
-        className={styles.btnGhost}
-        onClick={handleDismiss}
-        aria-label={t("pwa.later")}
-      >
-        ✕
-      </button>
+    <div
+      className={`${styles.banner} ${styles.floating}`}
+      role="alert"
+      aria-live="polite"
+    >
+      <span className={styles.icon}>
+        <RefreshCw size={16} strokeWidth={1.75} aria-hidden />
+      </span>
+      <div className={styles.copy}>
+        <span>{t("pwa.updateReady")}</span>
+      </div>
+      <div className={styles.actions}>
+        <button type="button" className={styles.primary} onClick={handleUpdate}>
+          {t("pwa.updateNow")}
+        </button>
+        <button
+          type="button"
+          className={styles.secondary}
+          onClick={handleDismiss}
+          aria-label={t("pwa.later")}
+        >
+          <X size={16} strokeWidth={1.75} aria-hidden />
+        </button>
+      </div>
     </div>
   );
 }

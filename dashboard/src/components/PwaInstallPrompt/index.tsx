@@ -139,8 +139,7 @@ export function DesktopInstallGuide({ onClose }: { onClose: () => void }) {
 interface PwaInstallPromptProps {
   compact?: boolean;
   /**
-   * `chatFloat` matches the chat page right-side circular float buttons
-   * (browser / expert / files).
+   * `chatFloat` renders an icon button for the chat workspace toolbar.
    */
   appearance?: "default" | "chatFloat";
 }
@@ -239,7 +238,7 @@ export default function PwaInstallPrompt({
 
   return (
     <>
-      <Tooltip title={tooltipTitle} placement={chatFloat ? "left" : "top"}>
+      <Tooltip title={tooltipTitle} placement={chatFloat ? "bottom" : "top"}>
         {chatFloat ? (
           <span className={styles.chatFloatBtnWrap}>{button}</span>
         ) : (

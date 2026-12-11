@@ -52,9 +52,11 @@ html[data-theme="light"] {
   --fn-surface-sunken: #f7f8fa;
   --fn-fill-hover: rgba(0, 0, 0, 0.04);
   --fn-fill-tertiary: #f2f3f5;
-  --fn-font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI",
-    "Inter", "PingFang SC", "Noto Sans SC", "Microsoft YaHei", sans-serif;
-  --fn-font-family-mono: ui-monospace, "SFMono-Regular", Consolas, monospace;
+  --fn-font-family: "Avenir Next", "Segoe UI Variable Text", "Segoe UI",
+    "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", "Noto Sans",
+    "Noto Sans CJK SC", sans-serif;
+  --fn-font-family-mono: "SFMono-Regular", "Cascadia Code", "JetBrains Mono",
+    Menlo, Consolas, "Liberation Mono", monospace;
 
   /* ---- Text ---- */
   --fn-text-primary: #111827;
@@ -239,9 +241,11 @@ html[data-theme="dark"] {
   --fn-surface-sunken: #1a1a1a;
   --fn-fill-hover: rgba(255, 255, 255, 0.08);
   --fn-fill-tertiary: rgba(255, 255, 255, 0.06);
-  --fn-font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI",
-    "Inter", "PingFang SC", "Noto Sans SC", "Microsoft YaHei", sans-serif;
-  --fn-font-family-mono: ui-monospace, "SFMono-Regular", Consolas, monospace;
+  --fn-font-family: "Avenir Next", "Segoe UI Variable Text", "Segoe UI",
+    "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", "Noto Sans",
+    "Noto Sans CJK SC", sans-serif;
+  --fn-font-family-mono: "SFMono-Regular", "Cascadia Code", "JetBrains Mono",
+    Menlo, Consolas, "Liberation Mono", monospace;
 
   /* ---- Text ---- */
   --fn-text-primary: rgba(255, 255, 255, 0.9);
@@ -916,10 +920,14 @@ html[data-palette="amber"]:not([data-theme="dark"]) {
   --fn-border: #e0dbd0;
   --fn-border-color: #e0dbd0;
   --fn-border-strong: #cbc8b8;
-  --fn-sidebar-bg: #fffffe;
-  --fn-sidebar-border: #e0dbd0;
-  --fn-sidebar-item-hover: #ebe9df;
-  --fn-sidebar-item-active-bg: #f6ecd6;
+  --fn-sidebar-bg: #efeee8;
+  --fn-bg-sidebar: var(--fn-sidebar-bg);
+  --fn-sidebar-border: #d8d5cb;
+  --fn-sidebar-group-text: #70685d;
+  --fn-sidebar-item-hover: #e5e2d8;
+  --fn-sidebar-item-active-bg: #ffe6cc;
+  --fn-sidebar-item-active: #ffe6cc;
+  --fn-sidebar-item-active-text: #9a3412;
   --fn-header-bg: #fffffe;
   --fn-card-border-normal: #e0dbd0;
   --fn-card-radius: 8px;
@@ -945,8 +953,13 @@ html[data-palette="amber"][data-theme="dark"] {
   --fn-border: rgba(232, 230, 216, 0.14);
   --fn-border-color: rgba(232, 230, 216, 0.14);
   --fn-border-strong: rgba(232, 230, 216, 0.24);
-  --fn-sidebar-bg: #18180f;
-  --fn-sidebar-border: rgba(232, 230, 216, 0.14);
+  --fn-sidebar-bg: #151611;
+  --fn-bg-sidebar: var(--fn-sidebar-bg);
+  --fn-sidebar-border: rgba(232, 230, 216, 0.16);
+  --fn-sidebar-group-text: #a4a396;
+  --fn-sidebar-item-hover: rgba(232, 230, 216, 0.08);
+  --fn-sidebar-item-active-bg: rgba(249, 115, 22, 0.18);
+  --fn-sidebar-item-active: rgba(249, 115, 22, 0.18);
   --fn-header-bg: #18180f;
   --fn-card-border-normal: rgba(232, 230, 216, 0.14);
   --fn-card-radius: 8px;

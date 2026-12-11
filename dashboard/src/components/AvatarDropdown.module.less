@@ -1,22 +1,39 @@
 .menuPopover {
   z-index: 1100 !important;
 
+  :global(.mosswork-popover-inner),
   :global(.ant-popover-inner) {
     padding: 0;
-    border-radius: 12px;
-    box-shadow: 0 8px 28px rgba(0, 0, 0, 0.12);
+    border-radius: 8px;
+    border: 1px solid var(--fn-border-primary);
+    box-shadow: var(--fn-shadow-md);
     overflow: hidden;
   }
 }
 
 .menu {
-  width: 260px;
-  padding: 14px 0 8px;
+  width: 280px;
+  max-width: calc(100vw - 24px);
+  max-height: min(640px, calc(100dvh - 32px));
+  overflow-y: auto;
+  padding: 8px;
   background: var(--fn-bg-elevated, #fff);
 }
 
 .menuHeader {
-  padding: 0 16px 10px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px;
+  margin-bottom: 8px;
+  border-radius: 6px;
+  background: var(--fn-color-brand-light);
+  border: 1px solid var(--fn-color-brand-shadow);
+}
+
+.menuIdentityText {
+  flex: 1;
+  min-width: 0;
 }
 
 .menuHeaderTop {
@@ -27,8 +44,9 @@
 }
 
 .menuDisplayName {
-  font-size: 15px;
-  font-weight: 700;
+  min-width: 0;
+  font-size: 14px;
+  font-weight: 600;
   color: var(--fn-text-primary);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -38,19 +56,32 @@
 .roleTag {
   margin: 0;
   flex-shrink: 0;
-  font-size: 12px;
+  padding: 1px 6px;
+  font-size: 11px;
   line-height: 1.4;
-  border-radius: 6px;
+  border-radius: 4px;
+  color: var(--fn-text-secondary);
+  background: var(--fn-bg-elevated);
+  border-color: var(--fn-color-brand-shadow);
 }
 
 .menuHandle {
   display: block;
-  margin-top: 2px;
+  margin-top: 4px;
   font-size: 12px;
+  color: var(--fn-text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-.menuDivider {
-  margin: 6px 0 !important;
+.menuSection {
+  padding: 6px 0;
+  border-top: 1px solid var(--fn-border-primary);
+
+  &:last-child {
+    padding-bottom: 0;
+  }
 }
 
 .menuItem {
@@ -58,19 +89,32 @@
   align-items: center;
   gap: 10px;
   width: 100%;
-  padding: 10px 16px;
+  min-height: 38px;
+  padding: 8px;
   border: none;
+  border-radius: 6px;
   background: transparent;
   color: var(--fn-text-primary);
+  font: inherit;
   font-size: 14px;
   text-align: left;
   cursor: pointer;
   text-decoration: none;
-  transition: background var(--fn-transition-fast);
+  transition:
+    background var(--fn-transition-fast),
+    color var(--fn-transition-fast);
 
   &:hover {
-    background: var(--fn-bg-tertiary, rgba(0, 0, 0, 0.04));
-    color: var(--fn-text-primary);
+    background: var(--fn-color-brand-light);
+    color: var(--fn-text-brand);
+    svg {
+      color: currentColor;
+    }
+  }
+
+  &:focus-visible {
+    outline: 2px solid var(--fn-color-brand);
+    outline-offset: -2px;
   }
 
   svg {
@@ -80,15 +124,9 @@
 }
 
 .menuItemDanger {
-  color: var(--fn-text-primary);
-
   &:hover {
-    color: #cf1322;
-    background: rgba(255, 77, 79, 0.06);
-
-    svg {
-      color: #cf1322;
-    }
+    color: var(--fn-color-danger);
+    background: var(--fn-bg-danger-light);
   }
 }
 
@@ -97,8 +135,8 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 8px 16px;
-  min-height: 40px;
+  padding: 4px 8px;
+  min-height: 38px;
 }
 
 .menuItemLabel {
@@ -118,7 +156,7 @@
 .accountAvatar {
   width: 32px;
   height: 32px;
-  border-radius: 10px;
+  border-radius: 6px;
   overflow: hidden;
   display: inline-flex;
   align-items: center;
@@ -132,7 +170,6 @@
     object-fit: cover;
     display: block;
   }
-
   svg {
     width: 18px;
     height: 18px;
@@ -142,8 +179,7 @@
 .accountAvatarLarge {
   width: 44px;
   height: 44px;
-  border-radius: 14px;
-
+  border-radius: 8px;
   svg {
     width: 22px;
     height: 22px;
@@ -155,14 +191,25 @@
   align-items: center;
   gap: 10px;
   width: 100%;
-  border: none;
-  background: transparent;
-  padding: 8px 10px;
-  border-radius: var(--fn-radius-md);
+  border: 1px solid var(--fn-color-brand-shadow);
+  background: var(--fn-color-brand-light);
+  padding: 8px;
+  border-radius: 6px;
   cursor: pointer;
   text-align: left;
   color: var(--fn-text-primary);
   transition: background var(--fn-transition-fast);
+
+  &:hover,
+  &[aria-expanded="true"] {
+    background: var(--fn-color-brand-shadow);
+    border-color: var(--fn-color-brand);
+    color: var(--fn-text-brand);
+  }
+  &:focus-visible {
+    outline: 2px solid var(--fn-color-brand);
+    outline-offset: 2px;
+  }
 }
 
 .triggerName {
@@ -177,44 +224,66 @@
 
 .triggerChevron {
   flex-shrink: 0;
-  color: var(--fn-text-tertiary);
+  color: var(--fn-text-brand);
 }
 
 .triggerCompact {
   cursor: pointer;
   display: inline-flex;
+  padding: 4px;
+  border: 1px solid var(--fn-color-brand-shadow);
+  border-radius: 6px;
+  background: var(--fn-color-brand-light);
+
+  &:hover,
+  &[aria-expanded="true"] {
+    background: var(--fn-color-brand-shadow);
+    border-color: var(--fn-color-brand);
+    color: var(--fn-text-brand);
+  }
+  &:focus-visible {
+    outline: 2px solid var(--fn-color-brand);
+    outline-offset: 2px;
+  }
 }
 
 .settingsModal {
+  :global(.mosswork-modal-content),
   :global(.ant-modal-content) {
-    border-radius: 14px;
+    border-radius: 8px;
     overflow: hidden;
   }
 
+  :global(.mosswork-modal-header),
   :global(.ant-modal-header) {
     margin-bottom: 0;
     padding-bottom: 12px;
   }
 
+  :global(.mosswork-modal-body),
   :global(.ant-modal-body) {
     padding-top: 4px;
   }
 }
 
 .settingsDrawer {
+  :global(.mosswork-drawer-content-wrapper),
   :global(.ant-drawer-content-wrapper) {
     max-height: 92dvh;
   }
 
+  :global(.mosswork-drawer-content),
   :global(.ant-drawer-content) {
-    border-radius: 16px 16px 0 0;
+    border-radius: 8px 8px 0 0;
     overflow: hidden;
   }
 
+  :global(.mosswork-drawer-header),
   :global(.ant-drawer-header) {
     padding: 14px 16px;
   }
 
+  :global(.mosswork-drawer-body),
   :global(.ant-drawer-body) {
     overflow-y: auto;
     -webkit-overflow-scrolling: touch;
@@ -288,10 +357,12 @@
 }
 
 .settingsForm {
+  :global(.mosswork-form-item),
   :global(.ant-form-item) {
     margin-bottom: 14px;
   }
 
+  :global(.mosswork-form-item-label > label),
   :global(.ant-form-item-label > label) {
     font-size: 13px;
     color: var(--fn-text-secondary);
@@ -358,4 +429,9 @@
 
 .settingsDivider {
   margin: 16px 0 !important;
+}
+
+.menuItemRow button:focus-visible {
+  outline: 2px solid var(--fn-color-brand);
+  outline-offset: 2px;
 }

@@ -308,7 +308,7 @@ export default function TurnTimelineRail({
     viewportHeight: railViewport.height || totalHeight,
     forceFull,
   });
-  const previewPlacement = textDirection === "rtl" ? "leftTop" : "rightTop";
+  const previewPlacement = textDirection === "rtl" ? "rightTop" : "leftTop";
 
   return (
     <nav

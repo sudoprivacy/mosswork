@@ -3,7 +3,7 @@ import styles from "./EmptyState.module.less";
 
 interface MossworkEmptyMascotProps {
   className?: string;
-  /** Square edge in px; default 160. */
+  /** Square edge in px; default 80. */
   size?: number;
 }
 
@@ -14,7 +14,7 @@ interface MossworkEmptyMascotProps {
  */
 export function MossworkEmptyMascot({
   className,
-  size = 160,
+  size = 80,
 }: MossworkEmptyMascotProps) {
   return (
     <img
@@ -22,7 +22,7 @@ export function MossworkEmptyMascot({
       alt=""
       draggable={false}
       className={className ? `${styles.mascot} ${className}` : styles.mascot}
-      style={size === 160 ? undefined : { width: size, height: size }}
+      style={size === 80 ? undefined : { width: size, height: size }}
     />
   );
 }

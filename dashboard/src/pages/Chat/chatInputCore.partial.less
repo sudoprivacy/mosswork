@@ -128,17 +128,94 @@
   border-top: 1px solid var(--fn-border-secondary);
   margin-top: 4px;
   overflow: visible;
+  gap: 8px;
 }
 
 .secondaryActions {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 4px;
   min-width: 0;
-  flex: 0 0 auto;
+  flex: 1 1 auto;
   order: 1;
-  padding-top: 4px;
+  padding-top: 0;
   padding-right: 2px;
+}
+
+.composerSettingsTrigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 32px;
+  min-width: 0;
+  max-width: 240px;
+  padding: 0 8px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--fn-text-secondary);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+
+  svg {
+    flex-shrink: 0;
+  }
+
+  &:hover,
+  &[aria-expanded="true"] {
+    background: var(--fn-bg-hover);
+    color: var(--fn-text-primary);
+  }
+
+  &:focus-visible {
+    outline: 2px solid var(--fn-color-brand);
+    outline-offset: 2px;
+  }
+}
+
+.composerSettingsDivider {
+  color: var(--fn-text-quaternary);
+}
+
+.composerModelLabel {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.composerStatus {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  max-width: 960px;
+  margin: 4px auto 0;
+  min-width: 0;
+  color: var(--fn-text-tertiary);
+  font-size: 11px;
+
+  .runUsageBar {
+    width: auto;
+    margin: 0;
+    padding: 0;
+    text-align: left;
+  }
+
+  .contextRingBtn,
+  .contextRingSvg {
+    width: 24px;
+    height: 24px;
+  }
+}
+
+.composerContextUsage {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+  flex-shrink: 0;
 }
 
 .modeHint {

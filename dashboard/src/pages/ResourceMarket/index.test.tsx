@@ -32,6 +32,8 @@ import {
 import { authApi } from "../../api/modules/auth";
 
 function translate(key: string, values?: Record<string, unknown>) {
+  if (key === "localSkillMarket.latestVersion")
+    return `Latest version: ${String(values?.version)}`;
   return key === "localSkillMarket.packageOption" ? String(values?.name) : key;
 }
 vi.mock("react-i18next", () => ({ useTranslation: () => ({ t: translate }) }));
@@ -163,6 +165,66 @@ beforeEach(() => {
 });
 
 describe("ResourceMarket", () => {
+  it.each([
+    { latest: "2.0.0", recommended: "1.0.0", listed: true, extra: true },
+    { latest: "2.0.0", recommended: "2.0.0", listed: true, extra: false },
+    { latest: "2.0.0", recommended: null, listed: true, extra: false },
+    { latest: null, recommended: "1.0.0", listed: true, extra: false },
+    { latest: "2.0.0", recommended: "1.0.0", listed: false, extra: false },
+  ])(
+    "shows release status for latest=$latest, recommended=$recommended, listed=$listed",
+    async ({ latest, recommended, listed, extra }) => {
+      detail.resource.version_count = 2;
+      detail.resource.latest_version = latest;
+      detail.resource.recommended_version = recommended;
+      detail.resource.listed = listed;
+      render(
+        <MemoryRouter>
+          <App>
+            <ResourceMarketPage />
+          </App>
+        </MemoryRouter>,
+      );
+      const row = await screen.findByRole("button", {
+        name: /Inspection skill/,
+      });
+      expect(
+        within(row).getByText(
+          listed
+            ? `Latest version: ${latest ?? recommended}`
+            : "resourceMarket.unlisted",
+        ),
+      ).toBeVisible();
+      const recommendation = within(row).queryByText(
+        /resourceMarket.recommended/,
+      );
+      if (extra) {
+        expect(recommendation).toBeVisible();
+        expect(recommendation).toHaveTextContent(`v${recommended}`);
+      } else {
+        expect(recommendation).toBeNull();
+      }
+    },
+  );
+  it("keeps the guide behind its help control and search available", async () => {
+    const user = userEvent.setup();
+    render(
+      <MemoryRouter>
+        <App>
+          <ResourceMarketPage />
+        </App>
+      </MemoryRouter>,
+    );
+    await screen.findByText("resourceMarket.empty");
+    expect(screen.queryByText("resourceMarket.scope")).toBeNull();
+    expect(screen.getByPlaceholderText("resourceMarket.search")).toBeVisible();
+    await user.click(
+      screen.getByRole("button", { name: "resourceMarket.flow" }),
+    );
+    await waitFor(() =>
+      expect(screen.getByText("resourceMarket.scope")).toBeVisible(),
+    );
+  });
   it("connects offline import, draft submission, administrator review and release history", async () => {
     const user = userEvent.setup();
     render(

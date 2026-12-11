@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { createPortal } from "react-dom";
 import { useLocation, useNavigate } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 import { visibleConversations } from "../pages/Messaging/communicationUi";
@@ -120,6 +121,7 @@ interface SidebarProps {
   collapsed: boolean;
   onToggle: () => void;
   isMobile?: boolean;
+  topNavHost?: HTMLElement | null;
 }
 
 function NavItemButton({
@@ -168,6 +170,7 @@ function NavItemButton({
       <button
         type="button"
         className={styles.navItemMain}
+        aria-current={active ? "page" : undefined}
         onClick={() => onNavigate(item.path)}
         title={item.label}
         style={{
@@ -406,6 +409,7 @@ export default function Sidebar({
   collapsed,
   onToggle,
   isMobile,
+  topNavHost,
 }: SidebarProps) {
   const navigate = useNavigate();
   const conversationPath = useConversationNavigation();
@@ -447,6 +451,9 @@ export default function Sidebar({
     () => sectionsFromLayout(catalog, savedLayout),
     [catalog, savedLayout],
   );
+  const sidebarSections = topNavHost
+    ? navSections.filter((section) => section.id)
+    : navSections;
   const { toggleGroup, isGroupCollapsed } = useNavGroupCollapse(
     navSections,
     selectedKey,
@@ -587,7 +594,7 @@ export default function Sidebar({
   const classicNavBody = isRailCollapsed ? (
     <div style={{ padding: "8px 0" }}>
       <SidebarCollapsedIconNav
-        items={navSections.flatMap((section) => {
+        items={sidebarSections.flatMap((section) => {
           if (section.id && isGroupCollapsed(section.id)) {
             return [];
           }
@@ -602,7 +609,7 @@ export default function Sidebar({
     </div>
   ) : (
     <NavList
-      sections={navSections}
+      sections={sidebarSections}
       selectedKey={selectedKey}
       onNavigate={handleNavigate}
       onExpandChatRail={handleExpandChatRail}
@@ -618,7 +625,7 @@ export default function Sidebar({
       {isRailCollapsed ? (
         <div style={{ padding: "8px 0", flexShrink: 0 }}>
           <SidebarCollapsedIconNav
-            items={primaryItems}
+            items={topNavHost ? [] : primaryItems}
             selectedKey={selectedKey}
             onNavigate={handleNavigate}
             role={role}
@@ -641,7 +648,7 @@ export default function Sidebar({
         <>
           <div className={styles.minimalPrimaryBlock}>
             <NavList
-              sections={navSections}
+              sections={sidebarSections}
               selectedKey={selectedKey}
               onNavigate={handleNavigate}
               onExpandChatRail={handleExpandChatRail}
@@ -696,13 +703,17 @@ export default function Sidebar({
   if (isMobile) {
     return (
       <div
+        id="mosswork-mobile-navigation"
+        className={styles.mobileDrawer}
+        aria-hidden={collapsed}
+        {...(collapsed ? { inert: "" } : {})}
         style={{
           position: "fixed",
           top: 0,
           bottom: 0,
           left: 0,
           height: "auto",
-          width: EXPANDED_WIDTH,
+          width: "min(320px, calc(100vw - 24px))",
           boxSizing: "border-box",
           paddingLeft: "env(safe-area-inset-left, 0px)",
           background: "var(--fn-sidebar-bg)",
@@ -712,7 +723,7 @@ export default function Sidebar({
           flexDirection: "column",
           transform: collapsed ? "translateX(-100%)" : "translateX(0)",
           transition: "transform 0.25s cubic-bezier(0.4, 0, 0.2, 1)",
-          boxShadow: collapsed ? "none" : "4px 0 20px rgba(0,0,0,0.10)",
+          boxShadow: collapsed ? "none" : "var(--fn-shadow-md)",
         }}
       >
         <div
@@ -743,19 +754,7 @@ export default function Sidebar({
             type="button"
             onClick={onToggle}
             aria-label={t("nav.collapseSidebar")}
-            style={{
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "center",
-              width: 32,
-              height: 32,
-              border: "none",
-              borderRadius: "var(--fn-radius-md)",
-              background: "transparent",
-              color: "var(--fn-text-tertiary)",
-              cursor: "pointer",
-              flexShrink: 0,
-            }}
+            className={styles.mobileClose}
           >
             <X size={16} strokeWidth={1.8} />
           </button>
@@ -789,52 +788,81 @@ export default function Sidebar({
   // Desktop: custom sidebar with icon-only collapsed mode.
   // Right border is drawn by MainLayout's RailEdgeControl.
   return (
-    <div
-      style={{
-        width: isRailCollapsed ? COLLAPSED_WIDTH : EXPANDED_WIDTH,
-        minWidth: isRailCollapsed ? COLLAPSED_WIDTH : EXPANDED_WIDTH,
-        background: "var(--fn-sidebar-bg)",
-        borderRight: "none",
-        transition:
-          "width 0.25s cubic-bezier(0.4, 0, 0.2, 1), min-width 0.25s cubic-bezier(0.4, 0, 0.2, 1)",
-        overflow: "hidden",
-        display: "flex",
-        flexDirection: "column",
-        flexShrink: 0,
-        alignSelf: "stretch",
-        minHeight: 0,
-      }}
-    >
+    <>
+      {topNavHost &&
+        createPortal(
+          <div className={styles.headerNav}>
+            {primaryItems.map((item) => (
+              <NavItemButton
+                key={item.key}
+                item={item}
+                active={selectedKey === item.key}
+                onNavigate={handleNavigate}
+                onExpandChatRail={handleExpandChatRail}
+                showChatRailExpand={showChatRailExpand}
+                role={role}
+                hasUpdate={hasUpdate}
+                t={t}
+              />
+            ))}
+          </div>,
+          topNavHost,
+        )}
       <div
-        className={`${styles.sidebarBrand} ${DESKTOP_DRAG_REGION_CLASS}`}
+        className={styles.workbenchSidebar}
         style={{
-          display: "flex",
-          alignItems: "center",
-          gap: 6,
-          minWidth: 0,
-          padding: isRailCollapsed ? "12px 0" : "14px 14px 10px",
-          justifyContent: isRailCollapsed ? "center" : "flex-start",
-          flexShrink: 0,
-        }}
-      >
-        {brandInner}
-      </div>
-
-      <div
-        style={{
-          flex: 1,
-          minHeight: 0,
-          overflowY: isMinimal && minimalPane === "records" ? "hidden" : "auto",
-          overflowX: "hidden",
+          width: isRailCollapsed ? COLLAPSED_WIDTH : EXPANDED_WIDTH,
+          minWidth: isRailCollapsed ? COLLAPSED_WIDTH : EXPANDED_WIDTH,
+          background: "var(--fn-sidebar-bg)",
+          borderRight: "none",
+          transition:
+            "width 0.25s cubic-bezier(0.4, 0, 0.2, 1), min-width 0.25s cubic-bezier(0.4, 0, 0.2, 1)",
+          overflow: "hidden",
           display: "flex",
           flexDirection: "column",
+          flexShrink: 0,
+          alignSelf: "stretch",
+          minHeight: 0,
         }}
       >
-        {navScrollBody}
-      </div>
+        <div
+          className={`${styles.sidebarBrand} ${DESKTOP_DRAG_REGION_CLASS}`}
+          style={{
+            display: "flex",
+            alignItems: "center",
+            gap: 6,
+            minWidth: 0,
+            padding: isRailCollapsed ? "12px 0" : "14px 14px 10px",
+            justifyContent: isRailCollapsed ? "center" : "flex-start",
+            flexShrink: 0,
+          }}
+        >
+          {topNavHost ? (
+            <span className={styles.contextLabel}>
+              {t("workbenchUi.context")}
+            </span>
+          ) : (
+            brandInner
+          )}
+        </div>
 
-      {userFooter}
-      {customizer}
-    </div>
+        <div
+          style={{
+            flex: 1,
+            minHeight: 0,
+            overflowY:
+              isMinimal && minimalPane === "records" ? "hidden" : "auto",
+            overflowX: "hidden",
+            display: "flex",
+            flexDirection: "column",
+          }}
+        >
+          {navScrollBody}
+        </div>
+
+        {userFooter}
+        {customizer}
+      </div>
+    </>
   );
 }

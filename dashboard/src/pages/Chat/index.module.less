@@ -16,7 +16,7 @@
 /* ---------- Page shell ---------- */
 .chatPage {
   /* Shared column metrics: title bar + composer alignment. */
-  --chat-column-max: 960px;
+  --chat-column-max: 800px;
   --chat-column-pad-x: 32px;
   --chat-column-pad-x-narrow: 12px;
   /* Avatar hangs outside the message column and must not shrink bubbles. */
@@ -62,25 +62,25 @@
   --chat-turn-rail-gutter: 48px;
 
   .chatTitleBar {
-    padding-inline: var(--chat-turn-rail-gutter)
-      max(var(--chat-column-pad-x, 24px), var(--window-controls-inset-end, 0px));
+    padding-inline: var(--chat-column-pad-x, 24px)
+      max(var(--chat-turn-rail-gutter), var(--window-controls-inset-end, 0px));
     padding-block: 0;
   }
 
   .messageListInner {
-    padding-inline-start: var(--chat-turn-rail-gutter);
-    padding-inline-end: var(--chat-column-pad-x, 24px);
+    padding-inline-start: var(--chat-column-pad-x, 24px);
+    padding-inline-end: var(--chat-turn-rail-gutter);
   }
 
   .chatInput {
-    padding-inline-start: var(--chat-turn-rail-gutter);
+    padding-inline-end: var(--chat-turn-rail-gutter);
   }
 
   .askQuestionDock,
   .modelConfigDock,
   .todoProgressDock {
-    padding-inline-start: var(--chat-turn-rail-gutter);
-    padding-inline-end: var(--chat-column-pad-x, 24px);
+    padding-inline-start: var(--chat-column-pad-x, 24px);
+    padding-inline-end: var(--chat-turn-rail-gutter);
   }
 
   @media (max-width: 863px) {
@@ -141,9 +141,6 @@
 .chatTitleLeft {
   flex: 1;
   min-width: 0;
-  max-width: var(--chat-column-max);
-  width: 100%;
-  margin: 0 auto;
   display: flex;
   align-items: center;
   justify-content: flex-start;
@@ -174,8 +171,8 @@
   /* Size to text when short; shrink when the row exceeds the column. */
   flex: 0 1 auto;
   min-width: 0;
-  font-size: 14px;
-  font-weight: 400;
+  font-size: 16px;
+  font-weight: 600;
   line-height: 1.3;
   color: var(--chat-title-color);
   letter-spacing: 0;

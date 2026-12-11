@@ -1,4 +1,3 @@
-import type { ContextUsageBreakdown } from "../../../api/modules/mossworkThreads";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useNavigate } from "react-router-dom";
@@ -23,11 +22,11 @@ import {
   Check,
   ChevronLeft,
   ChevronRight,
+  ChevronDown,
   Route,
   Info,
 } from "lucide-react";
 import { Tooltip, Popover } from "antd";
-import NewTaskButton from "./NewTaskButton";
 import { message } from "@/utils/antdMessage";
 import type { ResolvedModel } from "../../../api/types";
 import type { KnowledgeBase } from "../../../api/modules/knowledgeBases";
@@ -37,9 +36,9 @@ import type { AgentSubagentSummary } from "../../../api/modules/subagents";
 import {
   modelOptionLabel,
   modelOptionValue,
+  modelShortLabel,
 } from "../../../utils/modelOptions";
 import { customProviderLogo, getProviderLogo } from "../../../assets/providers";
-import ContextWindowRing from "./ContextWindowRing";
 import SkillPickerPopover from "./SkillPickerPopover";
 import ExpertPickerPopover from "./ExpertPickerPopover";
 import SubagentPickerPopover from "./SubagentPickerPopover";
@@ -72,7 +71,8 @@ type CompactPickerKey =
   | "knowledge"
   | "skill"
   | "expert"
-  | "subagent";
+  | "subagent"
+  | "shortcut";
 
 function resolveModelLogo(model: {
   provider_name: string;
@@ -112,10 +112,6 @@ interface ChatInputActionsRowProps {
   onStopBrowserRecording?: () => void;
   onReplayBrowserRecording?: () => void;
   agentId?: string | null;
-  threadId?: string | null;
-  contextUsedTokens?: number | null;
-  contextMaxTokens?: number;
-  contextBreakdown?: ContextUsageBreakdown | null;
   availableModels?: ResolvedModel[];
   selectedModel?: string | null;
   defaultModel?: string | null;
@@ -150,8 +146,6 @@ interface ChatInputActionsRowProps {
   slashMenuItems: SlashMenuItem[];
   onSlashShortcutSelect: (command: string) => void;
   onFileSelect: () => void;
-  onNewChat: () => void;
-  onNewCloudTask?: () => void;
   onPolish: () => void;
   onToggleVoice: () => void;
   onCancel: () => void;
@@ -177,12 +171,9 @@ export default function ChatInputActionsRow({
   onStopBrowserRecording,
   onReplayBrowserRecording,
   agentId,
-  threadId,
-  contextUsedTokens = null,
-  contextMaxTokens = 128_000,
-  contextBreakdown = null,
   availableModels,
   selectedModel,
+  defaultModel,
   onModelChange,
   reasoningMode = "auto",
   reasoningEffort = null,
@@ -207,8 +198,6 @@ export default function ChatInputActionsRow({
   slashMenuItems,
   onSlashShortcutSelect,
   onFileSelect,
-  onNewChat,
-  onNewCloudTask,
   onPolish,
   onToggleVoice,
   onCancel,
@@ -222,7 +211,8 @@ export default function ChatInputActionsRow({
   const [plusMenuEl, setPlusMenuEl] = useState<HTMLDivElement | null>(null);
   const [plusMenuHeight, setPlusMenuHeight] = useState<number | null>(null);
   const [isCompact, setIsCompact] = useState(false);
-  const [shortcutOpen, setShortcutOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsTab, setSettingsTab] = useState<"mode" | "model">("mode");
   const [reasoningModelRef, setReasoningModelRef] = useState<string | null>(
     null,
   );
@@ -308,15 +298,6 @@ export default function ChatInputActionsRow({
   );
   const activeSkillSlugs = parseSkillSlugsInText(text, skillTokenRefs);
   const showModePicker = Boolean(onConversationModeChange);
-  const showOverflowMenu =
-    showModePicker ||
-    showModelPicker ||
-    showConnectorPicker ||
-    showKnowledgePicker ||
-    showSkillPicker ||
-    showExpertPicker ||
-    showSubagentPicker;
-
   const overflowBadgeCount =
     selectedConnectors.length +
     selectedKnowledgeBaseIds.length +
@@ -331,6 +312,7 @@ export default function ChatInputActionsRow({
 
   const closePlusMenu = () => {
     setOverflowPopoverOpen(false);
+    setSettingsOpen(false);
     closeCompactPicker();
   };
 
@@ -357,6 +339,7 @@ export default function ChatInputActionsRow({
     skill: t("chat.skillPicker"),
     expert: t("chat.expertPicker"),
     subagent: t("chat.subagentPicker"),
+    shortcut: t("shortcut.title", "快捷指令"),
   };
 
   const reasoningModel = availableModels?.find(
@@ -379,6 +362,7 @@ export default function ChatInputActionsRow({
         },
       )
     : t("chat.modelAuto", "Auto");
+  const triggerModelRef = selectedModel || defaultModel;
 
   const reasoningSummary = (model: ResolvedModel, active: boolean) => {
     const capability = model.reasoning_config;
@@ -613,7 +597,7 @@ export default function ChatInputActionsRow({
             }`
           }
           onSelect={(command) => {
-            setShortcutOpen(false);
+            closePlusMenu();
             onSlashShortcutSelect(command);
           }}
           onHover={() => undefined}
@@ -626,7 +610,15 @@ export default function ChatInputActionsRow({
 
   const renderPlusMenu = () => (
     <div className={styles.mobileOverflowMenu}>
-      {showModePicker && (
+      {useCompactControls && onHitlPolicyChange && (
+        <div className={styles.composerPolicyMenu}>
+          <HitlPolicyPicker
+            policy={hitlPolicy ?? { mode: "ask" }}
+            onChange={onHitlPolicyChange}
+          />
+        </div>
+      )}
+      {useCompactControls && showModePicker && (
         <button
           type="button"
           className={`${styles.mobileOverflowItem} ${
@@ -646,7 +638,7 @@ export default function ChatInputActionsRow({
           </span>
         </button>
       )}
-      {showModelPicker && (
+      {useCompactControls && showModelPicker && (
         <button
           type="button"
           className={`${styles.mobileOverflowItem} ${
@@ -782,11 +774,79 @@ export default function ChatInputActionsRow({
           </span>
         </button>
       )}
+      <button
+        type="button"
+        className={`${styles.mobileOverflowItem} ${
+          compactPicker === "shortcut" ? styles.mobileOverflowItemActive : ""
+        }`}
+        onClick={() => openCompactPicker("shortcut")}
+      >
+        <span className={styles.mobileOverflowItemMain}>
+          <Zap size={16} />
+          <span>{t("shortcut.title", "快捷指令")}</span>
+        </span>
+        <ChevronRight size={16} />
+      </button>
+      {(onStartBrowserRecording || onStopBrowserRecording) && (
+        <button
+          type="button"
+          className={styles.mobileOverflowItem}
+          disabled={disabled || browserReplayBusy}
+          onClick={() => {
+            closePlusMenu();
+            if (browserRecording) onStopBrowserRecording?.();
+            else onStartBrowserRecording?.();
+          }}
+        >
+          <span className={styles.mobileOverflowItemMain}>
+            {browserRecording ? <Square size={16} /> : <CircleDot size={16} />}
+            <span>
+              {browserRecording
+                ? t("browser.recordReplay.stop", "停止浏览器录制")
+                : t("browser.recordReplay.start", "开始浏览器录制")}
+            </span>
+          </span>
+        </button>
+      )}
+      {onReplayBrowserRecording && (
+        <button
+          type="button"
+          className={styles.mobileOverflowItem}
+          disabled={
+            disabled ||
+            browserRecording ||
+            browserReplayBusy ||
+            !browserLastRecordingId
+          }
+          title={
+            !browserLastRecordingId
+              ? t("browser.recordReplay.noRecording", "请先完成一次浏览器录制")
+              : undefined
+          }
+          onClick={() => {
+            closePlusMenu();
+            onReplayBrowserRecording();
+          }}
+        >
+          <span className={styles.mobileOverflowItemMain}>
+            {browserReplayBusy ? (
+              <Loader2 size={16} className={styles.spinIcon} />
+            ) : (
+              <Play size={16} />
+            )}
+            <span>
+              {t("browser.recordReplay.replay", "回放最近一次浏览器录制")}
+            </span>
+          </span>
+        </button>
+      )}
     </div>
   );
 
-  const renderCompactPickerContent = () => {
-    switch (compactPicker) {
+  const renderCompactPickerContent = (picker = compactPicker) => {
+    switch (picker) {
+      case "shortcut":
+        return shortcutMenu;
       case "mode":
         return (
           <ConversationModeMenu
@@ -876,91 +936,6 @@ export default function ChatInputActionsRow({
 
     return (
       <>
-        {showOverflowMenu && (
-          <Popover
-            trigger="click"
-            placement="topLeft"
-            arrow={false}
-            open={overflowPopoverOpen}
-            overlayClassName={styles.plusMenuPopover}
-            content={
-              <div className={styles.plusFlyout}>
-                {!isMobile || !compactPicker ? (
-                  <div ref={setPlusMenuEl} className={styles.plusFlyoutMenu}>
-                    {renderPlusMenu()}
-                  </div>
-                ) : null}
-                {compactPicker ? (
-                  <div
-                    className={
-                      isMobile
-                        ? styles.plusFlyoutPanelInPlace
-                        : styles.plusFlyoutPanel
-                    }
-                    style={
-                      !isMobile && plusMenuHeight
-                        ? { maxHeight: plusMenuHeight }
-                        : undefined
-                    }
-                    data-testid="composer-plus-panel"
-                  >
-                    {isMobile ? (
-                      <button
-                        type="button"
-                        className={styles.compactPickerBack}
-                        onClick={closeCompactPicker}
-                      >
-                        <ChevronLeft size={16} />
-                        <span>{compactPickerTitle[compactPicker]}</span>
-                      </button>
-                    ) : null}
-                    <div className={styles.plusFlyoutPanelBody}>
-                      {renderCompactPickerContent()}
-                    </div>
-                  </div>
-                ) : null}
-              </div>
-            }
-            onOpenChange={(open) => {
-              setOverflowPopoverOpen(open);
-              if (!open) closeCompactPicker();
-            }}
-          >
-            <Tooltip
-              title={t("chat.composerMore", "更多工具")}
-              mouseEnterDelay={0.4}
-            >
-              {plusButton}
-            </Tooltip>
-          </Popover>
-        )}
-        {onHitlPolicyChange && (
-          <HitlPolicyPicker
-            policy={hitlPolicy ?? { mode: "ask" }}
-            onChange={onHitlPolicyChange}
-          />
-        )}
-        <Popover
-          trigger="click"
-          placement="topLeft"
-          open={shortcutOpen}
-          onOpenChange={setShortcutOpen}
-          overlayClassName={styles.skillPickerPopover}
-          content={shortcutMenu}
-        >
-          <Tooltip
-            title={t("shortcut.title", "快捷指令")}
-            mouseEnterDelay={0.4}
-          >
-            <button
-              className={styles.secondaryBtn}
-              type="button"
-              aria-label={t("shortcut.title", "快捷指令")}
-            >
-              <Zap size={16} />
-            </button>
-          </Tooltip>
-        </Popover>
         <Tooltip
           title={t("upload.fileTooltip", "Upload attachment")}
           mouseEnterDelay={0.4}
@@ -975,6 +950,152 @@ export default function ChatInputActionsRow({
             <Paperclip size={16} />
           </button>
         </Tooltip>
+        <Popover
+          trigger="click"
+          placement="topLeft"
+          arrow={false}
+          open={overflowPopoverOpen}
+          overlayClassName={styles.plusMenuPopover}
+          content={
+            <div className={styles.plusFlyout}>
+              {!isMobile || !compactPicker ? (
+                <div ref={setPlusMenuEl} className={styles.plusFlyoutMenu}>
+                  {renderPlusMenu()}
+                </div>
+              ) : null}
+              {compactPicker ? (
+                <div
+                  className={
+                    isMobile
+                      ? styles.plusFlyoutPanelInPlace
+                      : styles.plusFlyoutPanel
+                  }
+                  style={
+                    !isMobile && plusMenuHeight
+                      ? { maxHeight: plusMenuHeight }
+                      : undefined
+                  }
+                  data-testid="composer-plus-panel"
+                >
+                  {isMobile ? (
+                    <button
+                      type="button"
+                      className={styles.compactPickerBack}
+                      onClick={closeCompactPicker}
+                    >
+                      <ChevronLeft size={16} />
+                      <span>{compactPickerTitle[compactPicker]}</span>
+                    </button>
+                  ) : null}
+                  <div className={styles.plusFlyoutPanelBody}>
+                    {renderCompactPickerContent()}
+                  </div>
+                </div>
+              ) : null}
+            </div>
+          }
+          onOpenChange={(open) => {
+            setSettingsOpen(false);
+            setOverflowPopoverOpen(open);
+            if (!open) closeCompactPicker();
+          }}
+        >
+          <Tooltip
+            title={t("chat.composerMore", "更多工具")}
+            mouseEnterDelay={0.4}
+          >
+            {plusButton}
+          </Tooltip>
+        </Popover>
+        {!useCompactControls && (showModePicker || showModelPicker) && (
+          <Popover
+            trigger="click"
+            placement="topLeft"
+            arrow={false}
+            open={settingsOpen}
+            overlayClassName={styles.modelPopover}
+            onOpenChange={(open) => {
+              setOverflowPopoverOpen(false);
+              setSettingsOpen(open);
+              setReasoningModelRef(null);
+              closeCompactPicker();
+              if (open) setSettingsTab(showModePicker ? "mode" : "model");
+            }}
+            content={
+              <div className={styles.composerSettingsPanel}>
+                <div className={styles.composerSettingsTabs}>
+                  {showModePicker && (
+                    <button
+                      type="button"
+                      className={styles.composerSettingsTab}
+                      aria-pressed={settingsTab === "mode"}
+                      onClick={() => {
+                        setReasoningModelRef(null);
+                        setSettingsTab("mode");
+                      }}
+                    >
+                      <ModeIcon size={14} />
+                      {t("chat.conversationMode.picker")}
+                    </button>
+                  )}
+                  {showModelPicker && (
+                    <button
+                      type="button"
+                      className={styles.composerSettingsTab}
+                      aria-pressed={settingsTab === "model"}
+                      onClick={() => {
+                        setReasoningModelRef(null);
+                        setSettingsTab("model");
+                      }}
+                    >
+                      <Cpu size={14} />
+                      {t("chat.selectModel", "Model")}
+                    </button>
+                  )}
+                </div>
+                {settingsOpen ? renderCompactPickerContent(settingsTab) : null}
+              </div>
+            }
+          >
+            <button
+              type="button"
+              className={styles.composerSettingsTrigger}
+              data-testid="composer-settings"
+              aria-label={[
+                showModePicker ? t("chat.conversationMode.picker") : null,
+                showModelPicker ? t("chat.selectModel", "Model") : null,
+              ]
+                .filter(Boolean)
+                .join(" / ")}
+              aria-expanded={settingsOpen}
+              title={selectedModelTriggerLabel}
+            >
+              {showModePicker && (
+                <>
+                  <ModeIcon size={14} />
+                  <span>{t(`chat.conversationMode.${conversationMode}`)}</span>
+                </>
+              )}
+              {showModePicker && showModelPicker && (
+                <span className={styles.composerSettingsDivider}>·</span>
+              )}
+              {showModelPicker && (
+                <span className={styles.composerModelLabel}>
+                  {triggerModelRef
+                    ? modelShortLabel(triggerModelRef)
+                    : selectedModelTriggerLabel}
+                </span>
+              )}
+              <ChevronDown size={12} />
+            </button>
+          </Popover>
+        )}
+        {!useCompactControls && onHitlPolicyChange && (
+          <HitlPolicyPicker
+            policy={hitlPolicy ?? { mode: "ask" }}
+            onChange={onHitlPolicyChange}
+          />
+        )}
       </>
     );
   };
@@ -983,44 +1104,22 @@ export default function ChatInputActionsRow({
     <div ref={actionsRowRef} className={styles.actionsRow}>
       <div className={styles.secondaryActions}>{renderSecondaryActions()}</div>
       <div className={styles.inputActions}>
-        <ContextWindowRing
-          usedTokens={contextUsedTokens}
-          maxTokens={contextMaxTokens}
-          liveBreakdown={contextBreakdown}
-          agentId={agentId}
-          threadId={threadId}
-          selectedConnectors={selectedConnectors}
-          isMobile={isMobile}
-        />
-        <NewTaskButton
-          className={styles.newChatBtn}
-          size={16}
-          onNewChat={onNewChat}
-          onNewCloudTask={onNewCloudTask}
-        />
-        {!useCompactControls && (
-          <>
-            <Tooltip title={t("chat.polish.tooltip")} mouseEnterDelay={0.4}>
-              <button
-                className={styles.secondaryBtn}
-                onClick={onPolish}
-                type="button"
-                disabled={
-                  !text.trim() ||
-                  polishing ||
-                  isStreaming ||
-                  disabled ||
-                  !agentId
-                }
-              >
-                <Wand2
-                  size={16}
-                  className={polishing ? styles.spinIcon : undefined}
-                />
-              </button>
-            </Tooltip>
-          </>
-        )}
+        <Tooltip title={t("chat.polish.tooltip")} mouseEnterDelay={0.4}>
+          <button
+            type="button"
+            className={styles.secondaryBtn}
+            aria-label={t("chat.polish.tooltip")}
+            disabled={
+              !text.trim() || polishing || isStreaming || disabled || !agentId
+            }
+            onClick={onPolish}
+          >
+            <Wand2
+              size={16}
+              className={polishing ? styles.spinIcon : undefined}
+            />
+          </button>
+        </Tooltip>
         <Tooltip
           title={
             !_sttAvailable
@@ -1040,69 +1139,28 @@ export default function ChatInputActionsRow({
             type="button"
             disabled={disabled || isStreaming || transcribing || !_sttAvailable}
             onClick={onToggleVoice}
+            aria-label={
+              recording
+                ? t("voice.stopRecording", "停止录音")
+                : t("voice.startRecording", "语音输入")
+            }
           >
             <Mic size={16} />
           </button>
         </Tooltip>
-        {(onStartBrowserRecording || onStopBrowserRecording) && (
+        {browserRecording && onStopBrowserRecording && (
           <Tooltip
-            title={
-              browserRecording
-                ? t("browser.recordReplay.stop", "停止浏览器录制")
-                : t("browser.recordReplay.start", "开始浏览器录制")
-            }
+            title={t("browser.recordReplay.stop", "停止浏览器录制")}
             mouseEnterDelay={0.4}
           >
             <button
-              className={`${styles.secondaryBtn} ${
-                browserRecording ? styles.secondaryBtnRecording : ""
-              }`}
+              className={`${styles.secondaryBtn} ${styles.secondaryBtnRecording}`}
               type="button"
               disabled={disabled || browserReplayBusy}
-              onClick={
-                browserRecording
-                  ? onStopBrowserRecording
-                  : onStartBrowserRecording
-              }
+              onClick={onStopBrowserRecording}
+              aria-label={t("browser.recordReplay.stop", "停止浏览器录制")}
             >
-              {browserRecording ? (
-                <Square size={15} />
-              ) : (
-                <CircleDot size={16} />
-              )}
-            </button>
-          </Tooltip>
-        )}
-        {onReplayBrowserRecording && (
-          <Tooltip
-            title={
-              browserLastRecordingId
-                ? t("browser.recordReplay.replay", "回放最近一次浏览器录制")
-                : t(
-                    "browser.recordReplay.noRecording",
-                    "请先完成一次浏览器录制",
-                  )
-            }
-            mouseEnterDelay={0.4}
-          >
-            <button
-              className={`${styles.secondaryBtn} ${
-                browserReplayBusy ? styles.secondaryBtnActive : ""
-              }`}
-              type="button"
-              disabled={
-                disabled ||
-                browserRecording ||
-                browserReplayBusy ||
-                !browserLastRecordingId
-              }
-              onClick={onReplayBrowserRecording}
-            >
-              {browserReplayBusy ? (
-                <Loader2 size={16} className={styles.spinIcon} />
-              ) : (
-                <Play size={16} />
-              )}
+              <Square size={15} />
             </button>
           </Tooltip>
         )}
@@ -1156,6 +1214,7 @@ export default function ChatInputActionsRow({
             onClick={onSubmit}
             disabled={!canSend}
             title={t("chat.send", "Send")}
+            aria-label={t("chat.send", "Send")}
             type="button"
           >
             <Send size={18} />

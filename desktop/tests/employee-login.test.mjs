@@ -71,7 +71,7 @@ test('a fresh deployment with a configured organization opens its existing sign-
 test('main login offers phone authentication and prepares the assistant without an API key',async()=>{
  const p=await fixture('',{available:true,configured:false});try{
   const form=p.q('form');assert.equal(p.q('h1').textContent,'员工登录');assert.ok(p.q('#phone'));assert.ok(p.q('#code'));assert.equal(p.q('#password'),null);
-  assert.equal(p.q('.brand').textContent.includes('Private'),false);
+  assert.equal(p.q('.login-brand-form').textContent.includes('Private'),false);
   assert.equal(p.calls.some(c=>c.name.endsWith('SendCloudLoginCode')),false);
   type(p,'#phone','13800000000');await sleep(10);p.q('[data-action=send-code]').click();await sleep(20);
   assert.deepEqual(p.calls.find(c=>c.name.endsWith('SendCloudLoginCode')).args,['13800000000']);

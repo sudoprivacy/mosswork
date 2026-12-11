@@ -827,7 +827,7 @@ export default function SkillPackagesPage() {
               ) : null}
               {!selected && !detailLoading ? (
                 <div className={styles.emptyDetail}>
-                  <MossworkEmptyMascot size={180} />
+                  <MossworkEmptyMascot />
                   <p className={styles.emptyDetailText}>
                     {t("skillPackages.selectPackage")}
                   </p>

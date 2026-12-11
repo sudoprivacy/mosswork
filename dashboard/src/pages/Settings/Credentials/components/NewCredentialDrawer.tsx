@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { Alert, Button, Drawer, Form, Input, Select } from "antd";
 import { useTranslation } from "react-i18next";
+import configStyles from "../../../../components/ConfigurationDrawer.module.less";
 import { communicationApi } from "../../../../api/modules/communication";
 import {
   credentialAdminApi,
@@ -10,8 +11,17 @@ import {
 } from "../../../../api/modules/credentials";
 
 export type DrawerMode =
-  | { kind: "create"; scope: "user" | "department" | "company"; template: CredentialTemplate }
-  | { kind: "rotate"; scope: "user" | "department" | "company"; template: CredentialTemplate; credential: CredentialRow };
+  | {
+      kind: "create";
+      scope: "user" | "department" | "company";
+      template: CredentialTemplate;
+    }
+  | {
+      kind: "rotate";
+      scope: "user" | "department" | "company";
+      template: CredentialTemplate;
+      credential: CredentialRow;
+    };
 
 interface Props {
   mode: DrawerMode | null;
@@ -83,7 +93,7 @@ export function NewCredentialDrawer({ mode, onClose, onSaved }: Props) {
             display_name: values.display_name,
             field_values: fieldValues,
             department_ids:
-              mode.scope === "department" ? (values.department_ids ?? []) : [],
+              mode.scope === "department" ? values.department_ids ?? [] : [],
           });
         }
       } else {
@@ -130,7 +140,9 @@ export function NewCredentialDrawer({ mode, onClose, onSaved }: Props) {
           : credentialAdminApi.testCredential;
       const res = await call(mode.credential.credential_id, fieldValues);
       setTestInfo(
-        `${t("credentials.testResultLabel", "测试结果")}：HTTP ${res.status}\n${res.result}`,
+        `${t("credentials.testResultLabel", "测试结果")}：HTTP ${res.status}\n${
+          res.result
+        }`,
       );
     } catch (exc) {
       const server = (exc as Error & { serverMessage?: string }).serverMessage;
@@ -144,6 +156,7 @@ export function NewCredentialDrawer({ mode, onClose, onSaved }: Props) {
 
   return (
     <Drawer
+      rootClassName={configStyles.drawer}
       title={
         mode.kind === "create"
           ? t("credentials.newTitle", { name: mode.template.name })
@@ -154,7 +167,7 @@ export function NewCredentialDrawer({ mode, onClose, onSaved }: Props) {
       onClose={onClose}
       destroyOnHidden
       footer={
-        <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
+        <div className={configStyles.footer}>
           <Button onClick={onClose}>{t("common.cancel")}</Button>
           {mode.kind === "rotate" && mode.template.test_operation ? (
             <Button loading={testing} onClick={handleTest}>
@@ -185,53 +198,65 @@ export function NewCredentialDrawer({ mode, onClose, onSaved }: Props) {
           style={{ marginBottom: 16 }}
         />
       ) : null}
-      <Form form={form} layout="vertical">
-        {mode.kind === "create" ? (
-          <Form.Item
-            name="display_name"
-            label={t("credentials.displayName")}
-            rules={[{ required: true }]}
-          >
-            <Input placeholder={t("credentials.displayNamePlaceholder")} />
-          </Form.Item>
-        ) : null}
-        {needDepartments && mode.kind === "create" ? (
-          <Form.Item
-            name="department_ids"
-            label={t("credentials.departmentIds")}
-            rules={[{ required: true }]}
-          >
-            <Select
-              mode="multiple"
-              options={departments.map((d) => ({
-                value: d.department_id,
-                label: d.name,
-              }))}
-              placeholder={t("credentials.departmentIdsPlaceholder")}
-            />
-          </Form.Item>
-        ) : null}
-        {fieldDescriptors.map((f) => (
-          <Form.Item
-            key={f.key}
-            name={`f_${f.key}`}
-            label={`${f.label[locale] || f.label.zh || f.key}${f.required ? " *" : ""}`}
-            extra={f.help ? (f.help[locale] || f.help.zh) || undefined : undefined}
-            rules={f.required ? [{ required: true }] : undefined}
-          >
-            {f.input_type === "password" ? (
-              <Input.Password
-                autoComplete="new-password"
-                placeholder={t("credentials.secretPlaceholder")}
+      <section className={configStyles.section}>
+        <h3 className={configStyles.sectionTitle}>{t("credentials.title")}</h3>
+        <Form form={form} layout="vertical">
+          {mode.kind === "create" ? (
+            <Form.Item
+              name="display_name"
+              label={t("credentials.displayName")}
+              rules={[{ required: true }]}
+            >
+              <Input placeholder={t("credentials.displayNamePlaceholder")} />
+            </Form.Item>
+          ) : null}
+          {needDepartments && mode.kind === "create" ? (
+            <Form.Item
+              name="department_ids"
+              label={t("credentials.departmentIds")}
+              rules={[{ required: true }]}
+            >
+              <Select
+                mode="multiple"
+                options={departments.map((d) => ({
+                  value: d.department_id,
+                  label: d.name,
+                }))}
+                placeholder={t("credentials.departmentIdsPlaceholder")}
               />
-            ) : (
-              <Input autoComplete="off" />
-            )}
-          </Form.Item>
-        ))}
-      </Form>
+            </Form.Item>
+          ) : null}
+          {fieldDescriptors.map((f) => (
+            <Form.Item
+              key={f.key}
+              name={`f_${f.key}`}
+              label={`${f.label[locale] || f.label.zh || f.key}${
+                f.required ? " *" : ""
+              }`}
+              extra={
+                f.help ? f.help[locale] || f.help.zh || undefined : undefined
+              }
+              rules={f.required ? [{ required: true }] : undefined}
+            >
+              {f.input_type === "password" ? (
+                <Input.Password
+                  autoComplete="new-password"
+                  placeholder={t("credentials.secretPlaceholder")}
+                />
+              ) : (
+                <Input autoComplete="off" />
+              )}
+            </Form.Item>
+          ))}
+        </Form>
+      </section>
       {error ? (
-        <Alert type="error" showIcon message={error} style={{ marginTop: 12 }} />
+        <Alert
+          type="error"
+          showIcon
+          message={error}
+          style={{ marginTop: 12 }}
+        />
       ) : null}
       {testInfo ? (
         <Alert
