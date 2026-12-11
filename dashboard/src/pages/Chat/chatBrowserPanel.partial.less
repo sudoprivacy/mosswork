@@ -40,26 +40,20 @@
 .chatWorkspaceActions {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   justify-content: flex-end;
   flex-shrink: 0;
   min-width: 0;
   gap: 6px;
-  padding: 8px var(--chat-column-pad-x, 32px);
+  padding: 0;
   box-sizing: border-box;
-  border-bottom: 1px solid var(--fn-border-primary);
-  background: color-mix(
-    in srgb,
-    var(--fn-bg-secondary) 72%,
-    var(--fn-bg-primary)
-  );
 
   .chatFloatBtn,
   .terminalFloatBtn,
   .browserStatusBtn,
   .agentProfileBtn {
-    width: 36px;
-    height: 36px;
+    width: 32px;
+    height: 32px;
     border-radius: 6px;
     border-color: transparent;
     background: transparent;
@@ -95,12 +89,15 @@
   }
 
   @container chat-main (max-width: 560px) {
-    padding-inline: var(--chat-column-pad-x-narrow, 12px);
-    justify-content: flex-start;
+    gap: 2px;
 
-    .chatWorkspaceLabel {
-      flex-basis: 100%;
-      margin-right: 0;
+    .chatWorkspaceMoreBtn {
+      width: 32px;
+      padding: 0;
+
+      > span {
+        display: none;
+      }
     }
   }
 }
@@ -110,8 +107,8 @@
   align-items: center;
   justify-content: center;
   gap: 6px;
-  min-height: 36px;
-  padding: 0 8px;
+  min-height: 32px;
+  padding: 0 6px;
   border: none;
   border-radius: 6px;
   background: transparent;
@@ -167,25 +164,6 @@
       opacity: 0.45;
       cursor: not-allowed;
     }
-  }
-}
-
-.chatWorkspaceLabel {
-  display: flex;
-  align-items: center;
-  flex-shrink: 0;
-  gap: 8px;
-  margin-right: auto;
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--fn-text-secondary);
-
-  &::before {
-    content: "";
-    width: 3px;
-    height: 14px;
-    border-radius: 2px;
-    background: var(--fn-color-brand);
   }
 }
 

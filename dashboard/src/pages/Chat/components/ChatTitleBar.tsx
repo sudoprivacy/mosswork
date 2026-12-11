@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Dropdown, Switch, Tag } from "antd";
 import type { MenuProps } from "antd";
+import type { ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import {
   MoreVertical,
@@ -62,6 +63,7 @@ interface ChatTitleBarProps {
   isTeam?: boolean;
   workspaceExpanded?: boolean;
   onToggleWorkspace?: () => void;
+  actions?: ReactNode;
 }
 
 export default function ChatTitleBar({
@@ -76,6 +78,7 @@ export default function ChatTitleBar({
   isTeam = false,
   workspaceExpanded = false,
   onToggleWorkspace,
+  actions,
 }: ChatTitleBarProps) {
   const { t } = useTranslation();
   const [collapseThinking, setCollapseThinking] = useCollapseThinking(isTeam);
@@ -238,6 +241,7 @@ export default function ChatTitleBar({
           </div>
         )}
       </div>
+      {actions}
       {onToggleWorkspace && (
         <WorkspaceToggle
           expanded={workspaceExpanded}

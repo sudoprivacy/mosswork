@@ -858,6 +858,13 @@ const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
       (text.trim() || attachments.length > 0) && !disabled,
     );
 
+    const hasComposerUsage = Boolean(
+      sessionUsageLabel ||
+        (agentId && threadId) ||
+        contextUsedTokens != null ||
+        contextBreakdown,
+    );
+
     return (
       <div
         ref={shellRef}
@@ -1052,28 +1059,34 @@ const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
             onChange={handleFileChange}
           />
         </div>
-        {(sessionUsageLabel ||
-          (agentId && threadId) ||
-          contextUsedTokens != null ||
-          contextBreakdown) && (
+        {(!isMobile || hasComposerUsage) && (
           <div className={styles.composerStatus}>
-            <ChatComposerChrome sessionUsageLabel={sessionUsageLabel} />
-            <div className={styles.composerContextUsage}>
-              <span>{t("chat.contextWindow.breakdownTitle")}</span>
-              <ContextWindowRing
-                usedTokens={contextUsedTokens}
-                maxTokens={contextMaxTokens}
-                liveBreakdown={contextBreakdown}
-                agentId={agentId}
-                threadId={threadId}
-                selectedConnectors={selectedConnectors}
-                isMobile={isMobile}
-              />
-            </div>
+            {!isMobile && (
+              <span
+                className={styles.aiDisclaimer}
+                title={t("chatWelcome.aiDisclaimer")}
+              >
+                {t("chatWelcome.aiDisclaimer")}
+              </span>
+            )}
+            {hasComposerUsage && (
+              <div className={styles.composerUsage}>
+                <ChatComposerChrome sessionUsageLabel={sessionUsageLabel} />
+                <div className={styles.composerContextUsage}>
+                  <span>{t("chat.contextWindow.breakdownTitle")}</span>
+                  <ContextWindowRing
+                    usedTokens={contextUsedTokens}
+                    maxTokens={contextMaxTokens}
+                    liveBreakdown={contextBreakdown}
+                    agentId={agentId}
+                    threadId={threadId}
+                    selectedConnectors={selectedConnectors}
+                    isMobile={isMobile}
+                  />
+                </div>
+              </div>
+            )}
           </div>
-        )}
-        {!isMobile && (
-          <p className={styles.aiDisclaimer}>{t("chatWelcome.aiDisclaimer")}</p>
         )}
       </div>
     );
