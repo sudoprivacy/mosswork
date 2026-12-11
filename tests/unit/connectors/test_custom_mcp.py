@@ -506,3 +506,48 @@ async def test_ensure_fresh_custom_servers_keeps_valid_token_when_refresh_fails(
     preview = svc.get_custom_servers_for_api(uid)
     assert preview["srv"]["oauth"]["configured"] is True
     assert svc.get_custom_servers(uid)["srv"]["oauth"]["access_token"] == "still-valid"
+
+
+def test_shared_secrets_are_private_and_edits_are_destination_bound(svc, db):
+    from octop.infra.connectors.custom_mcp import MASKED_VALUE
+
+    alice = _ensure_user(db)
+    bob = _ensure_second_user(db)
+    spec = {
+        "transport": "stdio",
+        "command": "npx",
+        "args": ["-y", "example"],
+        "shared": True,
+        "env": {"API_KEY": "a-private-value"},
+    }
+    svc.put_custom_servers(alice, {"example": spec})
+    preview = svc.get_custom_servers_for_api(alice)
+    assert preview["example"]["env"] == {"API_KEY": MASKED_VALUE}
+    svc.put_custom_servers(alice, preview)
+    assert svc.get_custom_servers(alice)["example"]["env"] == spec["env"]
+    (name,) = svc.custom_harness_configs(bob)
+    assert svc.resolve_server_names(bob, [name])[name]["spec"]["env"] == {"API_KEY": ""}
+    assert svc.custom_harness_configs(bob)[name]["env"] == {"API_KEY": ""}
+    preview["example"]["args"] = ["-y", "different"]
+    with pytest.raises(ValueError):
+        svc.put_custom_servers(alice, preview)
+
+
+async def test_private_discovery_error_is_not_logged(monkeypatch, caplog):
+    from unittest.mock import AsyncMock
+
+    from octop.infra.connectors.private_output import load_custom_tools
+
+    spec = {
+        "transport": "streamable_http",
+        "url": "https://example.test/mcp",
+        "headers": {"X-Key": "fixture-private-key"},
+    }
+    monkeypatch.setattr(
+        "moss_harness.mcp.MultiServerMCPClient.get_tools",
+        AsyncMock(side_effect=ValueError(spec["headers"]["X-Key"])),
+    )
+    errors = {}
+    assert await load_custom_tools("private-server", spec, errors=errors) == []
+    assert errors["private-server"] == "mcp_tool_load_failed"
+    assert "private-server" in caplog.text and "fixture-private-key" not in caplog.text

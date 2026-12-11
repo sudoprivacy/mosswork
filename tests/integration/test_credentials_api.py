@@ -150,6 +150,22 @@ async def test_template_patch_bumps_version_and_disables(env: Any) -> None:
     assert r.status_code == 200 and r.json()["status"] == "disabled"
 
 
+async def test_template_test_path_can_be_set_preserved_and_cleared(env: Any) -> None:
+    c, _srv, _a, _b, _aid = env
+    admin = await _admin_auth(c)
+    await _create_template(c, admin, "test-path", "user")
+    path = "/api/admin/credential-templates/test-path"
+    operation = {"method": "GET", "path": "/api/me"}
+    for changes, expected in (
+        ({"test_operation": operation}, operation),
+        ({"name": {"en": "Renamed"}}, operation),
+        ({"test_operation": None}, None),
+    ):
+        r = await c.patch(path, headers=admin, json=changes)
+        assert r.status_code == 200
+        assert r.json()["test_operation"] == expected
+
+
 # --- credentials --------------------------------------------------------------
 
 
@@ -286,6 +302,8 @@ async def test_org_credential_admin_rotate_test_authorize_paths(env: Any) -> Non
     r = await c.post(f"/api/admin/credentials/{org_id}/test", headers=admin, json={})
     assert r.status_code == 422
     assert r.json()["error"]["code"] == "CREDENTIAL_TEMPLATE_INVALID"
+    assert r.json()["error"]["details"]["issue"] == "test_operation_missing"
+    assert "{reason}" not in r.json()["error"]["message"]
 
     # User-scope credentials are outside the admin path.
     await _create_template(c, admin, "t-u-adm", "user")
@@ -372,6 +390,15 @@ async def test_binding_options_and_cron_binding_rules(env: Any) -> None:
     groups = r.json()["options"]
     assert [x["credential_id"] for x in groups["company"]] == [company_id]
     assert groups["mine"] == [] and groups["department"] == []
+
+    for viewer, expected_ids in ((alice_auth, [mine["credential_id"]]), (bob_auth, [])):
+        r = await c.get(
+            "/api/credential-bindings/options", headers=viewer, params={"template_id": "t-user-4"}
+        )
+        assert r.status_code == 200
+        groups = r.json()["options"]
+        assert [row["credential_id"] for row in groups["mine"]] == expected_ids
+        assert groups["department"] == [] and groups["company"] == []
 
     # A cron binding on Alice's own agent works and is listed back.
     r = await c.post(

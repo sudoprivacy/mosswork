@@ -209,6 +209,26 @@ async def test_connector_names_are_unique_across_builtin_and_custom(env):
     assert builtin.json()["error"]["code"] == "CONNECTOR_NAME_TAKEN"
 
 
+async def test_stdio_configuration_and_missing_credentials_are_distinct(env, monkeypatch):
+    client, _, auth, _ = env
+    url = "/api/connectors/custom-mcp"
+    spec = {"transport": "stdio", "command": ""}
+    invalid = await client.put(url, headers=auth, json={"servers": {"example": spec}})
+    assert invalid.status_code == 400
+    assert invalid.json()["error"]["code"] == "CONNECTOR_MCP_CONFIG_INVALID"
+    invalid_probe = await client.post(url + "/test", headers=auth, json={"server": spec})
+    assert invalid_probe.json()["error_code"] == "CONNECTOR_MCP_CONFIG_INVALID"
+
+    launcher = AsyncMock(side_effect=AssertionError("attempted to launch an unauthorized MCP"))
+    monkeypatch.setattr("octop.infra.connectors.probe._probe_stdio_mcp", launcher)
+    spec = {"transport": "stdio", "command": "npx", "args": ["example"], "env": {"API_KEY": ""}}
+    saved = await client.put(url, headers=auth, json={"servers": {"example": spec}})
+    assert saved.is_success
+    result = await client.post(url + "/test", headers=auth, json={"name": "example"})
+    assert result.json() == {"ok": False, "error_type": "credential_required"}
+    launcher.assert_not_awaited()
+
+
 async def test_custom_name_cannot_duplicate_builtin_connector(env):
     c, _, auth, _ = env
     builtin = await c.post(

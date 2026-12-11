@@ -4,10 +4,7 @@
   bottom: 0;
   width: 16px;
   z-index: 30;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  pointer-events: auto;
+  pointer-events: none;
 
   &:hover {
     .btn {
@@ -30,11 +27,6 @@
   left: -8px;
 }
 
-.edgeCollapsed {
-  /* Keep a hit target when the panel is gone */
-  width: 12px;
-}
-
 .line {
   position: absolute;
   top: 0;
@@ -52,12 +44,12 @@
 
 .btn {
   position: absolute;
-  top: 50%;
+  top: 25%;
   z-index: 1;
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 14px;
+  width: 22px;
   height: 36px;
   border: none;
   border-radius: 0;
@@ -65,6 +57,7 @@
   color: var(--fn-text-tertiary);
   box-shadow: none;
   cursor: pointer;
+  pointer-events: auto;
   opacity: 0;
   transform: translateY(-50%) scale(0.96);
   transition:
@@ -89,14 +82,10 @@
   flex-shrink: 0;
 }
 
-/* Expanded: collapse button sits to the left of the vertical line */
-.edgeExpanded .btn {
-  right: calc(50% + 1px);
-  left: auto;
+.edgeEnd .btn {
+  right: 50%;
 }
 
-/* Collapsed: expand button sits to the right of the vertical line */
-.edgeCollapsed .btn {
-  left: calc(50% + 1px);
-  right: auto;
+.edgeStart .btn {
+  left: 50%;
 }

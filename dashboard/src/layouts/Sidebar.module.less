@@ -44,7 +44,6 @@
 
   .chatRailExpandBtn {
     align-self: center;
-    margin-left: -8px;
   }
 }
 
@@ -160,27 +159,37 @@
   }
 }
 
+.sidebarToggle,
 .chatRailExpandBtn {
   display: flex;
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
-  width: 28px;
-  height: 28px;
-  margin: 6px 6px 6px 0;
-  border: none;
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  border: 1px solid var(--fn-border-secondary);
   border-radius: var(--fn-radius-md);
-  background: transparent;
-  color: var(--fn-text-tertiary);
+  background: var(--fn-bg-secondary);
+  color: var(--fn-text-secondary);
   cursor: pointer;
   transition:
     background var(--fn-transition-fast),
     color var(--fn-transition-fast);
 
   &:hover {
-    background: color-mix(in srgb, var(--fn-text-primary) 8%, transparent);
+    background: var(--fn-bg-hover);
     color: var(--fn-text-primary);
   }
+
+  &:focus-visible {
+    outline: 2px solid var(--fn-color-brand);
+    outline-offset: 2px;
+  }
+}
+
+.chatRailExpandBtn {
+  margin: 6px 6px 6px 0;
 }
 
 .navUpdateBadge {

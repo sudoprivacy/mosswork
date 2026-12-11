@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from pathlib import PurePosixPath
 from typing import Any
 
@@ -29,8 +29,9 @@ _FILE_KEYS = {
 
 
 class ThreadWorkspaceMiddleware(AgentMiddleware[Any, Any]):
-    def __init__(self, workspace: BackendWorkspace) -> None:
+    def __init__(self, workspace: BackendWorkspace, skill_roots: Sequence[str] = ()) -> None:
         self.workspace = workspace
+        self.skill_roots = frozenset(PurePosixPath(str(root).replace("\\", "/")) for root in skill_roots)
 
     def before_agent(self, state: Any, runtime: Any) -> None:
         from langgraph.config import get_config
@@ -58,6 +59,16 @@ class ThreadWorkspaceMiddleware(AgentMiddleware[Any, Any]):
         if not isinstance(raw, str):
             return request
         text = raw.replace("\\", "/")
+        # Mounted manifests have backend addresses outside the conversation directory.
+        manifest = PurePosixPath(text)
+        if (
+            name == "read_file"
+            and manifest.name == "SKILL.md"
+            and ".." not in manifest.parts
+            and manifest.parent.parent in self.skill_roots
+            and any(str(item["path"]).replace("\\", "/") == text for item in request.state.get("skills_metadata") or ())
+        ):
+            return request
         # Models may repeat a previously returned absolute workspace path.
         for base in (self.workspace.tool_path("."), self.workspace.workspace_dir.as_posix()):
             root = base.rstrip("/")

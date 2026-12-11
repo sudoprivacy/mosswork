@@ -7,7 +7,7 @@ import { useCommunication } from "../pages/Messaging/hooks/CommunicationContext"
 import type { TFunction } from "i18next";
 import AvatarDropdown from "../components/AvatarDropdown";
 import BrandLockup from "../components/BrandLockup";
-import { ArrowRightLeft, ChevronDown, X } from "lucide-react";
+import { ChevronDown, PanelLeftClose, PanelLeftOpen, X } from "lucide-react";
 import { useLayoutMode } from "../context/LayoutModeContext";
 import { useUserRole } from "../hooks/useUserRole";
 import { useCurrentUser, useSetCurrentUser } from "../hooks/useCurrentUser";
@@ -265,8 +265,9 @@ function NavItemButton({
           }}
           aria-label={t("chat.expandHistorySidebar", "展开对话历史")}
           title={t("chat.expandHistorySidebar", "展开对话历史")}
+          aria-expanded={false}
         >
-          <ArrowRightLeft size={14} strokeWidth={1.8} aria-hidden />
+          <PanelLeftOpen size={18} strokeWidth={1.8} aria-hidden />
         </button>
       ) : null}
     </div>
@@ -787,6 +788,10 @@ export default function Sidebar({
 
   // Desktop: custom sidebar with icon-only collapsed mode.
   // Right border is drawn by MainLayout's RailEdgeControl.
+  const SidebarToggleIcon = isRailCollapsed ? PanelLeftOpen : PanelLeftClose;
+  const sidebarToggleLabel = t(
+    isRailCollapsed ? "nav.expandSidebar" : "nav.collapseSidebar",
+  );
   return (
     <>
       {topNavHost &&
@@ -833,17 +838,28 @@ export default function Sidebar({
             gap: 6,
             minWidth: 0,
             padding: isRailCollapsed ? "12px 0" : "14px 14px 10px",
-            justifyContent: isRailCollapsed ? "center" : "flex-start",
+            justifyContent: isRailCollapsed ? "center" : "space-between",
             flexShrink: 0,
           }}
         >
-          {topNavHost ? (
-            <span className={styles.contextLabel}>
-              {t("workbenchUi.context")}
-            </span>
-          ) : (
-            brandInner
-          )}
+          {!isRailCollapsed &&
+            (topNavHost ? (
+              <span className={styles.contextLabel}>
+                {t("workbenchUi.context")}
+              </span>
+            ) : (
+              brandInner
+            ))}
+          <button
+            type="button"
+            className={styles.sidebarToggle}
+            onClick={onToggle}
+            aria-label={sidebarToggleLabel}
+            title={sidebarToggleLabel}
+            aria-expanded={!isRailCollapsed}
+          >
+            <SidebarToggleIcon size={18} strokeWidth={1.8} aria-hidden />
+          </button>
         </div>
 
         <div

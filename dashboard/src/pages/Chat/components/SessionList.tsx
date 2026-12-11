@@ -15,6 +15,7 @@ import {
   EyeOff,
   ChevronDown,
   ChevronRight,
+  PanelLeftClose,
 } from "lucide-react";
 import type { Session } from "../hooks/useSessions";
 import type { MossworkAgent } from "../../../context/AgentContext";
@@ -551,6 +552,7 @@ interface SessionListProps {
   onRename: (id: string, name: string) => void;
   onPin: (id: string, pinned: boolean) => void;
   onFork: (id: string) => void;
+  onCollapse?: () => void;
   activeForkDisabled?: boolean;
   activeForkDisabledHint?: string;
 }
@@ -572,6 +574,7 @@ export default function SessionList({
   onRename,
   onPin,
   onFork,
+  onCollapse,
   activeForkDisabled,
   activeForkDisabledHint,
 }: SessionListProps) {
@@ -612,23 +615,39 @@ export default function SessionList({
 
   return (
     <div className={styles.sessionList}>
-      {showSessions ? (
-        <div className={styles.sessionSearchWrap}>
-          <Search
-            size={14}
-            className={styles.sessionSearchIcon}
-            strokeWidth={2}
-          />
-          <input
-            type="search"
-            className={styles.sessionSearchInput}
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder={t("chat.searchSessions", "搜索会话")}
-            aria-label={t("chat.searchSessions", "搜索会话")}
-          />
+      {(showSessions || onCollapse) && (
+        <div className={styles.sessionToolbar}>
+          {showSessions && (
+            <div className={styles.sessionSearchWrap}>
+              <Search
+                size={14}
+                className={styles.sessionSearchIcon}
+                strokeWidth={2}
+              />
+              <input
+                type="search"
+                className={styles.sessionSearchInput}
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder={t("chat.searchSessions", "搜索会话")}
+                aria-label={t("chat.searchSessions", "搜索会话")}
+              />
+            </div>
+          )}
+          {onCollapse && (
+            <button
+              type="button"
+              className={styles.menuBtn}
+              onClick={onCollapse}
+              aria-label={t("chat.collapseHistorySidebar")}
+              title={t("chat.collapseHistorySidebar")}
+              aria-expanded={true}
+            >
+              <PanelLeftClose size={18} strokeWidth={1.8} aria-hidden />
+            </button>
+          )}
         </div>
-      ) : null}
+      )}
 
       {agents.length === 0 ? (
         <div className={styles.sessionEmptyAgents}>

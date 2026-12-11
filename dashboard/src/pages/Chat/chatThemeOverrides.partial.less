@@ -144,17 +144,6 @@
   }
 }
 
-.chatRailEdgeOpen {
-  right: -8px;
-}
-
-.chatRailEdgeClosed {
-  /* Align with MainLayout nav RailEdgeControl (edgeEnd: right -8px / width 16px). */
-  left: -8px !important;
-  right: auto !important;
-  width: 16px;
-}
-
 .sidebarWrapper {
   z-index: 2;
   padding: 0 16px;
@@ -478,10 +467,19 @@
   }
 }
 
-.sessionSearchWrap {
-  position: relative;
+.sessionToolbar {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
   flex-shrink: 0;
   margin: 0 12px 10px 0;
+}
+
+.sessionSearchWrap {
+  position: relative;
+  flex: 1;
+  min-width: 0;
 }
 
 .sessionSearchIcon {
@@ -812,7 +810,7 @@
 }
 
 .inputWrapper {
-  max-width: 960px;
+  max-width: var(--chat-composer-max, 960px);
   min-width: 280px;
   margin: 0 auto;
   width: 100%;
@@ -883,12 +881,6 @@
   box-shadow: var(--fn-shadow-xs);
 }
 
-.aiDisclaimer {
-  max-width: 960px;
-  margin: 8px auto 0;
-  width: calc(100% - 2 * var(--chat-column-pad-x, 32px));
-}
-
 .messageImages,
 .messageFiles {
   gap: 10px;
@@ -902,10 +894,6 @@
 @media (max-width: 767px) {
   .chatTopbar {
     display: none;
-  }
-
-  .aiDisclaimer {
-    width: calc(100% - 24px);
   }
 
   .messageBubble {

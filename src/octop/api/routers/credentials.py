@@ -15,11 +15,15 @@ from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, Field
 
-from octop.api.common.agent import require_agent_owner_row
+from octop.api.common.agent import require_agent_owner_row, require_agent_row
 from octop.api.deps import current_user, get_server, require_permission
 from octop.infra.credentials.models import (
     CredentialCreateBody,
+    CredentialKind,
+    OwnerType,
+    TargetPolicy,
     TemplateCreateBody,
+    TemplateField,
     TemplatePatchBody,
 )
 from octop.infra.credentials.requirements import (
@@ -27,6 +31,7 @@ from octop.infra.credentials.requirements import (
 )
 from octop.infra.credentials.service import CredentialService
 from octop.infra.errors import ErrorCode, MossworkError
+from octop.infra.utils.asyncio import offload
 from octop.infra.utils.locale import resolve_request_locale
 
 logger = logging.getLogger(__name__)
@@ -230,6 +235,115 @@ async def delete_credential(
         await svc.department_id_of(user.id),
         force=force,
     )
+    return {"ok": True}
+
+
+class DialogSubmitBody(BaseModel):
+    credential_id: str | None = None
+    field_values: dict[str, str] = Field(default_factory=dict)
+    save: bool = Field(
+        default=False, description="Keep this grant for future tasks on this expert."
+    )
+
+
+class DialogCredentialOption(BaseModel):
+    credential_id: str
+    display_name: str
+
+
+class DialogTemplate(BaseModel):
+    name: str
+    owner_type: OwnerType
+    kind: CredentialKind | Literal["private_fields"]
+    fields: list[TemplateField]
+    target_policy: TargetPolicy
+
+
+class DialogRequestView(BaseModel):
+    status: Literal["pending", "submitted", "cancelled"]
+    skill: str = Field(description="Installed skill slug or selected MCP server name.")
+    requirement_id: str | None = None
+    template: DialogTemplate
+    options: dict[str, list[DialogCredentialOption]]
+
+
+class DialogSubmitResult(BaseModel):
+    status: Literal["submitted", "cancelled", "expired"]
+
+
+class DialogCancelResult(BaseModel):
+    ok: bool
+
+
+async def _dialog_request(server: Any, user: Any, request_id: str) -> tuple[Any, Any]:
+    dialog = server.credential_broker.dialog
+    row = await offload(dialog.repo.get, request_id, user.id)
+    if not row:
+        raise MossworkError.localized(ErrorCode.CREDENTIAL_NOT_FOUND)
+    require_agent_row(row["agent_id"], user=user, as_user=None, server=server)
+    return dialog, row
+
+
+@user_router.get(
+    "/credential-requests/{request_id}",
+    summary="Read a chat credential request and available choices",
+    response_model=DialogRequestView,
+)
+async def read_credential_request(
+    request_id: str,
+    request: Request,
+    user: Any = Depends(current_user),
+    server: Any = Depends(get_server),
+    _: Any = Depends(require_permission("credentials")),
+) -> dict[str, Any]:
+    dialog, row = await _dialog_request(server, user, request_id)
+    if dialog.connectors and row["consumer_id"].startswith("mcp:"):
+        return cast(dict[str, Any], await offload(dialog.connectors.view, row))
+    template = await dialog.checked(row)
+    locale = resolve_request_locale(request)
+    choices = await dialog.service.binding_options(user.id, locale, template.template_id)
+    return {
+        "status": row["status"],
+        "skill": row["consumer_id"],
+        "requirement_id": row["requirement_id"],
+        "template": dialog.service.template_out(template, locale),
+        "options": choices["options"],
+    }
+
+
+@user_router.post(
+    "/credential-requests/{request_id}/submit",
+    summary="Grant a credential to the waiting skill or MCP call",
+    response_model=DialogSubmitResult,
+    description="Submit an existing credential ID or private field values. The chat resumes with the request status only.",
+)
+async def submit_credential_request(
+    request_id: str,
+    body: DialogSubmitBody,
+    user: Any = Depends(current_user),
+    server: Any = Depends(get_server),
+    _: Any = Depends(require_permission("credentials")),
+) -> dict[str, str]:
+    dialog, row = await _dialog_request(server, user, request_id)
+    status = await dialog.submit(
+        row, user.username, body.credential_id, body.field_values, body.save
+    )
+    return {"status": status}
+
+
+@user_router.post(
+    "/credential-requests/{request_id}/cancel",
+    summary="Cancel a pending credential request",
+    response_model=DialogCancelResult,
+)
+async def cancel_credential_request(
+    request_id: str,
+    user: Any = Depends(current_user),
+    server: Any = Depends(get_server),
+    _: Any = Depends(require_permission("credentials")),
+) -> dict[str, bool]:
+    dialog, _row = await _dialog_request(server, user, request_id)
+    await offload(dialog.repo.cancel, request_id, user.id)
     return {"ok": True}
 
 

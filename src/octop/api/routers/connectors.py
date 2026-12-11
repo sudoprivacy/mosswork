@@ -35,6 +35,7 @@ from octop.infra.connectors.custom_mcp import (
     oauth_configured,
     parse_synthetic_instance_id,
     redact_servers_for_api,
+    restore_private_fields,
 )
 from octop.infra.connectors.default_open import (
     build_instance_config_json,
@@ -676,7 +677,9 @@ async def put_custom_mcp(
     except ConnectorNameTakenError as exc:
         _raise_name_taken(str(exc))
     except ValueError as exc:
-        raise MossworkError(ErrorCode.CONNECTOR_INVALID_CREDENTIALS, str(exc)) from exc
+        raise MossworkError(
+            ErrorCode.CONNECTOR_MCP_CONFIG_INVALID, str(exc), details={"reason": str(exc)}
+        ) from exc
     server.services.audit_repo.write(
         actor=user.username,
         action="connector.custom_mcp.save",
@@ -718,7 +721,9 @@ async def patch_custom_mcp_server(
             ErrorCode.CONNECTOR_NOT_FOUND, f"custom MCP server {server_name!r} not found"
         ) from exc
     except ValueError as exc:
-        raise MossworkError(ErrorCode.CONNECTOR_INVALID_CREDENTIALS, str(exc)) from exc
+        raise MossworkError(
+            ErrorCode.CONNECTOR_MCP_CONFIG_INVALID, str(exc), details={"reason": str(exc)}
+        ) from exc
     _schedule_connector_reload(server, user.id, all_users=body.shared is not None)
     return {"servers": redact_servers_for_api(servers)}
 
@@ -733,7 +738,15 @@ async def test_custom_mcp(
     svc = _connector_service(server)
     spec: dict[str, Any] | None = None
     if body.server is not None:
-        spec = dict(body.server)
+        try:
+            spec = restore_private_fields(
+                dict(body.server),
+                svc.get_custom_servers(user.id).get(body.name, {}) if body.name else {},
+            )
+        except ValueError as exc:
+            raise MossworkError(
+                ErrorCode.CONNECTOR_MCP_CONFIG_INVALID, str(exc), details={"reason": str(exc)}
+            ) from exc
     elif body.name:
         saved = svc.get_custom_servers(user.id)
         raw = saved.get(body.name)
@@ -744,8 +757,9 @@ async def test_custom_mcp(
         spec = dict(raw)
     else:
         raise MossworkError(
-            ErrorCode.CONNECTOR_INVALID_CREDENTIALS,
+            ErrorCode.CONNECTOR_MCP_CONFIG_INVALID,
             "provide name or server spec to probe",
+            details={"reason": "provide name or server spec to probe"},
         )
     result = await probe_custom_mcp_server(spec)
     if body.name:

@@ -179,7 +179,12 @@ def _connection_spec_loadable(spec: Any) -> bool:
     return bool(spec.get("transport"))
 
 
-async def aload_mcp_tools(configs: dict[str, Any], *, errors: dict[str, str] | None = None) -> list[BaseTool]:  # noqa: PLR0912
+async def aload_mcp_tools(  # noqa: PLR0912
+    configs: dict[str, Any],
+    *,
+    errors: dict[str, str] | None = None,
+    log_error_details: bool = True,
+) -> list[BaseTool]:
     """Load LangChain tools from MCP server connection specs.
 
     Loads each configured server independently so one unreachable or
@@ -235,7 +240,7 @@ async def aload_mcp_tools(configs: dict[str, Any], *, errors: dict[str, str] | N
             logger.warning(
                 "Failed to load MCP tools from server %r",
                 name,
-                exc_info=True,
+                exc_info=log_error_details,
             )
         except BaseExceptionGroup:
             if errors is not None:
@@ -244,7 +249,7 @@ async def aload_mcp_tools(configs: dict[str, Any], *, errors: dict[str, str] | N
             logger.warning(
                 "Failed to load MCP tools from server %r",
                 name,
-                exc_info=True,
+                exc_info=log_error_details,
             )
     return tools
 

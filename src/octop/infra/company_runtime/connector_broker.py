@@ -16,8 +16,12 @@ from octop.infra.company_runtime.connector_side_effects import (
     side_effect_for,
 )
 from octop.infra.connectors.builder import build_http_mcp_spec
-from octop.infra.connectors.custom_mcp import CUSTOM_MCP_KIND, harness_spec_for_server
+from octop.infra.connectors.custom_mcp import (
+    CUSTOM_MCP_KIND,
+    harness_spec_for_server,
+)
 from octop.infra.connectors.gateway.registry import call_gateway_tool, mcp_tools_for_kind
+from octop.infra.connectors.mcp_tool_cache import fingerprint_mcp_spec
 from octop.infra.errors import ErrorCode, MossworkError
 from octop.infra.utils.asyncio import offload
 
@@ -30,12 +34,14 @@ class ConnectorBroker:
         *,
         service: Any,
         audit_repo: Any,
+        credential_dialog: Any = None,
         owner: int | None = None,
         actor: str | None = None,
         cache: dict[str, Any] | None = None,
     ) -> None:
         self.service = service
         self.audit_repo = audit_repo
+        self.credential_dialog = credential_dialog
         self.owner = owner if owner is not None else int(getattr(service, "owner", 0))
         self.actor = actor or str(self.owner)
         self._cache = cache if cache is not None else {}
@@ -121,10 +127,31 @@ class ConnectorBroker:
             "reason": reason,
         }
 
+    async def _custom_connection(
+        self, task: dict[str, Any], name: str, raw: dict[str, Any]
+    ) -> dict[str, Any] | None:
+        from octop.infra.connectors.dialog import missing_fields
+
+        spec = harness_spec_for_server(raw)
+        if missing_fields(spec):
+            dialog = self.credential_dialog
+            if not dialog or not dialog.connectors or not task.get("agent_id"):
+                return None
+            spec = await offload(
+                dialog.connectors.resolve,
+                self.owner,
+                task["agent_id"],
+                "run:" + task["task_id"],
+                name,
+            )
+            if spec is None:
+                return None
+        return spec
+
     async def _load_remote(
-        self, task_id: str, server_name: str, spec: dict[str, Any]
+        self, task_id: str, server_name: str, spec: dict[str, Any], *, custom: bool = False
     ) -> tuple[list[dict[str, Any]], str | None]:
-        key = (task_id, server_name)
+        key = (task_id, self.owner, server_name, fingerprint_mcp_spec(spec))
         tools_cache = self._cache.setdefault("tools", {})
         if key in tools_cache:
             return cast(tuple[list[dict[str, Any]], str | None], tools_cache[key])
@@ -132,7 +159,12 @@ class ConnectorBroker:
 
         errors: dict[str, str] = {}
         try:
-            tools = await aload_mcp_tools({server_name: spec}, errors=errors)
+            if custom:
+                from octop.infra.connectors.private_output import load_custom_tools
+
+                tools = await load_custom_tools(server_name, spec, errors=errors)
+            else:
+                tools = await aload_mcp_tools({server_name: spec}, errors=errors)
         except Exception:
             tools = []
             errors[server_name] = "mcp_tool_load_failed"
@@ -153,9 +185,10 @@ class ConnectorBroker:
                     kind="remote",
                 )
             )
-            tool_map[(task_id, server_name, name)] = tool
+            tool_map[(*key, name)] = tool
         result = (descriptors, errors.get(server_name))
-        tools_cache[key] = result
+        if descriptors:
+            tools_cache[key] = result
         return result
 
     async def list_task_tools(
@@ -172,9 +205,9 @@ class ConnectorBroker:
                 ErrorCode.CONNECTOR_BROKER_NOT_SELECTED, "connector was not selected for this task"
             )
         descriptor_cache = self._cache.setdefault("descriptors", {})
-        descriptor_key = (str(task["task_id"]), tuple(names))
-        if descriptor_key in descriptor_cache:
-            return cast(list[dict[str, Any]], descriptor_cache[descriptor_key])
+        cache_key = (str(task["task_id"]), self.owner, tuple(names))
+        if cache_key in descriptor_cache:
+            return cast(list[dict[str, Any]], descriptor_cache[cache_key])
         resolved = self.service.resolve_server_names(self.owner, names)
         result: list[dict[str, Any]] = []
         for name in names:
@@ -194,26 +227,18 @@ class ConnectorBroker:
                 )
                 continue
             kind = str(item["kind"])
+            descriptors: list[dict[str, Any]]
+            error: str | None
             if kind == CUSTOM_MCP_KIND:
                 spec = item.get("spec") or {}
-                if str(spec.get("transport") or "").lower() == "stdio":
-                    result.append(
-                        self._descriptor(
-                            server_name=name,
-                            tool_name="",
-                            description="",
-                            schema={"type": "object", "properties": {}},
-                            effect=ToolSideEffect("write", "stdio connectors are unavailable"),
-                            kind=kind,
-                            available=False,
-                            reason="stdio_not_supported",
-                        )
-                    )
-                    continue
                 try:
-                    descriptors, error = await self._load_remote(
-                        task["task_id"], name, harness_spec_for_server(spec)
-                    )
+                    connection = await self._custom_connection(task, name, spec)
+                    if connection is None:
+                        descriptors, error = [], "credential_required"
+                    else:
+                        descriptors, error = await self._load_remote(
+                            task["task_id"], name, connection, custom=True
+                        )
                 except Exception:
                     descriptors, error = [], "mcp_tool_load_failed"
             elif item["mcp_mode"] == "gateway":
@@ -287,7 +312,10 @@ class ConnectorBroker:
                         reason=error,
                     )
                 )
-        descriptor_cache[descriptor_key] = result
+        if len(resolved) == len(names) and all(
+            item["mcp_mode"] == "gateway" for item in resolved.values()
+        ):
+            descriptor_cache[cache_key] = result
         return result
 
     async def call_tool(
@@ -367,10 +395,24 @@ class ConnectorBroker:
             try:
                 if item["kind"] == CUSTOM_MCP_KIND or item["mcp_mode"] == "remote":
                     if item["kind"] == CUSTOM_MCP_KIND:
-                        spec = harness_spec_for_server(item["spec"])
-                        await self._load_remote(task_id, server_name, spec)
+                        spec = await self._custom_connection(task, server_name, item["spec"])
+                        if spec is None:
+                            raise MossworkError.localized(ErrorCode.CREDENTIAL_BINDING_INVALID)
+                    else:
+                        creds = await self.service.ensure_fresh_credentials(
+                            item["instance_id"], item["kind"]
+                        )
+                        spec = build_http_mcp_spec(
+                            entry=item["entry"],
+                            instance_id=item["instance_id"],
+                            creds=creds,
+                            config=self.service.config,
+                        )
+                    await self._load_remote(
+                        task_id, server_name, spec, custom=item["kind"] == CUSTOM_MCP_KIND
+                    )
                     tool = self._cache.get("tool_objects", {}).get(
-                        (task_id, server_name, tool_name)
+                        (task_id, self.owner, server_name, fingerprint_mcp_spec(spec), tool_name)
                     )
                     if tool is None:
                         raise MossworkError(

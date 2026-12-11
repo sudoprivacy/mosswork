@@ -65,6 +65,7 @@
 }
 
 .chatInput {
+  --chat-composer-max: 960px;
   flex-shrink: 0;
   padding: 16px var(--chat-column-pad-x, 32px) 20px;
   background: var(--fn-bg-elevated, #fff);
@@ -81,17 +82,20 @@
 }
 
 .aiDisclaimer {
-  max-width: var(--chat-column-max, 960px);
-  margin: 8px auto 0;
+  flex: 1;
+  min-width: 0;
   padding: 0;
-  font-size: 10px;
-  color: var(--fn-text-quaternary);
-  text-align: center;
+  font-size: 11px;
+  color: var(--fn-text-tertiary);
+  text-align: start;
   line-height: 1.4;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .inputWrapper {
-  max-width: var(--chat-column-max, 960px);
+  max-width: var(--chat-composer-max, 960px);
   min-width: 280px;
   margin: 0 auto;
   display: flex;
@@ -190,7 +194,9 @@
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  max-width: 960px;
+  width: 100%;
+  max-width: var(--chat-composer-max, 960px);
+  box-sizing: border-box;
   margin: 4px auto 0;
   min-width: 0;
   color: var(--fn-text-tertiary);
@@ -201,6 +207,10 @@
     margin: 0;
     padding: 0;
     text-align: left;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   .contextRingBtn,
@@ -210,11 +220,19 @@
   }
 }
 
+.composerUsage {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 12px;
+  min-width: 0;
+  margin-inline-start: auto;
+}
+
 .composerContextUsage {
   display: flex;
   align-items: center;
   gap: 4px;
-  margin-left: auto;
   flex-shrink: 0;
 }
 

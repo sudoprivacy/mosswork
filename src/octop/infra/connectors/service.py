@@ -33,6 +33,7 @@ from octop.infra.connectors.custom_mcp import (
     redact_servers_for_api,
     server_enabled,
     set_oauth_required_in_spec,
+    shared_definition,
     shared_mcp_server_name,
     shared_synthetic_instance_id,
     synthetic_instance_id,
@@ -417,12 +418,6 @@ class ConnectorService:
         return self._save_custom_servers(user_id, merged)
 
     def _save_custom_servers(self, user_id: int, servers: dict[str, Any]) -> dict[str, Any]:
-        from octop.infra.backend.isolation import host_mcp, isolation_enabled
-
-        if isolation_enabled() and any(host_mcp(spec) for spec in servers.values()):
-            raise ValueError(
-                "Host stdio connectors are disabled in employee isolation mode; use an HTTP connector"
-            )
         normalized = validate_servers_map(
             servers,
             reserved_names=self.reserved_builtin_mcp_names(user_id),
@@ -755,7 +750,7 @@ class ConnectorService:
                         "kind": CUSTOM_MCP_KIND,
                         "mcp_mode": "remote",
                         "shared": True,
-                        "spec": spec,
+                        "spec": shared_definition(spec),
                         "parent_instance_id": parent.instance_id,
                     }
         return resolved
@@ -773,16 +768,10 @@ class ConnectorService:
                     or not server_enabled(spec)
                 ):
                     continue
-                built = enabled_harness_configs({name: spec}).get(name)
+                built = enabled_harness_configs({name: shared_definition(spec)}).get(name)
                 if built is not None:
                     configs[shared_mcp_server_name(parent.instance_id, name)] = built
-        from octop.infra.backend.isolation import host_mcp, isolation_enabled
-
-        return {
-            key: value
-            for key, value in configs.items()
-            if not isolation_enabled() or not host_mcp(value)
-        }
+        return configs
 
     async def mcp_configs_for_user(self, user_id: int) -> dict[str, Any]:
         configs: dict[str, Any] = {}
@@ -812,7 +801,14 @@ class ConnectorService:
                 isinstance(spec, dict) and spec.get("shared") is True for spec in servers.values()
             ):
                 await self.ensure_fresh_custom_servers(parent.user_id)
-        configs.update(self.custom_harness_configs(user_id))
+        from octop.infra.connectors.custom_mcp import runtime_connection
+
+        configs.update(
+            {
+                name: runtime_connection(spec)
+                for name, spec in self.custom_harness_configs(user_id).items()
+            }
+        )
         return configs
 
     def verify_internal_token(self, instance_id: str, token: str) -> dict[str, Any] | None:

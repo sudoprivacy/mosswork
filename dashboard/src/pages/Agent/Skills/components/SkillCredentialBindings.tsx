@@ -69,7 +69,9 @@ export function SkillCredentialBindings({
 
   const bindingFor = useCallback(
     (reqId: string): CredentialBinding | undefined => {
-      const mine = bindings.filter((b) => (b.requirement_id ?? b.binding_alias) === reqId);
+      const mine = bindings.filter(
+        (b) => (b.requirement_id ?? b.binding_alias) === reqId,
+      );
       return (
         mine.find((b) => b.status === "active") ??
         mine.find((b) => b.status === "needs_review") ??
@@ -108,7 +110,9 @@ export function SkillCredentialBindings({
         consumer_type: "agent_skill",
         consumer_id: slug,
         agent_id: agentId,
-        binding_alias: existing?.binding_alias ?? (req.script_service ? `${slug}:${req.id}` : req.id),
+        binding_alias:
+          existing?.binding_alias ??
+          (req.script_service ? `${slug}:${req.id}` : req.id),
         requirement_id: req.id,
       });
       message.success(t("skills.credentialBound", "凭证已绑定"));
@@ -234,7 +238,7 @@ export function SkillCredentialBindings({
               }
               loading={!payload}
               onOpenChange={(open) => {
-                if (open && !payload) void loadCandidates(req);
+                if (open) void loadCandidates(req);
               }}
               options={groupOptions(payload)}
               onChange={(v: string) => void bind(req, v)}

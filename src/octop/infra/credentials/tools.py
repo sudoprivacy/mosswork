@@ -12,6 +12,8 @@ if TYPE_CHECKING:
 
 _CREDENTIAL_HTTP_DESC = (
     "Call an external service using a credential bound to this agent. "
+    "When using an installed skill, pass its directory slug as skill and its declared requirement id as binding_alias. "
+    "The platform will prompt privately for missing credentials. Without a skill, "
     "binding_alias must be one of the aliases configured on this agent's "
     "credential bindings — never guess. method/path/query must stay within the "
     "template policy; anything outside is rejected before any network call. "
@@ -35,6 +37,7 @@ def build_credential_http_tools(broker: CredentialBroker) -> list[StructuredTool
         path: str,
         query: dict[str, str] | None = None,
         body: dict[str, Any] | None = None,
+        skill: str | None = None,
     ) -> str:
         ctx_agent, ctx_user = _tool_ctx()
         return await broker.execute(
@@ -45,6 +48,7 @@ def build_credential_http_tools(broker: CredentialBroker) -> list[StructuredTool
             path=path,
             query=query,
             body=body,
+            **({"skill": skill} if skill else {}),
         )
 
     return [

@@ -123,6 +123,7 @@ export default function ChatSidebarPanel({
       onRename={onRenameSession}
       onPin={onPinSession}
       onFork={onForkSession}
+      onCollapse={sidebarOpen ? handleRailToggle : undefined}
       activeForkDisabled={forkDisabled}
       activeForkDisabledHint={forkDisabledHint}
     />
@@ -181,9 +182,6 @@ export default function ChatSidebarPanel({
           side={sidebarOpen ? "end" : "start"}
           /* Collapsed: share the nav rail divider — avoid a second gapped line. */
           showLine={sidebarOpen}
-          className={
-            sidebarOpen ? styles.chatRailEdgeOpen : styles.chatRailEdgeClosed
-          }
         />
       )}
     </div>

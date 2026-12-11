@@ -56,6 +56,36 @@ describe("ChatTitleBar", () => {
     expect(heading.parentElement).toContainElement(more);
   });
 
+  it("keeps workbench actions and workspace toggle in the title row", () => {
+    const browser = vi.fn();
+    const workspace = vi.fn();
+    render(
+      <ChatTitleBar
+        session={session}
+        title="Weekly recap"
+        onRename={noop}
+        onPin={noop}
+        onFork={noop}
+        onDelete={noop}
+        actions={<button onClick={browser}>Open browser</button>}
+        onToggleWorkspace={workspace}
+      />,
+    );
+
+    const heading = screen.getByRole("heading", { name: "Weekly recap" });
+    const titleRow = heading.closest(".mosswork-desktop-drag");
+    const browserButton = screen.getByRole("button", { name: "Open browser" });
+    const workspaceButton = screen.getByRole("button", {
+      name: "chat.threadDirectory.expand",
+    });
+    expect(titleRow).toContainElement(browserButton);
+    expect(titleRow).toContainElement(workspaceButton);
+    fireEvent.click(browserButton);
+    fireEvent.click(workspaceButton);
+    expect(browser).toHaveBeenCalledOnce();
+    expect(workspace).toHaveBeenCalledOnce();
+  });
+
   it("marks the title bar as a Wails drag region", () => {
     const { container } = render(
       <ChatTitleBar

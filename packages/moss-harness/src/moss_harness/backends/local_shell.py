@@ -20,7 +20,7 @@ from deepagents.backends import LocalShellBackend
 from deepagents.backends.protocol import ExecuteResponse
 
 from moss_harness.backends.thread_directory import active_thread_directory
-from moss_harness.runtime_env import resolve_local_execute_env
+from moss_harness.runtime_env import command_service_env, resolve_local_execute_env
 
 # Quoted absolute path, or bare absolute token (heuristic; not a full shell parser).
 # Bare tokens stop at ``:`` so path-list values are considered segment-wise.
@@ -298,7 +298,7 @@ class HarnessLocalShellBackend(LocalShellBackend):
                 stdin=subprocess.DEVNULL,
                 text=True,
                 timeout=effective_timeout,
-                env=self._env,
+                env={**self._env, **(command_service_env.get() or {})},
                 cwd=str(self._host_execute_cwd()),
             )
             return format_execute_result(result, max_output_bytes=self._max_output_bytes)

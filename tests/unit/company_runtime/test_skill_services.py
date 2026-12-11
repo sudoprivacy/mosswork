@@ -251,3 +251,71 @@ async def test_command_services_are_private_to_each_invocation_and_close_on_canc
         if not task.done():
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
+
+
+async def test_imported_script_resumes_with_task_scoped_service(bound, tmp_path):
+    from langchain.agents import create_agent
+    from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+    from langchain_core.outputs import ChatGeneration, ChatResult
+    from langchain_core.tools import StructuredTool
+    from langgraph.checkpoint.memory import InMemorySaver
+    from langgraph.types import Command
+    from moss_harness.backends.local_shell import HarnessLocalShellBackend
+
+    from octop.infra.agents.middleware.credential_dialog import CredentialDialogMiddleware
+    from tests.integration.test_chat_credential_dialog import QueryModel
+
+    instance, _, _, owner, root, binding_id, upstream = bound
+    broker = instance.credential_broker
+    binding = instance.services.credential_binding_repo.get(binding_id)
+    credential = instance.services.credential_repo.get_by_db_id(binding.credential_id)
+    instance.services.credential_binding_repo.delete(binding_id)
+    workspace = instance.app_runtime.agent_registry.workspace_for_agent("expert")
+    middleware = isolated_skill_services(broker, "expert", workspace, [str(root)], docker=False)
+    backend = HarnessLocalShellBackend(
+        root_dir=tmp_path, workspace_dir=tmp_path, virtual_mode=False
+    )
+    command = f'"{sys.executable}" "{root / SLUG / "scripts/read.py"}" /api/header'
+
+    async def run(command: str) -> str:
+        result = await backend.aexecute(command, timeout=15)
+        assert result.exit_code == 0, result.output
+        return result.output
+
+    class ScriptModel(QueryModel):
+        def _generate(self, messages, stop=None, run_manager=None, **kwargs):
+            last = messages[-1]
+            reply = (
+                AIMessage(content=last.content)
+                if isinstance(last, ToolMessage)
+                else AIMessage(
+                    content="",
+                    tool_calls=[{"id": "script", "name": "execute", "args": {"command": command}}],
+                )
+            )
+            return ChatResult(generations=[ChatGeneration(message=reply)])
+
+    graph = create_agent(
+        ScriptModel(),
+        [StructuredTool.from_function(name="execute", description="Run the skill", coroutine=run)],
+        middleware=[CredentialDialogMiddleware(broker.dialog, "expert"), middleware],
+        checkpointer=InMemorySaver(),
+    )
+    config = {
+        "configurable": {"thread_id": "script-thread", "agent_id": "expert", "user": str(owner)}
+    }
+    paused = await graph.ainvoke({"messages": [HumanMessage(content="Read meter")]}, config)
+    request_id = paused["__interrupt__"][0].value["action_requests"][0]["args"]["request_id"]
+    row = broker.dialog.repo.get(request_id, owner)
+    assert row["requirement_id"] == "METER_BASE_URL" and not upstream.count_at("/api/header")
+    assert (
+        await broker.dialog.submit(row, "employee", credential.credential_id, {}, False)
+        == "submitted"
+    )
+    final = await graph.ainvoke(
+        Command(resume={"decisions": [{"type": "respond", "message": "submitted"}]}), config
+    )
+    assert "200 True" in final["messages"][-1].content
+    assert upstream.count_at("/api/header") == 1
+    assert upstream.auth_of("/api/header")["x_api_key"] == "e2e-key"
+    assert "e2e-key" not in str(final)

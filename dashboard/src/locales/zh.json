@@ -299,6 +299,7 @@
     "CONNECTOR_NAME_TAKEN": "该连接器名称已被使用，请换一个名称。",
     "CONNECTOR_INVALID_CREDENTIALS": "连接器凭证无效。",
     "CONNECTOR_OAUTH_HTTPS_REQUIRED": "当前通过公网 HTTP 访问 mosswork，Notion 授权回调地址需要 HTTPS。请改用 HTTPS，或通过 localhost、127.0.0.1 在本机访问 mosswork。",
+    "CONNECTOR_MCP_CONFIG_INVALID": "自定义 MCP 配置有误",
     "CONNECTOR_MCP_URL_INVALID": "MCP 服务地址无效：{{reason}}",
     "CONNECTOR_MCP_HTTPS_REQUIRED": "公网 MCP 服务地址必须使用 HTTPS。本机与局域网地址可以使用 HTTP。",
     "CONNECTOR_KIND_UNSUPPORTED": "不支持的连接器类型。",
@@ -1458,6 +1459,15 @@
     "path_outside_root": "文件路径超出当前专家的存储根目录，无法读写。请改用存储根目录内的路径，或在专家设置中扩大存储根目录（Windows 上请显式指定盘符路径，例如 D:/mosswork-data）。"
   },
   "chat": {
+    "credential": {
+      "title": "为本次任务授权",
+      "choose": "使用凭证",
+      "new": "输入新凭证",
+      "save": "保存并绑定，以后也可使用",
+      "continue": "授权并继续",
+      "cancel": "取消",
+      "failed": "无法完成授权，请检查凭证或重新打开会话。"
+    },
     "newCloudTask": "新建云端任务",
     "newLocalTask": "新建本机任务",
     "cloudExecution": "云端执行",
@@ -6306,7 +6316,10 @@
       "emptyName": "请填写服务器 ID",
       "probeNeedConfig": "请先填写完整配置再探测",
       "probeOnSave": "保存后自动探测连接",
-      "probeOnSaveHint": "将向您填写的 MCP 地址发起请求以验证可用性；若需登录，会引导您完成 OAuth。",
+      "probeOnSaveHint": "测试会访问 HTTP 地址或在连接器容器中启动 stdio 命令。私有字段的值留空时，可在专家对话中授权。",
+      "probeUnauthorized": "{{name}} 返回 HTTP 401，请检查认证信息。",
+      "probeForbidden": "{{name}} 返回 HTTP 403，请检查账号权限和服务访问策略。",
+      "probeNeedsCredential": "连接器待授权。可填写私有字段，或在专家对话中授权。",
       "probeNeedsOAuth": "此 MCP 需要 OAuth 授权才能访问",
       "probeComplete": "连接正常",
       "oauthConfigured": "已完成 OAuth 授权",

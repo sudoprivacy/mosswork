@@ -531,6 +531,7 @@ class HarnessAgent:
         thread_id: str,
         decisions: list[dict[str, Any]],
         *,
+        configurable: dict[str, Any] | None = None,
         protocol: str | None = None,
     ) -> AsyncIterator[Any]:
         """Resume a paused human-in-the-loop interrupt for *thread_id*."""
@@ -539,7 +540,7 @@ class HarnessAgent:
         if resume_stream is None:
             msg = f"Protocol {proto.name!r} does not support HITL resume"
             raise ValueError(msg)
-        config: dict[str, Any] = {"configurable": {"thread_id": thread_id}}
+        config: dict[str, Any] = {"configurable": {**(configurable or {}), "thread_id": thread_id}}
         async with self._invocation():
             with session_header_scope(thread_id):
                 async for chunk in resume_stream(thread_id, decisions, config):
@@ -1243,7 +1244,8 @@ class HarnessAgent:
         # so memory_paths() scans the workspace for standard files (AGENTS.md, MEMORY.md, …).
         memory_override = None if self._config.memory == () and self.is_bootstrapped() else self._config.memory
         tools = self._build_tools()
-        middleware = self._build_middleware()
+        skills = self._workspace.skill_paths(extra=self._config.skills_dir)
+        middleware = self._build_middleware(skills)
         if self._config.todos_enabled:
             from langchain.agents.middleware import TodoListMiddleware
 
@@ -1251,7 +1253,7 @@ class HarnessAgent:
         self._base_graph = self._build_graph(
             tools=tools,
             middleware=middleware,
-            skills=self._workspace.skill_paths(extra=self._config.skills_dir),
+            skills=skills,
             memory=self._workspace.memory_paths(memory_override),
         )
         # Bound at compile time; ModelRouterMiddleware swaps on every call.
@@ -1419,7 +1421,7 @@ class HarnessAgent:
             )
             return []
 
-    def _build_middleware(self) -> list[Any]:
+    def _build_middleware(self, skills: list[str]) -> list[Any]:
         """Assemble the middleware chain in declared execution order.
 
         Order: bootstrap (front-loaded) → router → model_settings → session_header →
@@ -1446,7 +1448,7 @@ class HarnessAgent:
         if cfg.thread_workspaces:
             from moss_harness.middleware.thread_workspace import ThreadWorkspaceMiddleware
 
-            chain.insert(0, ThreadWorkspaceMiddleware(self._workspace))
+            chain.insert(0, ThreadWorkspaceMiddleware(self._workspace, skills))
 
         if cfg.tool_guard_enabled:
             from moss_harness.middleware.tool_guard import ToolGuardMiddleware
@@ -1688,7 +1690,13 @@ class HarnessAgent:
                 gp_spec["system_prompt"] = gp.system_prompt
             resolved_subagents.append({**gp_spec, "skills": skills})
         return [
-            {**spec, "middleware": [ThreadWorkspaceMiddleware(self._workspace), *spec.get("middleware", [])]}
+            {
+                **spec,
+                "middleware": [
+                    ThreadWorkspaceMiddleware(self._workspace, spec.get("skills") or ()),
+                    *spec.get("middleware", []),
+                ],
+            }
             if "runnable" not in spec and "graph_id" not in spec
             else spec
             for spec in resolved_subagents
