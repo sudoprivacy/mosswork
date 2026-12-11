@@ -97,6 +97,7 @@ model=$site/docker-compose.yml
 if [[ ! -e $model && -e $site/compose.json ]]; then model=$site/compose.json; fi
 compose=(docker compose --env-file "$envfile" -p "moss-$project" -f "$model")
 if [[ $action == status ]]; then
+  if [[ -f $site/.upgrade-state ]]; then cat -- "$site/.upgrade-state"; fi
   "${compose[@]}" ps -a
   if [[ -n $("${compose[@]}" ps -q control 2>/dev/null) ]]; then "${compose[@]}" exec -T control mosswork execution nodes; fi
   exit
@@ -112,23 +113,37 @@ if [[ $base != "$release" ]]; then
   if [[ -e $release ]]; then cmp "$base/SHA256SUMS" "$release/SHA256SUMS" || die 'Version already installed with different content'; else
     install -d "$prefix/releases"; stage=$(mktemp -d "$prefix/releases/.install.XXXXXX")
     cp -a "$base"/{compose,manifest.json,images.tsv,VERSION,clients.sha256,SHA256SUMS,README-运维.md,架构说明.md} "$base/"*.sh "$stage/"
+    # Private extraction directories may mask read bits on standalone container mounts.
+    chmod 644 "$stage/compose/"*.py
+    chmod 755 "$stage/compose/init-databases.sh"
+    if [[ -d $base/plugin-catalog ]]; then cp -a "$base/plugin-catalog" "$stage/"; fi
     if [[ -d $base/scripts ]]; then cp -a "$base/scripts" "$stage/"; fi
     mkdir "$stage/config"; cp "$base/config/"{site.env.example,customer-pg.json.example} "$stage/config/"
     mv -T "$stage" "$release"
   fi
 fi
-activate() {
-  if [[ $prefix != "$site" ]]; then
-    for item in .env docker-compose.yml installed.json deploy.lock; do
-      ln -sfnT "$site/$item" "$prefix/$item"
-    done
-  fi
-  for item in deploy.sh init.sh start.sh stop.sh status.sh upgrade.sh; do
-    [[ -x $release/$item ]] || die "Missing management script $item"
-    ln -sfnT "current/$item" "$prefix/$item"
-  done
-  ln -sfnT "$release" "$prefix/current"
+source "$base/lifecycle.sh"
+activate() { activate_release "$prefix" "$site" "$release"; }
+journal=$site/.upgrade-state
+upgrading=false
+if [[ -e $journal ]]; then
+  [[ ${MOSS_DEPLOY_LOCK_HELD:-} == 1 ]] || die "Resume upgrade.sh with the original bundle ($journal)"
+  read -r phase saved_hash expected_roles < "$journal"
+  digest=$(sha256sum "$base/SHA256SUMS")
+  [[ $phase == restore && ${digest%% *} == "$saved_hash" && -n $expected_roles ]] || die "Wrong upgrade phase or bundle"
+  upgrading=true
+fi
+upgrade_step() {
+  $upgrading || return 0
+  local temp
+  temp=$(mktemp "$journal.XXXXXX")
+  awk '$1 != "active" && $1 != "target" && $1 != "source"' "$journal" > "$temp"
+  printf 'source %s\ntarget %s\nactive %s\n' "$(basename "$(realpath "$prefix/current")")" "$version" "$1" >> "$temp"
+  if [[ ${2:-} == done ]] && ! grep -qxF "ready $1" "$temp"; then printf 'ready %s\n' "$1" >> "$temp"; fi
+  mv -fT "$temp" "$journal"
 }
+# The port, image and storage preflights can fail before any container starts.
+upgrade_step "${node:-preflight-$role}"
 free_kib() { df -Pk -- "$1" | awk 'END { print $4 }'; }
 need_space() {
   local available
@@ -245,7 +260,7 @@ if [[ $action == check ]]; then
   manage check-model "$scratch"
   probe_compose=(docker compose --env-file "$envfile" -p "moss-$project" -f "$scratch/docker-compose.yml")
   if [[ -s $model ]]; then "${compose[@]}" --profile bootstrap config --quiet; fi
-  if [[ $pg_mode == customer ]] && selected control; then pg_preflight --check; fi
+  if selected control; then pg_preflight --check; fi
   if selected web; then
     urls=$(manage worker-urls)
     role_probe web connections web "$urls"
@@ -272,7 +287,7 @@ up() {
   while ((SECONDS < deadline)); do
     state=$(docker inspect -f '{{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' "$cid")
     case $state in
-      'running healthy'|'running none') return;;
+      'running healthy') return;;
       'running starting'|'created none'|'created starting') sleep 2;;
       *) die "$target failed readiness: $state";;
     esac
@@ -284,11 +299,15 @@ if [[ $action == add-worker ]]; then
   if [[ -n $("${compose[@]}" ps -q edge 2>/dev/null) ]]; then "${compose[@]}" exec -T edge nginx -t; "${compose[@]}" exec -T edge nginx -s reload; fi
   echo "Registered $node. Transfer $site/enrollment/outbox/$node.tar and verify the site fingerprint."; exit
 fi
-if selected pg; then up pg; manage pg-ready; fi
+if selected pg; then upgrade_step pg; up pg; manage pg-ready; upgrade_step pg done; fi
+if selected control; then upgrade_step migrations; fi
 if [[ $pg_mode == customer ]] && selected control; then
   probe_compose=("${compose[@]}")
   pg_preflight --bind
   touch "$site/customer-pg.bound"
+elif selected control && ! $defer; then
+  probe_compose=("${compose[@]}")
+  pg_preflight --check
 fi
 if $defer; then [[ -e $prefix/current ]] || activate; echo waiting_init; exit; fi
 if selected control; then
@@ -299,9 +318,10 @@ if selected control; then
   if $migrate; then [[ -e $prefix/current ]] || activate; exit; fi
 fi
 for target in communication control web edge; do
-  if selected "$target"; then up "$target"; fi
+  if selected "$target"; then upgrade_step "$target"; up "$target"; upgrade_step "$target" done; fi
 done
 if selected worker; then
+  upgrade_step "$node"
   plan=$(worker_state)
   role_probe "$node" connections "$node" '{}'
   case $plan in
@@ -319,6 +339,17 @@ if selected worker; then
     *) die "Unexpected Worker deployment state";;
   esac
   [[ $(worker_state) == running ]] || die "Worker $node is not ready in Control"
+  upgrade_step "$node" done
+fi
+if $upgrading; then
+  # Older upgrade drivers invoke this new installer once per batch. The last
+  # batch may activate only after every recorded local role passed its probe.
+  if [[ ${MOSS_UPGRADE_OUTER_COMMIT:-} == 1 ]]; then exit 0; fi
+  for target in $expected_roles; do
+    grep -qxF "ready $target" "$journal" || exit 0
+  done
+  last_role=${expected_roles##* }
+  if [[ -n $node ]]; then [[ $node == "$last_role" ]] || exit 0; else selected "$last_role" || exit 0; fi
 fi
 activate
 echo "Ready: $role $node ($version)"

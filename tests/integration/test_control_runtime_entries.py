@@ -382,7 +382,20 @@ async def test_web_timezone_uses_control_when_workers_are_offline(env_admin_alic
                 assert response.status_code == 200, response.text
                 assert response.json() == {"timezone": "Pacific/Auckland"}
             assert (await web.get("/api/settings/timezone")).status_code == 401
-            assert (await web.get("/api/settings/upload", headers=admin)).status_code == 503
+            assert (await web.get("/api/settings/upload", headers=admin)).status_code == 200
+            assert (await web.get("/api/settings/hitl", headers=admin)).status_code == 503
+            provider = await web.post(
+                "/api/admin/providers", headers=admin, json={"name": "offsite", "kind": "openai"}
+            )
+            assert provider.status_code == 201, provider.text
+            assert (
+                await web.put(
+                    "/api/providers/active-model",
+                    headers=admin,
+                    json={"provider_name": "offsite", "model": "test"},
+                )
+            ).status_code == 200
+            assert (await web.get("/api/providers", headers=admin)).status_code == 200
 
 
 async def test_web_employee_form_loads_roles_and_creates_through_control(env):

@@ -57,7 +57,10 @@ def check_ports(bindings, project, containers, owned_sockets, kernel_tcp):
             continue
         with socket.socket() as probe:
             try:
+                # A recently stopped service may still have connections in TIME_WAIT.
+                probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
                 probe.bind((host, port))
+                probe.listen(1)
             except OSError as exc:
                 address = socket.inet_aton(host)[::-1].hex().upper()
                 listening = {

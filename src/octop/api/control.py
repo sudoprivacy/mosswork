@@ -1,12 +1,16 @@
 """Management HTTP surface shared by independent runtime hosts."""
 
 import os
+import re
+from functools import cache
 from pathlib import Path
 from typing import Any, Literal
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Response
+from fastapi import APIRouter, Depends, FastAPI, Header, HTTPException, Response
 from fastapi.responses import JSONResponse
+from fastapi.routing import APIRoute
 from pydantic import BaseModel, ConfigDict, Field
+from starlette.routing import compile_path
 
 from octop.api.app import _install_exception_handlers
 from octop.api.common.reads import management_read
@@ -127,7 +131,81 @@ class WorkerRequest(BaseModel):
     final_frames: list[dict[str, Any]] = Field(default_factory=list)
 
 
-def management_path(path: str) -> bool:
+@cache
+def shared_catalogs() -> list[tuple[str, APIRouter, list[tuple[re.Pattern[str], set[str]]]]]:
+    from octop.api.routers import (
+        experts,
+        plugins,
+        providers,
+        resource_market,
+        skill_market,
+        skill_packages,
+    )
+
+    # Each selected endpoint works against shared records or the packaged expert library.
+    # Copy its original FastAPI route, including dependencies, methods and response contract.
+    groups = [
+        ("/api", plugins.router, {"get_plugin_deployment", "list_plugins"}),
+        (
+            "/api/providers",
+            providers.router,
+            {
+                "list_provider_presets",
+                "list_resolved_models",
+                "get_active_model",
+                "set_active_model",
+                "list_providers",
+            },
+        ),
+        (
+            "/api/admin/providers",
+            providers.admin_router,
+            {
+                "admin_list_providers",
+                "admin_create_provider",
+                "admin_patch_provider",
+                "admin_delete_provider",
+            },
+        ),
+        (
+            "/api",
+            settings.router,
+            {"get_upload_settings", "get_captcha_settings", "put_captcha_settings"},
+        ),
+        ("/api", resource_market.router, {"resources", "detail", "listing", "recommend"}),
+        ("/api", skill_packages.router, {"list_skill_packages"}),
+        ("/api", skill_market.router, {"catalog"}),
+        (
+            "/api",
+            experts.router,
+            {"list_experts", "list_expert_hub", "get_expert_hub_item", "local_expert_catalog"},
+        ),
+    ]
+    result = []
+    for prefix, router, names in groups:
+        selected = [r for r in router.routes if isinstance(r, APIRoute) and r.name in names]
+        missing = names - {route.name for route in selected}
+        if missing:
+            raise ValueError(f"Missing Control routes: {sorted(missing)}")
+        matches = [
+            (
+                compile_path(prefix + r.path.replace("{provider_id}", "{provider_id:int}"))[0],
+                r.methods or set(),
+            )
+            for r in selected
+        ]
+        result.append((prefix, APIRouter(routes=list(selected)), matches))
+    return result
+
+
+def management_path(path: str, method: str = "GET") -> bool:
+    path = path.rstrip("/")
+    if any(
+        method in methods and pattern.fullmatch(path)
+        for _, _, matches in shared_catalogs()
+        for pattern, methods in matches
+    ):
+        return True
     return path in {"/api/setup/status", "/api/identity/status", "/api/settings/timezone"} or any(
         path == prefix or path.startswith(prefix + "/")
         for prefix in (
@@ -156,6 +234,8 @@ def build_control_app(server: Any) -> FastAPI:
     )
     app.include_router(executions.router, prefix="/api/executions")
     app.include_router(control_history.router, prefix="/api")
+    for prefix, catalog, _ in shared_catalogs():
+        app.include_router(catalog, prefix=prefix)
     app.add_api_route("/api/setup/status", setup.status, methods=["GET"])
     app.add_api_route(
         "/api/settings/timezone",

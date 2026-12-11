@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import AsyncIterator
 from contextlib import suppress
 from typing import Any, cast
+from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import StreamingResponse
@@ -65,6 +66,17 @@ async def realtime(websocket: WebSocket) -> None:
     server = websocket.app.state.mosswork_server
     # Exact public origin: no caller-supplied forwarded identity or origin headers.
     expected = f"{'https' if websocket.url.scheme == 'wss' else 'http'}://{websocket.headers.get('host', '')}"
+    if getattr(server, "role", None) == "web" and server.services.config.company_url:
+        public = urlsplit(server.services.config.company_url)
+        # Browsers omit default ports from both Host and Origin.
+        authority = public.netloc.lower()
+        if public.port == (443 if public.scheme == "https" else 80):
+            authority = authority.rsplit(":", 1)[0]
+        host = websocket.headers.get("host", "").lower()
+        if host not in {authority, public.netloc.lower()}:
+            await websocket.close(code=1008)
+            return
+        expected = f"{public.scheme}://{authority}"
     if websocket.headers.get("origin") != expected:
         await websocket.close(code=1008)
         return

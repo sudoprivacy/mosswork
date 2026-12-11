@@ -121,6 +121,24 @@ def test_port_collision_and_published_port_ownership(helpers):
         )
 
 
+@pytest.mark.skipif(os.name != "posix", reason="POSIX socket reuse semantics")
+def test_port_preflight_after_a_listener_with_recent_connections_stops(helpers):
+    checks, _ = helpers
+    host = "127.0.0.1"
+    with socket.socket() as listener:
+        listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        listener.bind((host, 0))
+        listener.listen()
+        port = listener.getsockname()[1]
+        with socket.create_connection((host, port), timeout=3) as client:
+            accepted, _ = listener.accept()
+            accepted.close()
+            assert client.recv(1) == b""
+        with pytest.raises(ValueError, match="cannot bind"):
+            checks.check_ports([(NODE, host, port)], COMPOSE[0], [], {}, [])
+    checks.check_ports([(NODE, host, port)], COMPOSE[0], [], {}, [])
+
+
 def test_pgdata_and_worker_volume_protection(helpers, tmp_path, monkeypatch):
     _, manage = helpers
     site = tmp_path / "site"
@@ -251,6 +269,9 @@ def test_combined_and_incremental_roles_keep_existing_site(helpers, tmp_path, mo
     assert model_path.read_text().startswith("name: moss-office\nservices:\n")
     pg_model = yaml.safe_load(model_path.read_bytes())
     assert list(pg_model["services"]) == ["pg"]
+    pg_probe = pg_model["services"]["pg"]["healthcheck"]["test"][1]
+    assert "-h pg -U mosswork_app -d mosswork " in pg_probe
+    assert "-h pg -U im_app -d mosswork_im " in pg_probe
     assert model_path.stat().st_mode & 0o777 == 0o600
     # Simulate the source layout of a previous JSON-only installation.
     (site / "compose.json").write_text(json.dumps({"services": pg_model["services"]}))
@@ -264,7 +285,15 @@ def test_combined_and_incremental_roles_keep_existing_site(helpers, tmp_path, mo
     services = yaml.safe_load(model_path.read_bytes())["services"]
     assert services == json.loads((site / "compose.json").read_bytes())["services"]
     assert services["pg"] == pg_model["services"]["pg"]
-    assert set(services) == {"pg", "initialize", "im-migrate", "control", "web", NODE}
+    assert set(services) == {
+        "pg",
+        "pg-preflight",
+        "initialize",
+        "im-migrate",
+        "control",
+        "web",
+        NODE,
+    }
     assert json.loads((site / "installed.json").read_bytes()) == ["pg", "control", "web", NODE]
     assert [
         name for name, svc in services.items() if any("docker.sock:" in v for v in svc["volumes"])

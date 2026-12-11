@@ -1494,10 +1494,10 @@ class AgentManager:
 
     def find_agents_using_provider(self, provider_name: str) -> list[dict[str, str]]:
         """Return agents referencing *provider_name* in config or default_model."""
-        return self._providers.find_agents_using_provider(
-            agent_repo=self._repos.agent_repo,
-            get_config=self.get_config,
-            provider_name=provider_name,
+        from octop.infra.agents.providers.store import find_agents_using_provider
+
+        return find_agents_using_provider(
+            agent_repo=self._repos.agent_repo, provider_name=provider_name
         )
 
     def find_agents_using_storage_backend(self, backend_name: str) -> list[dict[str, str]]:

@@ -2,6 +2,21 @@
 # Shared by start.sh, stop.sh, status.sh and upgrade.sh.
 die() { echo "$*" >&2; exit 1; }
 
+activate_release() {
+  local prefix=$1 site=$2 release=$3 item
+  if [[ $prefix != "$site" ]]; then
+    for item in .env docker-compose.yml installed.json deploy.lock; do
+      ln -sfnT "$site/$item" "$prefix/$item"
+    done
+  fi
+  for item in deploy.sh init.sh start.sh stop.sh status.sh upgrade.sh; do
+    [[ -x $release/$item ]] || die "Missing management script $item"
+    ln -sfnT "current/$item" "$prefix/$item"
+  done
+  ln -sfnT "$release" "$prefix/.current-next"
+  mv -Tf -- "$prefix/.current-next" "$prefix/current"
+}
+
 usage() {
   local extra=''
   case $action in
@@ -125,12 +140,14 @@ upgrade_local() {
     # A completed release can be retried without draining a ready worker again.
     phase=restore
   fi
-  write_record "$journal" "$phase $record"
+  if [[ ! -f $journal ]]; then write_record "$journal" "$phase $record"; fi
   if [[ $phase == stop ]]; then
     stop_local
     write_record "$journal" "restore $record"
   fi
+  export MOSS_UPGRADE_OUTER_COMMIT=1
   restore_local "$source/deploy.sh"
+  activate_release "$prefix" "$site" "$target"
   [[ $(realpath -- "$prefix/current") == "$target" ]] || die "Installer did not activate $version"
   rm -- "$journal"
   echo "Ready: $project ($version)"
@@ -199,7 +216,10 @@ lifecycle_main() {
   case $action in
     status)
       echo "$project $current_version ($prefix): ${roles[*]}"
-      if [[ -f $journal ]]; then echo "Upgrade in progress: $journal"; fi
+      if [[ -f $journal ]]; then
+        echo "Upgrade in progress: $journal"
+        cat -- "$journal"
+      fi
       "${compose[@]}" ps -a "${roles[@]}"
       if [[ " ${services[*]} " == *' control '* ]]; then
         id=$(service_id control)

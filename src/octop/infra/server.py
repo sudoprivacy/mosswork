@@ -525,12 +525,22 @@ class MossworkServer:
         self.subagent_catalog = SubagentCatalog(default_package_root())
         self.subagent_catalog.refresh()
 
-        self.plugin_manager = PluginManager(
-            plugins_dir=self.paths.plugins_dir,
-            config_path=self.paths.config,
-        )
-        if self.role == "monolith":
-            self.plugin_manager.seed_bundled()
+        from octop.infra.agents.plugins.delivery import use_dependencies
+
+        managed_plugins = self.paths.root / "plugin-releases" / "current"
+        if self.role == "worker" and managed_plugins.is_symlink():
+            release = managed_plugins.resolve(strict=True)
+            use_dependencies(release)
+            self.plugin_manager = PluginManager(
+                plugins_dir=release / "plugins", config_path=release / "policy.json"
+            )
+        else:
+            self.plugin_manager = PluginManager(
+                plugins_dir=self.paths.plugins_dir,
+                config_path=self.paths.config,
+            )
+            if self.role == "monolith":
+                self.plugin_manager.seed_bundled()
         self.plugin_manager.load_installed(install_deps=self.role == "monolith")
 
         import time  # noqa: PLC0415

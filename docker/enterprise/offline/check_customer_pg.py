@@ -95,19 +95,35 @@ if __name__ == "__main__":
     action.add_argument("--bind", action="store_true")
     parser.add_argument("--bound", action="store_true")
     args = parser.parse_args()
+    customer = bool(os.environ.get("MOSSWORK_OFFLINE_PG_FINGERPRINT"))
     urls = {
-        purpose: Path(os.environ[var]).read_text().strip()
+        purpose: Path(os.environ[var + "_FILE"]).read_text().strip()
+        if customer
+        else os.environ[var]
         for purpose, var in (
-            ("business", "MOSSWORK_DATABASE_URL_FILE"),
-            ("communication", "MOSSWORK_IM_DATABASE_URL_FILE"),
+            ("business", "MOSSWORK_DATABASE_URL"),
+            ("communication", "MOSSWORK_IM_DATABASE_URL"),
         )
     }
     try:
-        check_databases(
-            urls, os.environ["MOSSWORK_OFFLINE_PG_FINGERPRINT"], bind=args.bind, bound=args.bound
-        )
+        if customer:
+            check_databases(
+                urls,
+                os.environ["MOSSWORK_OFFLINE_PG_FINGERPRINT"],
+                bind=args.bind,
+                bound=args.bound,
+            )
+        else:
+            for purpose, url in urls.items():
+                try:
+                    with psycopg.connect(url, connect_timeout=5) as conn:
+                        conn.execute("SELECT 1").fetchone()
+                except psycopg.Error as exc:
+                    raise DatabaseCheckError(
+                        f"{purpose}: database connection failed ({type(exc).__name__})"
+                    ) from None
     except DatabaseCheckError as exc:
         raise SystemExit(str(exc)) from None
     except psycopg.Error as exc:
         raise SystemExit(f"Failed to record database binding ({type(exc).__name__})") from None
-    print("Customer PostgreSQL business and communication databases verified")
+    print("PostgreSQL business and communication databases verified")

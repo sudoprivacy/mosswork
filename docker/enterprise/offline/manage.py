@@ -221,7 +221,7 @@ def main():
         # Only the source roles need a probe container. Keep generated files transient.
         scratch = Path(args[0])
         sources = [target for target in selected if target == "web" or target in workers]
-        if settings["PG_MODE"] == "customer" and "control" in selected:
+        if "control" in selected:
             sources.append("control")
         for target in sources:
             if target in prior and target in workers:

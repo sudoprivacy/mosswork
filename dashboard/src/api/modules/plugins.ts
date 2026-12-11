@@ -87,7 +87,28 @@ export interface MarketPlugin {
   error?: string;
 }
 
+export interface PluginDeployment {
+  managed: boolean;
+  nodes: {
+    node: string;
+    online: boolean;
+    reported: boolean;
+    set: string | null;
+    plugins: {
+      id: string;
+      version: string | null;
+      enabled: boolean;
+      loaded: boolean;
+      sha256: string;
+    }[];
+  }[];
+}
+
 export const pluginsApi = {
+  deployment(): Promise<PluginDeployment> {
+    return request<PluginDeployment>("/plugins/deployment");
+  },
+
   list(): Promise<InstalledPlugin[]> {
     return request<InstalledPlugin[]>("/plugins");
   },

@@ -129,6 +129,7 @@ class ControlProcess(ManagementProcess):
     role = "control"
 
     def __init__(self, home: Path) -> None:
+        from octop.infra.agents.experts.catalog import ExpertCatalog, default_library_root
         from octop.infra.auth.ldap.service import LdapAuthService
         from octop.infra.auth.ldap.throttle import LdapBindThrottle
         from octop.infra.auth.sso.service import SsoService
@@ -136,6 +137,10 @@ class ControlProcess(ManagementProcess):
         from octop.infra.users.source_publication import SourcePublication
 
         super().__init__(home)
+        self.expert_catalog = ExpertCatalog(
+            default_library_root(), extra_roots=[self.paths.expert_market_dir]
+        )
+        self.expert_catalog.refresh()
         self.ldap_service = LdapAuthService(self.services, self.user_manager)
         self.ldap_bind_throttle = LdapBindThrottle(
             max_attempts=self.config.login_max_attempts,

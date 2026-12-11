@@ -8,14 +8,18 @@ from urllib.parse import urlsplit
 from provisioning import STATE, atomic, encode, fingerprint, material, require
 
 
-def health(url):
+def health_command(command):
     return {
-        "test": ["CMD", "curl", "-fsS", url + "/api/health/ready"],
+        "test": command,
         "interval": "5s",
         "timeout": "4s",
         "retries": 36,
         "start_period": "20s",
     }
+
+
+def health(url):
+    return health_command(["CMD", "curl", "-fsS", url + "/api/health/ready"])
 
 
 def proxy(settings, role_root):
@@ -252,20 +256,19 @@ def render(settings, targets, root, bundle, images, gid, *, check_only=False):
                     "profiles": ["bootstrap"],
                 }
                 im_env, im_volumes = pg_connection(settings, value, files, "communication")
-                if settings["PG_MODE"] == "customer":
-                    services["pg-preflight"] = {
-                        "image": service["image"],
-                        "pull_policy": "never",
-                        "user": "1000:1000",
-                        "environment": {**business_env, **im_env},
-                        "volumes": [
-                            *business_volumes,
-                            *im_volumes,
-                            f"{bundle}/compose/check_customer_pg.py:/check_customer_pg.py:ro",
-                        ],
-                        "command": ["python", "/check_customer_pg.py", "--check"],
-                        "profiles": ["bootstrap"],
-                    }
+                services["pg-preflight"] = {
+                    "image": service["image"],
+                    "pull_policy": "never",
+                    "user": "1000:1000",
+                    "environment": {**business_env, **im_env},
+                    "volumes": [
+                        *business_volumes,
+                        *im_volumes,
+                        f"{bundle}/compose/check_customer_pg.py:/check_customer_pg.py:ro",
+                    ],
+                    "command": ["python", "/check_customer_pg.py", "--check"],
+                    "profiles": ["bootstrap"],
+                }
                 services["im-migrate"] = {
                     "image": images["im"]["ref"],
                     "pull_policy": "never",
@@ -286,7 +289,11 @@ def render(settings, targets, root, bundle, images, gid, *, check_only=False):
             service.update(
                 ports=[settings["PG_ENDPOINT"] + ":5432"],
                 healthcheck={
-                    "test": ["CMD", "pg_isready", "-U", "mosswork_bootstrap", "-d", "postgres"],
+                    "test": [
+                        "CMD-SHELL",
+                        "PGPASSWORD=$$MOSSWORK_APP_PASSWORD psql -X -w -h pg -U mosswork_app -d mosswork -Atqc 'SELECT 1' >/dev/null && "
+                        "PGPASSWORD=$$IM_APP_PASSWORD psql -X -w -h pg -U im_app -d mosswork_im -Atqc 'SELECT 1' >/dev/null",
+                    ],
                     "interval": "3s",
                     "timeout": "3s",
                     "retries": 40,
@@ -315,9 +322,26 @@ def render(settings, targets, root, bundle, images, gid, *, check_only=False):
                 **im_env,
                 MOSSWORK_IM_MEDIA_ROOT="/data/media",
             )
+            service["healthcheck"] = health_command(
+                ["CMD", "/usr/local/bin/im-server", "--healthcheck"]
+            )
             service["ports"] = [settings["IM_ENDPOINT"] + ":8090"]
         else:
             proxy(settings, folder)
+            address = settings["PUBLIC_URL"].rstrip("/")
+            public = urlsplit(address)
+            port = public.port or (443 if public.scheme == "https" else 80)
+            ca = "--cacert /tls/public-cert.pem " if public.scheme == "https" else ""
+            service["healthcheck"] = health_command(
+                [
+                    "CMD-SHELL",
+                    "nginx -t && curl --noproxy '*' --fail --silent --show-error --max-time 3 "
+                    + ca
+                    + f"--resolve {public.hostname}:{port}:{settings['EDGE_IP']} "
+                    + f"{address}/api/health/ready"
+                    + """ | grep -Fq '"web":true'""",
+                ]
+            )
             service.update(network_mode="host", entrypoint=["nginx"], command=["-g", "daemon off;"])
             volumes.append(f"{folder}/nginx:/etc/nginx/conf.d:ro")
             tls = STATE / "tls"

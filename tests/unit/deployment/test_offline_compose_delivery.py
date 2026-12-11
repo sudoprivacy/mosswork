@@ -30,9 +30,15 @@ FETCH = ROOT / "tools/fetch-bundle.sh"
 JOBS = yaml.safe_load((ROOT / ".github/workflows/mosswork-release.yml").read_bytes())["jobs"]
 
 
-def run(args, cwd, **env):
+def run(args, cwd, *, umask=-1, **env):
     return subprocess.run(
-        args, cwd=cwd, env={**os.environ, **env}, text=True, capture_output=True, timeout=30
+        args,
+        cwd=cwd,
+        env={**os.environ, **env},
+        text=True,
+        capture_output=True,
+        timeout=30,
+        umask=umask,
     )
 
 
@@ -104,6 +110,7 @@ def test_package_contents_identity_and_failure_cleanup(tmp_path, fault):
     result = run(
         ["bash", ROOT / "tools/package_offline_compose.sh", TAG, "a" * 40, "b" * 64, cache, out],
         tmp_path,
+        umask=0o077,
     )
     assert not list(out.glob(".pack.*"))
     if fault:
@@ -112,6 +119,11 @@ def test_package_contents_identity_and_failure_cleanup(tmp_path, fault):
     else:
         success(result)
         with tarfile.open(out / NAME) as archive:
+            for helper in ("initialize.py", "check_customer_pg.py", "restore_monolith.py"):
+                assert (
+                    archive.getmember(f"{NAME.removesuffix('.tar.gz')}/compose/{helper}").mode
+                    & 0o004
+                )
             archive.extractall(out, filter="data")
         bundle = out / NAME.removesuffix(".tar.gz")
         success(run(["sha256sum", "-c", "SHA256SUMS"], bundle))

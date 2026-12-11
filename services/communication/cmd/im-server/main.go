@@ -21,7 +21,20 @@ import (
 
 func main() {
 	migrate := flag.Bool("migrate", false, "apply communication migrations and exit")
+	healthcheck := flag.Bool("healthcheck", false, "check local HTTP and database readiness")
 	flag.Parse()
+	if *healthcheck {
+		client := &http.Client{Timeout: 3 * time.Second, Transport: &http.Transport{}}
+		response, err := client.Get("http://127.0.0.1:8090/healthz")
+		if err != nil {
+			os.Exit(1)
+		}
+		response.Body.Close()
+		if response.StatusCode != http.StatusOK {
+			os.Exit(1)
+		}
+		return
+	}
 	log := observability.NewLogger("info", os.Stdout)
 	cfg, e := config.Load()
 	if e != nil {

@@ -67,7 +67,7 @@ def test_signed_credentials_match_external_role_compose(tmp_path, monkeypatch):
     roles = ["communication", "control", "web", "edge"]
     images = {kind: {"ref": "fixture:" + kind} for kind in ("app", "im", "edge")}
     services = renderer.render(settings, roles, root, tmp_path, images, "123")["services"]
-    assert set(services) == {*roles, "im-migrate", "initialize"}
+    assert set(services) == {*roles, "im-migrate", "initialize", "pg-preflight"}
     for role in ("web", "control", "initialize", "communication", "im-migrate"):
         im = role in ("communication", "im-migrate")
         key = "MOSSWORK_IM_DATABASE_URL" if im else "MOSSWORK_DATABASE_URL"

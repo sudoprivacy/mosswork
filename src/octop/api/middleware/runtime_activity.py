@@ -43,7 +43,7 @@ class RuntimeActivityMiddleware:
         if distributed and scope["type"] == "http":
             from octop.api.control import management_path
 
-            if management_path(path):
+            if management_path(path, method):
                 await JSONResponse({"detail": "Not Found"}, status_code=404)(scope, receive, send)
                 return
         if scope["type"] == "websocket":

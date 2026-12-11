@@ -740,11 +740,25 @@ class ExecutionRepo:
                 ).fetchone()
             )
 
+    def record_plugin_report(self, node: str, incarnation: str, report: dict[str, Any]) -> None:
+        with self._transaction(notify=False) as (conn, now):
+            self._node(conn, now, node, incarnation, ready=True)
+            conn.execute(
+                "INSERT INTO settings(key, value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                (
+                    "execution.plugin-report." + node,
+                    json.dumps({**report, "incarnation": incarnation}),
+                ),
+            )
+
     def runtime_revision(self) -> str:
         """Digest small shared configuration tables; secrets never leave the repository."""
         digest = hashlib.sha256()
         with self.db.connect() as conn:
             for table in ("providers", "settings", "connectors", "skill_packages"):
+                query = f"SELECT * FROM {table}"
+                if table == "settings":
+                    query += " WHERE key NOT LIKE 'execution.plugin-report.%'"
                 rows = sorted(
                     wire(
                         {
@@ -754,7 +768,7 @@ class ExecutionRepo:
                             for key, value in dict(row).items()
                         }
                     )
-                    for row in conn.execute(f"SELECT * FROM {table}").fetchall()
+                    for row in conn.execute(query).fetchall()
                 )
                 digest.update(wire(rows, limit=16 * MAX_PAYLOAD).encode())
         return digest.hexdigest()

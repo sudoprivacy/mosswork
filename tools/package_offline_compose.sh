@@ -18,7 +18,14 @@ dest=$scratch/$name
 mkdir -p "$dest"/{images,compose,config,desktop-clients}
 cp "$source_dir/offline/"*.sh "$source_dir/offline/"{README-运维.md,架构说明.md} "$dest/"
 cp "$source_dir/offline/config/"{site.env.example,customer-pg.json.example} "$dest/config/"
+mkdir -p "$dest/plugin-catalog/plugins"
+for manifest in "$source_dir"/../../src/octop/infra/agents/plugins/bundled/*/plugin.yaml; do
+  cp -R "$(dirname -- "$manifest")" "$dest/plugin-catalog/plugins/"
+done
+find "$dest/plugin-catalog" -type d -name __pycache__ -prune -exec rm -rf -- {} +
 cp "$source_dir/offline/"*.py "$source_dir/init-databases.sh" "$dest/compose/"
+# These public helpers are bind-mounted into containers running as an unprivileged UID.
+chmod 644 "$dest/compose/"*.py
 chmod 755 "$dest/"*.sh "$dest/compose/init-databases.sh"
 printf '%s\n' "$version" > "$dest/VERSION"
 cp "$cache/images.tsv" "$dest/"
@@ -46,6 +53,17 @@ import tarfile
 root = Path(sys.argv[1])
 version, revision, digest = sys.argv[2:]
 roles = {"app", "im", "pg", "edge"}
+catalog = root / "plugin-catalog"
+with (catalog / "CATALOG.md").open("w", encoding="utf-8") as index:
+    for directory in sorted((catalog / "plugins").iterdir()):
+        files = {p.relative_to(directory).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
+                 for p in directory.rglob("*") if p.is_file()}
+        encoded = (json.dumps(files, sort_keys=True, separators=(",", ":")) + "\n").encode()
+        print(f"## {directory.name}\n\nSHA-256 `{hashlib.sha256(encoded).hexdigest()}`\n", file=index)
+        for filename in ("plugin.yaml", "requirements.txt"):
+            if filename in files:
+                print(f"{filename}\n\n```\n{(directory / filename).read_text().rstrip()}\n```\n", file=index)
+
 images = {}
 for line in (root / "images.tsv").read_text().splitlines():
     fields = line.split()
