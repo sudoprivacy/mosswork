@@ -128,7 +128,9 @@ it("uses account portraits and job titles in recent chats, the header and messag
   expect(
     view.container.querySelector('img[src="/api/users/2/avatar?v=1"]'),
   ).toBeNull();
-  expect(view.container.querySelectorAll(".lucide-briefcase")).toHaveLength(3);
+  expect(
+    view.container.querySelectorAll('svg[data-avatar-artwork="business"]'),
+  ).toHaveLength(3);
   fireEvent.change(
     screen.getByPlaceholderText("communication.searchConversations"),
     { target: { value: "研发负责人" } },

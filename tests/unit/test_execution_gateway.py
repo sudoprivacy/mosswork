@@ -63,8 +63,15 @@ def test_steer_continuation_gets_a_new_execution_key():
     )
     continuation = _continuation_inbound(original, text="continue")
     assert continuation.metadata["client_request_id"] != "original"
+    assert continuation.metadata["request_id"] == "original"
     assert continuation.metadata["thread_id"] == "one"
     assert original.metadata["client_request_id"] == "original"
+    next_continuation = _continuation_inbound(continuation, text="continue again")
+    assert (
+        next_continuation.metadata["client_request_id"]
+        != continuation.metadata["client_request_id"]
+    )
+    assert next_continuation.metadata["request_id"] == "original"
 
 
 async def test_model_budget_settles_usage_and_keeps_unknown_requests_reserved(setup):
