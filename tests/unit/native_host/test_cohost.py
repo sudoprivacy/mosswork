@@ -155,6 +155,21 @@ async def test_spawned_or_retired_execution_is_not_ready(state: str) -> None:
 
 
 @pytest.mark.asyncio
+async def test_only_exact_prepared_resume_can_pass_before_original_load() -> None:
+    f = Harness()
+    del f.snapshot["durable_session_id"]
+    f.snapshot.update(state="warming_up", prepared_resume_session_id="durable-session")
+    await f.host.check_prepared_session_load(f.binding, admit=True)
+    with pytest.raises(HostUnavailable):
+        await f.host.check_current(f.binding)
+    f.snapshot["prepared_resume_session_id"] = "another-session"
+    with pytest.raises(HostUnavailable):
+        await f.host.check_prepared_session_load(f.binding, admit=True)
+    f.snapshot.update(state="ready", durable_session_id="durable-session")
+    await f.host.check_admission(f.binding)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "field",
     [

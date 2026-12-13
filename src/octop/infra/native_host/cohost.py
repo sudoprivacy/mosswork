@@ -83,7 +83,8 @@ class _Session(BaseModel):
     session_id: str = Field(min_length=1)
     agent_id: str = Field(min_length=1)
     owner_id: str = Field(min_length=1)
-    durable_session_id: str = Field(min_length=1)
+    durable_session_id: str | None = Field(default=None, min_length=1)
+    prepared_resume_session_id: str | None = Field(default=None, min_length=1)
     workspace_path: str = Field(min_length=1)
     state: Literal["registered", "warming_up", "ready", "busy", "awaiting_input", "terminated"]
     session_endpoint: _Endpoint
@@ -134,6 +135,9 @@ class CohostRuntimeHost(NativeHostPort):
         self._assert_admission = assert_admission
 
     async def check_current(self, binding: HostBinding) -> None:
+        await self._check_current(binding, preparing_load=False)
+
+    async def _check_current(self, binding: HostBinding, *, preparing_load: bool) -> None:
         if binding != self._binding:
             raise PermissionError("Execution does not belong to this host binding")
         try:
@@ -151,11 +155,20 @@ class CohostRuntimeHost(NativeHostPort):
                 raise PermissionError("Execution does not belong to the bound owner and Agent")
             expected = self._execution.endpoint
             endpoint = snapshot.session_endpoint
+            active = (
+                snapshot.durable_session_id == binding.native.durable_session_id
+                and snapshot.state in {"ready", "busy", "awaiting_input"}
+            )
+            prepared = (
+                preparing_load
+                and snapshot.state == "warming_up"
+                and snapshot.durable_session_id is None
+                and snapshot.prepared_resume_session_id == binding.native.durable_session_id
+            )
             if (
                 snapshot.session_id != self._execution.process_id
-                or snapshot.durable_session_id != binding.native.durable_session_id
                 or snapshot.workspace_path != self._execution.workspace_path
-                or snapshot.state not in {"ready", "busy", "awaiting_input"}
+                or not (active or prepared)
                 or endpoint.channel_id != expected.channel_id
                 or endpoint.agent != expected.agent
                 or endpoint.controller != expected.controller
@@ -171,11 +184,22 @@ class CohostRuntimeHost(NativeHostPort):
             raise HostUnavailable("Current cohost execution is unavailable") from None
 
     async def check_admission(self, binding: HostBinding) -> None:
-        await self.check_current(binding)
+        await self._check_admission(binding, preparing_load=False)
+
+    async def check_prepared_session_load(
+        self, binding: HostBinding, *, admit: bool = False
+    ) -> None:
+        if admit:
+            await self._check_admission(binding, preparing_load=True)
+        else:
+            await self._check_current(binding, preparing_load=True)
+
+    async def _check_admission(self, binding: HostBinding, *, preparing_load: bool) -> None:
+        await self._check_current(binding, preparing_load=preparing_load)
         try:
             await _require_completion(self._assert_admission(binding, self._execution))
         except PermissionError:
             raise PermissionError("Current cohost admission denied") from None
         except Exception:
             raise HostUnavailable("Current cohost admission is unavailable") from None
-        await self.check_current(binding)
+        await self._check_current(binding, preparing_load=preparing_load)

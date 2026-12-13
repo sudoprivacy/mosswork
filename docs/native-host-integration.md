@@ -17,6 +17,13 @@ repairs until replacement acceptance. Its `start_session_v1` without `spawn_spec
 is a reference path, not the selected replacement launch. The consumer names
 below do not establish an installed or qualified cluster provider.
 
+For a node-managed subprocess, the trusted provider can resolve the original
+binding with `resolve_trusted_host(..., preparing_load=True)`. A native
+`prepared_resume_session_id` on the original warming-up channel authorizes only
+the exact pending load, after the existing owner, placement and admission
+assertions. Once the engine replies, the ordinary ready check requires the
+established `durable_session_id` before admitting subsequent work.
+
 ## Implemented consumers
 
 `infra/native_host/context.py` and `cohost.py` reuse the context and snapshot
