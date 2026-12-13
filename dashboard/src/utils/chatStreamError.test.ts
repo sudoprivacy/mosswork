@@ -12,6 +12,21 @@ const t = ((key: string) => `translated:${key}`) as unknown as (
 ) => string;
 
 describe("classifyChatStreamError", () => {
+  it.each([
+    ["CREDIT_EXHAUSTED", "stream_errors.credit_exhausted"],
+    ["server_tool_denied", "stream_errors.tool_forbidden"],
+    ["CREDIT_STREAM_LIMIT", "apiErrors.CREDIT_STREAM_LIMIT"],
+    ["MODEL_PRICING_MISSING", "apiErrors.MODEL_PRICING_MISSING"],
+  ])("uses the structured %s for notices, messages and actions", (code, key) => {
+    const message = "HTTP 403: the company declined this request";
+    expect(classifyChatStreamError(message, code)).toBe(key);
+    expect(formatChatStreamError(message, t, { code })).toBe(
+      `translated:${key}`,
+    );
+    expect(formatChatStreamError("", t, { code })).toBe(`translated:${key}`);
+    expect(chatStreamErrorAction(message, code)).toBeNull();
+  });
+
   it("classifies StreamChunkTimeoutError retry text as stream_stall", () => {
     const msg =
       "Model call failed after 3 attempts with StreamChunkTimeoutError: " +

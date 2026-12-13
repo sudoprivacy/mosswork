@@ -47,21 +47,21 @@ docker compose --env-file docker/event.env -f docker/docker-compose.event.yml --
 
 ## 计费参数
 
-- 并发流式上限 `MOSSWORK_CREDIT_MAX_CONCURRENT_STREAMS` 会被限制在 2–3，默认 3。计数在单个进程内，多 worker 时每个进程各自计数。
+- 并发流式上限 `MOSSWORK_CREDIT_MAX_CONCURRENT_STREAMS` 会被限制在 2–3，默认 3。同一账号的 Web 和桌面请求在数据库中共用并发名额。流关闭时释放，断线的 worker 停止续租后名额自动回收。
 - 最低可用余额 `MOSSWORK_CREDIT_MIN_BALANCE_MICRO` 默认 50000（¥0.05）。
 - 负向调账余额不足时默认拒绝。`MOSSWORK_CREDIT_ADJUST_ALLOW_PARTIAL=1` 时按实扣记账。
 - 手输明文 `voucher_code` 直接核销尚未领取的券，默认允许（`MOSSWORK_PROMO_ALLOW_DIRECT_CODE_REDEEM=true`），与当前兑换接口行为一致。设为 `0` / `false` 后，`POST /api/credits/redeem` 对 `unclaimed` 券返回 `DIRECT_CODE_REDEEM_DISABLED`，必须先在活动页领取。已经领取、属于当前账号的券仍可兑换。
 
-短信发送会写入 `phone_sms_sends.status`（`ok` / `failed` / `pending`）。发送失败保留失败记录并删掉未使用的验证码，失败次数不计入每小时成功发送上限。对账看板的短信发送成功率是 `ok / (ok + failed)`，与所选活动无关。
+短信发送会写入 `phone_sms_sends.status`（`ok` / `failed` / `pending`）。发送失败保留失败记录并删掉未使用的验证码，失败次数不计入每小时成功发送上限。对账看板的短信发送成功率是 `ok / (ok + failed)`；选择活动时按发码所属活动统计。旧版没有记录活动归属的短信只计入全局。
 
 对账 Excel 文件名为 `reconciliation_{slug}_{YYYYMMDD}.xlsx`，日期按服务器时区。不指定活动时为 `reconciliation_all_{YYYYMMDD}.xlsx`。
 
-Schema 041 只给 `phone_sms_sends` 增加 `status`。已经执行过的 040 不要再改。
+Schema 041 增加短信投递状态。042 记录原始计费快照、扣费状态、插件预留、并发租约和短信活动归属。模型调用有独立用量编号，补扣沿用快照价格。对账页会列出待结算及需人工核对的记录。
 
 ## 上线前确认
 
 1. 腾讯云短信签名和模板已审核通过。
 2. Turnstile 站点密钥与服务端密钥属于同一站点，且 `TURNSTILE_MOCK` 在生产为 `0`。
-3. `MOSSWORK_COMPANY_URL` 与实际访问域名一致，制卡包里的 `qr_url` 抽检 3 张后作废。
+3. 将 `MOSSWORK_COMPANY_URL` 设为正式域名。面向客户导出二维码 ZIP，每份凭证对应一张独立 PNG，客户自行设计制作卡片。运营 CSV 含明文兑换码，留在运营侧。发放前抽检 3 张测试码并作废。
 4. 已为活动模型写入人民币单价；未定价模型对活动用户返回 `MODEL_PRICING_MISSING`。
-5. 空库执行 PostgreSQL 040 迁移，并从已有 039 版本库升级后再抽查领券与扣费。
+5. 在空库及升级前数据库副本上运行迁移至 042，抽查领券、消费流水和对账差额。

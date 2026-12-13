@@ -18,6 +18,7 @@ import {
   apiErrorMessage,
   isNotFoundApiError,
   parseApiError,
+  smsCooldownSeconds,
 } from "../../utils/apiError";
 import loginStyles from "../Login/Login.module.less";
 import styles from "./index.module.less";
@@ -40,7 +41,11 @@ type ClaimResult = {
   auto_redeemed: boolean;
   amount_cny: string;
   web_login_url: string;
-  client_downloads: { macos_url: string; windows_url: string; version: string };
+  client_downloads: {
+    macos_url: string | null;
+    windows_url: string | null;
+    version: string;
+  };
 };
 
 type TurnstileApi = {
@@ -51,7 +56,13 @@ type TurnstileApi = {
   reset: (id?: string) => void;
 };
 
-type ExceptionKind = "revoked" | "paused" | "ended" | "claimed" | "invalid";
+type ExceptionKind =
+  | "revoked"
+  | "paused"
+  | "ended"
+  | "scheduled"
+  | "claimed"
+  | "invalid";
 
 function turnstileApi(): TurnstileApi | undefined {
   return (window as unknown as { turnstile?: TurnstileApi }).turnstile;
@@ -68,8 +79,12 @@ function useNoReferrer() {
 }
 
 export default function EventClaimPage() {
-  const { t } = useTranslation();
   const { qrToken = "" } = useParams();
+  return <VoucherPage key={qrToken} qrToken={qrToken} />;
+}
+
+function VoucherPage({ qrToken }: { qrToken: string }) {
+  const { t } = useTranslation();
   useNoReferrer();
   const [view, setView] = useState<VoucherView | null>(null);
   const [error, setError] = useState("");
@@ -146,17 +161,22 @@ export default function EventClaimPage() {
     setBusy(true);
     setError("");
     try {
-      await request("/auth/phone/send-code", {
-        method: "POST",
-        body: JSON.stringify({
-          phone,
-          purpose: "event_claim",
-          captcha_token: view?.captcha.mock ? "mock-ok" : captchaToken,
-        }),
-      });
-      setCooldown(60);
+      const res = await request<{ next_send_in: number }>(
+        "/auth/phone/send-code",
+        {
+          method: "POST",
+          body: JSON.stringify({
+            phone,
+            purpose: "event_claim",
+            qr_token: qrToken,
+            captcha_token: view?.captcha.mock ? "mock-ok" : captchaToken,
+          }),
+        },
+      );
+      setCooldown(res.next_send_in);
       resetCaptcha();
     } catch (exc: unknown) {
+      setCooldown(smsCooldownSeconds(exc));
       setError(apiErrorMessage(exc, t("eventClaim.sendFailed"), t));
       resetCaptcha();
     } finally {
@@ -186,17 +206,9 @@ export default function EventClaimPage() {
   }
 
   const status = view?.voucher.status;
-  const blocked =
-    status === "expired" ||
-    status === "revoked" ||
-    view?.campaign.status === "ended" ||
-    view?.campaign.status === "paused";
   const takenByOther = status === "claimed" || status === "redeemed";
   const showForm = Boolean(
-    view &&
-      (view.voucher.can_claim || view.voucher.can_recover) &&
-      !result &&
-      !blocked,
+    view && (view.voucher.can_claim || view.voucher.can_recover) && !result,
   );
 
   let exception: ExceptionKind | null = null;
@@ -204,7 +216,13 @@ export default function EventClaimPage() {
     if (!view && (error || missing)) exception = "invalid";
     else if (status === "revoked") exception = "revoked";
     else if (view?.campaign.status === "paused") exception = "paused";
-    else if (blocked) exception = "ended";
+    else if (status === "expired" || view?.campaign.status === "ended")
+      exception = "ended";
+    else if (
+      view?.campaign.status === "draft" ||
+      view?.campaign.status === "scheduled"
+    )
+      exception = "scheduled";
     else if (takenByOther) exception = "claimed";
   }
 
@@ -212,6 +230,11 @@ export default function EventClaimPage() {
     ExceptionKind,
     { title: string; body: string; icon: typeof Ban }
   > = {
+    scheduled: {
+      title: t("eventClaim.scheduledTitle"),
+      body: t("eventClaim.scheduledBody"),
+      icon: CalendarX,
+    },
     revoked: {
       title: t("eventClaim.revokedTitle"),
       body: t("eventClaim.revokedBody"),
@@ -290,9 +313,13 @@ export default function EventClaimPage() {
             >
               {copied ? t("eventClaim.copied") : t("eventClaim.copy")}
             </Button>
-            <Tag color={result.auto_redeemed ? "success" : "default"}>
-              {result.auto_redeemed
-                ? t("eventClaim.autoRedeemed")
+            <Tag color={result.status === "redeemed" ? "success" : "default"}>
+              {result.status === "redeemed"
+                ? t(
+                    result.auto_redeemed
+                      ? "eventClaim.autoRedeemed"
+                      : "eventClaim.redeemed",
+                  )
                 : t("eventClaim.manualRedeem")}
             </Tag>
             <div className={styles.actions}>
@@ -306,22 +333,31 @@ export default function EventClaimPage() {
               >
                 {t("eventClaim.openWeb")}
               </Button>
-              <Button
-                size="large"
-                block
-                href={result.client_downloads.macos_url}
-                style={{ borderRadius: 8 }}
-              >
-                {t("eventClaim.downloadMac")}
-              </Button>
-              <Button
-                size="large"
-                block
-                href={result.client_downloads.windows_url}
-                style={{ borderRadius: 8 }}
-              >
-                {t("eventClaim.downloadWindows")}
-              </Button>
+              {result.client_downloads.macos_url &&
+              result.client_downloads.windows_url ? (
+                <>
+                  <Button
+                    size="large"
+                    block
+                    href={result.client_downloads.macos_url}
+                    style={{ borderRadius: 8 }}
+                  >
+                    {t("eventClaim.downloadMac")}
+                  </Button>
+                  <Button
+                    size="large"
+                    block
+                    href={result.client_downloads.windows_url}
+                    style={{ borderRadius: 8 }}
+                  >
+                    {t("eventClaim.downloadWindows")}
+                  </Button>
+                </>
+              ) : (
+                <p className={styles.lead} role="status">
+                  {t("eventClaim.downloadsUnavailable")}
+                </p>
+              )}
             </div>
           </div>
         ) : null}

@@ -145,7 +145,7 @@ func TestCompanyPhoneLoginAndHandoff(t *testing.T) {
 			if r.URL.Query().Get("handoff_token") != "ht_once" {
 				t.Error("missing handoff")
 			}
-			w.Write([]byte(`{"phone":"13800138000","voucher_code":"YSS-1"}`))
+			w.Write([]byte(`{"phone":"13800138000","voucher_code":"YSS-1","next_send_in":37}`))
 		default:
 			http.NotFound(w, r)
 		}
@@ -160,7 +160,7 @@ func TestCompanyPhoneLoginAndHandoff(t *testing.T) {
 		t.Fatal(result, err)
 	}
 	handoff, err := client.ConsumeHandoff(context.Background(), server.URL, "ht_once")
-	if err != nil || handoff.Phone != "13800138000" || handoff.VoucherCode != "YSS-1" {
+	if err != nil || handoff.Phone != "13800138000" || handoff.VoucherCode != "YSS-1" || handoff.NextSendIn != 37 {
 		t.Fatal(handoff, err)
 	}
 }

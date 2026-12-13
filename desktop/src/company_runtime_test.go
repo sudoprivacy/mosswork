@@ -72,6 +72,20 @@ func TestRuntimeErrorTranslationPreservesCode(t *testing.T) {
 	}
 }
 
+func TestRuntimeCreditErrorsReachStartRepliesAndChatEvents(t *testing.T) {
+	for _, code := range []string{"CREDIT_EXHAUSTED", "MODEL_PRICING_MISSING", "CREDIT_STREAM_LIMIT", "SERVER_TOOL_DENIED"} {
+		reply := companyruntime.Message{ErrorCode: code, Stage: "task_acquire"}
+		got, stage, retryable, _ := runtimeErrorMetadata(&companyruntime.RPCError{Reply: reply})
+		if got != code || stage != "task_acquire" || retryable {
+			t.Errorf("start reply for %s: %s, %s, %t", code, got, stage, retryable)
+		}
+		event := applyRuntimeErrorTranslation(companyruntime.Message{Event: "done", ErrorCode: code})
+		if event.ErrorCode != code || event.Error == "" || event.Error == runtimeErrorMessages["local_runtime_error"] {
+			t.Errorf("translated done event for %s: %#v", code, event)
+		}
+	}
+}
+
 func TestRuntimeDeviceErrorsHaveActionableClassification(t *testing.T) {
 	if got := runtimeErrorCode("device_session_expired"); got != "device_session_expired" {
 		t.Fatalf("unexpected device code: %s", got)

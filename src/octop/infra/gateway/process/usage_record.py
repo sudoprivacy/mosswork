@@ -3,13 +3,10 @@
 from __future__ import annotations
 
 import json
-import logging
 from dataclasses import dataclass, field
 from typing import Any
 
 from octop.infra.credits.billing import settle_usage
-
-logger = logging.getLogger(__name__)
 
 _USER_ROLES = frozenset({"human", "user"})
 _AI_ROLES = frozenset({"ai", "assistant"})
@@ -124,7 +121,12 @@ def _message_usage(msg: Any) -> tuple[str, dict[str, Any]] | None:
     model = ""
     wire_usage: dict[str, Any] = {}
     if isinstance(response_metadata, dict):
-        model = str(response_metadata.get("model_name") or response_metadata.get("model") or "")
+        model = str(
+            response_metadata.get("mosswork_model_ref")
+            or response_metadata.get("model_name")
+            or response_metadata.get("model")
+            or ""
+        )
         candidate = response_metadata.get("token_usage") or response_metadata.get("usage")
         if isinstance(candidate, dict):
             wire_usage = candidate
@@ -256,6 +258,50 @@ class UsageTracker:
     def usage(self) -> dict[str, Any] | None:
         return _aggregate_samples(self._samples, last_key=self._last_key)
 
+    @property
+    def billing_calls(self) -> list[dict[str, Any]]:
+        """Keep individual model calls and their provider-qualified prices."""
+        return [
+            {
+                **sample,
+                "gateway_call_id": key
+                if not key.startswith(("legacy:", "direct:", "step:"))
+                else None,
+            }
+            for key, sample in self._samples.items()
+        ]
+
+
+def record_model_response(
+    usage_repo: Any,
+    *,
+    messages: list[Any],
+    model_ref: str,
+    agent_id: str,
+    user_id: int,
+    thread_id: str,
+    source: str,
+) -> None:
+    """Settle identifiable provider replies before the next tool-loop iteration."""
+    calls = []
+    for message in messages:
+        if not _is_ai(message):
+            continue
+        sample = _message_usage(message)
+        if sample is None:
+            continue
+        call_id, counts = sample
+        if call_id and counts["total_tokens"]:
+            calls.append({**counts, "model": model_ref, "gateway_call_id": call_id})
+    record_turn_usage(
+        usage_repo,
+        agent_id=agent_id,
+        user_id=user_id,
+        thread_id=thread_id,
+        calls=calls,
+        source=source,
+    )
+
 
 def record_turn_usage(
     usage_repo: Any,
@@ -263,50 +309,34 @@ def record_turn_usage(
     agent_id: str,
     user_id: int,
     thread_id: str,
-    usage: dict[str, Any],
+    calls: list[dict[str, Any]] | None = None,
+    usage: dict[str, Any] | None = None,
     source: str = "chat",
 ) -> None:
-    """Append one cache-aware turn row without allowing bad data to break chat."""
-    normalized = normalize_usage(usage)
-    model = str(usage.get("model") or normalized.get("model") or "")
-    try:
-        usage_id = usage_repo.record(
+    """Persist every reported call together before settling their frozen prices."""
+    if calls is None:
+        calls = [usage] if usage else []
+    if not calls:
+        return
+    rows = []
+    for call in calls:
+        counts = normalize_usage(call)
+        counts.pop("total_tokens")
+        row = dict(
+            counts,
             agent_id=agent_id,
             user_id=user_id,
             thread_id=thread_id,
-            model=model,
-            input_tokens=normalized["input_tokens"],
-            uncached_input_tokens=normalized["uncached_input_tokens"],
-            cache_read_tokens=normalized["cache_read_tokens"],
-            cache_write_tokens=normalized["cache_write_tokens"],
-            output_tokens=normalized["output_tokens"],
-            reasoning_tokens=normalized["reasoning_tokens"],
-            model_calls=max(1, _token_int(usage.get("model_calls"))),
             source=source,
+            model_calls=max(1, _token_int(call.get("model_calls"))),
         )
-    except Exception:
-        logger.exception("usage log write failed")
-        return
+        if call.get("gateway_call_id"):
+            row["gateway_call_id"] = call["gateway_call_id"]
+        rows.append(row)
+    ids = [usage_repo.record(**rows[0])] if len(rows) == 1 else usage_repo.record_many(rows)
     db = getattr(usage_repo, "_db", None)
-    if db is None or usage_id is None:
+    if db is None:
         return
-    try:
-        settle_usage(
-            db,
-            usage_log_id=int(usage_id),
-            user_id=user_id,
-            model_ref=model,
-            uncached_input_tokens=normalized["uncached_input_tokens"],
-            cache_read_tokens=normalized["cache_read_tokens"],
-            cache_write_tokens=normalized["cache_write_tokens"],
-            output_tokens=normalized["output_tokens"],
-        )
-    except Exception:
-        logger.error(
-            "credit settlement failed user_id=%s usage_log_id=%s model=%s",
-            user_id,
-            usage_id,
-            model,
-            exc_info=True,
-        )
-        raise
+    for usage_id in ids:
+        if usage_id is not None:
+            settle_usage(db, usage_log_id=int(usage_id))

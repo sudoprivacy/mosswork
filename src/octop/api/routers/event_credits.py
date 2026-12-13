@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal, DecimalException, InvalidOperation
 from typing import Any
 
 from fastapi import APIRouter, Depends, Query
@@ -40,7 +40,7 @@ def _non_negative_cny(value: str) -> str:
         amount = Decimal(value)
     except InvalidOperation as exc:
         raise ValueError("invalid amount") from exc
-    if amount < 0:
+    if not amount.is_finite() or amount < 0:
         raise ValueError("amount must be non-negative")
     return value
 
@@ -84,7 +84,12 @@ class SmsTestBody(BaseModel):
 class AdjustBody(BaseModel):
     user_id: int | None = None
     phone: str | None = None
-    delta_cny: str
+    delta_cny: str = Field(
+        description="Signed CNY amount without grouping separators, rounded to the nearest micro-CNY."
+    )
+    campaign_id: int | None = Field(
+        default=None, gt=0, description="Campaign to credit or limit the deduction to"
+    )
     valid_days: int = 365
     reason: str = Field(min_length=1, max_length=500)
 
@@ -93,6 +98,19 @@ class AdjustBody(BaseModel):
         if self.user_id is None and not (self.phone or "").strip():
             raise ValueError("user_id or phone is required")
         return self
+
+    def delta_micro_cny(self) -> int:
+        value = self.delta_cny.strip()
+        if value.isascii() and "_" not in value:
+            try:
+                micro = cny_to_micro(value)
+                if -(2**63) <= micro < 2**63:
+                    return micro
+            except (DecimalException, ValueError):
+                pass
+        raise MossworkError.localized(
+            ErrorCode.CREDIT_ADJUST_AMOUNT_INVALID, details={"field": "delta_cny"}
+        )
 
 
 def _services_promo(server: Any) -> PromoService:
@@ -145,7 +163,7 @@ async def get_pricing(
     priced = {
         item["model_ref"]
         for item in items
-        if item["enabled"] and not str(item["model_ref"]).startswith("plugin:")
+        if item["active"] and not str(item["model_ref"]).startswith("plugin:")
     }
     catalog = [
         {**model, "priced": str(model.get("ref") or "") in priced}
@@ -160,7 +178,9 @@ async def put_pricing(
     user: User = Depends(require_admin()),
     server: Any = Depends(get_server),
 ) -> dict[str, Any]:
-    current = {item["model_ref"]: item for item in list_pricing(server.services.db)}
+    current = {
+        item["model_ref"]: item for item in list_pricing(server.services.db) if item["active"]
+    }
     prior = current.get(body.model_ref)
     cache_read = body.cache_read_cny_per_1m
     cache_write = body.cache_write_cny_per_1m
@@ -215,7 +235,7 @@ async def put_sms(
 
 
 @admin_router.post("/sms-config/test", summary="Send a test SMS")
-async def test_sms(
+def test_sms(
     body: SmsTestBody,
     _user: User = Depends(require_admin()),
     server: Any = Depends(get_server),
@@ -242,18 +262,33 @@ def _adjust_user_id(server: Any, body: AdjustBody) -> int:
     return int(row.id)
 
 
-@admin_router.post("/credits/adjust", summary="Manual credit adjustment")
+class AdjustmentResult(BaseModel):
+    applied_micro_cny: int = Field(description="Signed amount applied to the wallet, in micro-CNY.")
+    available_micro_cny: int = Field(description="Spendable wallet balance after the adjustment.")
+
+
+@admin_router.post(
+    "/credits/adjust",
+    summary="Manual credit adjustment",
+    response_model=AdjustmentResult,
+    description=(
+        "The amount must fit a signed 64-bit integer after rounding to micro-CNY. "
+        "Invalid amounts return HTTP 422 with CREDIT_ADJUST_AMOUNT_INVALID. "
+        "When partial deductions are enabled, the applied amount can be zero."
+    ),
+)
 async def adjust(
     body: AdjustBody,
     user: User = Depends(require_admin()),
     server: Any = Depends(get_server),
 ) -> dict[str, Any]:
-    applied = manual_adjust(
+    delta_micro = body.delta_micro_cny()
+    return manual_adjust(
         server.services.db,
         user_id=_adjust_user_id(server, body),
-        delta_micro=cny_to_micro(body.delta_cny),
+        delta_micro=delta_micro,
         valid_days=body.valid_days,
         reason=body.reason,
         actor=user.username,
+        campaign_id=body.campaign_id,
     )
-    return applied

@@ -23,6 +23,9 @@ import { useKeepInVisualViewport } from "../../../hooks/useKeepInVisualViewport"
 import { useSlashCommands } from "../../../hooks/useSlashCommands";
 import SlashCommandMenu from "./SlashCommandMenu";
 import { agentChatApi } from "../../../api/modules/agentChat";
+import { isCompanyDesktop } from "../../../api/desktopRuntime";
+import { useCurrentUser } from "../../../hooks/useCurrentUser";
+import { isExternalEventUser } from "../../../utils/permissions";
 import type { ChatAttachment } from "../hooks/useChat";
 import type { ResolvedModel } from "../../../api/types";
 import type { KnowledgeBase } from "../../../api/modules/knowledgeBases";
@@ -210,6 +213,8 @@ const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
     ref,
   ) {
     const { t, i18n } = useTranslation();
+    const eventAccount = isExternalEventUser(useCurrentUser());
+    const canAttach = !eventAccount || isCompanyDesktop();
     const { modal, message: antMessage } = App.useApp();
     const { commands: slashCommands, labelFor } = useSlashCommands("ui");
     const skillDisplayName = useSkillDisplayName();
@@ -869,10 +874,10 @@ const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
       <div
         ref={shellRef}
         className={`${styles.chatInput} ${dragOver ? styles.dropActive : ""}`}
-        onDragEnter={handleDragEnter}
+        onDragEnter={canAttach ? handleDragEnter : undefined}
         onDragLeave={handleDragLeave}
         onDragOver={handleDragOver}
-        onDrop={handleDrop}
+        onDrop={canAttach ? handleDrop : (event) => event.preventDefault()}
       >
         {onRemoveQueued && onReclaimQueued && (
           <div className={styles.queuedMessagesDock}>
@@ -907,7 +912,7 @@ const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
                 handleTextChange(e.target.value);
               }}
               onKeyDown={handleKeyDown}
-              onPaste={handlePaste}
+              onPaste={canAttach ? handlePaste : undefined}
               placeholder={
                 isStreaming || holdSend
                   ? t(
@@ -998,6 +1003,7 @@ const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
           )}
 
           <ChatInputActionsRow
+            eventAccount={eventAccount}
             isMobile={isMobile}
             isStreaming={isStreaming || holdSend}
             isTeam={isTeam}
@@ -1044,20 +1050,22 @@ const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
             slashPickerGroups={slashPickerGroups}
             slashMenuItems={slashMenuItems}
             onSlashShortcutSelect={handleSlashSelect}
-            onFileSelect={handleFileSelect}
+            onFileSelect={canAttach ? handleFileSelect : undefined}
             onPolish={() => void handlePolish()}
             onToggleVoice={() => toggleVoice()}
             onCancel={onCancel}
             onSubmit={submitMessage}
           />
 
-          <input
-            ref={fileInputRef}
-            type="file"
-            multiple
-            style={{ display: "none" }}
-            onChange={handleFileChange}
-          />
+          {canAttach && (
+            <input
+              ref={fileInputRef}
+              type="file"
+              multiple
+              style={{ display: "none" }}
+              onChange={handleFileChange}
+            />
+          )}
         </div>
         {(!isMobile || hasComposerUsage) && (
           <div className={styles.composerStatus}>

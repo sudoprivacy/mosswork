@@ -18,6 +18,7 @@ from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
+from langchain_core.exceptions import ModelError
 from moss_harness import HarnessAgent, HarnessAgentConfig, HarnessAgentManager
 from moss_harness.registry import AgentEntry
 from moss_harness.security.models import SecurityPolicy
@@ -80,6 +81,7 @@ from octop.infra.connectors.builder import (
     inject_missing_gateway_tools,
 )
 from octop.infra.connectors.service import ConnectorService
+from octop.infra.credits import is_credit_admission_error
 from octop.infra.db.repos.audit import ACTOR_SYSTEM
 from octop.infra.errors import ErrorCode, MossworkError
 from octop.infra.identity.request_principal import CanonicalAuthenticatedRequest
@@ -106,6 +108,12 @@ if TYPE_CHECKING:
     from octop.infra.utils.paths import PathLayout
 
 logger = logging.getLogger(__name__)
+
+
+def _retry_model_error(exc: BaseException) -> bool:
+    if is_credit_admission_error(exc):
+        return False
+    return exc.is_retryable if isinstance(exc, ModelError) else isinstance(exc, Exception)
 
 
 def _model_retry_on_failure(
@@ -4516,6 +4524,7 @@ class AgentManager:
                 middleware=[
                     ModelRetryMiddleware(
                         max_retries=applied.model_retry_max_retries,
+                        retry_on=_retry_model_error,
                         initial_delay=applied.model_retry_initial_delay,
                         max_delay=applied.model_retry_max_delay,
                         on_failure=_on_model_retry_failure,

@@ -586,6 +586,7 @@
     "CREDIT_EXHAUSTED": "The RMB token balance is used up, so this conversation cannot continue.",
     "MODEL_PRICING_MISSING": "This model has no RMB price, so campaign accounts cannot call it.",
     "SMS_NOT_CONFIGURED": "SMS delivery is not configured on this server.",
+    "SMS_DELIVERY_FAILED": "The SMS provider could not send the code. Please try again later.",
     "VOUCHER_OWNER_MISMATCH": "This voucher is bound to another account.",
     "CREDIT_STREAM_LIMIT": "Too many conversations are running at once. Wait for one to finish and try again.",
     "SMS_RATE_LIMITED": "Too many requests. Try again later.",
@@ -593,6 +594,7 @@
     "CREDIT_ADJUST_INSUFFICIENT": "The account balance is too low to deduct the requested amount.",
     "DIRECT_CODE_REDEEM_DISABLED": "Direct redemption of an unclaimed code is disabled. Claim the card first.",
     "CREDIT_ADJUST_ZERO": "Adjustment amount cannot be 0.",
+    "CREDIT_ADJUST_AMOUNT_INVALID": "Enter a valid CNY amount such as -0.000001 without thousands separators.",
     "CREDIT_ADJUST_VALID_DAYS": "Valid days must be a positive integer.",
     "ROLE_IMMUTABLE": "Built-in roles cannot be modified."
   },

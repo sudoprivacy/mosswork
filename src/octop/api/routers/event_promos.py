@@ -2,24 +2,27 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 import threading
 import time
 from datetime import datetime
+from decimal import Decimal, InvalidOperation
 from typing import Any, Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import APIRouter, Depends, Query, Request, Response
 from fastapi.responses import Response as RawResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator, model_validator
 
+from octop import __version__
 from octop.api.deps import get_server, require_admin
-from octop.api.routers.auth import _client_ip
+from octop.api.routers.auth import _client_ip, matching_client_downloads
 from octop.api.routers.auth_phone import _promo
 from octop.infra.agents.experts.default_agent import try_bootstrap_default_agent
 from octop.infra.auth.phone_sms import PhoneSmsService
 from octop.infra.auth.turnstile import public_turnstile
-from octop.infra.credits.billing import cny_to_micro
+from octop.infra.credits.billing import cny_to_micro, settle_usage
 from octop.infra.credits.reconcile import (
     build_reconciliation_xlsx,
     reconciliation_download_name,
@@ -70,15 +73,25 @@ class CampaignBody(BaseModel):
     name: str = Field(min_length=1, max_length=120)
     subtitle: str | None = None
     amount_cny: str = "1000.00"
-    valid_days: int = 365
+    valid_days: int = Field(default=365, gt=0)
     grant_model_refs: list[str] = Field(default_factory=list)
     grant_role_id: str | None = None
-    max_claims_per_user: int = 1
+    max_claims_per_user: int = Field(default=1, gt=0)
     auto_redeem_on_claim: bool = True
     require_credit_billing: bool = True
     status: Literal["draft", "active", "paused", "ended"] = "draft"
     starts_at: int | None = None
     ends_at: int | None = None
+
+    @field_validator("amount_cny")
+    @classmethod
+    def _valid_amount(cls, value: str) -> str:
+        try:
+            if Decimal(value).is_finite() and 0 < cny_to_micro(value) <= 2**63 - 1:
+                return value
+        except (ValueError, InvalidOperation):
+            pass
+        raise ValueError("enter a positive CNY amount")
 
 
 class CampaignPatch(BaseModel):
@@ -89,8 +102,15 @@ class CampaignPatch(BaseModel):
     ends_at: int | None = None
     grant_model_refs: list[str] | None = None
     grant_role_id: str | None = None
-    max_claims_per_user: int | None = None
+    max_claims_per_user: int | None = Field(default=None, gt=0)
     auto_redeem_on_claim: bool | None = None
+
+    @model_validator(mode="after")
+    def _required_if_set(self) -> CampaignPatch:
+        for key in self.model_fields_set - {"starts_at", "ends_at", "subtitle", "grant_role_id"}:
+            if getattr(self, key) is None:
+                raise ValueError(f"{key} cannot be null")
+        return self
 
 
 class BatchBody(BaseModel):
@@ -103,11 +123,29 @@ class RevokeBody(BaseModel):
     note: str | None = None
 
 
-def _amount_micro(amount_cny: str) -> int:
-    micro = cny_to_micro(amount_cny)
-    if micro <= 0:
-        raise MossworkError(ErrorCode.FORBIDDEN, "amount must be positive", status=400)
-    return micro
+class AdminVoucher(BaseModel):
+    id: int
+    voucher_code: str
+    status: str
+    claimed_at: int | None
+    redeemed_at: int | None
+
+
+class ListedVoucher(AdminVoucher):
+    batch_no: str
+    claimed_by_user_id: int | None
+
+
+class VoucherPage(BaseModel):
+    items: list[ListedVoucher]
+    total: int
+
+
+class VoucherLookup(AdminVoucher):
+    campaign_id: int
+    campaign_slug: str
+    campaign_name: str
+    claimed_phone_masked: str | None
 
 
 @public_router.get("/vouchers/{qr_token}", summary="Public gift-card landing state")
@@ -134,7 +172,6 @@ async def claim_voucher(
     _no_referrer(response)
     _burst(_client_ip(request))
     # Turnstile is single-use. send-code already consumed it; claim only checks the SMS code.
-    del body.captcha_token
     sms = PhoneSmsService.from_services(server.services)
     phone = sms.verify(body.phone, "event_claim", body.code)
     result = _promo(server).claim(
@@ -143,8 +180,16 @@ async def claim_voucher(
         display_name=body.display_name,
     )
     user_id = int(result.pop("user_id"))
+    downloads = await asyncio.to_thread(matching_client_downloads, server)
+    result["client_downloads"] = (
+        downloads.model_dump(exclude={"configured"})
+        if downloads is not None
+        else {"version": __version__, "windows_url": None, "macos_url": None}
+    )
     if result.get("is_new_user") or result.get("auto_redeemed"):
-        await try_bootstrap_default_agent(server, user_id=user_id, locale="zh")
+        await try_bootstrap_default_agent(
+            server, user_id=user_id, locale="zh", defer_bootstrap=False
+        )
     return result
 
 
@@ -163,7 +208,7 @@ async def create_campaign(
     server: Any = Depends(get_server),
 ) -> dict[str, Any]:
     payload = body.model_dump()
-    payload["amount_micro_cny"] = _amount_micro(body.amount_cny)
+    payload["amount_micro_cny"] = cny_to_micro(body.amount_cny)
     return _promo(server).create_campaign(user.id, payload)
 
 
@@ -208,13 +253,20 @@ async def issue_batch(
     )
 
 
-@admin_router.get("/campaigns/{campaign_id}/vouchers", summary="List vouchers in a campaign")
+@admin_router.get(
+    "/campaigns/{campaign_id}/vouchers",
+    summary="List vouchers in a campaign, newest first",
+    response_model=VoucherPage,
+)
 async def list_vouchers(
     campaign_id: int,
+    page: int = Query(default=1, ge=1, le=2**31 - 1),
+    page_size: int = Query(default=200, ge=1, le=500),
     _user: User = Depends(require_admin()),
     server: Any = Depends(get_server),
 ) -> dict[str, Any]:
-    return {"items": _promo(server).list_vouchers(campaign_id)}
+    items, total = _promo(server).voucher_page(campaign_id, page=page, page_size=page_size)
+    return {"items": items, "total": total}
 
 
 @admin_router.get(
@@ -233,15 +285,19 @@ async def campaign_reconciliation(
     )
 
 
-@admin_router.get("/campaigns/{campaign_id}/vouchers/export", summary="Export print files")
-async def export_vouchers(
+@admin_router.get(
+    "/campaigns/{campaign_id}/vouchers/export",
+    summary="Download voucher CSV or individual QR images in a ZIP archive",
+)
+def export_vouchers(
     campaign_id: int,
+    request: Request,
     batch_no: str | None = None,
     format: Literal["csv", "zip"] = Query(default="csv"),  # noqa: A002
     _user: User = Depends(require_admin()),
     server: Any = Depends(get_server),
 ) -> RawResponse:
-    service = _promo(server)
+    service = _promo(server, fallback_base=str(request.base_url))
     if format == "zip":
         content = service.export_zip(campaign_id, batch_no)
         media = "application/zip"
@@ -260,6 +316,29 @@ async def export_vouchers(
     )
 
 
+@admin_router.get(
+    "/vouchers/{voucher_id}/qr.png",
+    summary="Download one voucher QR image",
+    description="Administrators can download a standalone PNG containing this voucher’s public claim URL.",
+    response_class=RawResponse,
+    responses={200: {"content": {"image/png": {"schema": {"type": "string", "format": "binary"}}}}},
+)
+def download_voucher_qr(
+    voucher_id: int,
+    request: Request,
+    _user: User = Depends(require_admin()),
+    server: Any = Depends(get_server),
+) -> RawResponse:
+    return RawResponse(
+        _promo(server, fallback_base=str(request.base_url)).voucher_png(voucher_id),
+        media_type="image/png",
+        headers={
+            "Content-Disposition": f'attachment; filename="voucher-{voucher_id}.png"',
+            "Cache-Control": "no-store",
+        },
+    )
+
+
 @admin_router.post("/vouchers/{voucher_id}/revoke", summary="Revoke an unredeemed voucher")
 async def revoke_voucher(
     voucher_id: int,
@@ -270,7 +349,11 @@ async def revoke_voucher(
     return _promo(server).revoke(voucher_id, actor_id=user.id, note=body.note)
 
 
-@admin_router.get("/vouchers/lookup", summary="Look up a voucher by code or QR token")
+@admin_router.get(
+    "/vouchers/lookup",
+    summary="Look up a voucher by code or QR token",
+    response_model=VoucherLookup,
+)
 async def lookup_voucher(
     q: str = Query(min_length=1, max_length=80),
     _user: User = Depends(require_admin()),
@@ -325,3 +408,23 @@ async def export_reconciliation(
             "Referrer-Policy": "no-referrer",
         },
     )
+
+
+class SettlementRetryResult(BaseModel):
+    usage_log_id: int
+    debited_micro_cny: int = Field(description="Credit newly debited by this attempt, in micro-CNY")
+
+
+@admin_router.post(
+    "/reconciliation/settlements/{usage_log_id}/retry",
+    summary="Retry a recorded usage settlement",
+    description="Reprocesses one usage record with its recorded price. Retrying a settled record is idempotent.",
+    response_model=SettlementRetryResult,
+)
+def retry_settlement(
+    usage_log_id: int,
+    _user: User = Depends(require_admin()),
+    server: Any = Depends(get_server),
+) -> SettlementRetryResult:
+    debit = settle_usage(server.services.db, usage_log_id=usage_log_id)
+    return SettlementRetryResult(usage_log_id=usage_log_id, debited_micro_cny=debit)

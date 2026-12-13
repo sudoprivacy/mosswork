@@ -586,6 +586,7 @@
     "CREDIT_EXHAUSTED": "Token 人民币额度已用尽，无法继续对话。",
     "MODEL_PRICING_MISSING": "所选模型未配置计费单价，活动账号不能调用。",
     "SMS_NOT_CONFIGURED": "服务端尚未完成短信配置。",
+    "SMS_DELIVERY_FAILED": "短信服务商未能发送验证码，请稍后重试。",
     "VOUCHER_OWNER_MISMATCH": "该优惠码已绑定其他账号，不能代为兑换。",
     "CREDIT_STREAM_LIMIT": "同时进行的对话过多，请等其中一路结束后再试。",
     "SMS_RATE_LIMITED": "请求过于频繁，请稍后再试。",
@@ -593,6 +594,7 @@
     "CREDIT_ADJUST_INSUFFICIENT": "可用余额不足以扣回这笔调账。",
     "DIRECT_CODE_REDEEM_DISABLED": "当前不允许用手输券码直接核销未领取的卡，请先在活动页领取。",
     "CREDIT_ADJUST_ZERO": "调账金额不能为 0。",
+    "CREDIT_ADJUST_AMOUNT_INVALID": "请输入有效的人民币金额，例如 -0.000001。请勿使用千位分隔符。",
     "CREDIT_ADJUST_VALID_DAYS": "有效天数必须为正整数。",
     "ROLE_IMMUTABLE": "内置角色不可修改。"
   },

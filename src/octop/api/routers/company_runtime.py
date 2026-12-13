@@ -16,12 +16,11 @@ from pydantic import BaseModel, ConfigDict, Field
 from octop.api.deps import get_server
 from octop.infra.company_runtime import (
     CHECKPOINT_FORMAT,
+    EVENT_ACCESS_ERRORS,
     PROTOCOL_VERSION,
     SNAPSHOT_PROTOCOL_HEADER,
 )
 from octop.infra.company_runtime.connector_broker import ConnectorBroker
-from octop.infra.credits.billing import settle_plugin_call
-from octop.infra.credits.guards import guard_company_capability
 from octop.infra.company_runtime.service import (
     CompanyRuntimeService,
     authenticate_company_device,
@@ -31,6 +30,8 @@ from octop.infra.company_runtime.service import (
 from octop.infra.company_runtime.skill_services import SkillRequest, call_task_service, task_grants
 from octop.infra.connectors.service import ConnectorService
 from octop.infra.credentials.broker import ScriptGrant, ServiceReply
+from octop.infra.credits.guards import guard_company_capability
+from octop.infra.credits.runtime_billing import billed_stream
 from octop.infra.db.repos.company_runtime import RuntimeConflict
 from octop.infra.error_diagnostics import log_exception
 from octop.infra.utils.asyncio import offload
@@ -48,6 +49,7 @@ _SAFE_MODEL_FAILURE_CODES = frozenset(
         "company_model_context_overflow",
         "company_model_empty_response",
         "company_model_output_truncated",
+        *EVENT_ACCESS_ERRORS,
     }
 )
 
@@ -172,6 +174,7 @@ class ConnectorCall(Document):
 async def skill_services(
     task_id: str, slug: str, svc: CompanyRuntimeService = Depends(service)
 ) -> list[ScriptGrant]:
+    await guard_company_capability(svc, "skills")
     _, grants = await task_grants(svc, task_id, slug)
     return grants
 
@@ -185,6 +188,7 @@ async def skill_services(
 async def skill_service_call(
     task_id: str, slug: str, body: SkillRequest, svc: CompanyRuntimeService = Depends(service)
 ) -> ServiceReply:
+    await guard_company_capability(svc, "skills")
     return await call_task_service(svc, task_id, slug, body)
 
 
@@ -199,6 +203,7 @@ async def connector_tools(
     servers: str | None = Query(default=None, description="Comma-separated MCP server names."),
     svc: CompanyRuntimeService = Depends(service),
 ) -> Any:
+    await guard_company_capability(svc, "connector")
     task = await svc.task(task_id)
     names = (
         None if servers is None else [item.strip() for item in servers.split(",") if item.strip()]
@@ -362,13 +367,22 @@ class ModelRequest(Document):
     tools: list[dict[str, Any]] = Field(default_factory=list, max_length=200)
 
 
+async def model_service(
+    body: ModelRequest, task_id: str, svc: CompanyRuntimeService = Depends(service)
+) -> AsyncIterator[CompanyRuntimeService]:
+    await svc.task(task_id, active=True)
+    # Admission completes before the response sends HTTP headers.
+    async with billed_stream(svc.services.db, svc.owner, body.model):
+        yield svc
+
+
 @router.post(
     "/tasks/{task_id}/model",
     response_class=StreamingResponse,
     summary="Stream company model output; supplier credentials remain server-side",
 )
 async def model(
-    task_id: str, body: ModelRequest, svc: CompanyRuntimeService = Depends(service)
+    task_id: str, body: ModelRequest, svc: CompanyRuntimeService = Depends(model_service)
 ) -> StreamingResponse:
     task = await svc.task(task_id, active=True)
 
@@ -381,7 +395,7 @@ async def model(
         emitted = False
         try:
             async for chunk in bounded_stream(
-                svc.model(task_id, body.model_dump()),
+                svc.admitted_model(task_id, body.model_dump()),
                 stage="model.server",
                 first=210,
                 idle=120,
@@ -442,6 +456,11 @@ async def memory(
     body: MemoryRequest,
     svc: CompanyRuntimeService = Depends(service),
 ) -> Any:
+    if action == "recall":
+        task = await svc.task(task_id, active=True)
+        if json.loads(task["expert_json"]).get("local_tools_only"):
+            return {"rendered": ""}
+    await guard_company_capability(svc, "memory")
     if action == "remember" and (not body.operation_id or not body.assertion.strip()):
         raise denied("memory_operation_required", 422)
     return await svc.memory(task_id, action, body.model_dump())
@@ -491,12 +510,14 @@ class SpeechRequest(Document):
 
 
 class TranscribeRequest(Document):
+    operation_id: str | None = Field(default=None, pattern=ID)
     audio_base64: str = Field(min_length=1, max_length=35 * 1024 * 1024)
     media_type: str = Field(pattern=r"^audio/[a-zA-Z0-9.+-]+$", max_length=100)
     language: str = Field(default="zh-CN", max_length=32)
 
 
 class WebSearchRequest(Document):
+    operation_id: str | None = Field(default=None, pattern=ID)
     query: str = Field(min_length=1, max_length=4000)
 
 
@@ -539,10 +560,7 @@ async def generate_video(
 ) -> Any:
     from octop.infra.company_runtime.media import generate
 
-    await guard_company_capability(svc, "image")
-    result = await generate(svc, task_id, body.model_dump(), kind="video")
-    await offload(settle_plugin_call, svc.services.db, user_id=svc.owner, plugin="image")
-    return result
+    return await generate(svc, task_id, body.model_dump(), kind="video")
 
 
 @router.post(
@@ -555,10 +573,7 @@ async def generate_image(
 ) -> Any:
     from octop.infra.company_runtime.media import generate
 
-    await guard_company_capability(svc, "image")
-    result = await generate(svc, task_id, body.model_dump())
-    await offload(settle_plugin_call, svc.services.db, user_id=svc.owner, plugin="image")
-    return result
+    return await generate(svc, task_id, body.model_dump())
 
 
 @router.get(
@@ -622,6 +637,7 @@ async def skill_asset(
 ) -> Any:
     from fastapi.responses import Response
 
+    await guard_company_capability(svc, "skills")
     task = await svc.task(task_id, active=True)
     assets = json.loads(task["expert_json"])["skills"]
     if not any(item["sha256"] == digest for item in assets):

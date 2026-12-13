@@ -7,131 +7,258 @@ from typing import Any
 
 from openpyxl import Workbook
 
-from octop.infra.credits.billing import format_cny
+from octop.infra.credits.billing import (
+    RESERVED_MICRO_CNY_SQL,
+    expire_all_due,
+    format_cny,
+    format_precise_cny,
+)
 from octop.infra.db.pool import DatabasePool
+from octop.infra.db.repos._base import now_ts
 from octop.infra.errors import ErrorCode, MossworkError
+
+
+def _totals() -> dict[str, int]:
+    return dict.fromkeys(
+        ("redeemed", "positive_adjust", "consumed", "expired", "negative_adjust"), 0
+    )
+
+
+def _add(totals: dict[str, int], kind: str, delta: int) -> None:
+    if kind == "redeem":
+        totals["redeemed"] += delta
+    elif kind == "adjust":
+        totals["positive_adjust" if delta > 0 else "negative_adjust"] += abs(delta)
+    elif kind == "consume":
+        totals["consumed"] -= delta
+    elif kind == "expire":
+        totals["expired"] -= delta
+
+
+def _report(
+    db: DatabasePool,
+    campaign_id: int | None,
+    start: int | None,
+    end: int | None,
+    ledger_limit: int | None,
+) -> tuple[dict[str, Any], list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
+    as_of = now_ts()
+    expire_all_due(db, as_of)
+    scope, bounds = _window(campaign_id, None, None)
+    window, params = _window(campaign_id, start, end)
+    with db.transaction() as conn:
+        # Every sheet and both sides of the conservation equation must observe
+        # the same commit, including when workers are charging wallets.
+        if db.dialect == "postgresql":
+            conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+        campaign = (
+            None
+            if campaign_id is None
+            else conn.execute(
+                "SELECT slug FROM promo_campaigns WHERE id=?", (campaign_id,)
+            ).fetchone()
+        )
+        if campaign_id is not None and campaign is None:
+            raise MossworkError(ErrorCode.NOT_FOUND, "campaign not found")
+        history = conn.execute(
+            f"""SELECT user_id,kind,SUM(delta_micro_cny) AS delta FROM credit_ledger
+                WHERE {scope} GROUP BY user_id,kind,CASE WHEN delta_micro_cny>0 THEN 1 ELSE 0 END""",
+            bounds,
+        ).fetchall()
+        balances = conn.execute(
+            f"""SELECT user_id,SUM(remaining_micro_cny) AS remaining,
+                       SUM({RESERVED_MICRO_CNY_SQL}) AS reserved FROM credit_grants g
+                WHERE {scope} GROUP BY user_id ORDER BY user_id""",
+            bounds,
+        ).fetchall()
+        vouchers = conn.execute(
+            f"""SELECT COUNT(*) AS issued, COUNT(claimed_at) AS claimed, COUNT(redeemed_at) AS redeemed,
+                COALESCE(SUM(CASE WHEN status='expired' THEN 1 ELSE 0 END),0) AS expired,
+                COALESCE(SUM(CASE WHEN status='revoked' THEN 1 ELSE 0 END),0) AS revoked,
+                COALESCE(SUM(CASE WHEN status='unclaimed' THEN 1 ELSE 0 END),0) AS unclaimed
+                FROM promo_vouchers WHERE {scope}""",
+            bounds,
+        ).fetchone()
+        by_model = conn.execute(
+            f"""SELECT model_ref,SUM(-delta_micro_cny) AS spent FROM credit_ledger
+                WHERE {window} AND kind='consume' GROUP BY model_ref ORDER BY spent DESC,model_ref""",
+            params,
+        ).fetchall()
+        window_rows = conn.execute(
+            f"""SELECT kind, SUM(delta_micro_cny) AS delta FROM credit_ledger WHERE {window}
+                GROUP BY kind,CASE WHEN delta_micro_cny>0 THEN 1 ELSE 0 END""",
+            params,
+        ).fetchall()
+        order = (
+            "ORDER BY created_at,id"
+            if ledger_limit is None
+            else "ORDER BY created_at DESC,id DESC LIMIT ?"
+        )
+        query_params = params if ledger_limit is None else [*params, max(1, ledger_limit)]
+        ledger = [
+            dict(r)
+            for r in conn.execute(
+                f"SELECT * FROM credit_ledger WHERE {window} {order}", query_params
+            ).fetchall()
+        ]
+        sms = _sms_delivery(conn, campaign_id, start, end)
+        # Pending usage has no funding grant yet. Account association makes it
+        # discoverable in each relevant campaign without assigning money to it.
+        issue_scope = (
+            ""
+            if campaign_id is None
+            else """
+            AND (EXISTS (SELECT 1 FROM credit_ledger l WHERE l.usage_log_id=u.id AND l.campaign_id=?)
+                 OR (NOT EXISTS (SELECT 1 FROM credit_ledger l WHERE l.usage_log_id=u.id AND l.campaign_id IS NOT NULL)
+                     AND EXISTS (SELECT 1 FROM credit_grants g WHERE g.user_id=u.user_id AND g.campaign_id=?)))"""
+        )
+        issue_sql = f"""SELECT s.usage_log_id,u.user_id,s.model_ref,s.status,s.attempts,s.last_error,s.last_attempt_at,s.cost_micro_cny,s.charged_micro_cny,
+                          COALESCE((SELECT -SUM(delta_micro_cny) FROM credit_ledger l
+                                    WHERE l.usage_log_id=u.id AND l.kind='consume'),0) AS ledger_charge
+                        FROM credit_usage_settlements s JOIN usage_log u ON u.id=s.usage_log_id
+                        WHERE (s.status <> 'settled' OR s.cost_micro_cny <> s.charged_micro_cny OR
+                               s.charged_micro_cny <> COALESCE((SELECT -SUM(delta_micro_cny) FROM credit_ledger l
+                                             WHERE l.usage_log_id=u.id AND l.kind='consume'),0)) {issue_scope}"""
+        issue_params = [] if campaign_id is None else [campaign_id, campaign_id]
+        issues = [
+            dict(r) for r in conn.execute(issue_sql + " ORDER BY u.id", issue_params).fetchall()
+        ]
+
+    window_totals = _totals()
+    for row in window_rows:
+        _add(window_totals, str(row["kind"]), int(row["delta"]))
+    totals = _totals()
+    by_user: dict[int, dict[str, int]] = {}
+    for row in history:
+        uid, kind, delta = int(row["user_id"]), str(row["kind"]), int(row["delta"])
+        _add(totals, kind, delta)
+        _add(by_user.setdefault(uid, _totals()), kind, delta)
+    for balance in balances:
+        user_totals = by_user.setdefault(int(balance["user_id"]), _totals())
+        user_totals["remaining"] = int(balance["remaining"])
+        user_totals["reserved"] = int(balance["reserved"])
+        user_totals["available"] = user_totals["remaining"] - user_totals["reserved"]
+    remaining = sum(int(b["remaining"]) for b in balances)
+    reserved = sum(int(b["reserved"]) for b in balances)
+    issued = totals["redeemed"] + totals["positive_adjust"]
+    delta = issued - totals["negative_adjust"] - totals["expired"] - totals["consumed"]
+    overview = {
+        "campaign_id": campaign_id,
+        "campaign_slug": "" if campaign is None else str(campaign["slug"]),
+        **{name + "_micro_cny": amount for name, amount in totals.items()},
+        "active_remaining_micro_cny": remaining,
+        "reserved_micro_cny": reserved,
+        "available_micro_cny": remaining - reserved,
+        "ledger_delta_micro_cny": delta,
+        "as_of": as_of,
+        "window_start": start,
+        "window_end": end,
+        **{"window_" + name + "_micro_cny": amount for name, amount in window_totals.items()},
+        "window_delta_micro_cny": sum(int(row["delta"]) for row in window_rows),
+        "conservation_error_micro_cny": delta - remaining,
+        "conservation_ok": delta == remaining,
+        "issued_cny": format_cny(issued),
+        "remaining_cny": format_cny(remaining),
+        "consumed_cny": format_cny(totals["consumed"]),
+        "claim_rate": vouchers["claimed"] / vouchers["issued"] if vouchers["issued"] else None,
+        "redemption_rate": vouchers["redeemed"] / vouchers["claimed"]
+        if vouchers["claimed"]
+        else None,
+        **{
+            k + "_count": int(vouchers[k])
+            for k in ("issued", "claimed", "redeemed", "expired", "revoked", "unclaimed")
+        },
+        "unsettled_count": sum(r["status"] != "settled" for r in issues),
+        "settlement_anomaly_count": sum(
+            r["status"] != "pending" or bool(r["last_error"]) for r in issues
+        ),
+        **sms,
+    }
+    visible_issues = issues if ledger_limit is None else issues[: max(1, ledger_limit)]
+    overview["settlement_issues"] = visible_issues
+    users = [
+        {
+            "user_id": uid,
+            **{k + "_micro_cny": user[k] for k in totals},
+            "remaining_micro_cny": user.get("remaining", 0),
+            "reserved_micro_cny": user.get("reserved", 0),
+            "available_micro_cny": user.get("available", 0),
+            "remaining_cny": format_precise_cny(user.get("remaining", 0)),
+        }
+        for uid, user in sorted(by_user.items())
+    ]
+    models = [
+        {
+            "model_ref": row["model_ref"],
+            "spent_micro_cny": int(row["spent"]),
+            "spent_cny": format_precise_cny(int(row["spent"])),
+        }
+        for row in by_model
+    ]
+    return overview, users, models, ledger
 
 
 def build_reconciliation_xlsx(
     db: DatabasePool, *, campaign_id: int | None, start: int | None, end: int | None
 ) -> bytes:
-    with db.connect() as conn:
-        campaign = None
-        if campaign_id is not None:
-            campaign = conn.execute(
-                "SELECT * FROM promo_campaigns WHERE id = ?", (campaign_id,)
-            ).fetchone()
-            if campaign is None:
-                raise MossworkError(ErrorCode.NOT_FOUND, "campaign not found")
-        ledger_where, params = _window(campaign_id, start, end)
-        grants_where = "1 = 1"
-        grant_params: list[Any] = []
-        if campaign_id is not None:
-            grants_where = "campaign_id = ?"
-            grant_params.append(campaign_id)
-        history_where = grants_where
-        history_params = list(grant_params)
-        history = conn.execute(
-            f"SELECT delta_micro_cny FROM credit_ledger WHERE {history_where}",
-            history_params,
-        ).fetchall()
-        ledger = conn.execute(
-            f"SELECT * FROM credit_ledger WHERE {ledger_where} ORDER BY created_at, id",
-            params,
-        ).fetchall()
-        grants = conn.execute(
-            f"SELECT * FROM credit_grants WHERE {grants_where} ORDER BY user_id, id",
-            grant_params,
-        ).fetchall()
-        by_model = conn.execute(
-            f"""
-            SELECT COALESCE(model_ref, '') AS model_ref,
-                   COALESCE(SUM(-delta_micro_cny), 0) AS spent
-            FROM credit_ledger
-            WHERE {ledger_where} AND kind = 'consume'
-            GROUP BY model_ref
-            ORDER BY spent DESC
-            """,
-            params,
-        ).fetchall()
-        users = conn.execute(
-            f"""
-            SELECT user_id,
-                   COALESCE(SUM(remaining_micro_cny), 0) AS remaining
-            FROM credit_grants
-            WHERE {grants_where} AND expired_at IS NULL
-            GROUP BY user_id
-            ORDER BY user_id
-            """,
-            grant_params,
-        ).fetchall()
-    delta = sum(int(row["delta_micro_cny"]) for row in history)
-    window_delta = sum(int(row["delta_micro_cny"]) for row in ledger)
-    remaining = sum(int(row["remaining_micro_cny"]) for row in grants if row["expired_at"] is None)
-    # Conservation uses the full campaign history. start/end only filter the
-    # model and raw-ledger sheets.
+    overview, users, models, ledger = _report(db, campaign_id, start, end, None)
     book = Workbook()
-    overview = book.active
-    overview.title = "overview"
-    overview.append(["field", "value"])
-    overview.append(["campaign_id", campaign_id or ""])
-    overview.append(["campaign_slug", "" if campaign is None else campaign["slug"]])
-    overview.append(["ledger_delta_micro_cny", delta])
-    overview.append(["active_remaining_micro_cny", remaining])
-    overview.append(["window_delta_micro_cny", window_delta])
-    overview.append(["conservation_error_micro_cny", delta - remaining])
-    overview.append(
-        ["issued_cny", format_cny(sum(int(row["initial_micro_cny"]) for row in grants))]
-    )
-    overview.append(["remaining_cny", format_cny(remaining)])
-    sms = _sms_delivery(db)
-    overview.append(["sms_ok", sms["sms_ok"]])
-    overview.append(["sms_failed", sms["sms_failed"]])
-    rate = "" if sms["sms_success_rate"] is None else sms["sms_success_rate"]
-    overview.append(["sms_success_rate", rate])
-
-    balances = book.create_sheet("balances")
-    balances.append(["user_id", "remaining_micro_cny", "remaining_cny"])
-    for row in users:
-        amount = int(row["remaining"])
-        balances.append([int(row["user_id"]), amount, format_cny(amount)])
-
-    models = book.create_sheet("models")
-    models.append(["model_ref", "spent_micro_cny", "spent_cny"])
-    for row in by_model:
-        spent = int(row["spent"])
-        models.append([row["model_ref"], spent, format_cny(spent)])
-
-    raw = book.create_sheet("ledger")
-    raw.append(
-        [
-            "id",
-            "user_id",
-            "grant_id",
-            "kind",
-            "delta_micro_cny",
-            "balance_after_micro_cny",
-            "model_ref",
-            "usage_log_id",
-            "created_at",
-            "meta_json",
-        ]
-    )
-    for row in ledger:
-        raw.append(
+    sheet = book.active
+    sheet.title = "overview"
+    sheet.append(["field", "value"])
+    for key, value in overview.items():
+        if key != "settlement_issues":
+            sheet.append([key, value])
+    if overview["settlement_issues"]:
+        sheet.append([])
+        columns = list(overview["settlement_issues"][0])
+        sheet.append(columns)
+        for issue in overview["settlement_issues"]:
+            sheet.append([issue[k] for k in columns])
+    tables = [
+        (
+            "balances",
             [
-                int(row["id"]),
-                int(row["user_id"]),
-                row["grant_id"],
-                row["kind"],
-                int(row["delta_micro_cny"]),
-                int(row["balance_after_micro_cny"]),
-                row["model_ref"],
-                row["usage_log_id"],
-                int(row["created_at"]),
-                row["meta_json"],
-            ]
-        )
+                "user_id",
+                "remaining_micro_cny",
+                "remaining_cny",
+                "reserved_micro_cny",
+                "available_micro_cny",
+                *(k + "_micro_cny" for k in _totals()),
+            ],
+            users,
+        ),
+        ("models", ["model_ref", "spent_micro_cny", "spent_cny"], models),
+        (
+            "ledger",
+            [
+                "id",
+                "user_id",
+                "campaign_id",
+                "grant_id",
+                "kind",
+                "delta_micro_cny",
+                "balance_after_micro_cny",
+                "model_ref",
+                "pricing_id",
+                "usage_log_id",
+                "created_at",
+                "meta_json",
+            ],
+            ledger,
+        ),
+    ]
+    for title, headers, rows in tables:
+        sheet = book.create_sheet(title)
+        sheet.append(headers)
+        for row in rows:
+            sheet.append([row.get(key) for key in headers])
+    # Spreadsheet applications must treat database text (e.g. a model name) as text.
+    for sheet in book:
+        for cells in sheet.iter_rows():
+            for cell in cells:
+                if cell.data_type == "f":
+                    cell.data_type = "s"
     blob = io.BytesIO()
     book.save(blob)
     return blob.getvalue()
@@ -145,95 +272,11 @@ def reconciliation_overview(
     end: int | None,
     ledger_limit: int = 80,
 ) -> dict[str, Any]:
-    """JSON twin of the workbook overview.
-
-    Conservation uses the full campaign history. ``start`` / ``end`` filter only
-    the windowed ledger preview, matching the workbook sheets.
-    """
-    with db.connect() as conn:
-        campaign = None
-        if campaign_id is not None:
-            campaign = conn.execute(
-                "SELECT * FROM promo_campaigns WHERE id = ?", (campaign_id,)
-            ).fetchone()
-            if campaign is None:
-                raise MossworkError(ErrorCode.NOT_FOUND, "campaign not found")
-        ledger_where, params = _window(campaign_id, start, end)
-        grants_where = "1 = 1"
-        grant_params: list[Any] = []
-        if campaign_id is not None:
-            grants_where = "campaign_id = ?"
-            grant_params.append(campaign_id)
-        history = conn.execute(
-            f"SELECT delta_micro_cny, kind FROM credit_ledger WHERE {grants_where}",
-            grant_params,
-        ).fetchall()
-        ledger = conn.execute(
-            f"""
-            SELECT id, user_id, kind, delta_micro_cny, model_ref, created_at
-            FROM credit_ledger
-            WHERE {ledger_where}
-            ORDER BY created_at DESC, id DESC
-            LIMIT ?
-            """,
-            (*params, max(1, ledger_limit)),
-        ).fetchall()
-        window_row = conn.execute(
-            "SELECT COALESCE(SUM(delta_micro_cny), 0) AS total "
-            f"FROM credit_ledger WHERE {ledger_where}",
-            params,
-        ).fetchone()
-        grants = conn.execute(
-            "SELECT initial_micro_cny, remaining_micro_cny, expired_at "
-            f"FROM credit_grants WHERE {grants_where}",
-            grant_params,
-        ).fetchall()
-        voucher_sql = "SELECT status, COUNT(*) AS n FROM promo_vouchers"
-        voucher_params: list[Any] = []
-        if campaign_id is not None:
-            voucher_sql += " WHERE campaign_id = ?"
-            voucher_params.append(campaign_id)
-        voucher_rows = conn.execute(voucher_sql + " GROUP BY status", voucher_params).fetchall()
-    counts = dict.fromkeys(("unclaimed", "claimed", "redeemed", "expired", "revoked"), 0)
-    for row in voucher_rows:
-        counts[str(row["status"])] = int(row["n"])
-    delta = sum(int(row["delta_micro_cny"]) for row in history)
-    consumed = sum(
-        -int(row["delta_micro_cny"])
-        for row in history
-        if str(row["kind"]) == "consume" and int(row["delta_micro_cny"]) < 0
-    )
-    remaining = sum(int(row["remaining_micro_cny"]) for row in grants if row["expired_at"] is None)
-    issued = sum(counts.values())
-    error = delta - remaining
+    overview, _, _, ledger = _report(db, campaign_id, start, end, ledger_limit)
     return {
-        "campaign_id": campaign_id,
-        "campaign_slug": "" if campaign is None else str(campaign["slug"]),
-        "ledger_delta_micro_cny": delta,
-        "active_remaining_micro_cny": remaining,
-        "window_delta_micro_cny": 0 if window_row is None else int(window_row["total"]),
-        "conservation_error_micro_cny": error,
-        "conservation_ok": error == 0,
-        "issued_cny": format_cny(sum(int(row["initial_micro_cny"]) for row in grants)),
-        "remaining_cny": format_cny(remaining),
-        "consumed_cny": format_cny(consumed),
-        "issued_count": issued,
-        "claimed_count": counts["claimed"] + counts["redeemed"],
-        "redeemed_count": counts["redeemed"],
-        "expired_count": counts["expired"],
-        "revoked_count": counts["revoked"],
-        "unclaimed_count": counts["unclaimed"],
-        **_sms_delivery(db),
+        **overview,
         "ledger": [
-            {
-                "id": int(row["id"]),
-                "user_id": int(row["user_id"]),
-                "kind": str(row["kind"]),
-                "delta_cny": format_cny(int(row["delta_micro_cny"])),
-                "model_ref": row["model_ref"],
-                "created_at": int(row["created_at"]),
-            }
-            for row in ledger
+            {**r, "delta_cny": format_precise_cny(int(r["delta_micro_cny"]))} for r in ledger
         ],
     }
 
@@ -263,16 +306,17 @@ def reconciliation_download_name(db: DatabasePool, campaign_id: int | None, day:
     return reconciliation_filename(slug, day)
 
 
-def _sms_delivery(db: DatabasePool) -> dict[str, Any]:
-    with db.connect() as conn:
-        row = conn.execute(
-            """
-            SELECT
-              SUM(CASE WHEN status = 'ok' THEN 1 ELSE 0 END) AS ok_n,
-              SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END) AS failed_n
-            FROM phone_sms_sends
-            """
-        ).fetchone()
+def _sms_delivery(
+    conn: Any, campaign_id: int | None, start: int | None, end: int | None
+) -> dict[str, Any]:
+    window, params = _window(campaign_id, start, end)
+    sms_window = window.replace("created_at", "sent_at")
+    row = conn.execute(
+        f"""SELECT SUM(CASE WHEN status='ok' THEN 1 ELSE 0 END) AS ok_n,
+                  SUM(CASE WHEN status='failed' THEN 1 ELSE 0 END) AS failed_n
+            FROM phone_sms_sends WHERE {sms_window}""",
+        params,
+    ).fetchone()
     ok = 0 if row is None or row["ok_n"] is None else int(row["ok_n"])
     failed = 0 if row is None or row["failed_n"] is None else int(row["failed_n"])
     finished = ok + failed

@@ -102,11 +102,28 @@ func (a *App) LoginCompany(ctx context.Context, input company.LoginInput) error 
 	return nil
 }
 
-func (a *App) SendCompanyPhoneCode(ctx context.Context, address, phone, captchaToken string) error {
+func (a *App) GetCompanyPhoneCaptcha(ctx context.Context, address string) (company.PhoneCaptcha, error) {
 	if err := a.requireLoginPanel(ctx); err != nil {
-		return errors.WithStack(err)
+		return company.PhoneCaptcha{}, err
 	}
-	return errors.WithStack(a.newCompanyClient().SendPhoneCode(ctx, address, phone, captchaToken))
+	return a.newCompanyClient().PhoneCaptcha(ctx, address)
+}
+
+type PhoneCodeResult struct {
+	Sent       bool `json:"sent"`
+	NextSendIn int  `json:"next_send_in"`
+}
+
+func (a *App) SendCompanyPhoneCode(ctx context.Context, address, phone, captchaToken string) (PhoneCodeResult, error) {
+	if err := a.requireLoginPanel(ctx); err != nil {
+		return PhoneCodeResult{}, errors.WithStack(err)
+	}
+	seconds, err := a.newCompanyClient().RequestPhoneCode(ctx, address, phone, captchaToken)
+	var cooldown *company.PhoneCodeCooldown
+	if errors.As(err, &cooldown) {
+		return PhoneCodeResult{NextSendIn: cooldown.Seconds}, nil
+	}
+	return PhoneCodeResult{Sent: err == nil, NextSendIn: seconds}, err
 }
 
 func (a *App) ConsumeCompanyHandoff(ctx context.Context, address, token string) (company.PhoneHandoff, error) {

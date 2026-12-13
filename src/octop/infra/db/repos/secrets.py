@@ -47,3 +47,11 @@ class SecretRepo:
                 "UPDATE secrets SET v = ?, rotated_at = ? WHERE k = ?",
                 (new_value, now_ts(), k),
             )
+
+    def replace_if_current(self, k: str, previous: bytes, value: bytes) -> bool:
+        with self._db.transaction() as conn:
+            updated = conn.execute(
+                "UPDATE secrets SET v = ?, rotated_at = ? WHERE k = ? AND v = ?",
+                (value, now_ts(), k, previous),
+            )
+            return updated.rowcount == 1

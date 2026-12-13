@@ -1,6 +1,8 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Alert, Button, Drawer, Input, Modal, Table, Tag, Tooltip } from "antd";
+import { Alert, Button, Drawer, Input, Modal, Table, Tag } from "antd";
+import { useLocation } from "react-router-dom";
+import { useCurrentUser } from "../hooks/useCurrentUser";
 import { Wallet } from "lucide-react";
 import { request } from "../api/request";
 import { apiErrorMessage } from "../utils/apiError";
@@ -53,13 +55,16 @@ function kindColor(kind: string): string {
   return "default";
 }
 
-export default function CreditBadge({
-  compact = false,
-}: {
-  compact?: boolean;
-}) {
+export default function CreditBadge() {
+  const user = useCurrentUser();
+  return user ? <WalletBadge key={user.id} userId={user.id} /> : null;
+}
+
+function WalletBadge({ userId }: { userId: number }) {
   const { t } = useTranslation();
   const timeZone = useServerTimezone();
+  const location = useLocation();
+  const handoffCode: unknown = location.state?.voucherCode;
   const [summary, setSummary] = useState<Summary | null>(null);
   const [open, setOpen] = useState(false);
   const [ledger, setLedger] = useState<LedgerItem[]>([]);
@@ -67,62 +72,92 @@ export default function CreditBadge({
   const [page, setPage] = useState(1);
   const [code, setCode] = useState("");
   const [redeeming, setRedeeming] = useState(false);
+  const [pending, setPending] = useState<
+    Summary["pending_vouchers"][number] | null
+  >(null);
+  const sequence = useRef(0);
+  const active = Boolean(
+    summary?.billing_enabled || summary?.pending_vouchers.length,
+  );
 
-  const reload = useCallback(() => {
+  const refresh = useCallback(() => {
+    const revision = ++sequence.current;
     void request<Summary>("/credits/summary")
-      .then((payload) => {
-        setSummary(payload);
-        const pending = payload.pending_vouchers[0];
-        if (
-          pending &&
-          sessionStorage.getItem("mosswork:credit-activate") !== "1"
-        ) {
-          sessionStorage.setItem("mosswork:credit-activate", "1");
-          Modal.confirm({
-            centered: true,
-            title: t("credits.activateTitle", { amount: pending.amount_cny }),
-            content: pending.campaign_name,
-            okText: t("credits.activateOk"),
-            cancelText: t("common.cancel"),
-            onOk: () =>
-              request("/credits/redeem", {
-                method: "POST",
-                body: JSON.stringify({ voucher_code: pending.voucher_code }),
-              })
-                .then(() => {
-                  message.success(t("credits.redeemOk"));
-                  reload();
-                })
-                .catch((exc: unknown) => {
-                  message.error(
-                    apiErrorMessage(exc, t("credits.redeemFailed"), t),
-                  );
-                  return Promise.reject(exc);
-                }),
-          });
-        }
+      .then((data) => {
+        if (revision === sequence.current) setSummary(data);
       })
-      .catch(() => setSummary(null));
-  }, [t]);
-
-  function loadLedger(nextPage: number) {
-    void request<Ledger>(`/credits/ledger?page=${nextPage}&page_size=20`).then(
-      (payload) => {
-        setLedger(payload.items);
-        setTotal(payload.total);
-        setPage(payload.page);
-      },
-    );
-  }
+      .catch(() => {});
+    if (open) {
+      void request<Ledger>(`/credits/ledger?page=${page}&page_size=20`)
+        .then((data) => {
+          if (revision !== sequence.current) return;
+          setLedger(data.items);
+          setTotal(data.total);
+        })
+        .catch(() => {});
+    }
+  }, [open, page]);
 
   useEffect(() => {
-    reload();
-    const onChange = () => reload();
-    window.addEventListener(CREDITS_CHANGED_EVENT, onChange);
-    return () => window.removeEventListener(CREDITS_CHANGED_EVENT, onChange);
-  }, [reload]);
+    refresh();
+    const visible = () => {
+      if (!document.hidden) refresh();
+    };
+    const interval = active ? window.setInterval(visible, 5000) : undefined;
+    document.addEventListener("visibilitychange", visible);
+    window.addEventListener("focus", visible);
+    window.addEventListener(CREDITS_CHANGED_EVENT, refresh);
+    return () => {
+      sequence.current++;
+      window.clearInterval(interval);
+      document.removeEventListener("visibilitychange", visible);
+      window.removeEventListener("focus", visible);
+      window.removeEventListener(CREDITS_CHANGED_EVENT, refresh);
+    };
+  }, [active, refresh]);
 
-  if (!summary?.billing_enabled) return null;
+  useEffect(() => {
+    if (!summary) return;
+    const vouchers = summary.pending_vouchers;
+    const seenKey = (voucher: string) =>
+      `mosswork:credit-activate:${userId}:${voucher}`;
+    if (pending) {
+      if (!vouchers.some((v) => v.voucher_code === pending.voucher_code))
+        setPending(null);
+      return;
+    }
+    const preferred = vouchers.find((v) => v.voucher_code === handoffCode);
+    const candidate = [preferred, ...vouchers].find(
+      (v) => v && !sessionStorage.getItem(seenKey(v.voucher_code)),
+    );
+    if (candidate) {
+      sessionStorage.setItem(seenKey(candidate.voucher_code), "1");
+      setCode(candidate.voucher_code);
+      setPending(candidate);
+    }
+  }, [summary, handoffCode, pending, userId]);
+
+  async function redeem(voucher: string) {
+    if (!voucher || redeeming) return;
+    setRedeeming(true);
+    try {
+      await request("/credits/redeem", {
+        method: "POST",
+        body: JSON.stringify({ voucher_code: voucher }),
+      });
+      setCode("");
+      setPending(null);
+      setPage(1);
+      message.success(t("credits.redeemOk"));
+      refresh();
+    } catch (exc) {
+      message.error(apiErrorMessage(exc, t("credits.redeemFailed"), t));
+    } finally {
+      setRedeeming(false);
+    }
+  }
+
+  if (!summary || !active) return null;
 
   const soon = summary.active_grants.find(
     (grant) =>
@@ -137,32 +172,32 @@ export default function CreditBadge({
     return kind;
   };
 
-  const button = (
-    <button
-      type="button"
-      className={`${styles.badge} ${compact ? styles.badgeCompact : ""}`}
-      aria-label={t("credits.badgeLabel", { amount: summary.available_cny })}
-      onClick={() => {
-        setOpen(true);
-        loadLedger(1);
-      }}
-    >
-      <Wallet size={15} />
-      {compact ? null : (
-        <span className={styles.amount}>¥{summary.available_cny}</span>
-      )}
-    </button>
-  );
-
   return (
     <div className={styles.wrap}>
-      {compact ? (
-        <Tooltip title={`¥${summary.available_cny}`} placement="right">
-          {button}
-        </Tooltip>
-      ) : (
-        button
-      )}
+      <button
+        type="button"
+        className={styles.badge}
+        aria-label={t("credits.badgeLabel", { amount: summary.available_cny })}
+        onClick={() => {
+          setOpen(true);
+          setPage(1);
+        }}
+      >
+        <Wallet size={15} />
+        <span className={styles.amount}>¥{summary.available_cny}</span>
+      </button>
+      <Modal
+        open={Boolean(pending)}
+        centered
+        title={t("credits.activateTitle", { amount: pending?.amount_cny })}
+        okText={t("credits.activateOk")}
+        cancelText={t("common.cancel")}
+        confirmLoading={redeeming}
+        onCancel={() => setPending(null)}
+        onOk={() => pending && void redeem(pending.voucher_code)}
+      >
+        {pending?.campaign_name}
+      </Modal>
       <Drawer
         title={t("credits.ledger")}
         open={open}
@@ -198,25 +233,7 @@ export default function CreditBadge({
             className={styles.redeemRow}
             onSubmit={(event) => {
               event.preventDefault();
-              const voucher = code.trim();
-              if (!voucher) return;
-              setRedeeming(true);
-              void request("/credits/redeem", {
-                method: "POST",
-                body: JSON.stringify({ voucher_code: voucher }),
-              })
-                .then(() => {
-                  setCode("");
-                  message.success(t("credits.redeemOk"));
-                  reload();
-                  loadLedger(1);
-                })
-                .catch((exc: unknown) => {
-                  message.error(
-                    apiErrorMessage(exc, t("credits.redeemFailed"), t),
-                  );
-                })
-                .finally(() => setRedeeming(false));
+              void redeem(code.trim());
             }}
           >
             <Input
@@ -237,7 +254,7 @@ export default function CreditBadge({
               pageSize: 20,
               total,
               showSizeChanger: false,
-              onChange: (next) => loadLedger(next),
+              onChange: setPage,
             }}
             locale={{ emptyText: t("credits.emptyLedger") }}
             columns={[

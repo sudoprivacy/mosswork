@@ -10,8 +10,7 @@ import json
 from typing import Any
 
 from octop.infra.company_runtime.service import CompanyRuntimeService, denied
-from octop.infra.credits.billing import settle_plugin_call
-from octop.infra.credits.guards import assert_plugin_allowed
+from octop.infra.credits.runtime_billing import paid_company_call
 from octop.infra.db.repos.company_runtime import encode
 from octop.infra.users.capabilities import SEARCH_CAPABILITY, STT_CAPABILITY, TTS_CAPABILITY
 from octop.infra.utils.asyncio import offload
@@ -26,8 +25,19 @@ def voice(svc: CompanyRuntimeService) -> VoiceManager:
 
 
 async def search(svc: CompanyRuntimeService, task_id: str, body: dict[str, Any]) -> dict[str, Any]:
-    await offload(assert_plugin_allowed, svc.services.db, svc.owner, "web_search")
     await svc.require_capability(task_id, SEARCH_CAPABILITY)
+    return await paid_company_call(
+        svc.services.db,
+        svc.owner,
+        task_id,
+        "search",
+        "web_search",
+        body,
+        lambda: _search(svc, body),
+    )
+
+
+async def _search(svc: CompanyRuntimeService, body: dict[str, Any]) -> dict[str, Any]:
     from moss_harness.builtin.tools.web_search import load_web_search_tools
 
     available = await offload(load_web_search_tools, "auto")
@@ -38,15 +48,25 @@ async def search(svc: CompanyRuntimeService, task_id: str, body: dict[str, Any])
         result = await asyncio.wait_for(available[0].ainvoke({"query": body["query"]}), 90)
     except Exception as exc:
         raise denied("company_web_search_failed", 502) from exc
-    await offload(settle_plugin_call, svc.services.db, user_id=svc.owner, plugin="web_search")
     return {"content": str(result)[:40000], "provider": available[0].name}
 
 
 async def transcribe(
     svc: CompanyRuntimeService, task_id: str, body: dict[str, Any]
 ) -> dict[str, Any]:
-    await offload(assert_plugin_allowed, svc.services.db, svc.owner, "voice")
     await svc.require_capability(task_id, STT_CAPABILITY)
+    return await paid_company_call(
+        svc.services.db,
+        svc.owner,
+        task_id,
+        "transcribe",
+        "voice",
+        body,
+        lambda: _transcribe(svc, body),
+    )
+
+
+async def _transcribe(svc: CompanyRuntimeService, body: dict[str, Any]) -> dict[str, Any]:
     try:
         data = base64.b64decode(body["audio_base64"], validate=True)
     except (ValueError, binascii.Error) as exc:
@@ -56,15 +76,27 @@ async def transcribe(
     result = await voice(svc).transcribe(
         data, mime=body["media_type"], language=body.get("language", "zh-CN")
     )
-    await offload(settle_plugin_call, svc.services.db, user_id=svc.owner, plugin="voice")
     return {"text": result.text, "confidence": result.confidence}
 
 
 async def synthesize(
     svc: CompanyRuntimeService, task_id: str, body: dict[str, Any]
 ) -> dict[str, Any]:
-    await offload(assert_plugin_allowed, svc.services.db, svc.owner, "voice")
     task = await svc.require_capability(task_id, TTS_CAPABILITY)
+    return await paid_company_call(
+        svc.services.db,
+        svc.owner,
+        task_id,
+        "synthesize",
+        "voice",
+        body,
+        lambda: _synthesize(svc, task, task_id, body),
+    )
+
+
+async def _synthesize(
+    svc: CompanyRuntimeService, task: dict[str, Any], task_id: str, body: dict[str, Any]
+) -> dict[str, Any]:
     agent = await svc.media_agent(task["agent_id"])
     operation = body["operation_id"]
     old = await offload(
@@ -107,7 +139,6 @@ async def synthesize(
                 }
             ],
         }
-        await offload(settle_plugin_call, svc.services.db, user_id=svc.owner, plugin="voice")
         await offload(svc.repo.finish_operation, task_id, operation, result)
         return result
     except Exception as exc:

@@ -75,6 +75,18 @@ func (c *Client) authJSON(ctx context.Context, base, path string, body any, outp
 		case 401:
 			return errors.WithStack(errAuthUnauthorized)
 		case 429:
+			var envelope struct {
+				Error struct {
+					Code    string `json:"code"`
+					Details struct {
+						RetryAfter int `json:"retry_after_seconds"`
+					} `json:"details"`
+				} `json:"error"`
+			}
+			if path == "/api/auth/phone/send-code" && json.Unmarshal(data, &envelope) == nil &&
+				envelope.Error.Code == "SMS_RATE_LIMITED" && envelope.Error.Details.RetryAfter > 0 {
+				return &PhoneCodeCooldown{Seconds: envelope.Error.Details.RetryAfter}
+			}
 			return errors.New("尝试次数过多，请稍后重试 / Too many attempts; try again later")
 		case 400, 403:
 			return errors.New("登录未通过，请检查账号状态和验证结果 / Login rejected; check your account and verification")
@@ -143,15 +155,56 @@ func (c *Client) LoginConfig(ctx context.Context, raw string) (CaptchaConfig, er
 type PhoneHandoff struct {
 	Phone       string `json:"phone"`
 	VoucherCode string `json:"voucher_code"`
+	NextSendIn  int    `json:"next_send_in"`
+}
+
+type PhoneCodeCooldown struct {
+	Seconds int
+}
+
+func (e *PhoneCodeCooldown) Error() string {
+	return "请等待再次发送验证码 / Please wait before requesting another code"
+}
+
+type PhoneCaptcha struct {
+	Provider     string `json:"provider"`
+	ChallengeURL string `json:"challenge_url,omitempty"`
+}
+
+func (c *Client) PhoneCaptcha(ctx context.Context, address string) (PhoneCaptcha, error) {
+	base, err := ServerAddress(address)
+	if err != nil {
+		return PhoneCaptcha{}, err
+	}
+	var config CaptchaConfig
+	if err := c.authJSON(ctx, base, "/api/auth/phone/captcha", nil, &config); err != nil {
+		return PhoneCaptcha{}, err
+	}
+	if config.Provider == "turnstile" && config.SiteKey != "" {
+		return PhoneCaptcha{Provider: "turnstile", ChallengeURL: base + "/api/auth/phone/challenge"}, nil
+	}
+	if config.Provider == "mock" {
+		return PhoneCaptcha{Provider: "mock"}, nil
+	}
+	return PhoneCaptcha{}, errors.New("服务器尚未配置人机验证 / Phone verification is not configured")
 }
 
 func (c *Client) SendPhoneCode(ctx context.Context, address, phone, captchaToken string) error {
+	_, err := c.RequestPhoneCode(ctx, address, phone, captchaToken)
+	return err
+}
+
+func (c *Client) RequestPhoneCode(ctx context.Context, address, phone, captchaToken string) (int, error) {
 	base, err := ServerAddress(address)
 	if err != nil {
-		return errors.WithStack(err)
+		return 0, errors.WithStack(err)
 	}
 	body := map[string]string{"phone": strings.TrimSpace(phone), "purpose": "login", "captcha_token": captchaToken}
-	return errors.WithStack(c.authJSON(ctx, base, "/api/auth/phone/send-code", body, &struct{}{}))
+	var result struct {
+		NextSendIn int `json:"next_send_in"`
+	}
+	err = c.authJSON(ctx, base, "/api/auth/phone/send-code", body, &result)
+	return result.NextSendIn, errors.WithStack(err)
 }
 
 func (c *Client) PhoneLogin(ctx context.Context, address, phone, code string) (string, LoginResult, error) {

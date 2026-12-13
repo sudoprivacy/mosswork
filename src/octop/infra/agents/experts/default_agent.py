@@ -53,6 +53,7 @@ async def bootstrap_default_agent(
     locale: str = "zh",
     agent_id: str | None = None,
     root_dir: str | None = None,
+    defer_bootstrap: bool = True,
 ) -> Any | None:
     """Create ``general-assistant`` for *user_id* when they have no agents yet.
 
@@ -80,7 +81,7 @@ async def bootstrap_default_agent(
         locale=loc,
         config_extra={"backend": default_home_local_backend(root_dir=root_dir)},
     )
-    return await registry.create(spec, defer_bootstrap=True)
+    return await registry.create(spec, defer_bootstrap=defer_bootstrap)
 
 
 async def try_bootstrap_default_agent(
@@ -89,6 +90,7 @@ async def try_bootstrap_default_agent(
     user_id: int,
     locale: str = "zh",
     agent_id: str | None = None,
+    defer_bootstrap: bool = True,
 ) -> None:
     """Best-effort wrapper used by HTTP adapters (setup / invite)."""
     from octop.infra.users.expert_access import ExpertAccess
@@ -106,6 +108,7 @@ async def try_bootstrap_default_agent(
             locale=locale,
             agent_id=agent_id,
             root_dir=user_policy_workspace_root(server, user_id),
+            defer_bootstrap=defer_bootstrap,
         )
     except Exception as exc:  # pragma: no cover - logged; user creation should still succeed
         logger.warning("could not auto-create default agent for user %s: %s", user_id, exc)

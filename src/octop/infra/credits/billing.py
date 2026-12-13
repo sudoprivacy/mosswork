@@ -11,46 +11,25 @@ from __future__ import annotations
 import json
 import logging
 import os
-from dataclasses import dataclass
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Any, Literal
 
 from octop.infra.db.pool import DatabasePool
 from octop.infra.db.repos._base import now_ts
+from octop.infra.db.repos.credit_usage import POLICY_CREDIT_BILLING as POLICY_CREDIT_BILLING
+from octop.infra.db.repos.credit_usage import ModelPricingRow as ModelPricingRow
+from octop.infra.db.repos.credit_usage import capture_usage_price
+from octop.infra.db.repos.credit_usage import credit_billing_enabled as credit_billing_enabled
+from octop.infra.db.repos.credit_usage import lookup_exact_pricing as lookup_exact_pricing
+from octop.infra.db.repos.credit_usage import lookup_pricing as lookup_pricing
 from octop.infra.errors import ErrorCode, MossworkError
 
 logger = logging.getLogger(__name__)
 
-POLICY_CREDIT_BILLING = "credit_billing"
 MIN_BALANCE_MICRO = 50_000
 PLUGIN_PREFIX = "plugin:"
 
 LedgerKind = Literal["redeem", "consume", "expire", "adjust"]
-
-
-@dataclass(frozen=True)
-class ModelPricingRow:
-    id: int
-    model_ref: str
-    input_micro_cny_per_1m: int
-    output_micro_cny_per_1m: int
-    cache_read_micro_cny_per_1m: int
-    cache_write_micro_cny_per_1m: int
-    effective_from: int
-    enabled: bool
-
-    @classmethod
-    def from_row(cls, row: Any) -> ModelPricingRow:
-        return cls(
-            id=int(row["id"]),
-            model_ref=str(row["model_ref"]),
-            input_micro_cny_per_1m=int(row["input_micro_cny_per_1m"]),
-            output_micro_cny_per_1m=int(row["output_micro_cny_per_1m"]),
-            cache_read_micro_cny_per_1m=int(row["cache_read_micro_cny_per_1m"]),
-            cache_write_micro_cny_per_1m=int(row["cache_write_micro_cny_per_1m"]),
-            effective_from=int(row["effective_from"]),
-            enabled=bool(row["enabled"]),
-        )
 
 
 def for_update(dialect: str) -> str:
@@ -75,16 +54,18 @@ def adjust_allows_partial() -> bool:
 
 
 def cny_to_micro(value: Decimal | str | int | float) -> int:
-    quantized = (Decimal(str(value)) * Decimal(1_000_000)).quantize(
-        Decimal("1"), rounding=ROUND_HALF_UP
-    )
-    return int(quantized)
+    rounded = Decimal(str(value)).quantize(Decimal("0.000001"), rounding=ROUND_HALF_UP)
+    return int(rounded.scaleb(6))
 
 
 def format_cny(micro: int) -> str:
     sign = "-" if micro < 0 else ""
     whole = abs(int(micro))
     return f"{sign}{whole // 1_000_000}.{whole % 1_000_000 // 10_000:02d}"
+
+
+def format_precise_cny(micro: int) -> str:
+    return f"{Decimal(micro).scaleb(-6):.6f}"
 
 
 def calculate_usage_micro_cny(
@@ -108,62 +89,38 @@ def calculate_usage_micro_cny(
     return (numerator + 999_999) // 1_000_000
 
 
-def credit_billing_enabled(conn: Any, user_id: int) -> bool:
-    row = conn.execute(
-        "SELECT enabled, value FROM user_policies WHERE user_id = ? AND name = ?",
-        (user_id, POLICY_CREDIT_BILLING),
-    ).fetchone()
-    if row is None or not row["enabled"]:
-        return False
-    return str(row["value"]).strip() == "1"
+def lock_wallet(conn: Any, user_id: int) -> None:
+    # Compatible with the KEY SHARE locks PostgreSQL acquires for FK inserts.
+    # SQLitePool.transaction already holds the database write lock.
+    if getattr(conn, "dialect", "sqlite") == "postgresql":
+        conn.execute("SELECT id FROM users WHERE id=? FOR NO KEY UPDATE", (user_id,)).fetchone()
 
 
-def _pricing_row(conn: Any, model_ref: str, now: int) -> Any:
-    return conn.execute(
-        """
-        SELECT * FROM model_pricing
-        WHERE model_ref = ? AND enabled = 1 AND effective_from <= ?
-        ORDER BY effective_from DESC, id DESC
-        LIMIT 1
-        """,
-        (model_ref, now),
-    ).fetchone()
+RESERVED_MICRO_CNY_SQL = """
+    COALESCE((SELECT SUM(a.amount_micro_cny)
+              FROM credit_plugin_allocations a
+              JOIN credit_plugin_operations op ON op.user_id=a.user_id AND op.operation_key=a.operation_key
+              WHERE a.grant_id=g.id AND op.status='reserved'), 0)
+"""
 
 
-def _like_literal(value: str) -> str:
-    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+def available_grants(
+    conn: Any, user_id: int, now: int, *, campaign_id: int | None = None
+) -> list[Any]:
+    scope = "" if campaign_id is None else " AND g.campaign_id=?"
+    params = (user_id, now) if campaign_id is None else (user_id, now, campaign_id)
+    return list(
+        conn.execute(
+            f"""SELECT g.id, g.campaign_id, g.expires_at, g.source, g.remaining_micro_cny - {RESERVED_MICRO_CNY_SQL} AS available_micro_cny
+            FROM credit_grants g WHERE g.user_id=? AND g.expires_at>? AND g.expired_at IS NULL
+            AND g.remaining_micro_cny>0 {scope} ORDER BY g.expires_at,g.id""",
+            params,
+        ).fetchall()
+    )
 
 
-def lookup_pricing(conn: Any, model_ref: str, now: int) -> ModelPricingRow | None:
-    """Match ``provider/model`` first, then the bare model id.
-
-    Usage rows often store ``deepseek-flash`` while the price table stores
-    ``deepseek/deepseek-flash``. Either form must find the same price.
-    """
-    ref = model_ref.strip()
-    if not ref:
-        return None
-    exact = _pricing_row(conn, ref, now)
-    if exact is not None:
-        return ModelPricingRow.from_row(exact)
-    bare = ref.rsplit("/", 1)[-1]
-    if bare and bare != ref:
-        exact_bare = _pricing_row(conn, bare, now)
-        if exact_bare is not None:
-            return ModelPricingRow.from_row(exact_bare)
-    needle = bare or ref
-    pattern = f"%/{_like_literal(needle)}"
-    row = conn.execute(
-        """
-        SELECT * FROM model_pricing
-        WHERE enabled = 1 AND effective_from <= ?
-          AND model_ref LIKE ? ESCAPE '\\'
-        ORDER BY length(model_ref) ASC, effective_from DESC, id DESC
-        LIMIT 1
-        """,
-        (now, pattern),
-    ).fetchone()
-    return ModelPricingRow.from_row(row) if row is not None else None
+def spendable_remaining(conn: Any, user_id: int, now: int) -> int:
+    return sum(int(g["available_micro_cny"]) for g in available_grants(conn, user_id, now))
 
 
 def _active_remaining(conn: Any, user_id: int) -> int:
@@ -184,10 +141,11 @@ def expire_all_due(db: DatabasePool, now: int | None = None) -> int:
     with db.connect() as conn:
         rows = conn.execute(
             """
-            SELECT DISTINCT user_id FROM credit_grants
+            SELECT user_id FROM credit_grants
             WHERE expired_at IS NULL AND expires_at <= ? AND remaining_micro_cny > 0
+            UNION SELECT user_id FROM credit_plugin_operations WHERE status='reserved' AND expires_at<=?
             """,
-            (ts,),
+            (ts, ts),
         ).fetchall()
     for row in rows:
         with db.transaction() as conn:
@@ -199,76 +157,55 @@ def expire_all_due(db: DatabasePool, now: int | None = None) -> int:
 
 
 def expire_lapsed_claimed_vouchers(db: DatabasePool, now: int) -> int:
-    """Mark claimed vouchers expired once the campaign has ended or passed ends_at.
-
-    Redeemed vouchers stay redeemed. Their wallet grants expire on their own clock.
-    A paused campaign whose ends_at is still in the future keeps claimed cards.
-    """
+    """Expire unused and claimed vouchers once an activity reaches its end."""
     with db.transaction() as conn:
-        rows = conn.execute(
-            """
-            SELECT v.id
-            FROM promo_vouchers v
-            JOIN promo_campaigns c ON c.id = v.campaign_id
-            WHERE v.status = 'claimed'
-              AND (
-                (c.ends_at IS NOT NULL AND c.ends_at < ?)
-                OR c.status = 'ended'
-              )
-            """,
+        changed = conn.execute(
+            """UPDATE promo_vouchers SET status='expired'
+               WHERE status IN ('unclaimed','claimed') AND campaign_id IN (
+                 SELECT id FROM promo_campaigns WHERE ends_at <= ? OR status='ended'
+               )""",
             (now,),
-        ).fetchall()
-        for row in rows:
-            conn.execute(
-                """
-                UPDATE promo_vouchers
-                SET status = 'expired'
-                WHERE id = ? AND status = 'claimed'
-                """,
-                (int(row["id"]),),
-            )
-    return len(rows)
+        )
+        return int(changed.rowcount)
 
 
 def expire_due_grants(conn: Any, user_id: int, now: int) -> None:
+    lock_wallet(conn, user_id)
+    conn.execute(
+        """UPDATE credit_plugin_operations SET status='abandoned'
+           WHERE user_id=? AND status='reserved' AND expires_at<=?""",
+        (user_id, now),
+    )
     rows = conn.execute(
-        """
-        SELECT id, campaign_id, remaining_micro_cny
-        FROM credit_grants
-        WHERE user_id = ? AND expired_at IS NULL AND expires_at <= ? AND remaining_micro_cny > 0
-        ORDER BY expires_at ASC, id ASC
-        """,
+        f"""SELECT g.id, g.campaign_id, g.remaining_micro_cny, {RESERVED_MICRO_CNY_SQL} AS held
+            FROM credit_grants g WHERE g.user_id=? AND g.expired_at IS NULL AND g.expires_at<=?
+            ORDER BY g.expires_at,g.id""",
         (user_id, now),
     ).fetchall()
     for row in rows:
-        updated = conn.execute(
-            """
-            UPDATE credit_grants
-            SET remaining_micro_cny = 0, expired_at = ?
-            WHERE id = ? AND expired_at IS NULL AND remaining_micro_cny > 0
-            """,
-            (now, int(row["id"])),
-        )
-        if updated.rowcount != 1:
+        held = int(row["held"])
+        expired = int(row["remaining_micro_cny"]) - held
+        if held and not expired:
             continue
-        balance = _active_remaining(conn, user_id)
         conn.execute(
-            """
-            INSERT INTO credit_ledger(
-              user_id, grant_id, campaign_id, usage_log_id, kind,
-              delta_micro_cny, balance_after_micro_cny, model_ref, pricing_id,
-              meta_json, created_at
-            ) VALUES (?, ?, ?, NULL, 'expire', ?, ?, NULL, NULL, '{}', ?)
-            """,
-            (
-                user_id,
-                int(row["id"]),
-                row["campaign_id"],
-                -int(row["remaining_micro_cny"]),
-                balance,
-                now,
-            ),
+            "UPDATE credit_grants SET remaining_micro_cny=?, expired_at=? WHERE id=?",
+            (held, None if held else now, row["id"]),
         )
+        if expired:
+            _insert_ledger(
+                conn,
+                user_id=user_id,
+                grant_id=int(row["id"]),
+                campaign_id=row["campaign_id"],
+                usage_log_id=None,
+                kind="expire",
+                delta=-expired,
+                balance_after=_active_remaining(conn, user_id),
+                model_ref=None,
+                pricing_id=None,
+                meta={},
+                now=now,
+            )
 
 
 def assert_credit_precheck(
@@ -276,13 +213,14 @@ def assert_credit_precheck(
 ) -> None:
     """Balance floor and priced-model gate for accounts with credit billing on."""
     ts = now if now is not None else now_ts()
+    error = None
     with db.transaction() as conn:
         if not credit_billing_enabled(conn, user_id):
             return
         expire_due_grants(conn, user_id, ts)
-        available = _active_remaining(conn, user_id)
+        available = spendable_remaining(conn, user_id, ts)
         if available < min_balance_micro():
-            raise MossworkError(
+            error = MossworkError(
                 ErrorCode.CREDIT_EXHAUSTED,
                 "token credit exhausted",
                 details={
@@ -290,14 +228,14 @@ def assert_credit_precheck(
                     "minimum_micro_cny": min_balance_micro(),
                 },
             )
-        if model_ref:
-            pricing = lookup_pricing(conn, model_ref, ts)
-            if pricing is None:
-                raise MossworkError(
-                    ErrorCode.MODEL_PRICING_MISSING,
-                    "model pricing missing",
-                    details={"model": model_ref},
-                )
+        elif model_ref and lookup_pricing(conn, model_ref, ts) is None:
+            error = MossworkError(
+                ErrorCode.MODEL_PRICING_MISSING,
+                "model pricing missing",
+                details={"model": model_ref},
+            )
+    if error is not None:
+        raise error
 
 
 def _insert_ledger(
@@ -352,10 +290,12 @@ def fefo_debit(
     meta: dict[str, Any] | None = None,
     allow_partial: bool = False,
     dialect: str = "sqlite",
+    campaign_id: int | None = None,
 ) -> int:
     """Debit ``amount`` micro-CNY in expires_at, id order. Returns the amount taken."""
     if amount <= 0:
         return 0
+    lock_wallet(conn, user_id)
     if usage_log_id is not None:
         existing = conn.execute(
             "SELECT 1 FROM credit_ledger WHERE usage_log_id = ? LIMIT 1",
@@ -363,22 +303,16 @@ def fefo_debit(
         ).fetchone()
         if existing is not None:
             return 0
-    rows = conn.execute(
-        f"""
-        SELECT id, campaign_id, remaining_micro_cny
-        FROM credit_grants
-        WHERE user_id = ? AND expired_at IS NULL AND remaining_micro_cny > 0 AND expires_at > ?
-        ORDER BY expires_at ASC, id ASC{for_update(dialect)}
-        """,
-        (user_id, now),
-    ).fetchall()
+    rows = available_grants(conn, user_id, now, campaign_id=campaign_id)
     need = amount
     taken = 0
     parts: list[tuple[Any, int]] = []
     for row in rows:
         if need <= 0:
             break
-        have = int(row["remaining_micro_cny"])
+        have = int(row["available_micro_cny"])
+        if have <= 0:
+            continue
         piece = min(have, need)
         parts.append((row, piece))
         need -= piece
@@ -414,19 +348,23 @@ def fefo_debit(
             meta=entry_meta,
             now=now,
         )
-    if not parts and overflow:
+    if not parts:
+        if kind == "adjust":
+            base_meta.update(requested_micro_cny=-amount, applied_micro_cny=0)
+        else:
+            base_meta["overflow_micro_cny"] = overflow
         _insert_ledger(
             conn,
             user_id=user_id,
             grant_id=None,
-            campaign_id=None,
+            campaign_id=campaign_id,
             usage_log_id=usage_log_id,
-            kind="consume",
+            kind=kind,
             delta=0,
-            balance_after=0,
+            balance_after=_active_remaining(conn, user_id),
             model_ref=model_ref,
             pricing_id=pricing_id,
-            meta={**base_meta, "overflow_micro_cny": overflow},
+            meta=base_meta,
             now=now,
         )
     return taken
@@ -447,6 +385,7 @@ def grant_credit(
 ) -> int:
     if amount <= 0:
         raise MossworkError(ErrorCode.FORBIDDEN, "credit amount must be positive", status=400)
+    expire_due_grants(conn, user_id, now)
     grant_id = conn.execute(
         """
         INSERT INTO credit_grants(
@@ -481,54 +420,151 @@ def settle_usage(
     db: DatabasePool,
     *,
     usage_log_id: int,
-    user_id: int,
-    model_ref: str,
-    uncached_input_tokens: int,
-    cache_read_tokens: int,
-    cache_write_tokens: int,
-    output_tokens: int,
+    user_id: int | None = None,
+    model_ref: str | None = None,
+    uncached_input_tokens: int | None = None,
+    cache_read_tokens: int | None = None,
+    cache_write_tokens: int | None = None,
+    output_tokens: int | None = None,
     now: int | None = None,
 ) -> int:
-    """Price one usage row and debit FEFO grants. Returns micro-CNY charged."""
-    ts = now if now is not None else now_ts()
-    with db.transaction() as conn:
-        if not credit_billing_enabled(conn, user_id):
-            return 0
-        if conn.execute(
-            "SELECT 1 FROM credit_ledger WHERE usage_log_id = ? LIMIT 1",
-            (usage_log_id,),
-        ).fetchone():
-            return 0
-        expire_due_grants(conn, user_id, ts)
-        pricing = lookup_pricing(conn, model_ref, ts)
-        if pricing is None:
-            raise MossworkError(
-                ErrorCode.MODEL_PRICING_MISSING,
-                "model pricing missing",
-                details={"model": model_ref},
+    """Settle the immutable usage and price snapshot once. Return the actual debit."""
+    try:
+        return _settle_usage_by_id(db, usage_log_id, user_id, now)
+    except Exception as error:
+        # The debit transaction has rolled back. Keep a compact diagnostic
+        # independently so workers can continue with the other pending rows.
+        try:
+            label = error.code.value if isinstance(error, MossworkError) else type(error).__name__
+            with db.transaction() as conn:
+                conn.execute(
+                    """UPDATE credit_usage_settlements SET attempts=attempts+1,last_error=?,last_attempt_at=?
+                       WHERE usage_log_id=? AND status<>'settled'""",
+                    (label, now_ts(), usage_log_id),
+                )
+        except Exception:
+            logger.exception(
+                "failed to record settlement attempt for usage_log_id=%s", usage_log_id
             )
+        raise
+
+
+def _settle_usage_by_id(
+    db: DatabasePool, usage_log_id: int, user_id: int | None, now: int | None
+) -> int:
+    ts = now if now is not None else now_ts()
+    with db.connect() as conn:
+        entry = conn.execute(
+            """SELECT s.status, u.user_id, u.ts, u.model FROM usage_log u
+               LEFT JOIN credit_usage_settlements s ON u.id=s.usage_log_id WHERE u.id=?""",
+            (usage_log_id,),
+        ).fetchone()
+    if entry is None:
+        raise MossworkError(ErrorCode.NOT_FOUND, "usage record not found")
+    owner = int(entry["user_id"])
+    if user_id is not None and owner != user_id:
+        raise MossworkError(ErrorCode.FORBIDDEN, "usage owner mismatch")
+    if entry["status"] in (None, "settled"):
+        return 0
+    if entry["status"] in ("missing_price", "legacy_review"):
+        # Persist a repaired snapshot before the debit transaction so failures
+        # cannot cause subsequent attempts to use edited rates.
+        with db.transaction() as conn:
+            lock_wallet(conn, owner)
+            status = conn.execute(
+                "SELECT status FROM credit_usage_settlements WHERE usage_log_id=?", (usage_log_id,)
+            ).fetchone()["status"]
+            if status in ("missing_price", "legacy_review"):
+                price = lookup_pricing(conn, entry["model"], int(entry["ts"]))
+                if status == "legacy_review":
+                    verified = (
+                        None
+                        if price is None
+                        else conn.execute(
+                            """SELECT 1 FROM model_pricing m JOIN user_policies p ON p.user_id=?
+                           WHERE m.id=? AND m.updated_at<=? AND p.name='credit_billing' AND
+                           p.enabled=1 AND p.value='1' AND p.updated_at<=?""",
+                            (owner, price.id, entry["ts"], entry["ts"]),
+                        ).fetchone()
+                    )
+                    if verified is None:
+                        raise MossworkError(
+                            ErrorCode.MODEL_PRICING_MISSING,
+                            "historical price or billing policy cannot be verified",
+                            details={"usage_log_id": usage_log_id, "reason": "legacy_review"},
+                        )
+                if price is None:
+                    raise MossworkError(
+                        ErrorCode.MODEL_PRICING_MISSING,
+                        "model pricing missing",
+                        details={"model": entry["model"], "usage_log_id": usage_log_id},
+                    )
+                capture_usage_price(conn, usage_log_id, str(entry["model"]), price)
+    with db.transaction() as conn:
+        lock_wallet(conn, owner)
+        row = conn.execute(
+            """SELECT s.*, u.uncached_input_tokens, u.cache_read_tokens, u.cache_write_tokens, u.output_tokens
+               FROM credit_usage_settlements s JOIN usage_log u ON u.id=s.usage_log_id
+               WHERE s.usage_log_id=?""",
+            (usage_log_id,),
+        ).fetchone()
+        if row["status"] == "settled":
+            return 0
+        pricing = ModelPricingRow(
+            id=int(row["pricing_id"]),
+            model_ref=str(row["model_ref"]),
+            input_micro_cny_per_1m=int(row["input_rate"]),
+            cache_read_micro_cny_per_1m=int(row["cache_read_rate"]),
+            cache_write_micro_cny_per_1m=int(row["cache_write_rate"]),
+            output_micro_cny_per_1m=int(row["output_rate"]),
+            effective_from=int(entry["ts"]),
+            enabled=True,
+        )
         cost = calculate_usage_micro_cny(
-            uncached_input_tokens=uncached_input_tokens,
-            cache_read_tokens=cache_read_tokens,
-            cache_write_tokens=cache_write_tokens,
-            output_tokens=output_tokens,
+            uncached_input_tokens=int(row["uncached_input_tokens"]),
+            cache_read_tokens=int(row["cache_read_tokens"]),
+            cache_write_tokens=int(row["cache_write_tokens"]),
+            output_tokens=int(row["output_tokens"]),
             pricing=pricing,
         )
-        if cost <= 0:
-            return 0
-        fefo_debit(
+        expire_due_grants(conn, owner, ts)
+        taken = fefo_debit(
             conn,
-            user_id=user_id,
+            user_id=owner,
             amount=cost,
             kind="consume",
             now=ts,
             usage_log_id=usage_log_id,
-            model_ref=model_ref,
+            model_ref=pricing.model_ref,
             pricing_id=pricing.id,
             allow_partial=True,
             dialect=db.dialect,
         )
-        return cost
+        conn.execute(
+            """UPDATE credit_usage_settlements SET status='settled', cost_micro_cny=?,
+                        charged_micro_cny=?, settled_at=?, last_error=NULL WHERE usage_log_id=?""",
+            (cost, taken, ts, usage_log_id),
+        )
+        return taken
+
+
+def retry_pending_usage(db: DatabasePool, limit: int = 200) -> int:
+    """Retry captured prices; unpriced or unverifiable usage stays visible for review."""
+    with db.connect() as conn:
+        ids = conn.execute(
+            "SELECT usage_log_id FROM credit_usage_settlements WHERE status='pending' "
+            "ORDER BY COALESCE(last_attempt_at,0),usage_log_id LIMIT ?",
+            (limit,),
+        ).fetchall()
+    completed = 0
+    for row in ids:
+        usage_id = int(row["usage_log_id"])
+        try:
+            settle_usage(db, usage_log_id=usage_id)
+            completed += 1
+        except Exception:
+            logger.exception("credit settlement retry failed usage_log_id=%s", usage_id)
+    return completed
 
 
 def settle_plugin_call(
@@ -543,7 +579,7 @@ def settle_plugin_call(
         if pricing is None or pricing.input_micro_cny_per_1m <= 0:
             return 0
         expire_due_grants(conn, user_id, ts)
-        if _active_remaining(conn, user_id) < pricing.input_micro_cny_per_1m:
+        if spendable_remaining(conn, user_id, ts) < pricing.input_micro_cny_per_1m:
             raise MossworkError(ErrorCode.CREDIT_EXHAUSTED, "token credit exhausted")
         fefo_debit(
             conn,
@@ -568,6 +604,7 @@ def manual_adjust(
     valid_days: int,
     reason: str,
     actor: str,
+    campaign_id: int | None = None,
     now: int | None = None,
 ) -> dict[str, int]:
     ts = now if now is not None else now_ts()
@@ -580,6 +617,12 @@ def manual_adjust(
         if user is None:
             raise MossworkError(ErrorCode.NOT_FOUND, "user not found")
         expire_due_grants(conn, user_id, ts)
+        if (
+            campaign_id is not None
+            and conn.execute("SELECT 1 FROM promo_campaigns WHERE id=?", (campaign_id,)).fetchone()
+            is None
+        ):
+            raise MossworkError(ErrorCode.NOT_FOUND, "campaign not found")
         if delta_micro > 0:
             if valid_days <= 0:
                 raise MossworkError(
@@ -587,12 +630,28 @@ def manual_adjust(
                     "valid days must be a positive integer",
                     status=400,
                 )
+            if campaign_id is None:
+                campaigns = conn.execute(
+                    """SELECT campaign_id FROM promo_vouchers WHERE claimed_by_user_id=?
+                       UNION SELECT campaign_id FROM credit_grants WHERE user_id=? AND campaign_id IS NOT NULL""",
+                    (user_id, user_id),
+                ).fetchall()
+                if len(campaigns) > 1:
+                    raise MossworkError(
+                        ErrorCode.FORBIDDEN,
+                        "select a campaign for this adjustment",
+                        status=422,
+                        details={"reason": "campaign_id_required"},
+                    )
+                if campaigns:
+                    campaign_id = int(campaigns[0]["campaign_id"])
             grant_credit(
                 conn,
                 user_id=user_id,
                 amount=delta_micro,
                 expires_at=ts + valid_days * 86400,
                 source="manual_adjust",
+                campaign_id=campaign_id,
                 kind="adjust",
                 now=ts,
                 meta={"reason": reason, "actor": actor},
@@ -604,6 +663,7 @@ def manual_adjust(
                 user_id=user_id,
                 amount=-delta_micro,
                 kind="adjust",
+                campaign_id=campaign_id,
                 now=ts,
                 meta={"reason": reason, "actor": actor},
                 allow_partial=adjust_allows_partial(),
@@ -618,14 +678,20 @@ def manual_adjust(
                 "credits.adjust",
                 str(user_id),
                 json.dumps(
-                    {"delta_micro_cny": applied, "reason": reason},
+                    {
+                        "requested_micro_cny": delta_micro,
+                        "applied_micro_cny": applied,
+                        "delta_micro_cny": applied,
+                        "reason": reason,
+                        "campaign_id": campaign_id,
+                    },
                     ensure_ascii=False,
                 ),
             ),
         )
         return {
             "applied_micro_cny": applied,
-            "available_micro_cny": _active_remaining(conn, user_id),
+            "available_micro_cny": spendable_remaining(conn, user_id, ts),
         }
 
 
@@ -634,7 +700,7 @@ def wallet_summary(db: DatabasePool, user_id: int, now: int | None = None) -> di
     with db.transaction() as conn:
         enabled = credit_billing_enabled(conn, user_id)
         expire_due_grants(conn, user_id, ts)
-        available = _active_remaining(conn, user_id)
+        available = spendable_remaining(conn, user_id, ts)
         granted = conn.execute(
             """
             SELECT COALESCE(SUM(delta_micro_cny), 0) AS total
@@ -651,24 +717,17 @@ def wallet_summary(db: DatabasePool, user_id: int, now: int | None = None) -> di
             """,
             (user_id,),
         ).fetchone()
-        grants = conn.execute(
-            """
-            SELECT id, remaining_micro_cny, expires_at, source, campaign_id
-            FROM credit_grants
-            WHERE user_id = ? AND expired_at IS NULL AND remaining_micro_cny > 0
-            ORDER BY expires_at ASC, id ASC
-            """,
-            (user_id,),
-        ).fetchall()
+        grants = available_grants(conn, user_id, ts)
         pending = conn.execute(
             """
             SELECT v.voucher_code, c.name, c.amount_micro_cny
             FROM promo_vouchers v
             JOIN promo_campaigns c ON c.id = v.campaign_id
-            WHERE v.claimed_by_user_id = ? AND v.status = 'claimed'
+            WHERE v.claimed_by_user_id = ? AND v.status = 'claimed' AND c.status='active'
+              AND (c.starts_at IS NULL OR c.starts_at<=?) AND (c.ends_at IS NULL OR c.ends_at>?)
             ORDER BY v.claimed_at DESC, v.id DESC
             """,
-            (user_id,),
+            (user_id, ts, ts),
         ).fetchall()
     return {
         "billing_enabled": enabled,
@@ -687,12 +746,13 @@ def wallet_summary(db: DatabasePool, user_id: int, now: int | None = None) -> di
         "active_grants": [
             {
                 "id": int(row["id"]),
-                "remaining_cny": format_cny(int(row["remaining_micro_cny"])),
-                "remaining_micro_cny": int(row["remaining_micro_cny"]),
+                "remaining_cny": format_cny(int(row["available_micro_cny"])),
+                "remaining_micro_cny": int(row["available_micro_cny"]),
                 "expires_at": int(row["expires_at"]),
                 "source": str(row["source"]),
             }
             for row in grants
+            if row["available_micro_cny"] > 0
         ],
     }
 
@@ -745,19 +805,27 @@ def upsert_pricing(
 
 def list_pricing(db: DatabasePool) -> list[dict[str, Any]]:
     with db.connect() as conn:
+        now = now_ts()
         rows = conn.execute(
             "SELECT * FROM model_pricing ORDER BY model_ref, effective_from DESC"
         ).fetchall()
+    latest: dict[str, int] = {}
+    for row in rows:
+        if int(row["effective_from"]) <= now:
+            latest.setdefault(str(row["model_ref"]), int(row["id"]))
     return [
         {
             "id": int(row["id"]),
             "model_ref": str(row["model_ref"]),
-            "input_cny_per_1m": format_cny(int(row["input_micro_cny_per_1m"])),
-            "output_cny_per_1m": format_cny(int(row["output_micro_cny_per_1m"])),
-            "cache_read_cny_per_1m": format_cny(int(row["cache_read_micro_cny_per_1m"])),
-            "cache_write_cny_per_1m": format_cny(int(row["cache_write_micro_cny_per_1m"])),
+            "input_cny_per_1m": format_precise_cny(int(row["input_micro_cny_per_1m"])),
+            "output_cny_per_1m": format_precise_cny(int(row["output_micro_cny_per_1m"])),
+            "cache_read_cny_per_1m": format_precise_cny(int(row["cache_read_micro_cny_per_1m"])),
+            "cache_write_cny_per_1m": format_precise_cny(int(row["cache_write_micro_cny_per_1m"])),
             "input_micro_cny_per_1m": int(row["input_micro_cny_per_1m"]),
             "output_micro_cny_per_1m": int(row["output_micro_cny_per_1m"]),
+            "cache_read_micro_cny_per_1m": int(row["cache_read_micro_cny_per_1m"]),
+            "cache_write_micro_cny_per_1m": int(row["cache_write_micro_cny_per_1m"]),
+            "active": bool(row["enabled"]) and latest.get(str(row["model_ref"])) == int(row["id"]),
             "effective_from": int(row["effective_from"]),
             "enabled": bool(row["enabled"]),
             "per_call": str(row["model_ref"]).startswith(PLUGIN_PREFIX),

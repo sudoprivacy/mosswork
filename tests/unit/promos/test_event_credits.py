@@ -20,15 +20,13 @@ from octop.infra.credits.billing import (
     wallet_summary,
 )
 from octop.infra.credits.guards import (
-    acquire_stream,
     assert_runtime_capability,
     assert_server_tools,
     event_registration_denylist,
     max_concurrent_streams,
-    release_stream,
-    reset_streams,
     visible_event_tools,
 )
+from octop.infra.credits.runtime_billing import acquire_stream, release_stream
 from octop.infra.db.migrate import run_migrations
 from octop.infra.db.pool import SqlitePool
 from octop.infra.db.repos._base import now_ts
@@ -77,6 +75,12 @@ def _campaign(pool: SqlitePool, admin: int, **overrides: object) -> dict[str, ob
         "status": "active",
     }
     body.update(overrides)
+    with pool.transaction() as conn:
+        conn.execute(
+            "INSERT INTO model_pricing(model_ref, input_micro_cny_per_1m, output_micro_cny_per_1m, "
+            "effective_from, enabled, created_at, updated_at) VALUES ('demo/m', 1000000, 2000000, -1, 1, 0, 0) "
+            "ON CONFLICT(model_ref, effective_from) DO NOTHING"
+        )
     return PromoService(pool, base_url="https://ai.example.com").create_campaign(admin, body)
 
 
@@ -92,7 +96,7 @@ def test_schema_defaults_and_user_delete_is_restricted(tmp_path: Path) -> None:
         auto = conn.execute(
             "SELECT auto_redeem_on_claim FROM promo_campaigns WHERE slug = 'default-switch'"
         ).fetchone()[0]
-    assert version == 41
+    assert version == 42
     assert auto == 1
     detail = _campaign(pool, admin)
     batch = PromoService(pool).issue_batch(
@@ -336,17 +340,15 @@ def test_settle_is_idempotent_and_records_overflow(tmp_path: Path) -> None:
 def test_stream_slot_and_runtime_403(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("MOSSWORK_CREDIT_MAX_CONCURRENT_STREAMS", "3")
     assert max_concurrent_streams() == 3
-    reset_streams()
-    acquire_stream(7)
-    acquire_stream(7)
-    acquire_stream(7)
-    with pytest.raises(MossworkError) as limited:
-        acquire_stream(7)
-    assert limited.value.code is ErrorCode.CREDIT_STREAM_LIMIT
-    release_stream(7)
-    acquire_stream(7)
-    reset_streams()
     pool, admin = _db(tmp_path)
+    slots = [acquire_stream(pool, admin) for _ in range(3)]
+    with pytest.raises(MossworkError) as limited:
+        acquire_stream(pool, admin)
+    assert limited.value.code is ErrorCode.CREDIT_STREAM_LIMIT
+    release_stream(pool, slots.pop())
+    slots.append(acquire_stream(pool, admin))
+    for slot in slots:
+        release_stream(pool, slot)
     UserRepo(pool).create(
         username="guest",
         password_hash=None,
@@ -375,6 +377,28 @@ async def test_turnstile_mock_and_missing_keys(monkeypatch: pytest.MonkeyPatch) 
     with pytest.raises(MossworkError) as missing:
         await ensure_turnstile("token", "127.0.0.1")
     assert missing.value.status == 503
+
+
+def test_sms_cooldown_is_shared_but_codes_are_purpose_bound(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("MOSSWORK_SMS_COOLDOWN_SECONDS", "60")
+    pool, _admin = _db(tmp_path)
+    sender = MockSmsSender()
+    service = PhoneSmsService(pool, secret="test-secret", sender=sender)
+    phone = "13800138008"
+    service.send_code(phone, "event_claim", client_ip="", now=100, code_factory=lambda: "111111")
+    with pytest.raises(MossworkError) as cooldown:
+        service.send_code(phone, "login", client_ip="", now=101)
+    assert cooldown.value.code is ErrorCode.SMS_RATE_LIMITED
+    assert cooldown.value.details == {"retry_after_seconds": 59}
+    with pytest.raises(MossworkError) as wrong_purpose:
+        service.verify(phone, "login", "111111", now=102)
+    assert wrong_purpose.value.code is ErrorCode.PHONE_AUTH_FAILED
+    service.send_code(phone, "login", client_ip="", now=160, code_factory=lambda: "222222")
+    assert service.verify(phone, "login", "222222", now=161) == phone
+    assert service.verify(phone, "event_claim", "111111", now=161) == phone
+    assert sender.sent == [(phone, "111111"), (phone, "222222")]
 
 
 def test_wrong_codes_lock_after_five_attempts(tmp_path: Path) -> None:
@@ -406,7 +430,9 @@ def test_reconciliation_window_does_not_change_conservation(tmp_path: Path) -> N
     pool, admin = _db(tmp_path)
     _campaign(pool, admin, slug="recon", amount_micro_cny=100_000, auto_redeem_on_claim=True)
     PromoService(pool).issue_batch(1, count=1, batch_no="B", code_prefix="YSS", actor_id=admin)
-    PromoService(pool).claim(qr_token=_token(pool), phone="13800138018", display_name=None, now=100)
+    PromoService(pool).claim(
+        qr_token=_token(pool), phone="13800138018", display_name=None, now=now_ts()
+    )
     book = load_workbook(
         io.BytesIO(build_reconciliation_xlsx(pool, campaign_id=1, start=10**12, end=10**12))
     )
@@ -484,7 +510,7 @@ def test_server_tool_guard_rejects_external_shell_without_sandbox(
     assert {"execute", "ls", "glob", "grep", "browser_use", "desktop_screenshot"} <= hidden
 
 
-def test_sandbox_workspace_tools_allowed_but_host_tools_denied(
+def test_server_sandbox_and_host_tools_denied(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("MOSSWORK_AGENT_ISOLATION", "docker")
@@ -492,9 +518,16 @@ def test_sandbox_workspace_tools_allowed_but_host_tools_denied(
     guest = UserRepo(pool).create(
         username="guest3", password_hash=None, role="external_event_user", phone="13800138112"
     )
-    for name in ("execute", "ls", "glob", "grep", "read_file", "write_file", "edit_file"):
-        assert_server_tools(pool, guest, [{"name": name}])
-    for name in _HOST_DENIED:
+    for name in (
+        "execute",
+        "ls",
+        "glob",
+        "grep",
+        "read_file",
+        "write_file",
+        "edit_file",
+        *_HOST_DENIED,
+    ):
         with pytest.raises(MossworkError) as denied:
             assert_server_tools(pool, guest, [{"name": name}])
         assert denied.value.status == 403
@@ -512,8 +545,7 @@ def test_sandbox_workspace_tools_allowed_but_host_tools_denied(
     )
     assert [item["name"] for item in visible] == ["execute", "ls"]
     hidden = event_registration_denylist()
-    assert "execute" not in hidden
-    assert "ls" not in hidden
+    assert {"execute", "ls"} <= hidden
     assert {"browser_use", "desktop_screenshot", "acp_runner", "read_env_file"} <= hidden
 
 
@@ -641,7 +673,7 @@ def test_sms_failure_is_kept_and_success_rate_counts_it(tmp_path: Path) -> None:
         failing.send_code(
             "13800138000", "login", client_ip="10.0.0.8", code_factory=lambda: "111111"
         )
-    assert failed.value.code is ErrorCode.SMS_NOT_CONFIGURED
+    assert failed.value.code is ErrorCode.SMS_DELIVERY_FAILED
     PhoneSmsService(pool, secret="test-secret", sender=MockSmsSender()).send_code(
         "13800138000",
         "login",
@@ -726,9 +758,11 @@ def test_support_lookup_masks_the_phone(tmp_path: Path) -> None:
 
 def test_claimed_vouchers_expire_with_the_campaign_and_paused_redeem_is_rejected(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from octop.infra.credits.billing import expire_all_due
 
+    monkeypatch.setattr("octop.infra.promos.service.now_ts", lambda: 1_700_000_000)
     pool, admin = _db(tmp_path)
     service = PromoService(pool)
     detail = _campaign(pool, admin, slug="lapse", auto_redeem_on_claim=False, ends_at=1_700_000_100)
@@ -832,22 +866,27 @@ def test_visible_event_tools_keep_desktop_locals_and_drop_host_tools(
     ]
     visible = visible_event_tools(pool, owner, tools)
     names = [tool["name"] for tool in visible]
-    assert names == ["execute", "company_web_search", "send_local_file"]
+    assert names == ["execute", "send_local_file"]
     assert visible_event_tools(pool, admin, tools) == tools
     with pytest.raises(MossworkError) as denied:
         assert_server_tools(pool, owner, [{"name": "execute"}])
     assert denied.value.status == 403
 
 
-async def test_claim_bootstraps_a_reused_account(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_claim_bootstraps_a_reused_account(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     from types import SimpleNamespace
 
     from octop.api.routers import event_promos
 
     bootstrapped: list[int] = []
 
-    async def bootstrap(server: object, *, user_id: int, locale: str) -> None:
+    async def bootstrap(
+        server: object, *, user_id: int, locale: str, defer_bootstrap: bool
+    ) -> None:
         del server, locale
+        assert not defer_bootstrap
         bootstrapped.append(user_id)
 
     class Promo:
@@ -879,8 +918,13 @@ async def test_claim_bootstraps_a_reused_account(monkeypatch: pytest.MonkeyPatch
         ),
         request=SimpleNamespace(),  # type: ignore[arg-type]
         response=SimpleNamespace(headers={}),  # type: ignore[arg-type]
-        server=SimpleNamespace(services=SimpleNamespace()),
+        server=SimpleNamespace(
+            services=SimpleNamespace(config=SimpleNamespace(enterprise_release_source="clients")),
+            paths=SimpleNamespace(root=tmp_path),
+        ),
     )
     assert bootstrapped == [42]
     assert result["auto_redeemed"] is True
+    assert result["client_downloads"]["windows_url"] is None
+    assert result["client_downloads"]["macos_url"] is None
     assert "user_id" not in result

@@ -14,7 +14,8 @@ from urllib.parse import urlencode
 
 import segno
 
-from octop.infra.credits.billing import for_update, format_cny, grant_credit
+from octop.infra.auth.phone_sms import remaining_sms_cooldown
+from octop.infra.credits.billing import for_update, format_cny, grant_credit, lookup_exact_pricing
 from octop.infra.db.pool import DatabasePool
 from octop.infra.db.repos._base import now_ts
 from octop.infra.db.repos.users import UserRepo
@@ -78,10 +79,9 @@ def _audit(
 
 
 class PromoService:
-    def __init__(self, db: DatabasePool, *, base_url: str = "", version: str = "0.0.18") -> None:
+    def __init__(self, db: DatabasePool, *, base_url: str = "") -> None:
         self._db = db
         self._base_url = base_url.rstrip("/")
-        self._version = version
         self._users = UserRepo(db)
 
     def create_campaign(
@@ -96,8 +96,10 @@ class PromoService:
         auto = 1 if body.get("auto_redeem_on_claim", True) else 0
         billing = 1 if body.get("require_credit_billing", True) else 0
         role = _locked_event_role(body.get("grant_role_id"))
-        refs = json.dumps(list(body.get("grant_model_refs") or []), ensure_ascii=False)
+        refs = list(body.get("grant_model_refs") or [])
+        status = str(body.get("status") or "draft")
         with self._db.transaction() as conn:
+            _validate_campaign(conn, status, refs, body.get("starts_at"), body.get("ends_at"), ts)
             row = conn.execute(
                 """
                 INSERT INTO promo_campaigns(
@@ -113,12 +115,12 @@ class PromoService:
                     body.get("subtitle"),
                     amount,
                     int(body.get("valid_days") or 365),
-                    refs,
+                    json.dumps(refs, ensure_ascii=False),
                     role,
                     int(body.get("max_claims_per_user") or 1),
                     auto,
                     billing,
-                    str(body.get("status") or "draft"),
+                    status,
                     body.get("starts_at"),
                     body.get("ends_at"),
                     actor_id,
@@ -128,7 +130,7 @@ class PromoService:
             ).fetchone()
             assert row is not None
             _audit(conn, ts, str(actor_id), "promo.campaign.create", slug, {"id": int(row["id"])})
-        return self.campaign_detail(int(row["id"]))
+        return self.campaign_detail(int(row["id"]), now=ts)
 
     def update_campaign(
         self, campaign_id: int, body: dict[str, Any], *, actor_id: int
@@ -165,12 +167,28 @@ class PromoService:
         sets.append("updated_at = ?")
         params.extend([ts, campaign_id])
         with self._db.transaction() as conn:
+            previous = self._lock_campaign(conn, campaign_id)
+            status = body.get("status", previous["status"])
+            starts = body.get("starts_at", previous["starts_at"])
+            ends = body.get("ends_at", previous["ends_at"])
+            if _campaign_ended(previous, ts) and (
+                status != previous["status"] and status != "ended" or ends != previous["ends_at"]
+            ):
+                raise MossworkError(ErrorCode.CAMPAIGN_INACTIVE, "campaign has ended")
+            refs = body.get("grant_model_refs", json.loads(previous["grant_model_refs_json"]))
+            _validate_campaign(conn, status, refs, starts, ends, ts)
             updated = conn.execute(
                 f"UPDATE promo_campaigns SET {', '.join(sets)} WHERE id = ?",
                 params,
             )
             if updated.rowcount != 1:
                 raise MossworkError(ErrorCode.NOT_FOUND, "campaign not found")
+            if status == "ended" or (ends is not None and ends <= ts):
+                conn.execute(
+                    "UPDATE promo_vouchers SET status = 'expired' "
+                    "WHERE campaign_id = ? AND status IN ('unclaimed', 'claimed')",
+                    (campaign_id,),
+                )
             _audit(conn, ts, str(actor_id), "promo.campaign.update", str(campaign_id), body)
         return self.campaign_detail(campaign_id)
 
@@ -179,22 +197,20 @@ class PromoService:
             rows = conn.execute("SELECT id FROM promo_campaigns ORDER BY id DESC").fetchall()
         return [self.campaign_detail(int(row["id"])) for row in rows]
 
-    def campaign_detail(self, campaign_id: int) -> dict[str, Any]:
+    def campaign_detail(self, campaign_id: int, *, now: int | None = None) -> dict[str, Any]:
+        ts = now if now is not None else now_ts()
         with self._db.connect() as conn:
             row = conn.execute(
                 "SELECT * FROM promo_campaigns WHERE id = ?", (campaign_id,)
             ).fetchone()
             if row is None:
                 raise MossworkError(ErrorCode.NOT_FOUND, "campaign not found")
-            counts = {
-                status: int(
-                    conn.execute(
-                        "SELECT COUNT(*) AS n FROM promo_vouchers WHERE campaign_id = ? AND status = ?",
-                        (campaign_id, status),
-                    ).fetchone()["n"]
-                )
-                for status in ("unclaimed", "claimed", "redeemed", "expired", "revoked")
-            }
+            counts = dict.fromkeys(("unclaimed", "claimed", "redeemed", "expired", "revoked"), 0)
+            for group in conn.execute(
+                "SELECT status, COUNT(*) AS n FROM promo_vouchers WHERE campaign_id = ? GROUP BY status",
+                (campaign_id,),
+            ):
+                counts[group["status"]] = int(group["n"])
             consumed = conn.execute(
                 """
                 SELECT COALESCE(SUM(-delta_micro_cny), 0) AS total
@@ -204,6 +220,10 @@ class PromoService:
                 (campaign_id,),
             ).fetchone()
         payload = _campaign_json(row)
+        if _campaign_ended(row, ts):
+            payload["status"] = "ended"
+            counts["expired"] += counts["unclaimed"] + counts["claimed"]
+            counts["unclaimed"] = counts["claimed"] = 0
         payload["counts"] = counts
         payload["consumed_micro_cny"] = int(consumed["total"])
         payload["consumed_cny"] = format_cny(int(consumed["total"]))
@@ -224,12 +244,8 @@ class PromoService:
         ts = now_ts()
         codes: list[str] = []
         with self._db.transaction() as conn:
-            campaign = conn.execute(
-                "SELECT id, status FROM promo_campaigns WHERE id = ?", (campaign_id,)
-            ).fetchone()
-            if campaign is None:
-                raise MossworkError(ErrorCode.NOT_FOUND, "campaign not found")
-            if campaign["status"] == "ended":
+            campaign = self._lock_campaign(conn, campaign_id)
+            if _campaign_ended(campaign, ts):
                 raise MossworkError(ErrorCode.CAMPAIGN_INACTIVE, "campaign ended")
             for seq in range(1, count + 1):
                 qr_token, voucher_code = self._unique_pair(conn, prefix)
@@ -254,10 +270,21 @@ class PromoService:
         return {"batch_no": batch_no, "count": len(codes), "voucher_codes": codes}
 
     def list_vouchers(self, campaign_id: int, *, limit: int = 200) -> list[dict[str, Any]]:
-        bounded = min(500, max(1, limit))
+        items, _ = self.voucher_page(campaign_id, page=1, page_size=limit)
+        return items
+
+    def voucher_page(
+        self, campaign_id: int, *, page: int, page_size: int
+    ) -> tuple[list[dict[str, Any]], int]:
+        bounded = min(500, max(1, page_size))
+        offset = (max(1, page) - 1) * bounded
+        now = now_ts()
         with self._db.connect() as conn:
             campaign = conn.execute(
-                "SELECT id FROM promo_campaigns WHERE id = ?", (campaign_id,)
+                """SELECT status, ends_at,
+                          (SELECT COUNT(*) FROM promo_vouchers WHERE campaign_id = c.id) AS total
+                   FROM promo_campaigns c WHERE id = ?""",
+                (campaign_id,),
             ).fetchone()
             if campaign is None:
                 raise MossworkError(ErrorCode.NOT_FOUND, "campaign not found")
@@ -268,22 +295,22 @@ class PromoService:
                 FROM promo_vouchers
                 WHERE campaign_id = ?
                 ORDER BY id DESC
-                LIMIT ?
+                LIMIT ? OFFSET ?
                 """,
-                (campaign_id, bounded),
+                (campaign_id, bounded, offset),
             ).fetchall()
         return [
             {
                 "id": int(row["id"]),
                 "batch_no": str(row["batch_no"]),
                 "voucher_code": str(row["voucher_code"]),
-                "status": str(row["status"]),
+                "status": _voucher_status(row["status"], campaign, now),
                 "claimed_by_user_id": row["claimed_by_user_id"],
                 "claimed_at": row["claimed_at"],
                 "redeemed_at": row["redeemed_at"],
             }
             for row in rows
-        ]
+        ], int(campaign["total"])
 
     def lookup_voucher(self, query: str) -> dict[str, Any]:
         raw = query.strip()
@@ -292,8 +319,9 @@ class PromoService:
         with self._db.connect() as conn:
             row = conn.execute(
                 """
-                SELECT v.voucher_code, v.status, v.claimed_at, v.redeemed_at,
-                       c.id AS campaign_id, c.slug, c.name, u.phone
+                SELECT v.id, v.voucher_code, v.status, v.claimed_at, v.redeemed_at,
+                       c.id AS campaign_id, c.slug, c.name, c.status AS campaign_status,
+                       c.ends_at, u.phone
                 FROM promo_vouchers v
                 JOIN promo_campaigns c ON c.id = v.campaign_id
                 LEFT JOIN users u ON u.id = v.claimed_by_user_id
@@ -304,11 +332,16 @@ class PromoService:
         if row is None:
             raise MossworkError(ErrorCode.VOUCHER_NOT_FOUND, "voucher not found")
         return {
+            "id": int(row["id"]),
             "voucher_code": str(row["voucher_code"]),
             "campaign_id": int(row["campaign_id"]),
             "campaign_slug": str(row["slug"]),
             "campaign_name": str(row["name"]),
-            "status": str(row["status"]),
+            "status": _voucher_status(
+                row["status"],
+                {"status": row["campaign_status"], "ends_at": row["ends_at"]},
+                now_ts(),
+            ),
             "claimed_phone_masked": mask_phone(None if row["phone"] is None else str(row["phone"])),
             "claimed_at": row["claimed_at"],
             "redeemed_at": row["redeemed_at"],
@@ -325,49 +358,46 @@ class PromoService:
             rows = conn.execute(sql, params).fetchall()
         exported: list[dict[str, str]] = []
         for index, row in enumerate(rows, start=1):
-            code = str(row["voucher_code"])
             exported.append(
                 {
                     "seq": f"{index:04d}",
                     "batch_no": str(row["batch_no"]),
                     "qr_url": self.qr_url(str(row["qr_token"])),
-                    "voucher_code": code,
+                    "voucher_code": str(row["voucher_code"]),
                     "qr_token": str(row["qr_token"]),
-                    "tail": code.split("-")[-1],
                 }
             )
         return exported
 
     def export_csv(self, campaign_id: int, batch_no: str | None = None) -> bytes:
-        buffer = io.StringIO()
-        writer = csv.DictWriter(buffer, fieldnames=["seq", "batch_no", "qr_url", "voucher_code"])
-        writer.writeheader()
-        for row in self.export_rows(campaign_id, batch_no):
-            writer.writerow({key: row[key] for key in writer.fieldnames})
-        return buffer.getvalue().encode("utf-8-sig")
+        return _voucher_csv(self.export_rows(campaign_id, batch_no))
 
     def export_zip(self, campaign_id: int, batch_no: str | None = None) -> bytes:
         rows = self.export_rows(campaign_id, batch_no)
         blob = io.BytesIO()
         with zipfile.ZipFile(blob, "w", compression=zipfile.ZIP_DEFLATED) as archive:
-            archive.writestr("vouchers.csv", self.export_csv(campaign_id, batch_no))
             for row in rows:
-                png = io.BytesIO()
-                segno.make(row["qr_url"], error="m").save(png, kind="png", scale=8)
-                name = f"{row['seq']}_{row['batch_no']}_{row['tail']}.png"
-                archive.writestr(name, png.getvalue())
+                batch = "".join(c if c.isalnum() or c in "-_" else "_" for c in row["batch_no"])
+                name = f"{row['seq']}_{batch}.png"
+                archive.writestr(name, _qr_png(row["qr_url"]))
         return blob.getvalue()
+
+    def voucher_png(self, voucher_id: int) -> bytes:
+        with self._db.connect() as conn:
+            row = conn.execute(
+                "SELECT qr_token FROM promo_vouchers WHERE id = ?", (voucher_id,)
+            ).fetchone()
+        if row is None:
+            raise MossworkError(ErrorCode.VOUCHER_NOT_FOUND, "voucher not found")
+        return _qr_png(self.qr_url(str(row["qr_token"])))
 
     def revoke(self, voucher_id: int, *, actor_id: int, note: str | None = None) -> dict[str, Any]:
         ts = now_ts()
         with self._db.transaction() as conn:
-            row = conn.execute(
-                f"SELECT * FROM promo_vouchers WHERE id = ?{for_update(self._db.dialect)}",
-                (voucher_id,),
-            ).fetchone()
-            if row is None:
-                raise MossworkError(ErrorCode.VOUCHER_NOT_FOUND, "voucher not found")
-            if row["status"] not in {"unclaimed", "claimed"}:
+            campaign, row = self._lock_card(conn, "id", voucher_id)
+            status = _voucher_status(row["status"], campaign, ts)
+            self._reject_dead(status)
+            if status not in {"unclaimed", "claimed"}:
                 raise MossworkError(
                     ErrorCode.VOUCHER_REVOKED,
                     "only unclaimed or claimed vouchers can be revoked",
@@ -387,23 +417,22 @@ class PromoService:
     def public_view(self, qr_token: str, *, now: int | None = None) -> dict[str, Any]:
         ts = now if now is not None else now_ts()
         with self._db.connect() as conn:
-            voucher = conn.execute(
-                "SELECT * FROM promo_vouchers WHERE qr_token = ?", (qr_token,)
-            ).fetchone()
-            if voucher is None:
-                raise MossworkError(ErrorCode.VOUCHER_NOT_FOUND, "voucher not found")
             campaign = conn.execute(
-                "SELECT * FROM promo_campaigns WHERE id = ?", (int(voucher["campaign_id"]),)
+                "SELECT c.*, v.status AS voucher_status FROM promo_vouchers v "
+                "JOIN promo_campaigns c ON c.id = v.campaign_id WHERE v.qr_token = ?",
+                (qr_token,),
             ).fetchone()
-        assert campaign is not None
-        status = str(voucher["status"])
+        if campaign is None:
+            raise MossworkError(ErrorCode.VOUCHER_NOT_FOUND, "voucher not found")
+        status = _voucher_status(campaign["voucher_status"], campaign, ts)
         open_for_claim = _campaign_open(campaign, ts) and status == "unclaimed"
         return {
-            "campaign": _campaign_public(campaign),
+            "campaign": _campaign_public(campaign, ts),
             "voucher": {
                 "status": status,
                 "can_claim": open_for_claim,
-                "can_recover": status in {"claimed", "redeemed"},
+                "can_recover": status == "redeemed"
+                or (status == "claimed" and _campaign_open(campaign, ts)),
             },
         }
 
@@ -420,8 +449,7 @@ class PromoService:
             raise MossworkError(ErrorCode.PHONE_AUTH_FAILED, "invalid phone", status=400)
         ts = now if now is not None else now_ts()
         with self._db.transaction() as conn:
-            voucher = self._lock_voucher(conn, "qr_token", qr_token)
-            campaign = self._lock_campaign(conn, int(voucher["campaign_id"]))
+            campaign, voucher = self._lock_card(conn, "qr_token", qr_token)
             result = self._claim_locked(
                 conn,
                 voucher=voucher,
@@ -437,9 +465,8 @@ class PromoService:
     ) -> dict[str, Any]:
         ts = now if now is not None else now_ts()
         with self._db.transaction() as conn:
-            voucher = self._lock_voucher(conn, "voucher_code", voucher_code.strip())
-            campaign = self._lock_campaign(conn, int(voucher["campaign_id"]))
-            status = str(voucher["status"])
+            campaign, voucher = self._lock_card(conn, "voucher_code", voucher_code.strip().upper())
+            status = _voucher_status(voucher["status"], campaign, ts)
             self._reject_dead(status)
             if status == "redeemed":
                 raise MossworkError(ErrorCode.VOUCHER_ALREADY_REDEEMED, "voucher already redeemed")
@@ -466,8 +493,6 @@ class PromoService:
                     (user_id, claimed_phone, ts, int(voucher["id"])),
                 )
             elif status == "claimed" and not _campaign_open(campaign, ts):
-                if campaign["ends_at"] is not None and ts > int(campaign["ends_at"]):
-                    raise MossworkError(ErrorCode.VOUCHER_EXPIRED, "voucher expired")
                 raise MossworkError(ErrorCode.CAMPAIGN_INACTIVE, "campaign inactive")
             self._redeem_locked(
                 conn, voucher_id=int(voucher["id"]), user_id=user_id, campaign=campaign, now=ts
@@ -507,11 +532,33 @@ class PromoService:
             )
             if updated.rowcount != 1:
                 raise MossworkError(ErrorCode.HANDOFF_INVALID, "handoff token invalid")
+            card = conn.execute(
+                "SELECT v.status AS voucher_status, c.status, c.ends_at FROM promo_vouchers v "
+                "JOIN promo_campaigns c ON c.id = v.campaign_id WHERE voucher_code = ?",
+                (row["voucher_code"],),
+            ).fetchone()
+            phone = str(row["phone"])
+            next_send_in = remaining_sms_cooldown(conn, phone, ts)
         return {
-            "phone": str(row["phone"]),
+            "phone": phone,
+            "next_send_in": next_send_in,
             "voucher_code": row["voucher_code"],
+            "voucher_status": None
+            if card is None
+            else _voucher_status(card["voucher_status"], card, ts),
             "user_id": int(row["user_id"]),
         }
+
+    def pending_count(self, user_id: int) -> int:
+        now = now_ts()
+        with self._db.connect() as conn:
+            row = conn.execute(
+                "SELECT COUNT(*) AS n FROM promo_vouchers v JOIN promo_campaigns c ON c.id = v.campaign_id "
+                "WHERE claimed_by_user_id = ? AND v.status = 'claimed' AND c.status = 'active' "
+                "AND (c.starts_at IS NULL OR c.starts_at <= ?) AND (c.ends_at IS NULL OR c.ends_at > ?)",
+                (user_id, now, now),
+            ).fetchone()
+        return int(row["n"])
 
     def qr_url(self, qr_token: str) -> str:
         path = f"/e/{qr_token}"
@@ -527,35 +574,20 @@ class PromoService:
         display_name: str | None,
         now: int,
     ) -> dict[str, Any]:
-        status = str(voucher["status"])
+        status = _voucher_status(voucher["status"], campaign, now)
         self._reject_dead(status)
+        auto_redeemed = False
+        if status != "redeemed" and not _campaign_open(campaign, now):
+            raise MossworkError(ErrorCode.CAMPAIGN_INACTIVE, "campaign inactive")
         if status in {"claimed", "redeemed"}:
             if str(voucher["claimed_phone"] or "") != phone:
                 raise MossworkError(ErrorCode.VOUCHER_ALREADY_CLAIMED, "voucher already claimed")
             user_id = int(voucher["claimed_by_user_id"])
             is_new = False
-            if (
-                status == "claimed"
-                and int(campaign["auto_redeem_on_claim"])
-                and _campaign_open(campaign, now)
-            ):
-                self._redeem_locked(
-                    conn,
-                    voucher_id=int(voucher["id"]),
-                    user_id=user_id,
-                    campaign=campaign,
-                    now=now,
-                )
-                status = "redeemed"
+            user = conn.execute("SELECT disabled FROM users WHERE id = ?", (user_id,)).fetchone()
+            if user["disabled"]:
+                raise MossworkError(ErrorCode.USER_DISABLED, "user disabled")
         else:
-            if not _campaign_open(campaign, now):
-                if campaign["ends_at"] is not None and now > int(campaign["ends_at"]):
-                    conn.execute(
-                        "UPDATE promo_vouchers SET status = 'expired' WHERE id = ? AND status = 'unclaimed'",
-                        (int(voucher["id"]),),
-                    )
-                    raise MossworkError(ErrorCode.VOUCHER_EXPIRED, "voucher expired")
-                raise MossworkError(ErrorCode.CAMPAIGN_INACTIVE, "campaign inactive")
             user_id, is_new = self._user_for_phone(
                 conn,
                 phone=phone,
@@ -575,6 +607,12 @@ class PromoService:
             if updated.rowcount != 1:
                 raise MossworkError(ErrorCode.VOUCHER_ALREADY_CLAIMED, "voucher already claimed")
             status = "claimed"
+            if (
+                is_new
+                and not int(campaign["auto_redeem_on_claim"])
+                and int(campaign["require_credit_billing"])
+            ):
+                _upsert_policy(conn, user_id, "credit_billing", "1", now)
             if int(campaign["auto_redeem_on_claim"]):
                 self._redeem_locked(
                     conn,
@@ -584,6 +622,7 @@ class PromoService:
                     now=now,
                 )
                 status = "redeemed"
+                auto_redeemed = True
             _audit(
                 conn,
                 now,
@@ -602,17 +641,12 @@ class PromoService:
         return {
             "voucher_code": str(voucher["voucher_code"]),
             "status": status,
-            "auto_redeemed": bool(int(campaign["auto_redeem_on_claim"])) and status == "redeemed",
+            "auto_redeemed": auto_redeemed,
             "amount_cny": format_cny(int(campaign["amount_micro_cny"])),
             "valid_days": int(campaign["valid_days"]),
             "is_new_user": is_new,
             "user_id": user_id,
             "web_login_url": self._login_url(handoff),
-            "client_downloads": {
-                "version": self._version,
-                "macos_url": f"/api/auth/client-downloads/macos?version={self._version}",
-                "windows_url": f"/api/auth/client-downloads/windows?version={self._version}",
-            },
         }
 
     def _redeem_locked(
@@ -661,8 +695,15 @@ class PromoService:
         now: int,
     ) -> tuple[int, bool]:
         del now
-        existing = conn.execute("SELECT id FROM users WHERE phone = ?", (phone,)).fetchone()
+        if self._db.dialect == "postgresql":
+            # The same new customer can claim vouchers in different campaigns at once.
+            conn.execute("SELECT pg_advisory_xact_lock(17432, hashtext(?))", (phone,))
+        existing = conn.execute(
+            "SELECT id, disabled FROM users WHERE phone = ?", (phone,)
+        ).fetchone()
         if existing is not None:
+            if existing["disabled"]:
+                raise MossworkError(ErrorCode.USER_DISABLED, "user disabled")
             return int(existing["id"]), False
         username = f"u_{phone}"
         taken = conn.execute("SELECT id FROM users WHERE username = ?", (username,)).fetchone()
@@ -698,16 +739,22 @@ class PromoService:
                 "campaign claim limit reached",
             )
 
-    def _lock_voucher(self, conn: Any, column: str, value: str) -> Any:
-        if column not in {"qr_token", "voucher_code"}:
+    def _lock_card(self, conn: Any, column: str, value: str | int) -> tuple[Any, Any]:
+        if column not in {"qr_token", "voucher_code", "id"}:
             raise MossworkError(ErrorCode.INTERNAL_ERROR, "bad voucher lookup")
+        owner = conn.execute(
+            f"SELECT campaign_id FROM promo_vouchers WHERE {column} = ?", (value,)
+        ).fetchone()
+        if owner is None:
+            raise MossworkError(ErrorCode.VOUCHER_NOT_FOUND, "voucher not found")
+        campaign = self._lock_campaign(conn, int(owner["campaign_id"]))
         row = conn.execute(
             f"SELECT * FROM promo_vouchers WHERE {column} = ?{for_update(self._db.dialect)}",
             (value,),
         ).fetchone()
         if row is None:
             raise MossworkError(ErrorCode.VOUCHER_NOT_FOUND, "voucher not found")
-        return row
+        return campaign, row
 
     def _lock_campaign(self, conn: Any, campaign_id: int) -> Any:
         row = conn.execute(
@@ -760,22 +807,77 @@ class PromoService:
             raise MossworkError(ErrorCode.VOUCHER_REVOKED, "voucher revoked")
 
 
+def _voucher_csv(rows: list[dict[str, str]]) -> bytes:
+    buffer = io.StringIO()
+    writer = csv.DictWriter(
+        buffer, fieldnames=["seq", "batch_no", "qr_url", "voucher_code"], extrasaction="ignore"
+    )
+    writer.writeheader()
+    writer.writerows(rows)
+    return buffer.getvalue().encode("utf-8-sig")
+
+
+def _qr_png(url: str) -> bytes:
+    png = io.BytesIO()
+    segno.make_qr(url, error="m").save(png, kind="png", scale=8)
+    return png.getvalue()
+
+
+def _validate_campaign(
+    conn: Any, status: str, refs: list[str], starts: int | None, ends: int | None, now: int
+) -> None:
+    if starts is not None and ends is not None and ends <= starts:
+        raise MossworkError(
+            ErrorCode.IDENTITY_REQUEST_INVALID, "campaign end must follow start", status=422
+        )
+    if status == "active":
+        for ref in refs:
+            if ref.startswith("plugin:") or lookup_exact_pricing(conn, ref, now) is None:
+                raise MossworkError(
+                    ErrorCode.MODEL_PRICING_MISSING,
+                    "campaign model has no active price",
+                    status=422,
+                    details={"model_ref": ref},
+                )
+
+
+def _campaign_ended(campaign: Any, now: int) -> bool:
+    return campaign["status"] == "ended" or (
+        campaign["ends_at"] is not None and now >= campaign["ends_at"]
+    )
+
+
+def _voucher_status(status: str, campaign: Any, now: int) -> str:
+    return (
+        "expired"
+        if status in {"unclaimed", "claimed"} and _campaign_ended(campaign, now)
+        else str(status)
+    )
+
+
 def _campaign_open(campaign: Any, now: int) -> bool:
     if str(campaign["status"]) != "active":
         return False
     if campaign["starts_at"] is not None and now < int(campaign["starts_at"]):
         return False
-    return campaign["ends_at"] is None or now <= int(campaign["ends_at"])
+    return not _campaign_ended(campaign, now)
 
 
-def _campaign_public(row: Any) -> dict[str, Any]:
+def _campaign_public(row: Any, now: int) -> dict[str, Any]:
+    status = str(row["status"])
+    if _campaign_ended(row, now):
+        status = "ended"
+    elif status == "active" and row["starts_at"] is not None and now < row["starts_at"]:
+        status = "scheduled"
     return {
+        "id": int(row["id"]),
         "slug": str(row["slug"]),
         "name": str(row["name"]),
         "subtitle": row["subtitle"],
         "amount_cny": format_cny(int(row["amount_micro_cny"])),
         "valid_days": int(row["valid_days"]),
-        "status": str(row["status"]),
+        "status": status,
+        "starts_at": row["starts_at"],
         "ends_at": row["ends_at"],
     }
 

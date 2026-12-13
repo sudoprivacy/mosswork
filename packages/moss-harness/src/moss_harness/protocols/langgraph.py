@@ -110,7 +110,7 @@ def _usage_event(msg_chunk: Any, metadata: Any, node: str) -> dict[str, Any] | N
     if not call_id and isinstance(metadata, dict):
         step = metadata.get("langgraph_step")
         if step is not None:
-            call_id = f"{node or 'model'}:{step}"
+            call_id = f"step:{node or 'model'}:{step}"
     if isinstance(call_id, str) and call_id:
         event["call_id"] = call_id
     model = ""
@@ -118,6 +118,8 @@ def _usage_event(msg_chunk: Any, metadata: Any, node: str) -> dict[str, Any] | N
         model = str(response_metadata.get("model_name") or response_metadata.get("model") or "")
     if not model and isinstance(metadata, dict):
         model = str(metadata.get("ls_model_name") or metadata.get("model") or "")
+    if isinstance(metadata, dict) and metadata.get("mosswork_model_ref"):
+        model = str(metadata["mosswork_model_ref"])
     if model:
         event["model"] = model
     return event

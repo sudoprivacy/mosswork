@@ -51,13 +51,16 @@ async def test_bootstrap_skips_when_main_exists(catalog: ExpertCatalog) -> None:
     registry.create.assert_not_called()
 
 
-async def test_bootstrap_creates_general_assistant(catalog: ExpertCatalog) -> None:
+@pytest.mark.parametrize("defer", [True, False])
+async def test_bootstrap_creates_general_assistant(catalog: ExpertCatalog, defer: bool) -> None:
     registry = MagicMock()
     registry.get_row.return_value = None
     registry.list_agents.return_value = []
     created = object()
     registry.create = AsyncMock(return_value=created)
-    result = await bootstrap_default_agent(registry, catalog, user_id=3, locale="en", agent_id=None)
+    result = await bootstrap_default_agent(
+        registry, catalog, user_id=3, locale="en", agent_id=None, defer_bootstrap=defer
+    )
     assert result is created
     registry.create.assert_awaited_once()
     spec = registry.create.await_args.args[0]
@@ -66,7 +69,7 @@ async def test_bootstrap_creates_general_assistant(catalog: ExpertCatalog) -> No
     assert spec.template_name == DEFAULT_EXPERT_ID
     assert spec.config["backend"] == default_home_local_backend()
     assert spec.config["backend"]["root_dir"] == host_fs_tree_root()
-    assert registry.create.await_args.kwargs["defer_bootstrap"] is True
+    assert registry.create.await_args.kwargs["defer_bootstrap"] is defer
 
 
 async def test_bootstrap_main_uses_fs_root_backend(catalog: ExpertCatalog) -> None:

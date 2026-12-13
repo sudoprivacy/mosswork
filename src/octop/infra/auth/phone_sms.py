@@ -9,6 +9,7 @@ import secrets
 from typing import Any, Literal
 
 from octop.infra.auth.sms_delivery import SmsSender, get_sms_sender, load_sms_config
+from octop.infra.credits.billing import for_update
 from octop.infra.db.pool import DatabasePool
 from octop.infra.db.repos._base import now_ts
 from octop.infra.errors import ErrorCode, MossworkError
@@ -28,6 +29,17 @@ def cooldown_seconds() -> int:
 
 def hourly_limit() -> int:
     return _positive_env("MOSSWORK_SMS_HOURLY_LIMIT", _HOURLY_LIMIT)
+
+
+def remaining_sms_cooldown(conn: Any, phone: str, now: int) -> int:
+    latest = conn.execute(
+        "SELECT sent_at FROM phone_sms_sends WHERE phone = ? AND status IN ('pending', 'ok') "
+        "ORDER BY sent_at DESC LIMIT 1",
+        (phone,),
+    ).fetchone()
+    if latest is None:
+        return 0
+    return max(0, int(latest["sent_at"]) + cooldown_seconds() - now)
 
 
 def _positive_env(name: str, default: int) -> int:
@@ -65,6 +77,7 @@ class PhoneSmsService:
         purpose: Purpose,
         *,
         client_ip: str,
+        campaign_id: int | None = None,
         now: int | None = None,
         code_factory: Any | None = None,
     ) -> dict[str, int]:
@@ -82,7 +95,9 @@ class PhoneSmsService:
         digest = hash_code(code, self._secret)
         expires = ts + _CODE_TTL
         with self._db.transaction() as conn:
-            send_id = self._reserve(conn, phone, purpose, digest, ts, expires, client_ip or "")
+            send_id = self._reserve(
+                conn, phone, purpose, digest, ts, expires, client_ip or "", campaign_id
+            )
         try:
             self._sender.send(phone, code)
         except MossworkError:
@@ -92,7 +107,7 @@ class PhoneSmsService:
         except Exception as exc:
             self._mark_send(send_id, "failed")
             self._rollback_reservation(phone, purpose, digest)
-            raise MossworkError(ErrorCode.SMS_NOT_CONFIGURED, "sms delivery failed") from exc
+            raise MossworkError(ErrorCode.SMS_DELIVERY_FAILED, "sms delivery failed") from exc
         self._mark_send(send_id, "ok")
         return {"next_send_in": cooldown_seconds(), "expires_in": _CODE_TTL}
 
@@ -107,10 +122,13 @@ class PhoneSmsService:
         outcome = "ok"
         with self._db.transaction() as conn:
             row = conn.execute(
-                "SELECT code_hash, expires_at, attempts FROM phone_sms_codes WHERE phone = ? AND purpose = ?",
+                "SELECT code_hash, expires_at, attempts FROM phone_sms_codes WHERE phone = ? AND purpose = ?"
+                + for_update(self._db.dialect),
                 (phone, purpose),
             ).fetchone()
-            if row is None or int(row["expires_at"]) <= ts:
+            if row is None:
+                outcome = "missing"
+            elif int(row["expires_at"]) <= ts:
                 conn.execute(
                     "DELETE FROM phone_sms_codes WHERE phone = ? AND purpose = ?",
                     (phone, purpose),
@@ -156,20 +174,21 @@ class PhoneSmsService:
         now: int,
         expires: int,
         client_ip: str,
+        campaign_id: int | None,
     ) -> int:
-        existing = conn.execute(
-            "SELECT created_at FROM phone_sms_codes WHERE phone = ? AND purpose = ?",
-            (phone, purpose),
-        ).fetchone()
-        if existing is not None:
-            remaining = cooldown_seconds() - (now - int(existing["created_at"]))
-            if remaining > 0:
-                raise MossworkError(
-                    ErrorCode.SMS_RATE_LIMITED,
-                    "sms resend cooldown",
-                    status=429,
-                    details={"retry_after_seconds": remaining},
-                )
+        if self._db.dialect == "postgresql":
+            # Serialize checks even before a phone has its first code row.
+            conn.execute("SELECT pg_advisory_xact_lock(17430, hashtext(?))", (phone,))
+            if client_ip:
+                conn.execute("SELECT pg_advisory_xact_lock(17431, hashtext(?))", (client_ip,))
+        remaining = remaining_sms_cooldown(conn, phone, now)
+        if remaining:
+            raise MossworkError(
+                ErrorCode.SMS_RATE_LIMITED,
+                "sms resend cooldown",
+                status=429,
+                details={"retry_after_seconds": remaining},
+            )
         sends = conn.execute(
             """
             SELECT COUNT(*) AS n FROM phone_sms_sends
@@ -203,11 +222,11 @@ class PhoneSmsService:
         )
         row = conn.execute(
             """
-            INSERT INTO phone_sms_sends(phone, purpose, client_ip, sent_at, status)
-            VALUES (?, ?, ?, ?, 'pending')
+            INSERT INTO phone_sms_sends(phone, purpose, client_ip, sent_at, status, campaign_id)
+            VALUES (?, ?, ?, ?, 'pending', ?)
             RETURNING id
             """,
-            (phone, purpose, client_ip, now),
+            (phone, purpose, client_ip, now, campaign_id),
         ).fetchone()
         assert row is not None
         return int(row["id"])

@@ -12,6 +12,7 @@ from typing import Any, Protocol
 
 import httpx
 
+from octop.infra.credentials.crypto import decrypt_payload, encrypt_payload
 from octop.infra.errors import ErrorCode, MossworkError
 
 SMS_SETTINGS_KEY = "standalone_sms"
@@ -19,6 +20,8 @@ _SMS_HOST = "sms.tencentcloudapi.com"
 _SMS_SERVICE = "sms"
 _SMS_ACTION = "SendSms"
 _SMS_VERSION = "2021-01-11"
+_KEY_NAME = "sms.fernet"
+_ENCRYPTED = b"fernet:v1:"
 
 
 class SmsSender(Protocol):
@@ -125,9 +128,9 @@ def save_sms_config(
         ),
     )
     if secret_id:
-        secret_repo.put("sms.secret_id", secret_id.encode("utf-8"))
+        _store_secret(secret_repo, "sms.secret_id", secret_id)
     if secret_key:
-        secret_repo.put("sms.secret_key", secret_key.encode("utf-8"))
+        _store_secret(secret_repo, "sms.secret_key", secret_key)
     return load_sms_config(settings_repo, secret_repo)
 
 
@@ -194,14 +197,24 @@ class TencentSmsSender:
         try:
             response = self._transport(f"https://{_SMS_HOST}", body, headers)
         except httpx.HTTPError as exc:
-            raise MossworkError(ErrorCode.SMS_NOT_CONFIGURED, "sms delivery failed") from exc
-        data = response if isinstance(response, dict) else {}
-        status = ((data.get("Response") or {}).get("SendStatusSet") or [{}])[0]
-        if status.get("Code") not in {None, "Ok"} and data.get("Response", {}).get("Error"):
-            raise MossworkError(ErrorCode.SMS_NOT_CONFIGURED, "sms delivery failed")
-        error = (data.get("Response") or {}).get("Error")
-        if error:
-            raise MossworkError(ErrorCode.SMS_NOT_CONFIGURED, "sms delivery failed")
+            raise MossworkError(ErrorCode.SMS_DELIVERY_FAILED, "sms delivery failed") from exc
+        result = response.get("Response") if isinstance(response, dict) else None
+        statuses = result.get("SendStatusSet") if isinstance(result, dict) else None
+        error = result.get("Error") if isinstance(result, dict) else None
+        item = statuses[0] if isinstance(statuses, list) and len(statuses) == 1 else None
+        if (
+            error
+            or not isinstance(item, dict)
+            or item.get("Code") != "Ok"
+            or item.get("PhoneNumber", f"+86{phone}") != f"+86{phone}"
+        ):
+            code_source = error if isinstance(error, dict) else item
+            code = code_source.get("Code") if isinstance(code_source, dict) else None
+            raise MossworkError(
+                ErrorCode.SMS_DELIVERY_FAILED,
+                "sms delivery failed",
+                details={"provider_code": code} if isinstance(code, str) and code != "Ok" else {},
+            )
 
 
 def _post_json(url: str, body: str, headers: dict[str, str]) -> dict[str, Any]:
@@ -210,7 +223,7 @@ def _post_json(url: str, body: str, headers: dict[str, str]) -> dict[str, Any]:
         response.raise_for_status()
         parsed = response.json()
     if not isinstance(parsed, dict):
-        raise MossworkError(ErrorCode.SMS_NOT_CONFIGURED, "sms delivery failed")
+        raise MossworkError(ErrorCode.SMS_DELIVERY_FAILED, "sms delivery failed")
     return parsed
 
 
@@ -223,14 +236,10 @@ def _tc3_authorization(
     region: str,
 ) -> str:
     date = time.strftime("%Y-%m-%d", time.gmtime(timestamp))
-    canonical_headers = (
-        "content-type:application/json; charset=utf-8\n" + f"host:{_SMS_HOST}\n"
-    )
+    canonical_headers = "content-type:application/json; charset=utf-8\n" + f"host:{_SMS_HOST}\n"
     signed_headers = "content-type;host"
     hashed_payload = hashlib.sha256(payload.encode("utf-8")).hexdigest()
-    canonical = "\n".join(
-        ["POST", "/", "", canonical_headers, signed_headers, hashed_payload]
-    )
+    canonical = "\n".join(["POST", "/", "", canonical_headers, signed_headers, hashed_payload])
     scope = f"{date}/{_SMS_SERVICE}/tc3_request"
     string_to_sign = "\n".join(
         [
@@ -245,9 +254,7 @@ def _tc3_authorization(
     ).digest()
     secret_service = hmac.new(secret_date, _SMS_SERVICE.encode("utf-8"), hashlib.sha256).digest()
     secret_signing = hmac.new(secret_service, b"tc3_request", hashlib.sha256).digest()
-    signature = hmac.new(
-        secret_signing, string_to_sign.encode("utf-8"), hashlib.sha256
-    ).hexdigest()
+    signature = hmac.new(secret_signing, string_to_sign.encode("utf-8"), hashlib.sha256).hexdigest()
     del region
     return (
         "TC3-HMAC-SHA256 "
@@ -270,4 +277,16 @@ def _secret_text(secret_repo: Any, key: str) -> str:
     raw = secret_repo.get(key)
     if raw is None:
         return ""
-    return bytes(raw).decode("utf-8")
+    blob = bytes(raw)
+    if blob.startswith(_ENCRYPTED):
+        return str(decrypt_payload(secret_repo, _KEY_NAME, blob[len(_ENCRYPTED) :])["value"])
+    # Upgrade existing plaintext without overwriting credentials rotated by another worker.
+    value = blob.decode("utf-8")
+    encrypted = _ENCRYPTED + encrypt_payload(secret_repo, _KEY_NAME, {"value": value})
+    if not secret_repo.replace_if_current(key, blob, encrypted):
+        return _secret_text(secret_repo, key)
+    return value
+
+
+def _store_secret(secret_repo: Any, key: str, value: str) -> None:
+    secret_repo.put(key, _ENCRYPTED + encrypt_payload(secret_repo, _KEY_NAME, {"value": value}))

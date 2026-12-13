@@ -677,7 +677,10 @@ function convertCallEntries(entries: CallEntry[]): ChatMessage[] {
   }
   flushTurn();
 
-  return merged.map(promoteAskUserToolMessage);
+  return merged.map((item) => {
+    const message = promoteAskUserToolMessage(item);
+    return message.status === "error" ? { ...message, historicalError: true } : message;
+  });
 }
 
 function toHistoryContentBlocks(content: unknown): unknown[] {

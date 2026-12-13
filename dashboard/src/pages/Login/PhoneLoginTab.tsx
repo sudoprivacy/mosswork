@@ -5,9 +5,8 @@ import { Alert, Button, Input } from "antd";
 import { KeyRound, Smartphone } from "lucide-react";
 import { request, setAuthToken } from "../../api/request";
 import { message } from "../../utils/antdMessage";
+import { apiErrorMessage, smsCooldownSeconds } from "../../utils/apiError";
 import styles from "./Login.module.less";
-
-const consumedHandoffs = new Set<string>();
 
 type LoginResult = {
   access_token: string;
@@ -16,7 +15,9 @@ type LoginResult = {
 
 type Handoff = {
   phone: string;
+  next_send_in?: number;
   voucher_code?: string | null;
+  voucher_status?: string | null;
 };
 
 type TurnstileApi = {
@@ -28,12 +29,20 @@ type TurnstileApi = {
 };
 
 export default function PhoneLoginTab() {
-  const { t } = useTranslation();
   const [params] = useSearchParams();
+  const handoffToken = params.get("handoff_token");
+  return (
+    <PhoneLoginForm key={handoffToken ?? ""} handoffToken={handoffToken} />
+  );
+}
+
+function PhoneLoginForm({ handoffToken }: { handoffToken: string | null }) {
+  const { t } = useTranslation();
   const navigate = useNavigate();
   const [phone, setPhone] = useState("");
   const [code, setCode] = useState("");
-  const [voucher, setVoucher] = useState("");
+  const [handoff, setHandoff] = useState<Handoff | null>(null);
+  const handoffRequest = useRef<Promise<Handoff> | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [cooldown, setCooldown] = useState(0);
@@ -82,19 +91,26 @@ export default function PhoneLoginTab() {
     meta.name = "referrer";
     meta.content = "no-referrer";
     document.head.append(meta);
-    const token = params.get("handoff_token");
-    if (!token || consumedHandoffs.has(token)) return () => meta.remove();
-    consumedHandoffs.add(token);
-    void request<Handoff>(
-      `/auth/phone/handoff?handoff_token=${encodeURIComponent(token)}`,
-    )
+    if (!handoffToken) return () => meta.remove();
+    let current = true;
+    handoffRequest.current ??= request<Handoff>(
+      `/auth/phone/handoff?handoff_token=${encodeURIComponent(handoffToken)}`,
+    );
+    void handoffRequest.current
       .then((payload) => {
+        if (!current) return;
         setPhone(payload.phone);
-        setVoucher(payload.voucher_code ?? "");
+        setCooldown(payload.next_send_in ?? 0);
+        setHandoff(payload);
       })
-      .catch(() => setError(t("login.phone.handoffInvalid")));
-    return () => meta.remove();
-  }, [params, t]);
+      .catch(() => {
+        if (current) setError(t("login.phone.handoffInvalid"));
+      });
+    return () => {
+      current = false;
+      meta.remove();
+    };
+  }, [handoffToken, t]);
 
   function resetCaptcha() {
     setCaptchaToken("");
@@ -107,19 +123,22 @@ export default function PhoneLoginTab() {
     setBusy(true);
     setError("");
     try {
-      await request("/auth/phone/send-code", {
-        method: "POST",
-        body: JSON.stringify({
-          phone,
-          purpose: "login",
-          captcha_token: captchaMode === "mock" ? "mock-ok" : captchaToken,
-        }),
-      });
-      setCooldown(60);
+      const res = await request<{ next_send_in: number }>(
+        "/auth/phone/send-code",
+        {
+          method: "POST",
+          body: JSON.stringify({
+            phone,
+            purpose: "login",
+            captcha_token: captchaMode === "mock" ? "mock-ok" : captchaToken,
+          }),
+        },
+      );
+      setCooldown(res.next_send_in);
       resetCaptcha();
     } catch (exc: unknown) {
-      const text =
-        exc instanceof Error ? exc.message : t("login.phone.sendFailed");
+      setCooldown(smsCooldownSeconds(exc));
+      const text = apiErrorMessage(exc, t("login.phone.sendFailed"), t);
       setError(text);
       message.error(text);
       resetCaptcha();
@@ -137,15 +156,14 @@ export default function PhoneLoginTab() {
         body: JSON.stringify({ phone, code }),
       });
       setAuthToken(payload.access_token, true);
-      if (voucher) {
-        await request("/credits/redeem", {
-          method: "POST",
-          body: JSON.stringify({ voucher_code: voucher }),
-        }).catch(() => undefined);
-      }
-      navigate("/chat");
+      const pending =
+        handoff?.voucher_status === "claimed" && handoff.phone === phone;
+      navigate("/chat", {
+        replace: true,
+        state: pending ? { voucherCode: handoff.voucher_code } : null,
+      });
     } catch (exc: unknown) {
-      const text = exc instanceof Error ? exc.message : t("login.phone.failed");
+      const text = apiErrorMessage(exc, t("login.phone.failed"), t);
       setError(text);
       message.error(text);
     } finally {
@@ -199,7 +217,7 @@ export default function PhoneLoginTab() {
         onPressEnter={() => void login()}
         style={{ borderRadius: 8 }}
       />
-      {voucher ? (
+      {handoff?.voucher_code && handoff.phone === phone ? (
         <div
           style={{
             marginTop: -8,
@@ -208,7 +226,12 @@ export default function PhoneLoginTab() {
             color: "var(--fn-text-tertiary)",
           }}
         >
-          {t("login.phone.voucher", { code: voucher })}
+          {t(
+            handoff.voucher_status === "claimed"
+              ? "login.phone.voucher"
+              : "login.phone.handoffCode",
+            { code: handoff.voucher_code },
+          )}
         </div>
       ) : null}
       {error ? <Alert type="error" showIcon message={error} /> : null}

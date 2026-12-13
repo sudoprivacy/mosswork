@@ -1471,6 +1471,27 @@ async def test_model_retry_exhaustion_fails_background_job(
     assert processor.compose_followup.call_args.kwargs["error_text"] == event.error_text
 
 
+@pytest.mark.parametrize(
+    "code",
+    [ErrorCode.MODEL_PRICING_MISSING, ErrorCode.CREDIT_EXHAUSTED, ErrorCode.CREDIT_STREAM_LIMIT],
+)
+async def test_model_retry_propagates_credit_admission_failure(
+    manager: AgentManager, code: ErrorCode
+) -> None:
+    from langchain.agents.middleware import ModelRetryMiddleware
+
+    cfg = manager._build_harness_config(_row())
+    retry = next(m for m in cfg.middleware or [] if isinstance(m, ModelRetryMiddleware))
+    retry.initial_delay = 0
+    denial = MossworkError(code, "admission failed")
+    handler = AsyncMock(side_effect=denial)
+
+    with pytest.raises(MossworkError) as caught:
+        await retry.awrap_model_call(None, handler)
+    assert caught.value is denial
+    handler.assert_awaited_once()
+
+
 def test_model_retry_sync_failure_and_recovery(manager: AgentManager, caplog) -> None:
     from langchain.agents.middleware import ModelResponse, ModelRetryMiddleware
     from langchain_core.messages import AIMessage

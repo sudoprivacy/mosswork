@@ -80,6 +80,25 @@ def _processor_with_stream(
 
 
 @pytest.mark.asyncio
+async def test_unpriced_model_is_a_nonretryable_history_error() -> None:
+    async def stream(*_args: object, **_kwargs: object) -> AsyncIterator[dict[str, Any]]:
+        yield {"type": "state_snapshot", "messages": []}
+        raise MossworkError(ErrorCode.MODEL_PRICING_MISSING, "model pricing missing")
+
+    processor, msg, appended = _processor_with_stream(stream)
+    chunks = [chunk async for chunk in processor.iter_turn_chunks(msg)]
+    (error,) = [chunk for chunk in chunks if chunk["type"] == "error"]
+    assert error["error_code"] == "MODEL_PRICING_MISSING"
+    assert error["retryable"] is False
+    assert not any(chunk["type"] in {"token", "usage"} for chunk in chunks)
+    assistant = [item for item in appended[0] if item.role in {"ai", "assistant"}]
+    (failure,) = [json.loads(item.message_json)["data"]["additional_kwargs"] for item in assistant]
+    assert failure["mosswork_stream_error"] is True
+    assert failure["error_code"] == "MODEL_PRICING_MISSING"
+    assert failure["error_retryable"] is False
+
+
+@pytest.mark.asyncio
 async def test_iter_turn_chunks_persists_partial_output_and_error() -> None:
     async def stream(*_args: object, **_kwargs: object) -> AsyncIterator[dict[str, Any]]:
         yield {"type": "token", "content": "partial answer"}

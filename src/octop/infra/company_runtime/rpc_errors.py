@@ -4,6 +4,7 @@ from typing import Any
 
 import httpx
 
+from octop.infra.company_runtime import EVENT_ACCESS_ERRORS
 from octop.infra.company_runtime.client import CompanyServiceError
 
 
@@ -55,10 +56,13 @@ def rpc_failure(method: str, exc: Exception) -> dict[str, Any]:
             "company_tools_archive_unavailable",
             "workspace_authorization_required",
             "feature_not_supported",
+            *EVENT_ACCESS_ERRORS,
         }:
             code = reason
         if code == "company_protocol_incompatible" or code == "feature_not_supported":
             action = "check_compatibility"
+        elif code in EVENT_ACCESS_ERRORS:
+            action = ""
         elif code == "task_result_unknown":
             stage = "task_reconcile"
         elif isinstance(exc, CompanyServiceError) and exc.status >= 500 and method == "start":

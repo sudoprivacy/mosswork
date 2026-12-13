@@ -93,6 +93,7 @@ function resolveModelLogo(model: {
 const _sttAvailable = isSttAvailable();
 
 interface ChatInputActionsRowProps {
+  eventAccount?: boolean;
   isMobile: boolean;
   isStreaming: boolean;
   /** Team host room — stop control uses clearer wording. */
@@ -145,7 +146,7 @@ interface ChatInputActionsRowProps {
   slashPickerGroups: SlashMenuGroup<SlashMenuItem>[] | null;
   slashMenuItems: SlashMenuItem[];
   onSlashShortcutSelect: (command: string) => void;
-  onFileSelect: () => void;
+  onFileSelect?: () => void;
   onPolish: () => void;
   onToggleVoice: () => void;
   onCancel: () => void;
@@ -153,6 +154,7 @@ interface ChatInputActionsRowProps {
 }
 
 export default function ChatInputActionsRow({
+  eventAccount = false,
   isMobile,
   isStreaming,
   isTeam = false,
@@ -262,13 +264,16 @@ export default function ChatInputActionsRow({
   );
   const allowWriteTools = conversationMode === "craft";
   const showConnectorPicker = Boolean(
-    allowWriteTools && availableConnectors && onConnectorsChange,
+    !eventAccount &&
+      allowWriteTools &&
+      availableConnectors &&
+      onConnectorsChange,
   );
   const showKnowledgePicker = Boolean(
-    availableKnowledgeBases && onKnowledgeBaseIdsChange,
+    !eventAccount && availableKnowledgeBases && onKnowledgeBaseIdsChange,
   );
   const showSkillPicker = Boolean(
-    allowWriteTools && availableSkills && onInsertSkillCommand,
+    !eventAccount && allowWriteTools && availableSkills && onInsertSkillCommand,
   );
   const showExpertPicker = Boolean(
     allowWriteTools &&
@@ -543,32 +548,36 @@ export default function ChatInputActionsRow({
               );
             })}
           </div>
-          <div className={styles.modelMenuDivider} />
-          <button
-            type="button"
-            className={`${styles.modelMenuFooter} ${
-              remoteManaged ? styles.modelMenuFooterMuted : ""
-            }`}
-            onClick={() => {
-              if (remoteManaged) {
-                message.info(t("chat.remoteExpert.manageToast"));
-                return;
-              }
-              closePlusMenu();
-              navigate("/admin/models");
-            }}
-          >
-            {remoteManaged ? (
-              <Info size={15} aria-hidden />
-            ) : (
-              <Cpu size={15} aria-hidden />
-            )}
-            <span>
-              {remoteManaged
-                ? t("chat.remoteExpert.manageOnPeer")
-                : t("chat.modelPickerManage")}
-            </span>
-          </button>
+          {!eventAccount && (
+            <>
+              <div className={styles.modelMenuDivider} />
+              <button
+                type="button"
+                className={`${styles.modelMenuFooter} ${
+                  remoteManaged ? styles.modelMenuFooterMuted : ""
+                }`}
+                onClick={() => {
+                  if (remoteManaged) {
+                    message.info(t("chat.remoteExpert.manageToast"));
+                    return;
+                  }
+                  closePlusMenu();
+                  navigate("/admin/models");
+                }}
+              >
+                {remoteManaged ? (
+                  <Info size={15} aria-hidden />
+                ) : (
+                  <Cpu size={15} aria-hidden />
+                )}
+                <span>
+                  {remoteManaged
+                    ? t("chat.remoteExpert.manageOnPeer")
+                    : t("chat.modelPickerManage")}
+                </span>
+              </button>
+            </>
+          )}
         </div>
       )}
       {reasoningMenu}
@@ -936,20 +945,22 @@ export default function ChatInputActionsRow({
 
     return (
       <>
-        <Tooltip
-          title={t("upload.fileTooltip", "Upload attachment")}
-          mouseEnterDelay={0.4}
-        >
-          <button
-            className={styles.secondaryBtn}
-            onClick={onFileSelect}
-            type="button"
-            disabled={uploading}
-            aria-label={t("upload.fileTooltip", "Upload attachment")}
+        {onFileSelect && (
+          <Tooltip
+            title={t("upload.fileTooltip", "Upload attachment")}
+            mouseEnterDelay={0.4}
           >
-            <Paperclip size={16} />
-          </button>
-        </Tooltip>
+            <button
+              className={styles.secondaryBtn}
+              onClick={onFileSelect}
+              type="button"
+              disabled={uploading}
+              aria-label={t("upload.fileTooltip", "Upload attachment")}
+            >
+              <Paperclip size={16} />
+            </button>
+          </Tooltip>
+        )}
         <Popover
           trigger="click"
           placement="topLeft"
@@ -1104,50 +1115,63 @@ export default function ChatInputActionsRow({
     <div ref={actionsRowRef} className={styles.actionsRow}>
       <div className={styles.secondaryActions}>{renderSecondaryActions()}</div>
       <div className={styles.inputActions}>
-        <Tooltip title={t("chat.polish.tooltip")} mouseEnterDelay={0.4}>
-          <button
-            type="button"
-            className={styles.secondaryBtn}
-            aria-label={t("chat.polish.tooltip")}
-            disabled={
-              !text.trim() || polishing || isStreaming || disabled || !agentId
-            }
-            onClick={onPolish}
-          >
-            <Wand2
-              size={16}
-              className={polishing ? styles.spinIcon : undefined}
-            />
-          </button>
-        </Tooltip>
-        <Tooltip
-          title={
-            !_sttAvailable
-              ? t("voice.sttNotAvailable", "此设备不支持语音输入（需要 HTTPS）")
-              : recording
-              ? t("voice.stopRecording", "停止录音")
-              : transcribing
-              ? t("voice.transcribing", "识别中…")
-              : t("voice.startRecording", "语音输入")
-          }
-          mouseEnterDelay={0.4}
-        >
-          <button
-            className={`${styles.secondaryBtn} ${
-              recording || transcribing ? styles.secondaryBtnActive : ""
-            }`}
-            type="button"
-            disabled={disabled || isStreaming || transcribing || !_sttAvailable}
-            onClick={onToggleVoice}
-            aria-label={
-              recording
-                ? t("voice.stopRecording", "停止录音")
-                : t("voice.startRecording", "语音输入")
-            }
-          >
-            <Mic size={16} />
-          </button>
-        </Tooltip>
+        {!eventAccount && (
+          <>
+            <Tooltip title={t("chat.polish.tooltip")} mouseEnterDelay={0.4}>
+              <button
+                type="button"
+                className={styles.secondaryBtn}
+                aria-label={t("chat.polish.tooltip")}
+                disabled={
+                  !text.trim() ||
+                  polishing ||
+                  isStreaming ||
+                  disabled ||
+                  !agentId
+                }
+                onClick={onPolish}
+              >
+                <Wand2
+                  size={16}
+                  className={polishing ? styles.spinIcon : undefined}
+                />
+              </button>
+            </Tooltip>
+            <Tooltip
+              title={
+                !_sttAvailable
+                  ? t(
+                      "voice.sttNotAvailable",
+                      "此设备不支持语音输入（需要 HTTPS）",
+                    )
+                  : recording
+                  ? t("voice.stopRecording", "停止录音")
+                  : transcribing
+                  ? t("voice.transcribing", "识别中…")
+                  : t("voice.startRecording", "语音输入")
+              }
+              mouseEnterDelay={0.4}
+            >
+              <button
+                className={`${styles.secondaryBtn} ${
+                  recording || transcribing ? styles.secondaryBtnActive : ""
+                }`}
+                type="button"
+                disabled={
+                  disabled || isStreaming || transcribing || !_sttAvailable
+                }
+                onClick={onToggleVoice}
+                aria-label={
+                  recording
+                    ? t("voice.stopRecording", "停止录音")
+                    : t("voice.startRecording", "语音输入")
+                }
+              >
+                <Mic size={16} />
+              </button>
+            </Tooltip>
+          </>
+        )}
         {browserRecording && onStopBrowserRecording && (
           <Tooltip
             title={t("browser.recordReplay.stop", "停止浏览器录制")}

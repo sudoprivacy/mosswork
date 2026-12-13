@@ -9,7 +9,7 @@ import logging
 import time
 import uuid
 from collections.abc import AsyncIterator
-from contextlib import suppress
+from contextlib import aclosing, suppress
 from importlib.metadata import version
 from typing import Any
 
@@ -17,17 +17,19 @@ import httpx
 from anyio import CancelScope
 from langchain_core.exceptions import ContextOverflowError
 from langchain_core.messages import message_to_dict, messages_from_dict
+from moss_harness.usage import normalize_usage_metadata
 
 from octop.infra.agents.providers.reasoning import (
     reasoning_capability,
     reasoning_request_parameters,
 )
 from octop.infra.agents.settings.runtime_limits import agent_model_settings, agent_runtime_values
-from octop.infra.company_runtime import CHECKPOINT_FORMAT, PROTOCOL_VERSION
+from octop.infra.company_runtime import CHECKPOINT_FORMAT, PROTOCOL_VERSION, event_access_error
 from octop.infra.company_runtime.compatibility import validated_snapshot
 from octop.infra.company_runtime.model_context import model_token_limits
 from octop.infra.credits.billing import settle_usage
-from octop.infra.credits.guards import begin_billed_stream, release_stream, visible_event_tools
+from octop.infra.credits.guards import event_runtime_policy, visible_event_tools
+from octop.infra.credits.runtime_billing import billed_stream
 from octop.infra.db.repos.company_runtime import CompanyRuntimeRepo, RuntimeConflict, encode
 from octop.infra.db.repos.execution import ExecutionConflict
 from octop.infra.db.repos.thread_messages import ThreadMessageInput
@@ -95,9 +97,12 @@ def model_failure(exc: Exception) -> dict[str, Any]:
 def _known_model_failure(exc: BaseException) -> dict[str, Any] | None:
     if isinstance(exc, MossworkError):
         return {
-            "error": exc.code.value
-            if exc.code == ErrorCode.MODEL_NOT_ASSIGNED
-            else "company_model_failed",
+            "error": event_access_error(exc.code.value, exc.details)
+            or (
+                exc.code.value
+                if exc.code == ErrorCode.MODEL_NOT_ASSIGNED
+                else "company_model_failed"
+            ),
             "retryable": False,
         }
     status = (
@@ -316,11 +321,15 @@ class CompanyRuntimeService:
             else set(CAPABILITIES)
         )
         capabilities = {item[0]: identity in granted for identity, item in CAPABILITIES.items()}
+        local_only, capabilities = await offload(
+            event_runtime_policy, self.services.db, self.owner, capabilities
+        )
         snapshot = {
             "agent_id": agent_id,
             "name": definition["fields"]["name"] if definition else row.name,
             "instructions": "\n".join(instructions),
-            "skills": skills,
+            "skills": [] if local_only else skills,
+            **({"local_tools_only": True} if local_only else {}),
             "models": models,
             "model_profiles": {
                 ref: model_token_limits(getattr(factory.get_chat_model(ref), "profile", None))
@@ -407,7 +416,7 @@ class CompanyRuntimeService:
             assert_credit_precheck_available,
             self.services.user_policy_repo,
             self.owner,
-            body.get("model"),
+            body.get("model") or snapshot["default_model"],
         )
         request = {
             k: v for k, v in body.items() if k not in {"recovery_token", "installation_token"}
@@ -549,6 +558,14 @@ class CompanyRuntimeService:
         await self.with_memory(task["agent_id"], capture)
 
     async def model(self, task_id: str, body: dict[str, Any]) -> AsyncIterator[str]:
+        async with (
+            billed_stream(self.services.db, self.owner, body["model"]),
+            aclosing(self.admitted_model(task_id, body)) as stream,
+        ):
+            async for chunk in stream:
+                yield chunk
+
+    async def admitted_model(self, task_id: str, body: dict[str, Any]) -> AsyncIterator[str]:
         task = await self.task(task_id, active=True)
         snapshot = json.loads(task["expert_json"])
         ref = body["model"]
@@ -598,7 +615,7 @@ class CompanyRuntimeService:
         settings = agent_model_settings(snapshot.get("runtime_settings", {}))
         if settings:
             model = model.bind(**settings)
-        usage: dict[str, Any] = {}
+        usage = normalize_usage_metadata({})
         execution = getattr(self.server, "execution", None)
         shared = None
         reservation_id = uuid.uuid4().hex
@@ -664,7 +681,6 @@ class CompanyRuntimeService:
                     else "max_tokens": output
                 }
             )
-        held_stream = await offload(begin_billed_stream, self.services.db, self.owner, ref)
         try:
             next_check = 0.0
             async for chunk in bounded_stream(
@@ -679,16 +695,14 @@ class CompanyRuntimeService:
                     await self.task(task_id, active=True)
                     next_check = time.monotonic() + 1
                 if chunk.usage_metadata:
-                    usage = chunk.usage_metadata
+                    for bucket, amount in normalize_usage_metadata(chunk.usage_metadata).items():
+                        usage[bucket] += amount
                 yield encode(message_to_dict(chunk)) + "\n"
             succeeded = True
         finally:
             # StreamingResponse cancels this scope again while the client is
             # disconnecting. Finish both writes before acknowledging teardown.
             with CancelScope(shield=True):
-                if held_stream:
-                    release_stream(self.owner)
-                    held_stream = False
                 if shared is not None:
                     assert execution is not None
                     with suppress(Exception):
@@ -696,7 +710,7 @@ class CompanyRuntimeService:
                             execution.repo.settle_model,
                             *fence,
                             key=reservation_id,
-                            actual=int(usage.get("total_tokens", reserved_tokens))
+                            actual=int(usage["total_tokens"] or reserved_tokens)
                             if succeeded
                             else None,
                         )
@@ -705,14 +719,6 @@ class CompanyRuntimeService:
                             *fence,
                             "completed" if succeeded else "unknown",
                         )
-                details = usage.get("input_token_details") or {}
-                input_tokens = int(usage.get("input_tokens", 0))
-                output_tokens = int(usage.get("output_tokens", 0))
-                cache_read_tokens = int(details.get("cache_read") or 0)
-                cache_write_tokens = int(details.get("cache_creation") or 0)
-                uncached_input_tokens = max(
-                    0, input_tokens - cache_read_tokens - cache_write_tokens
-                )
                 usage_id = await offload(
                     self.services.usage_repo.record,
                     agent_id=task["agent_id"],
@@ -720,11 +726,12 @@ class CompanyRuntimeService:
                     thread_id=task["thread_id"],
                     model=ref,
                     source="company_runtime",
-                    input_tokens=input_tokens,
-                    output_tokens=output_tokens,
-                    uncached_input_tokens=uncached_input_tokens,
-                    cache_read_tokens=cache_read_tokens,
-                    cache_write_tokens=cache_write_tokens,
+                    input_tokens=usage["input_tokens"],
+                    output_tokens=usage["output_tokens"],
+                    uncached_input_tokens=usage["uncached_input_tokens"],
+                    cache_read_tokens=usage["cache_read_tokens"],
+                    cache_write_tokens=usage["cache_write_tokens"],
+                    reasoning_tokens=usage["reasoning_tokens"],
                     **({"execution_id": shared["run_id"]} if shared is not None else {}),
                 )
                 try:
@@ -732,12 +739,6 @@ class CompanyRuntimeService:
                         settle_usage,
                         self.services.db,
                         usage_log_id=int(usage_id),
-                        user_id=self.owner,
-                        model_ref=ref,
-                        uncached_input_tokens=uncached_input_tokens,
-                        cache_read_tokens=cache_read_tokens,
-                        cache_write_tokens=cache_write_tokens,
-                        output_tokens=output_tokens,
                     )
                 except Exception:
                     logger.error(

@@ -83,6 +83,8 @@ export interface ChatMessage {
   usage?: TokenUsage;
   metadata?: MessageMetadata;
   errorInfo?: ProcessErrorInfo;
+  /** Restored failures remain visible in the thread without replaying their alerts. */
+  historicalError?: boolean;
   status?: "streaming" | "done" | "error";
   timestamp: number;
   /**

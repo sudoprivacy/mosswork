@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from octop.infra.credits.billing import expire_all_due
+from octop.infra.credits.billing import expire_all_due, retry_pending_usage
 from octop.infra.utils.asyncio import offload
 
 logger = logging.getLogger(__name__)
@@ -20,6 +20,13 @@ def install_credit_expiry_job(cron_manager: Any, *, server: Any) -> None:
         if count:
             logger.info("expired credit grants for %s accounts", count)
 
+    async def _settle() -> None:
+        if server.services is not None:
+            await offload(retry_pending_usage, server.services.db)
+
+    cron_manager.schedule_system_job(
+        "credit-usage-settlement", trigger="cron:*/5 * * * *", func=_settle
+    )
     cron_manager.schedule_system_job(
         CREDIT_EXPIRY_JOB_ID,
         trigger="cron:15 3 * * *",

@@ -17,8 +17,11 @@ def assert_agent_deletable(conn: Any, agent_id: str) -> None:
         WHERE a.agent_id = ?
         UNION ALL
         SELECT 1 FROM threads t JOIN canonical_user_projections p ON p.local_user_id = t.user_id
-        WHERE t.agent_id = ? LIMIT 1""",
-        (agent_id, agent_id, agent_id),
+        WHERE t.agent_id = ?
+        UNION ALL
+        SELECT 1 FROM usage_log u JOIN credit_usage_settlements s ON s.usage_log_id=u.id
+        WHERE u.agent_id=? LIMIT 1""",
+        (agent_id, agent_id, agent_id, agent_id),
     ).fetchone()
     if retained is not None:
         raise RetainedResourceError("Canonical resource and history must be retained")

@@ -1,4 +1,5 @@
 import { render, screen } from "@testing-library/react";
+import { Modal } from "antd";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import MessageBubble from "./MessageBubble";
 import AssistantTurnView from "./AssistantTurnView";
@@ -45,6 +46,7 @@ const message = (extra: Partial<ChatMessage> = {}): ChatMessage => ({
   ...extra,
 });
 beforeEach(() => {
+  mock.user.role = "user";
   mock.user.permissions = ["messaging"];
   mock.authImage.mockClear();
 });
@@ -98,6 +100,38 @@ it("renders the same failure reason live and after recovery without showing diag
   expect(screen.queryByText(/server-1|model\.provider\.idle/)).toBeNull();
 });
 
+it("shows the wallet notice once when the device returns the exhaustion code", () => {
+  const warning = vi.spyOn(Modal, "warning").mockReturnValue({
+    destroy: vi.fn(),
+    update: vi.fn(),
+  });
+  const failure = message({
+    id: "wallet-empty",
+    status: "error",
+    content: "公司拒绝了这次请求。",
+    errorInfo: { code: "CREDIT_EXHAUSTED" },
+  });
+  try {
+    const view = render(
+      <MessageBubble message={{ ...failure, historicalError: true }} />,
+    );
+    expect(warning).not.toHaveBeenCalled();
+    view.rerender(<MessageBubble message={failure} />);
+    expect(screen.getByText("stream_errors.credit_exhausted")).toBeVisible();
+    expect(warning).toHaveBeenCalledWith(
+      expect.objectContaining({ title: "stream_errors.credit_exhausted" }),
+    );
+    view.unmount();
+    render(<MessageBubble message={failure} />);
+    expect(warning).toHaveBeenCalledOnce();
+  } finally {
+    warning.mockRestore();
+    sessionStorage.removeItem(
+      "mosswork:notice:stream_errors.credit_exhausted:wallet-empty",
+    );
+  }
+});
+
 it("previews forwarded desktop images through the native receipt and hides duplicate file hints", async () => {
   const path = "C:\\work\\inbound\\photo.png";
   const file = { path, size: 42, sha256: "a".repeat(64) };
@@ -146,6 +180,16 @@ it("shows forwarding under both employee prompts and agent answers", () => {
   expect(
     screen.getAllByRole("button", { name: "communication.forward" }),
   ).toHaveLength(2);
+});
+
+it("keeps copy available when the event account cannot read an answer aloud", () => {
+  const answer = message({ timestamp: 1000 });
+  const { rerender } = render(<MessageBubble message={answer} agentId="a" />);
+  expect(screen.getByTitle("voice.readAloud")).toBeInTheDocument();
+  mock.user.role = "external_event_user";
+  rerender(<MessageBubble message={{ ...answer }} agentId="a" />);
+  expect(screen.getByTitle("common.copy")).toBeInTheDocument();
+  expect(screen.queryByTitle("voice.readAloud")).toBeNull();
 });
 
 it("exposes forwarding for attachment-only responses without a timestamp", () => {

@@ -99,6 +99,8 @@ def _dashboard_fallback(
     if is_dashboard_asset_path(full_path):
         raise HTTPException(status_code=404, detail="Not Found")
     response = _dashboard_response(index_file, "")
+    if full_path.rstrip("/").lower() == "login" or full_path.lower().startswith("e/"):
+        response.headers["Referrer-Policy"] = "no-referrer"
     if public_edge_cache:
         # The shell contains no account data. Browsers still revalidate it;
         # the explicit public-host cache rule may keep it at the edge briefly.

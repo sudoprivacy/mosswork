@@ -1,8 +1,4 @@
-"""Block control-plane tools for external event accounts.
-
-Sandbox workspace tools stay available only when ``MOSSWORK_AGENT_ISOLATION=docker``.
-Host tools never run in that sandbox and stay denied.
-"""
+"""Hide and deny server-side execution for external event accounts."""
 
 from __future__ import annotations
 
@@ -16,6 +12,7 @@ from octop.infra.credits.guards import (
     is_event_tool_allowed,
     is_external_event_user,
 )
+from octop.infra.utils.asyncio import offload
 
 
 def _catalog_name(tool: Any) -> str:
@@ -67,12 +64,12 @@ class ExternalEventToolMiddleware(AgentMiddleware[Any, Any]):
         return handler(self._narrow(request))
 
     async def awrap_model_call(self, request: Any, handler: Any) -> Any:
-        return await handler(self._narrow(request))
+        return await handler(await offload(self._narrow, request))
 
     def wrap_tool_call(self, request: Any, handler: Any) -> Any:
         self._check(request)
         return handler(request)
 
     async def awrap_tool_call(self, request: Any, handler: Any) -> Any:
-        self._check(request)
+        await offload(self._check, request)
         return await handler(request)

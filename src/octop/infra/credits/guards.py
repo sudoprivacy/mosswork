@@ -3,15 +3,12 @@
 from __future__ import annotations
 
 import os
-import threading
 from typing import Any
 
 from octop.infra.agents.settings.tool_catalog import BUILTIN_TOOL_CATALOG
-from octop.infra.backend.isolation import HOST_TOOLS, host_mcp, isolation_enabled
+from octop.infra.backend.isolation import HOST_TOOLS, host_mcp
 from octop.infra.credits.billing import (
     PLUGIN_PREFIX,
-    assert_credit_precheck,
-    credit_billing_enabled,
     lookup_pricing,
 )
 from octop.infra.db.pool import DatabasePool
@@ -24,27 +21,10 @@ EXTERNAL_EVENT_ROLE = "external_event_user"
 # Pure conversation tools. They do not touch the control-plane filesystem or shell.
 _CONVERSATION_TOOLS = frozenset({"ask_user_question", "current_time", "write_todos"})
 
-# Workspace tools that run inside IsolatedDockerSandbox only.
-# When isolation is off they must not fall back to the control-plane container.
-_SANDBOX_WORKSPACE_TOOLS = frozenset(
-    {
-        "execute",
-        "ls",
-        "glob",
-        "grep",
-        "read_file",
-        "write_file",
-        "edit_file",
-    }
-)
-
 # Host shell names. These are never the sandbox workspace tool (that name is execute).
 _HOST_SHELL_ALIASES = frozenset({"shell", "bash", "terminal"})
 
-# Tools the desktop client executes on the user's machine.
-# Must stay equal to ReceiptMiddleware.ALLOWED in company_runtime/local.py.
-# The web harness still refuses these names through assert_server_tools when
-# isolation is off; this set only keeps them on the model catalog.
+# Names accepted by the desktop receipt protocol; some proxy to company services.
 DESKTOP_LOCAL_TOOLS = frozenset(
     {
         "execute",
@@ -71,29 +51,36 @@ DESKTOP_LOCAL_TOOLS = frozenset(
     }
 )
 _PLUGIN_TOOLS = {
-    "web_search": "web_search",
     "company_web_search": "web_search",
-    "generate_image": "image",
-    "generate_video": "image",
-    "text_to_speech": "voice",
-    "speech_to_text": "voice",
-    "synthesize": "voice",
-    "transcribe": "voice",
+    "company_generate_image": "image",
+    "company_generate_video": "video",
+    "company_synthesize_speech": "voice",
+    "company_transcribe_audio": "voice",
 }
+_COMPANY_TOOLS = frozenset(
+    {
+        "memory_search",
+        "memory_get",
+        "remember",
+        "search_knowledge",
+        "company_connector_call",
+        "load_company_skill",
+    }
+)
 _DENIED_PREFIXES = (
     "/api/admin",
     "/api/im",
     "/api/knowledge",
     "/api/filesystem",
+    "/api/browser",
+    "/api/desktop",
+    "/api/mobile",
     "/api/voice",
     "/api/plugins",
     "/api/cron",
     "/api/connectors",
     "/api/workspace",
 )
-
-_slot_lock = threading.Lock()
-_slot_counts: dict[int, int] = {}
 
 
 def max_concurrent_streams() -> int:
@@ -124,7 +111,21 @@ def external_event_http_denied(role: str, path: str, method: str = "GET") -> boo
     if path.rstrip("/") == "/api/agents":
         return method.upper() not in {"GET", "HEAD"}
     if path.startswith("/api/agents/"):
-        return "/chat" not in path and "/threads" not in path
+        parts = path.rstrip("/").split("/")[4:]
+        if parts[:1] == ["chat"]:
+            return parts[1:] not in ([], ["ws"], ["welcome"], ["hitl", "resume"])
+        if parts[:1] == ["threads"]:
+            if len(parts) <= 2:
+                return False
+            return parts[2] not in {
+                "cancel",
+                "context-usage",
+                "history",
+                "read",
+                "fork",
+                "trajectory",
+            }
+        return True
     return any(path.startswith(prefix) for prefix in _DENIED_PREFIXES)
 
 
@@ -144,33 +145,14 @@ def _tool_names(tools: Any) -> list[str]:
     return names
 
 
-def event_tool_base(name: str) -> str:
-    raw = name.strip().lower()
-    for separator in ("/", ".", ":"):
-        if separator in raw:
-            raw = raw.rsplit(separator, 1)[-1]
-    return raw
-
-
-def is_event_tool_allowed(name: str, *, isolated: bool | None = None) -> bool:
-    """Fail closed. Sandbox workspace tools are allowed only when isolation is on.
-
-    ``HOST_TOOLS`` and host shell aliases stay denied either way: they run in the
-    control-plane process, not in ``IsolatedDockerSandbox``.
-    """
-    base = event_tool_base(name)
-    if not base or base in HOST_TOOLS or base in _HOST_SHELL_ALIASES:
-        return False
-    if base in _CONVERSATION_TOOLS:
-        return True
-    sandbox = isolation_enabled() if isolated is None else isolated
-    return sandbox and base in _SANDBOX_WORKSPACE_TOOLS
+def is_event_tool_allowed(name: str) -> bool:
+    """Only exact, non-executing conversation builtins run on the server."""
+    return name in _CONVERSATION_TOOLS
 
 
 def is_server_tool(name: str) -> bool:
     """True when an external event account must not run this tool."""
-    base = event_tool_base(name)
-    return bool(base) and not is_event_tool_allowed(name)
+    return not is_event_tool_allowed(name)
 
 
 def event_registration_denylist() -> frozenset[str]:
@@ -190,6 +172,11 @@ def visible_event_tools(db: DatabasePool, user_id: int, tools: Any) -> list[Any]
         return []
     with db.connect() as conn:
         external = is_external_event_user(conn, user_id)
+        paid = {
+            name
+            for name, plugin in _PLUGIN_TOOLS.items()
+            if external and plugin_is_open(conn, plugin, now_ts())
+        }
     if not external:
         return list(tools)
     visible: list[Any] = []
@@ -197,6 +184,8 @@ def visible_event_tools(db: DatabasePool, user_id: int, tools: Any) -> list[Any]
         if host_mcp(tool):
             continue
         label = _tool_label(tool)
+        if label in _COMPANY_TOOLS or (label in _PLUGIN_TOOLS and label not in paid):
+            continue
         if label in HOST_TOOLS or label in _HOST_SHELL_ALIASES:
             continue
         if label in DESKTOP_LOCAL_TOOLS or is_event_tool_allowed(label):
@@ -233,6 +222,25 @@ def plugin_is_open(conn: Any, plugin: str, now: int) -> bool:
     return pricing is not None and pricing.input_micro_cny_per_1m > 0
 
 
+def event_runtime_policy(
+    db: DatabasePool, user: int, capabilities: dict[str, bool]
+) -> tuple[bool, dict[str, bool]]:
+    plugins = {
+        "image_generation": "image",
+        "video_generation": "video",
+        "speech_to_text": "voice",
+        "text_to_speech": "voice",
+        "web_search": "web_search",
+    }
+    with db.connect() as conn:
+        if not is_external_event_user(conn, user):
+            return False, capabilities
+        return True, {
+            name: enabled and name in plugins and plugin_is_open(conn, plugins[name], now_ts())
+            for name, enabled in capabilities.items()
+        }
+
+
 def assert_plugin_allowed(db: DatabasePool, user_id: int, plugin: str) -> None:
     """External event users cannot call non-token plugins until a per-call price exists."""
     with db.connect() as conn:
@@ -248,7 +256,7 @@ def assert_plugin_allowed(db: DatabasePool, user_id: int, plugin: str) -> None:
 
 
 def assert_runtime_capability(db: DatabasePool, user_id: int, capability: str) -> None:
-    if capability in {"server_tool", "knowledge", "connector"}:
+    if capability in {"server_tool", "knowledge", "connector", "memory", "skills"}:
         with db.connect() as conn:
             external = is_external_event_user(conn, user_id)
         if external:
@@ -258,46 +266,8 @@ def assert_runtime_capability(db: DatabasePool, user_id: int, capability: str) -
                 details={"reason": "server_tool_denied", "capability": capability},
             )
         return
-    if capability in {"web_search", "image", "voice"}:
+    if capability in {"web_search", "image", "video", "voice"}:
         assert_plugin_allowed(db, user_id, capability)
-
-
-def acquire_stream(user_id: int) -> None:
-    limit = max_concurrent_streams()
-    with _slot_lock:
-        current = _slot_counts.get(user_id, 0)
-        if current >= limit:
-            raise MossworkError(
-                ErrorCode.CREDIT_STREAM_LIMIT,
-                "too many concurrent streams",
-                details={"limit": limit},
-            )
-        _slot_counts[user_id] = current + 1
-
-
-def release_stream(user_id: int) -> None:
-    with _slot_lock:
-        current = _slot_counts.get(user_id, 0)
-        if current <= 1:
-            _slot_counts.pop(user_id, None)
-        else:
-            _slot_counts[user_id] = current - 1
-
-
-def reset_streams() -> None:
-    with _slot_lock:
-        _slot_counts.clear()
-
-
-def begin_billed_stream(db: DatabasePool, user_id: int, model_ref: str | None) -> bool:
-    """Take one stream slot when credit billing is on. Caller must release it."""
-    with db.connect() as conn:
-        enabled = credit_billing_enabled(conn, user_id)
-    if not enabled:
-        return False
-    assert_credit_precheck(db, user_id, model_ref=model_ref)
-    acquire_stream(user_id)
-    return True
 
 
 async def guard_company_capability(svc: Any, capability: str) -> None:

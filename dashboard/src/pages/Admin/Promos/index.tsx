@@ -17,23 +17,30 @@ import {
   Tag,
   Typography,
 } from "antd";
-import type { Dayjs } from "dayjs";
+import dayjs, { type Dayjs } from "dayjs";
+import utc from "dayjs/plugin/utc";
+import timezone from "dayjs/plugin/timezone";
 import { Coins, Download, MessageSquare, Scale, Ticket } from "lucide-react";
 import PageShell from "../../../layouts/PageShell";
 import TabBar, { type TabBarItem } from "../../../components/TabLabel/TabBar";
 import { TabPanelHeader } from "../../Settings/AdvancedSettings/TabPanelHeader";
 import { request, requestBlob } from "../../../api/request";
-import { apiErrorMessage } from "../../../utils/apiError";
+import { apiErrorMessage, parseApiError } from "../../../utils/apiError";
 import { message } from "../../../utils/antdMessage";
 import { useServerTimezone } from "../../../hooks/useServerTimezone";
 import { formatServerDateTime } from "../../../utils/formatMessageTime";
 import styles from "./index.module.less";
+import { adjustAmountError } from "./adjustAmount";
 
 const { RangePicker } = DatePicker;
+dayjs.extend(utc);
+dayjs.extend(timezone);
+const WALL_TIME = "YYYY-MM-DDTHH:mm:ss";
 
 type TabKey = "campaigns" | "reconcile" | "pricing" | "sms";
 
 const SELECTED_CAMPAIGN_KEY = "mosswork.promos.campaign";
+const VOUCHERS_PER_PAGE = 20;
 
 function readStoredCampaign(): number | "all" | null {
   try {
@@ -64,6 +71,8 @@ type Campaign = {
   name: string;
   subtitle?: string | null;
   status: string;
+  starts_at: number | null;
+  ends_at: number | null;
   amount_cny: string;
   auto_redeem_on_claim: boolean;
   grant_model_refs?: string[];
@@ -86,6 +95,7 @@ type PricingRow = {
   cache_read_cny_per_1m: string;
   cache_write_cny_per_1m: string;
   enabled: boolean;
+  active: boolean;
 };
 
 type Voucher = {
@@ -112,6 +122,8 @@ type SmsConfig = {
 };
 
 type LookupHit = {
+  id: number;
+  campaign_id: number;
   voucher_code: string;
   campaign_name: string;
   campaign_slug: string;
@@ -122,11 +134,14 @@ type LookupHit = {
 };
 
 type Overview = {
+  as_of: number;
   conservation_ok: boolean;
   conservation_error_micro_cny: number;
   issued_count: number;
   claimed_count: number;
   redeemed_count: number;
+  claim_rate: number | null;
+  redemption_rate: number | null;
   consumed_cny: string;
   remaining_cny: string;
   expired_count: number;
@@ -134,6 +149,9 @@ type Overview = {
   sms_ok?: number;
   sms_failed?: number;
   sms_success_rate?: number | null;
+  unsettled_count: number;
+  settlement_anomaly_count: number;
+  settlement_issues: { usage_log_id: number; status: string }[];
   ledger: {
     id: number;
     user_id: number;
@@ -205,36 +223,47 @@ export default function AdminPromosPage() {
     parseTab(searchParams.get("tab")),
   );
   const [campaigns, setCampaigns] = useState<Campaign[]>([]);
+  const [voucherPage, setVoucherPage] = useState(1);
   const [selected, setSelectedState] = useState<number | null>(() => {
     const stored = readStoredCampaign();
     return typeof stored === "number" ? stored : null;
   });
   const setSelected = useCallback((id: number | null) => {
+    setVoucherPage(1);
     setSelectedState(id);
     storeCampaign(id);
   }, []);
   const [catalog, setCatalog] = useState<CatalogItem[]>([]);
   const [prices, setPrices] = useState<PricingRow[]>([]);
   const [sms, setSms] = useState<SmsConfig | null>(null);
+  const [smsForm] = Form.useForm();
   const [overview, setOverview] = useState<Overview | null>(null);
+  const [overviewTick, setOverviewTick] = useState(0);
   const [range, setRange] = useState<[Dayjs, Dayjs] | null>(null);
   const [loadError, setLoadError] = useState("");
   const [createOpen, setCreateOpen] = useState(false);
-  const [batchOpen, setBatchOpen] = useState(false);
+  const [batchMode, setBatchMode] = useState<"batch" | "replacement" | null>(
+    null,
+  );
   const [revokeOpen, setRevokeOpen] = useState(false);
   const [priceOpen, setPriceOpen] = useState(false);
   const [priceTarget, setPriceTarget] = useState<CatalogItem | null>(null);
   const [busy, setBusy] = useState(false);
   const [testResult, setTestResult] = useState("");
   const [vouchers, setVouchers] = useState<Voucher[]>([]);
+  const [voucherTotal, setVoucherTotal] = useState(0);
   const [voucherTick, setVoucherTick] = useState(0);
-  const [revokeTarget, setRevokeTarget] = useState<Voucher | null>(null);
+  const [revokeTarget, setRevokeTarget] = useState<Pick<
+    Voucher,
+    "id" | "voucher_code"
+  > | null>(null);
   const [editTarget, setEditTarget] = useState<Campaign | null>(null);
   const [lookup, setLookup] = useState<LookupHit | null>(null);
   const [lookupHint, setLookupHint] = useState("");
   const [adjustOpen, setAdjustOpen] = useState(false);
   const [adjustError, setAdjustError] = useState("");
   const pickedCampaign = useRef(false);
+  const lookupSequence = useRef(0);
 
   const fail = useCallback(
     (exc: unknown, fallback: string) => {
@@ -288,41 +317,78 @@ export default function AdminPromosPage() {
 
   const rangeQuery = useMemo(() => {
     if (!range) return "";
-    const start = range[0].startOf("day").unix();
-    const end = range[1].endOf("day").unix();
+    const start = dayjs
+      .tz(range[0].format("YYYY-MM-DD"), timeZone)
+      .startOf("day")
+      .unix();
+    const end = dayjs
+      .tz(range[1].format("YYYY-MM-DD"), timeZone)
+      .endOf("day")
+      .unix();
     return `&start=${start}&end=${end}`;
-  }, [range]);
-
-  const loadOverview = useCallback(async () => {
-    const query = rangeQuery.replace(/^&/, "");
-    const path =
-      selected == null
-        ? `/admin/promos/reconciliation${query ? `?${query}` : ""}`
-        : `/admin/promos/campaigns/${selected}/reconciliation${
-            query ? `?${query}` : ""
-          }`;
-    const payload = await request<Overview>(path);
-    setOverview(payload);
-  }, [rangeQuery, selected]);
+  }, [range, timeZone]);
 
   useEffect(() => {
+    setVouchers([]);
     if (selected == null) {
-      setVouchers([]);
+      setVoucherTotal(0);
       return;
     }
-    void request<{ items: Voucher[] }>(
-      `/admin/promos/campaigns/${selected}/vouchers`,
+    if (activeTab !== "campaigns") return;
+    const controller = new AbortController();
+    void request<{ items: Voucher[]; total: number }>(
+      `/admin/promos/campaigns/${selected}/vouchers?page=${voucherPage}&page_size=${VOUCHERS_PER_PAGE}`,
+      { signal: controller.signal },
     )
-      .then((payload) => setVouchers(payload.items))
-      .catch((exc: unknown) => fail(exc, t("promos.loadFailed")));
-  }, [fail, selected, t, voucherTick]);
+      .then((payload) => {
+        if (!controller.signal.aborted) {
+          setVouchers(payload.items);
+          setVoucherTotal(payload.total);
+        }
+      })
+      .catch((exc: unknown) => {
+        if (!controller.signal.aborted) fail(exc, t("promos.loadFailed"));
+      });
+    return () => controller.abort();
+  }, [activeTab, fail, selected, t, voucherPage, voucherTick]);
 
   useEffect(() => {
     if (activeTab !== "reconcile") return;
-    void loadOverview().catch((exc: unknown) =>
-      fail(exc, t("promos.loadFailed")),
-    );
-  }, [activeTab, fail, loadOverview, t]);
+    const path =
+      selected == null
+        ? "/admin/promos/reconciliation"
+        : `/admin/promos/campaigns/${selected}/reconciliation`;
+    const controller = new AbortController();
+    let pending = false;
+    async function refresh() {
+      if (pending || document.hidden) return;
+      pending = true;
+      try {
+        const payload = await request<Overview>(
+          path + rangeQuery.replace(/^&/, "?"),
+          { signal: controller.signal },
+        );
+        if (!controller.signal.aborted) {
+          setOverview(payload);
+          setLoadError("");
+        }
+      } catch (exc) {
+        if (!controller.signal.aborted)
+          setLoadError(apiErrorMessage(exc, t("promos.loadFailed"), t));
+      } finally {
+        pending = false;
+      }
+    }
+    setOverview(null);
+    void refresh();
+    const timer = window.setInterval(refresh, 30_000);
+    document.addEventListener("visibilitychange", refresh);
+    return () => {
+      controller.abort();
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", refresh);
+    };
+  }, [activeTab, overviewTick, rangeQuery, selected, t]);
 
   useEffect(() => {
     if (pickedCampaign.current || campaigns.length === 0) return;
@@ -350,9 +416,54 @@ export default function AdminPromosPage() {
   const selectedCampaign = campaigns.find((row) => row.id === selected) ?? null;
   const priceByRef = useMemo(() => {
     const map = new Map<string, PricingRow>();
-    for (const row of prices) map.set(row.model_ref, row);
+    for (const row of prices) if (row.active) map.set(row.model_ref, row);
     return map;
   }, [prices]);
+  const grantOptions = catalog.map((item) => ({
+    value: item.ref,
+    disabled: !item.priced,
+    label: item.priced
+      ? item.ref
+      : `${item.ref} (${t("promos.pricingUnpriced")})`,
+  }));
+  const scheduleFields = (
+    <>
+      <Form.Item
+        name="starts_at"
+        label={t("promos.startsAt", { zone: timeZone })}
+      >
+        <Input type="datetime-local" step={1} />
+      </Form.Item>
+      <Form.Item
+        name="ends_at"
+        label={t("promos.endsAt", { zone: timeZone })}
+        dependencies={["starts_at"]}
+        rules={[
+          ({ getFieldValue }) => ({
+            validator: (_, end?: string) => {
+              const start = getFieldValue("starts_at") as string | undefined;
+              return !start ||
+                !end ||
+                dayjs.tz(start, timeZone).isBefore(dayjs.tz(end, timeZone))
+                ? Promise.resolve()
+                : Promise.reject(new Error(t("promos.invalidWindow")));
+            },
+          }),
+        ]}
+      >
+        <Input type="datetime-local" step={1} />
+      </Form.Item>
+    </>
+  );
+  const schedulePayload = (values: {
+    starts_at?: string;
+    ends_at?: string;
+  }) => ({
+    starts_at: values.starts_at
+      ? dayjs.tz(values.starts_at, timeZone).unix()
+      : null,
+    ends_at: values.ends_at ? dayjs.tz(values.ends_at, timeZone).unix() : null,
+  });
 
   const statusOptions = [
     { value: "draft", label: t("promos.statusDraft") },
@@ -367,6 +478,7 @@ export default function AdminPromosPage() {
       body: JSON.stringify(body),
     });
     message.success(t("promos.updated"));
+    setVoucherTick((value) => value + 1);
     await reload();
   };
 
@@ -442,10 +554,11 @@ export default function AdminPromosPage() {
   };
 
   async function runLookup(raw: string) {
+    const sequence = ++lookupSequence.current;
     const q = raw.trim();
     setLoadError("");
+    setLookup(null);
     if (!q) {
-      setLookup(null);
       setLookupHint(t("promos.lookupRequired"));
       return;
     }
@@ -454,11 +567,13 @@ export default function AdminPromosPage() {
       const hit = await request<LookupHit>(
         `/admin/promos/vouchers/lookup?q=${encodeURIComponent(q)}`,
       );
+      if (sequence !== lookupSequence.current) return;
       setLookup(hit);
+      setSelected(hit.campaign_id);
       setLoadError("");
     } catch (exc: unknown) {
-      setLookup(null);
-      fail(exc, t("promos.lookupFailed"));
+      if (sequence === lookupSequence.current)
+        fail(exc, t("promos.lookupFailed"));
     }
   }
 
@@ -467,14 +582,16 @@ export default function AdminPromosPage() {
     delta_cny: string | number;
     reason: string;
     valid_days?: number;
+    campaign_id?: number;
   }) {
     const account = values.account.trim();
-    const amount = String(values.delta_cny);
-    const delta = Number(amount);
-    if (!Number.isFinite(delta) || delta === 0) {
-      setAdjustError(t("promos.adjustZero"));
+    const amount = String(values.delta_cny).trim();
+    const errorKey = adjustAmountError(amount);
+    if (errorKey) {
+      setAdjustError(t(errorKey));
       return;
     }
+    const delta = Number(amount);
     if (
       delta > 0 &&
       !(Number.isInteger(values.valid_days) && (values.valid_days ?? 0) >= 1)
@@ -486,11 +603,14 @@ export default function AdminPromosPage() {
     setAdjustError("");
     Modal.confirm({
       title: t("promos.adjustConfirmTitle"),
-      content: t("promos.adjustConfirm", {
-        account,
-        amount,
-        reason: values.reason,
-      }),
+      content: [
+        t("promos.adjustConfirm", { account, amount, reason: values.reason }),
+        delta > 0 &&
+          values.campaign_id &&
+          campaigns.find((row) => row.id === values.campaign_id)?.name,
+      ]
+        .filter(Boolean)
+        .join(" · "),
       okText: t("common.confirm"),
       cancelText: t("common.cancel"),
       onOk: async () => {
@@ -502,15 +622,20 @@ export default function AdminPromosPage() {
               delta_cny: amount,
               reason: values.reason,
               valid_days: values.valid_days ?? 365,
+              campaign_id: delta > 0 ? values.campaign_id : undefined,
             }),
           });
         } catch (exc: unknown) {
-          setAdjustError(apiErrorMessage(exc, t("promos.adjustFailed"), t));
+          setAdjustError(
+            parseApiError(exc)?.details?.reason === "campaign_id_required"
+              ? t("promos.pickCampaign")
+              : apiErrorMessage(exc, t("promos.adjustFailed"), t),
+          );
           return;
         }
         setAdjustOpen(false);
         message.success(t("promos.adjustOk"));
-        if (activeTab === "reconcile") await loadOverview();
+        if (activeTab === "reconcile") setOverviewTick((value) => value + 1);
       },
     });
   }
@@ -549,6 +674,11 @@ export default function AdminPromosPage() {
     }
   }
 
+  const rateKpi = (label: string, rate: number | null | undefined) => ({
+    label,
+    value: rate == null ? "—" : (rate * 100).toFixed(1),
+    unit: rate == null ? "" : t("promos.kpiUnitPercent"),
+  });
   const kpis = overview
     ? [
         {
@@ -561,11 +691,13 @@ export default function AdminPromosPage() {
           value: String(overview.claimed_count),
           unit: t("promos.kpiUnitCount"),
         },
+        rateKpi(t("promos.kpiClaimRate"), overview.claim_rate),
         {
           label: t("promos.kpiRedeemed"),
           value: String(overview.redeemed_count),
           unit: t("promos.kpiUnitCount"),
         },
+        rateKpi(t("promos.kpiRedemptionRate"), overview.redemption_rate),
         {
           label: t("promos.kpiConsumed"),
           value: overview.consumed_cny,
@@ -586,17 +718,39 @@ export default function AdminPromosPage() {
           value: String(overview.revoked_count),
           unit: t("promos.kpiUnitCount"),
         },
-        {
-          label: t("promos.kpiSmsRate"),
-          value:
-            overview.sms_success_rate == null
-              ? "—"
-              : (overview.sms_success_rate * 100).toFixed(1),
-          unit:
-            overview.sms_success_rate == null ? "" : t("promos.kpiUnitPercent"),
-        },
+        rateKpi(t("promos.kpiSmsRate"), overview.sms_success_rate),
       ]
     : [];
+
+  const voucherActions = (
+    row: Pick<Voucher, "id" | "voucher_code" | "status">,
+  ) => (
+    <Space>
+      <Button
+        type="link"
+        onClick={() =>
+          void download(
+            `/admin/promos/vouchers/${row.id}/qr.png`,
+            `voucher-${row.id}.png`,
+          ).catch((exc: unknown) => fail(exc, t("promos.downloadFailed")))
+        }
+      >
+        {t("promos.downloadQr")}
+      </Button>
+      {(row.status === "unclaimed" || row.status === "claimed") && (
+        <Button
+          type="link"
+          danger
+          onClick={() => {
+            setRevokeTarget(row);
+            setRevokeOpen(true);
+          }}
+        >
+          {t("promos.revoke")}
+        </Button>
+      )}
+    </Space>
+  );
 
   const campaignsPanel = (
     <div className={styles.stack}>
@@ -660,6 +814,20 @@ export default function AdminPromosPage() {
                 ? formatServerDateTime(lookup.redeemed_at, timeZone)
                 : t("promos.lookupNone")}
             </span>
+            {voucherActions(lookup)}
+            {lookup.status === "revoked" &&
+              campaigns.some(
+                (c) => c.id === lookup.campaign_id && c.status !== "ended",
+              ) && (
+                <Button
+                  onClick={() => {
+                    setSelected(lookup.campaign_id);
+                    setBatchMode("replacement");
+                  }}
+                >
+                  {t("promos.replaceVoucher")}
+                </Button>
+              )}
           </Space>
         </div>
       ) : null}
@@ -732,7 +900,7 @@ export default function AdminPromosPage() {
               disabled={selectedCampaign.status === "ended"}
               onClick={() => {
                 setLoadError("");
-                setBatchOpen(true);
+                setBatchMode("batch");
               }}
             >
               {t("promos.batch")}
@@ -765,7 +933,15 @@ export default function AdminPromosPage() {
         <Table
           rowKey="id"
           dataSource={vouchers}
-          pagination={{ pageSize: 20, hideOnSinglePage: true }}
+          pagination={{
+            current: voucherPage,
+            pageSize: VOUCHERS_PER_PAGE,
+            total: voucherTotal,
+            onChange: setVoucherPage,
+            showSizeChanger: false,
+            showQuickJumper: true,
+            hideOnSinglePage: true,
+          }}
           locale={{
             emptyText: <Empty description={t("promos.vouchersEmpty")} />,
           }}
@@ -786,19 +962,7 @@ export default function AdminPromosPage() {
             },
             {
               title: t("common.actions"),
-              render: (_value, row: Voucher) =>
-                row.status === "unclaimed" || row.status === "claimed" ? (
-                  <Button
-                    type="link"
-                    danger
-                    onClick={() => {
-                      setRevokeTarget(row);
-                      setRevokeOpen(true);
-                    }}
-                  >
-                    {t("promos.revoke")}
-                  </Button>
-                ) : null,
+              render: (_value, row: Voucher) => voucherActions(row),
             },
           ]}
         />
@@ -813,6 +977,7 @@ export default function AdminPromosPage() {
         title={t("promos.tabs.reconcile")}
         description={t("promos.conservationHint")}
       />
+      {loadError && <Alert type="error" showIcon message={loadError} />}
       <div className={styles.filters}>
         <Select
           style={{ minWidth: 220 }}
@@ -849,6 +1014,13 @@ export default function AdminPromosPage() {
           {t("promos.exportExcel")}
         </Button>
       </div>
+      {overview && (
+        <Typography.Text type="secondary">
+          {t("promos.kpiLastUpdated", {
+            time: formatServerDateTime(overview.as_of, timeZone),
+          })}
+        </Typography.Text>
+      )}
       <div className={styles.kpiGrid}>
         {kpis.map((item) => (
           <div key={item.label} className={styles.kpi}>
@@ -860,6 +1032,48 @@ export default function AdminPromosPage() {
           </div>
         ))}
       </div>
+      {overview &&
+      (overview.unsettled_count > 0 ||
+        overview.settlement_anomaly_count > 0) ? (
+        <Alert
+          type="warning"
+          showIcon
+          message={t("promos.settlementIssues", {
+            unsettled: overview.unsettled_count,
+            anomalies: overview.settlement_anomaly_count,
+          })}
+          description={overview.settlement_issues?.map((issue) => (
+            <div key={issue.usage_log_id}>
+              #{issue.usage_log_id} ·{" "}
+              {t(`promos.settlementStatus.${issue.status}`, {
+                defaultValue: issue.status,
+              })}
+              {issue.status !== "settled" && (
+                <Button
+                  type="link"
+                  disabled={busy}
+                  onClick={async () => {
+                    setBusy(true);
+                    try {
+                      await request(
+                        `/admin/promos/reconciliation/settlements/${issue.usage_log_id}/retry`,
+                        { method: "POST" },
+                      );
+                      setOverviewTick((value) => value + 1);
+                    } catch (exc) {
+                      fail(exc, t("promos.retryFailed"));
+                    } finally {
+                      setBusy(false);
+                    }
+                  }}
+                >
+                  {t("promos.retrySettlement")}
+                </Button>
+              )}
+            </div>
+          ))}
+        />
+      ) : null}
       <Table
         rowKey="id"
         dataSource={overview?.ledger ?? []}
@@ -910,6 +1124,7 @@ export default function AdminPromosPage() {
       <Table
         rowKey="ref"
         dataSource={catalog}
+        rowClassName={(row) => (row.priced ? "" : styles.unpriced)}
         pagination={{ pageSize: 20, hideOnSinglePage: true }}
         locale={{ emptyText: <Empty description={t("promos.pricingEmpty")} /> }}
         columns={[
@@ -980,6 +1195,7 @@ export default function AdminPromosPage() {
       ) : (
         <Form
           key={sms.provider}
+          form={smsForm}
           layout="vertical"
           initialValues={{
             provider:
@@ -1003,6 +1219,7 @@ export default function AdminPromosPage() {
             })
               .then((saved) => {
                 setSms(saved);
+                smsForm.resetFields(["secret_id", "secret_key"]);
                 message.success(t("promos.smsSaved"));
               })
               .catch((exc: unknown) => fail(exc, t("common.saveFailed")));
@@ -1070,7 +1287,13 @@ export default function AdminPromosPage() {
               message.success(t("promos.smsTestOk"));
             })
             .catch((exc: unknown) => {
-              const text = apiErrorMessage(exc, t("promos.smsTestFailed"), t);
+              const providerCode = parseApiError(exc)?.details?.provider_code;
+              const text = [
+                apiErrorMessage(exc, t("promos.smsTestFailed"), t),
+                typeof providerCode === "string" && providerCode,
+              ]
+                .filter(Boolean)
+                .join(" · ");
               setTestResult(text);
               message.error(text);
             });
@@ -1108,9 +1331,9 @@ export default function AdminPromosPage() {
       ? smsPanel
       : campaignsPanel;
 
-  const existingPrice = prices.find(
-    (row) => row.model_ref === priceTarget?.ref,
-  );
+  const existingPrice = priceTarget
+    ? priceByRef.get(priceTarget.ref)
+    : undefined;
 
   return (
     <PageShell.Tabbed
@@ -1131,7 +1354,9 @@ export default function AdminPromosPage() {
       >
         <Form
           layout="vertical"
-          initialValues={{ valid_days: 365 }}
+          initialValues={{
+            valid_days: 365,
+          }}
           onFinish={(values: {
             account: string;
             delta_cny: string | number;
@@ -1160,19 +1385,15 @@ export default function AdminPromosPage() {
             rules={[
               {
                 validator: (_, value: string | number | null) => {
-                  if (value == null || String(value).trim() === "") {
-                    return Promise.reject(new Error(t("promos.adjustZero")));
-                  }
-                  const amount = Number(value);
-                  if (!Number.isFinite(amount) || amount === 0) {
-                    return Promise.reject(new Error(t("promos.adjustZero")));
-                  }
-                  return Promise.resolve();
+                  const errorKey = adjustAmountError(value);
+                  return errorKey
+                    ? Promise.reject(new Error(t(errorKey)))
+                    : Promise.resolve();
                 },
               },
             ]}
           >
-            <InputNumber stringMode step="0.01" style={{ width: "100%" }} />
+            <Input inputMode="decimal" />
           </Form.Item>
           <Form.Item
             name="valid_days"
@@ -1198,6 +1419,28 @@ export default function AdminPromosPage() {
             ]}
           >
             <InputNumber min={1} precision={0} style={{ width: "100%" }} />
+          </Form.Item>
+          <Form.Item
+            noStyle
+            shouldUpdate={(a, b) => a.delta_cny !== b.delta_cny}
+          >
+            {({ getFieldValue }) =>
+              Number(getFieldValue("delta_cny")) > 0 && (
+                <Form.Item
+                  name="campaign_id"
+                  label={t("promos.adjustCampaign")}
+                >
+                  <Select
+                    allowClear
+                    placeholder={t("promos.inferCampaign")}
+                    options={campaigns.map((campaign) => ({
+                      value: campaign.id,
+                      label: campaign.name,
+                    }))}
+                  />
+                </Form.Item>
+              )
+            }
           </Form.Item>
           <Form.Item
             name="reason"
@@ -1233,10 +1476,15 @@ export default function AdminPromosPage() {
             max_claims_per_user: 1,
             grant_model_refs: [],
           }}
-          onFinish={(values: Record<string, unknown>) => {
+          onFinish={(
+            values: Record<string, unknown> & {
+              starts_at?: string;
+              ends_at?: string;
+            },
+          ) => {
             void request<Campaign>("/admin/promos/campaigns", {
               method: "POST",
-              body: JSON.stringify(values),
+              body: JSON.stringify({ ...values, ...schedulePayload(values) }),
             })
               .then(async (created) => {
                 setSelected(created.id);
@@ -1278,17 +1526,12 @@ export default function AdminPromosPage() {
             <InputNumber min={1} style={{ width: "100%" }} />
           </Form.Item>
           <Form.Item name="grant_model_refs" label={t("promos.grantModels")}>
-            <Select
-              mode="multiple"
-              options={catalog.map((item) => ({
-                value: item.ref,
-                label: item.ref,
-              }))}
-            />
+            <Select mode="multiple" options={grantOptions} />
           </Form.Item>
           <Form.Item name="status" label={t("promos.status")}>
             <Select options={statusOptions} />
           </Form.Item>
+          {scheduleFields}
           <Form.Item
             name="auto_redeem_on_claim"
             label={t("promos.autoRedeem")}
@@ -1319,6 +1562,21 @@ export default function AdminPromosPage() {
             initialValues={{
               name: editTarget.name,
               subtitle: editTarget.subtitle ?? "",
+              starts_at:
+                editTarget.starts_at == null
+                  ? ""
+                  : dayjs
+                      .unix(editTarget.starts_at)
+                      .tz(timeZone)
+                      .format(WALL_TIME),
+              ends_at:
+                editTarget.ends_at == null
+                  ? ""
+                  : dayjs
+                      .unix(editTarget.ends_at)
+                      .tz(timeZone)
+                      .format(WALL_TIME),
+              auto_redeem_on_claim: editTarget.auto_redeem_on_claim,
               status: editTarget.status,
               grant_model_refs: editTarget.grant_model_refs ?? [],
               max_claims_per_user: editTarget.max_claims_per_user ?? 1,
@@ -1329,6 +1587,9 @@ export default function AdminPromosPage() {
               status: string;
               grant_model_refs?: string[];
               max_claims_per_user: number;
+              starts_at?: string;
+              ends_at?: string;
+              auto_redeem_on_claim: boolean;
             }) => {
               const id = editTarget.id;
               void patchCampaign(id, {
@@ -1337,6 +1598,8 @@ export default function AdminPromosPage() {
                 status: values.status,
                 grant_model_refs: values.grant_model_refs ?? [],
                 max_claims_per_user: values.max_claims_per_user,
+                ...schedulePayload(values),
+                auto_redeem_on_claim: values.auto_redeem_on_claim,
               })
                 .then(() => setEditTarget(null))
                 .catch((exc: unknown) => fail(exc, t("promos.updateFailed")));
@@ -1353,7 +1616,18 @@ export default function AdminPromosPage() {
               <Input />
             </Form.Item>
             <Form.Item name="status" label={t("promos.status")}>
-              <Select options={statusOptions} />
+              <Select
+                disabled={editTarget.status === "ended"}
+                options={statusOptions}
+              />
+            </Form.Item>
+            {scheduleFields}
+            <Form.Item
+              name="auto_redeem_on_claim"
+              label={t("promos.autoRedeem")}
+              valuePropName="checked"
+            >
+              <Switch />
             </Form.Item>
             <Form.Item
               name="max_claims_per_user"
@@ -1365,10 +1639,11 @@ export default function AdminPromosPage() {
             <Form.Item name="grant_model_refs" label={t("promos.grantModels")}>
               <Select
                 mode="multiple"
-                options={catalog.map((item) => ({
-                  value: item.ref,
-                  label: item.ref,
-                }))}
+                options={grantOptions.filter(
+                  (option) =>
+                    !option.disabled ||
+                    !editTarget.grant_model_refs?.includes(option.value),
+                )}
               />
             </Form.Item>
             <Space>
@@ -1383,32 +1658,48 @@ export default function AdminPromosPage() {
         ) : null}
       </Modal>
       <Modal
-        title={t("promos.batchTitle")}
-        open={batchOpen}
-        onCancel={() => setBatchOpen(false)}
+        title={t(
+          batchMode === "replacement"
+            ? "promos.replaceVoucher"
+            : "promos.batchTitle",
+        )}
+        open={batchMode !== null}
+        onCancel={() => setBatchMode(null)}
         footer={null}
         destroyOnClose
       >
         <Form
           layout="vertical"
-          initialValues={{ count: 10, batch_no: "BATCH-A", code_prefix: "" }}
+          initialValues={{
+            count: batchMode === "replacement" ? 1 : 10,
+            batch_no: "BATCH-A",
+            code_prefix: "",
+          }}
           onFinish={(values: {
             count: number;
             batch_no: string;
             code_prefix: string;
           }) => {
-            if (selected == null) return;
-            void request(`/admin/promos/campaigns/${selected}/vouchers/batch`, {
-              method: "POST",
-              body: JSON.stringify(values),
-            })
-              .then(async () => {
-                setBatchOpen(false);
+            if (selected == null || busy) return;
+            setBusy(true);
+            void request<{ voucher_codes: string[] }>(
+              `/admin/promos/campaigns/${selected}/vouchers/batch`,
+              {
+                method: "POST",
+                body: JSON.stringify(values),
+              },
+            )
+              .then(async (batch) => {
+                setBatchMode(null);
+                setVoucherPage(1);
                 setVoucherTick((value) => value + 1);
                 message.success(t("promos.batchOk", { count: values.count }));
+                if (batchMode === "replacement")
+                  await runLookup(batch.voucher_codes[0]);
                 await reload();
               })
-              .catch((exc: unknown) => fail(exc, t("promos.loadFailed")));
+              .catch((exc: unknown) => fail(exc, t("promos.loadFailed")))
+              .finally(() => setBusy(false));
           }}
         >
           <Form.Item
@@ -1416,7 +1707,12 @@ export default function AdminPromosPage() {
             label={t("promos.batchCount")}
             rules={[{ required: true }]}
           >
-            <InputNumber min={1} max={5000} style={{ width: "100%" }} />
+            <InputNumber
+              min={1}
+              max={5000}
+              disabled={batchMode === "replacement"}
+              style={{ width: "100%" }}
+            />
           </Form.Item>
           <Form.Item
             name="batch_no"
@@ -1433,11 +1729,15 @@ export default function AdminPromosPage() {
             <Input placeholder={t("promos.batchPrefixHint")} />
           </Form.Item>
           <Space>
-            <Button onClick={() => setBatchOpen(false)}>
+            <Button onClick={() => setBatchMode(null)}>
               {t("common.cancel")}
             </Button>
-            <Button htmlType="submit" type="primary">
-              {t("promos.batch")}
+            <Button htmlType="submit" type="primary" loading={busy}>
+              {t(
+                batchMode === "replacement"
+                  ? "promos.replaceVoucher"
+                  : "promos.batch",
+              )}
             </Button>
           </Space>
         </Form>
@@ -1469,6 +1769,11 @@ export default function AdminPromosPage() {
             })
               .then(async () => {
                 setRevokeOpen(false);
+                setLookup((hit) =>
+                  hit?.id === revokeTarget.id
+                    ? { ...hit, status: "revoked" }
+                    : hit,
+                );
                 setRevokeTarget(null);
                 setVoucherTick((value) => value + 1);
                 message.success(t("promos.revokeOk"));

@@ -47,6 +47,7 @@ _JWT_EXEMPT_EXACT = (
     "/api/auth/login",
     "/api/auth/captcha",
     "/api/auth/phone/captcha",
+    "/api/auth/phone/challenge",
     "/api/auth/phone/send-code",
     "/api/auth/phone/login",
     "/api/auth/phone/handoff",

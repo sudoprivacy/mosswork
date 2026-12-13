@@ -13,6 +13,7 @@ from moss_harness.media.models import ImageGenerationRequest, VideoGenerationReq
 from moss_harness.media.registry import create_media_manager
 
 from octop.infra.company_runtime.service import CompanyRuntimeService, denied
+from octop.infra.credits.runtime_billing import paid_company_call
 from octop.infra.db.repos.company_runtime import encode
 from octop.infra.users.capabilities import IMAGE_CAPABILITY, VIDEO_CAPABILITY
 from octop.infra.utils.asyncio import offload
@@ -30,6 +31,24 @@ async def generate(
     task = await svc.require_capability(
         task_id, IMAGE_CAPABILITY if kind == "image" else VIDEO_CAPABILITY
     )
+    return await paid_company_call(
+        svc.services.db,
+        svc.owner,
+        task_id,
+        kind,
+        kind,
+        body,
+        lambda: _generate(svc, task_id, task, body, kind),
+    )
+
+
+async def _generate(
+    svc: CompanyRuntimeService,
+    task_id: str,
+    task: dict[str, Any],
+    body: dict[str, Any],
+    kind: Literal["image", "video"],
+) -> dict[str, Any]:
     agent = await svc.media_agent(task["agent_id"])
     settings = getattr(svc.server.app_runtime.agent_registry, "media_generation", None)
     config = (
