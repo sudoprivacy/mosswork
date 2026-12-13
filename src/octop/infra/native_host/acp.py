@@ -278,7 +278,7 @@ class CohostAcpSession:
         phase, load_attempted = "admission", False
         method: str | None = None
         try:
-            await host.check_ready("session_load", resource_ref)
+            await host.check_ready("session_load", resource_ref, preparing_load=True)
             self._connection = Connection(
                 self._receive, writer, reader, observers=[self._observe_request, *(observers or [])]
             )
@@ -297,7 +297,7 @@ class CohostAcpSession:
                 initialized.get("_meta"), "attention"
             )
             phase, method = "pre_load", None
-            await host.check_ready("session_load", resource_ref)
+            await host.check_ready("session_load", resource_ref, preparing_load=True)
             phase, method, load_attempted = "load", "session/load", True
             result = await self._connection.send_request(
                 "session/load",
