@@ -63,7 +63,7 @@ jobs:
 
   source:
     if: ${{ github.event_name != 'workflow_dispatch' || inputs.notary_submission_id == '' }}
-    name: Verify tag and export source
+    name: Verify version and export source
     runs-on: ubuntu-24.04
     outputs:
       tag: ${{ steps.version.outputs.tag }}
@@ -78,12 +78,12 @@ jobs:
           python-version: '3.12'
           enable-cache: true
       - id: version
-        name: Require a tag matching the package version
+        name: Resolve the build version
         env:
           OFFLINE_ONLY: ${{ inputs.offline_bundle_only || false }}
           CLIENT_ONLY: ${{ inputs.qualify_clients_only || false }}
           SIGN_CLIENT: ${{ inputs.sign_bootstrap_candidate || false }}
-          CANDIDATE: ${{ github.event_name == 'workflow_dispatch' && (inputs.qualify_clients_only || inputs.offline_bundle_only) || false }}
+          CANDIDATE: ${{ github.event_name == 'workflow_dispatch' && (github.ref_type == 'branch' || inputs.qualify_clients_only || inputs.offline_bundle_only) }}
         run: |
           if [[ "$OFFLINE_ONLY" == true && ("$CLIENT_ONLY" == true || "$SIGN_CLIENT" == true) ]]; then
             echo 'Choose either offline bundle or client qualification.' >&2
@@ -137,7 +137,7 @@ jobs:
           fi
           echo "enabled=$enabled" >> "$GITHUB_OUTPUT"
       - name: Refuse overwriting a published release
-        if: ${{ !inputs.qualify_clients_only && !inputs.offline_bundle_only }}
+        if: ${{ github.ref_type == 'tag' && !inputs.qualify_clients_only && !inputs.offline_bundle_only }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
@@ -400,6 +400,7 @@ jobs:
       RELEASE_TAG: ${{ needs.source.outputs.tag }}
       RELEASE_VERSION: ${{ needs.source.outputs.version }}
       IMAGE_ARCH: ${{ matrix.arch }}
+      BRANCH_INSTALLER: ${{ github.ref_type == 'branch' && !inputs.offline_bundle_only }}
     steps:
       - name: Reclaim hosted runner space for Docker layers and archives
         run: |
@@ -535,6 +536,7 @@ jobs:
         env:
           PRERELEASE: ${{ needs.source.outputs.prerelease }}
       - name: Assemble and verify the complete offline Compose bundle
+        if: env.BRANCH_INSTALLER != 'true'
         working-directory: ${{ runner.temp }}/source
         run: |
           set -euo pipefail
@@ -559,6 +561,7 @@ jobs:
           cp tools/fetch-bundle.sh "$output/"
           (cd "$output" && sha256sum -c "moss-server-$RELEASE_TAG-linux-amd64.tar.gz.sha256")
       - uses: actions/upload-artifact@v4
+        if: env.BRANCH_INSTALLER != 'true'
         with:
           name: offline-compose-${{ needs.source.outputs.tag }}-linux-amd64
           path: ${{ runner.temp }}/offline/*
@@ -566,7 +569,7 @@ jobs:
           if-no-files-found: error
           retention-days: 7
       - uses: actions/upload-artifact@v4
-        if: ${{ !inputs.offline_bundle_only }}
+        if: ${{ github.ref_type == 'tag' && !inputs.offline_bundle_only }}
         with:
           name: server-linux-${{ matrix.arch }}
           path: ${{ runner.temp }}/images/*
@@ -574,8 +577,29 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+      - name: Assemble the branch offline installer
+        if: env.BRANCH_INSTALLER == 'true'
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/installer"
+          cd "$RUNNER_TEMP/installer"
+          mv "$RUNNER_TEMP/assets/install-moss-server.sh" \
+            "$RUNNER_TEMP/images/moss-server-deploy-${RELEASE_TAG}.tar.gz" \
+            "$RUNNER_TEMP/images/moss-server-images-${RELEASE_TAG}-linux-${IMAGE_ARCH}.tar.gz"* \
+            "$RUNNER_TEMP/images/moss-server-postgres-${RELEASE_TAG}-linux-${IMAGE_ARCH}.tar.gz" .
+          bash "$RUNNER_TEMP/source/tools/package_deploy_clients.sh" "$RELEASE_TAG" "$RUNNER_TEMP/clients" .
+          sha256sum -- * > SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        if: env.BRANCH_INSTALLER == 'true'
+        with:
+          name: moss-server-installer-${{ needs.source.outputs.tag }}-linux-${{ matrix.arch }}-run-${{ github.run_id }}
+          path: ${{ runner.temp }}/installer/*
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 7
+
   publish:
-    if: ${{ !inputs.qualify_clients_only && !inputs.offline_bundle_only }}
+    if: ${{ github.ref_type == 'tag' && !inputs.qualify_clients_only && !inputs.offline_bundle_only }}
     name: Publish server bundles and downloadable clients
     needs: [source, client, image]
     runs-on: ubuntu-24.04
@@ -628,18 +652,12 @@ jobs:
         working-directory: release
         run: |
           set -euo pipefail
-          client_dir="$RUNNER_TEMP/client-archive/moss-server/desktop-clients"
           test -s "moss-server-multihost-${RELEASE_TAG}.tar.gz"
           test -s "moss-server-multihost-images-${RELEASE_TAG}.env"
-          mkdir -p "$client_dir"
-          for installer in "mosswork-company-windows-amd64-${RELEASE_VERSION}.exe" "mosswork-company-macos-arm64-${RELEASE_VERSION}.dmg"; do
-            test -s "../clients/$installer"
-            ln "../clients/$installer" "$client_dir/"
-            mv "../clients/$installer" .
-          done
-          tar -cf - -C "$RUNNER_TEMP/client-archive" moss-server |
-            gzip -1 > "mosswork-client-updates-${RELEASE_TAG}.tar.gz"
-          for asset in "mosswork-company-windows-amd64-${RELEASE_VERSION}-update.exe" \
+          bash ../tools/package_deploy_clients.sh "$RELEASE_TAG" ../clients .
+          for asset in "mosswork-company-windows-amd64-${RELEASE_VERSION}.exe" \
+            "mosswork-company-macos-arm64-${RELEASE_VERSION}.dmg" \
+            "mosswork-company-windows-amd64-${RELEASE_VERSION}-update.exe" \
             "mosswork-company-macos-arm64-${RELEASE_VERSION}-update.zip" \
             mosswork-windows-amd64-build.json mosswork-darwin-arm64-build.json; do
             test -s "../clients/$asset"

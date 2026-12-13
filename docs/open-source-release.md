@@ -22,9 +22,13 @@
 
 Web、Control 和多台 Worker 的发行操作见[多机部署包的 GitHub 发布手册](multihost-github-release.md)。
 
-推送与 `pyproject.toml` 版本完全一致的 `v<version>` tag 后，`mosswork-release.yml` 自动构建。当前版本对应 `v0.0.18`；工作流不自动修改版本、提交代码或创建 tag。手工重跑须选择同一个 tag，选择分支会被拒绝。
+推送与 `pyproject.toml` 版本完全一致的 `v<version>` tag 后，`mosswork-release.yml` 自动构建并发布。当前版本对应 `v0.0.18`。手工运行正式发布流程时选择对应 tag。
 
-需要在合并或创建发行 tag 前验证原生安装包时，可在手工运行中启用 `qualify_clients_only`。此模式允许选择当前分支，从完整导出源码构建两个原生客户端并执行实际程序的完整运行时检查；不构建服务器镜像、不发布 GitHub 或 COS、不创建或修改 tag。关闭该选项时，仍须使用与源码版本一致的发行 tag。
+要从分支生成单机离线部署包，在 GitHub Actions 的 **mosswork release → Run workflow** 选择该分支，所有选项保持默认。成功后从本次运行的 **Artifacts** 下载 `moss-server-installer-<tag>-linux-amd64-run-<运行编号>`，解压后运行 `sudo bash install-moss-server.sh --offline`。
+
+该包包含同一提交的服务端、Windows 和 macOS 客户端，保留 7 天。分支 macOS 客户端使用临时签名，正式 Release 的 macOS 客户端使用 Developer ID 签名并经过 Apple 公证。
+
+单独验证两个原生客户端时勾选 `qualify_clients_only`。构建使用 `deploy.sh` 的离线 Compose 包时勾选 `offline_bundle_only`。这些分支构建只上传 Actions 产物。
 
 发布前先按下文导出并验证完整公开源码，将确定的源码提交到发行仓库，再由维护者推送 tag。流程从该 tag 再次导出完整公开范围，并从同一份导出物构建客户端和镜像。
 

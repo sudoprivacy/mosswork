@@ -19,7 +19,9 @@ This repository provides source code; server images and Windows/macOS enterprise
 
 ## Tag releases
 
-Push a tag exactly matching `v<pyproject.toml version>` after exporting, checking and committing the complete public source. The current version corresponds to `v0.0.18`. The workflow never bumps versions or creates tags; manual runs must select an existing version tag.
+Push a tag exactly matching `v<pyproject.toml version>` after exporting, checking and committing the complete public source. The current version corresponds to `v0.0.18`. Select the matching tag when running formal publication manually.
+
+To build a single-host offline installer from a branch, select the branch under **Actions → mosswork release → Run workflow** and leave all inputs at their defaults. Download `moss-server-installer-<tag>-linux-amd64-run-<run ID>` from the run's artifacts, extract it, and run `sudo bash install-moss-server.sh --offline`. The artifact contains server images and both native clients from the selected commit and is retained for seven days. Branch macOS builds use ad-hoc signing. Formal macOS releases use Developer ID signing and Apple notarization.
 
 For native package qualification before merging or tagging, dispatch the workflow with `qualify_clients_only` enabled. It accepts a current branch, builds both native clients from the complete exported source and invokes the actual executable's full-runtime verification. This mode skips server images and GitHub and COS publication and never creates or changes tags. Normal publication still requires the matching release tag.
 
