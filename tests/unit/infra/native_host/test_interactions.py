@@ -458,11 +458,11 @@ async def test_delayed_notification_handler_does_not_publish_an_older_snapshot(m
         await session.enable_interactions()
         original = host.check_current
 
-        async def delayed():
+        async def delayed(*, preparing_load=False):
             if not entered.is_set():
                 entered.set()
                 await release.wait()
-            await original()
+            await original(preparing_load=preparing_load)
 
         monkeypatch.setattr(host, "check_current", delayed)
         await peer.interaction_update(snapshot(2, resolved=True))

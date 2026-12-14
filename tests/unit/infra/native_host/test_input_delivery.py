@@ -229,7 +229,7 @@ async def test_later_active_turn_cannot_replace_context_request_identity_during_
             if params.get("update", {}).get("state", {}).get("revision") == 4:
                 changed.set()
 
-        async def check_current():
+        async def check_current(*, preparing_load=False):
             if not entered.is_set():
                 # Notifications also check authority. Only the context request's
                 # task holds the original input when it reaches this await.
@@ -241,7 +241,7 @@ async def test_later_active_turn_cannot_replace_context_request_identity_during_
                     assert evidence.turn_id == 71
                     entered.set()
                     await release.wait()
-            await original()
+            await original(preparing_load=preparing_load)
 
         async def context(scope):
             observed.append(session.context_input())
