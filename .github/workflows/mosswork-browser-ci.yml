@@ -57,7 +57,16 @@ jobs:
               paths=(tests/unit/native_host/test_human_review_page*.py)
               ;;
             product)
-              paths=(tests/unit/agents/test_managed_execution_backend.py tests/unit/agents/test_managed_lifecycle_admission.py tests/unit/test_canonical_execution_admission.py tests/unit/test_canonical_execution_reauthentication_http.py tests/unit/test_canonical_business_product_composition.py tests/unit/test_canonical_business_supplements_consumer.py tests/unit/test_execution_gateway.py)
+              paths=(
+                tests/unit/agents/test_managed_execution_backend.py
+                tests/unit/agents/test_managed_lifecycle_admission.py
+                tests/unit/api/test_canonical_chat_websocket.py
+                tests/unit/test_canonical_execution_admission.py
+                tests/unit/test_canonical_execution_reauthentication_http.py
+                tests/unit/test_canonical_business_product_composition.py
+                tests/unit/test_canonical_business_supplements_consumer.py
+                tests/unit/test_execution_gateway.py
+              )
               ;;
             startup)
               paths=(tests/unit/test_canonical_product_startup.py)
