@@ -312,14 +312,36 @@ def record_turn_usage(
     calls: list[dict[str, Any]] | None = None,
     usage: dict[str, Any] | None = None,
     source: str = "chat",
+    turn_key: str | None = None,
 ) -> None:
     """Persist every reported call together before settling their frozen prices."""
     if calls is None:
         calls = [usage] if usage else []
     if not calls:
         return
+    db = getattr(usage_repo, "_db", None)
+    held_calls = []
+    if turn_key and db is not None:
+        with db.connect() as conn:
+            held_calls = conn.execute(
+                """SELECT h.id,h.usage_log_id,u.gateway_call_id FROM credit_holds h
+                                LEFT JOIN usage_log u ON h.usage_log_id=u.id
+                                WHERE h.turn_key=? AND h.user_id=? AND h.kind='model' AND h.status IN ('settled','settlement_failed')
+                                ORDER BY h.id""",
+                (turn_key, user_id),
+            ).fetchall()
     rows = []
-    for call in calls:
+    for index, call in enumerate(calls):
+        # The middleware already persisted per-call usage and settled its hold.
+        # Aggregated or replayed stream messages cannot create a second debit.
+        if held_calls and (
+            index < len(held_calls)
+            or any(
+                call.get("gateway_call_id") and call["gateway_call_id"] == h["gateway_call_id"]
+                for h in held_calls
+            )
+        ):
+            continue
         counts = normalize_usage(call)
         counts.pop("total_tokens")
         row = dict(
@@ -333,6 +355,8 @@ def record_turn_usage(
         if call.get("gateway_call_id"):
             row["gateway_call_id"] = call["gateway_call_id"]
         rows.append(row)
+    if not rows:
+        return
     ids = [usage_repo.record(**rows[0])] if len(rows) == 1 else usage_repo.record_many(rows)
     db = getattr(usage_repo, "_db", None)
     if db is None:

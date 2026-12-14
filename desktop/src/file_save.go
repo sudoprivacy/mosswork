@@ -52,7 +52,6 @@ func (a *App) SaveBlobFile(filename, encoded string) (string, error) {
 	}
 	path, err := a.app.Dialog.SaveFile().
 		SetFilename(name).
-		AddFilter("Excel workbook", "*.xlsx").
 		AttachToWindow(a.window).
 		PromptForSingleSelection()
 	if err != nil {

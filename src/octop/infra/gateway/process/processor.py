@@ -8,6 +8,7 @@ from collections.abc import AsyncGenerator, AsyncIterator
 from contextlib import aclosing
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Literal
+from uuid import uuid4
 
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
 from moss_gateway.models import (
@@ -885,6 +886,10 @@ class GlobalProcessor:
         stream_ok = False
         hitl_paused = False
         failure_saved = False
+        turn_key = f"{thread_id}:{uuid4().hex}"
+        request.setdefault("configurable", {}).update(
+            turn_key=turn_key, thread_id=thread_id, agent_id=agent_id
+        )
         usage_tracker = UsageTracker()
         history_tracker = await self._begin_history(agent_id, thread_id, request)
         projection_state = StreamProjectionState()
@@ -943,6 +948,7 @@ class GlobalProcessor:
                 user_id=user_id,
                 thread_id=thread_id,
                 calls=usage_tracker.billing_calls,
+                turn_key=turn_key,
             )
             if not failure_saved and (not stream_ok and not hitl_paused):
                 await self._persist_incomplete_turn(
@@ -1203,6 +1209,10 @@ class GlobalProcessor:
         failure_saved = False
         output_started = False
         harness_workspace = harness_workspace_for_agent(self._agent_manager, agent_id)
+        turn_key = f"{thread_id}:{uuid4().hex}"
+        request.setdefault("configurable", {}).update(
+            turn_key=turn_key, thread_id=thread_id, agent_id=agent_id
+        )
         usage_tracker = UsageTracker()
         # Align with IM stream_project: only push after a live tool_call this
         # turn, then dedupe Overwrite replays and identical path/URL frames.
@@ -1318,6 +1328,7 @@ class GlobalProcessor:
                 user_id=user_id,
                 thread_id=thread_id,
                 calls=usage_tracker.billing_calls,
+                turn_key=turn_key,
             )
             self._finish_trajectory(thread_id=thread_id, usage=usage_tracker.usage, enabled=traj_on)
             if not failure_saved and not stream_ok:
@@ -1786,6 +1797,7 @@ class GlobalProcessor:
         user_id: int,
         thread_id: str,
         calls: list[dict[str, Any]],
+        turn_key: str | None = None,
     ) -> None:
         if self._usage_repo is None or not calls:
             return
@@ -1795,6 +1807,7 @@ class GlobalProcessor:
             user_id=user_id,
             thread_id=thread_id,
             calls=calls,
+            turn_key=turn_key,
         )
 
     async def _persist_incomplete_turn(

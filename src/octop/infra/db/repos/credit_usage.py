@@ -9,6 +9,13 @@ from typing import Any
 POLICY_CREDIT_BILLING = "credit_billing"
 
 
+def _cell(row: Any, name: str, default: Any = None) -> Any:
+    keys = row.keys() if hasattr(row, "keys") else ()
+    if name not in keys or row[name] is None:
+        return default
+    return row[name]
+
+
 @dataclass(frozen=True)
 class ModelPricingRow:
     id: int
@@ -19,9 +26,19 @@ class ModelPricingRow:
     cache_write_micro_cny_per_1m: int
     effective_from: int
     enabled: bool
+    effective_to: int | None = None
+    unit: str = "token_1m"
+    unit_price_micro_cny: int | None = None
+    hold_cap_micro_cny: int | None = None
+    cost_input_micro_cny_per_1m: int | None = None
+    cost_output_micro_cny_per_1m: int | None = None
+    cost_cache_read_micro_cny_per_1m: int | None = None
+    cost_cache_write_micro_cny_per_1m: int | None = None
+    cost_unit_price_micro_cny: int | None = None
+    legacy_voice: bool = False
 
     @classmethod
-    def from_row(cls, row: Any) -> ModelPricingRow:
+    def from_row(cls, row: Any, *, legacy_voice: bool = False) -> ModelPricingRow:
         return cls(
             id=int(row["id"]),
             model_ref=str(row["model_ref"]),
@@ -31,6 +48,16 @@ class ModelPricingRow:
             cache_write_micro_cny_per_1m=int(row["cache_write_micro_cny_per_1m"]),
             effective_from=int(row["effective_from"]),
             enabled=bool(row["enabled"]),
+            effective_to=_cell(row, "effective_to"),
+            unit=str(_cell(row, "unit", "token_1m")),
+            unit_price_micro_cny=_cell(row, "unit_price_micro_cny"),
+            hold_cap_micro_cny=_cell(row, "hold_cap_micro_cny"),
+            cost_input_micro_cny_per_1m=_cell(row, "cost_input_micro_cny_per_1m"),
+            cost_output_micro_cny_per_1m=_cell(row, "cost_output_micro_cny_per_1m"),
+            cost_cache_read_micro_cny_per_1m=_cell(row, "cost_cache_read_micro_cny_per_1m"),
+            cost_cache_write_micro_cny_per_1m=_cell(row, "cost_cache_write_micro_cny_per_1m"),
+            cost_unit_price_micro_cny=_cell(row, "cost_unit_price_micro_cny"),
+            legacy_voice=legacy_voice,
         )
 
 
@@ -47,8 +74,8 @@ def credit_billing_enabled(conn: Any, user_id: int) -> bool:
 def lookup_exact_pricing(conn: Any, model_ref: str, now: int) -> ModelPricingRow | None:
     row = conn.execute(
         "SELECT * FROM model_pricing WHERE model_ref=? AND effective_from<=? "
-        "ORDER BY effective_from DESC, id DESC LIMIT 1",
-        (model_ref, now),
+        "AND (effective_to IS NULL OR effective_to>?) ORDER BY effective_from DESC, id DESC LIMIT 1",
+        (model_ref, now, now),
     ).fetchone()
     return ModelPricingRow.from_row(row) if row is not None and row["enabled"] else None
 
@@ -58,7 +85,10 @@ def lookup_pricing(conn: Any, model_ref: str, now: int) -> ModelPricingRow | Non
     if not ref:
         return None
     if "/" in ref or ref.startswith("plugin:"):
-        return lookup_exact_pricing(conn, ref, now)
+        price = lookup_exact_pricing(conn, ref, now)
+        if price is None and ref in {"plugin:asr", "plugin:tts"}:
+            return lookup_exact_pricing(conn, "plugin:voice", now)
+        return price
 
     # Bare names occur in historical usage and provider responses. Count distinct
     # providers, including known providers with no price or a disabled price.

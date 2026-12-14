@@ -60,7 +60,7 @@ async def transcribe(
         svc.owner,
         task_id,
         "transcribe",
-        "voice",
+        "asr",
         body,
         lambda: _transcribe(svc, body),
     )
@@ -88,7 +88,7 @@ async def synthesize(
         svc.owner,
         task_id,
         "synthesize",
-        "voice",
+        "tts",
         body,
         lambda: _synthesize(svc, task, task_id, body),
     )
