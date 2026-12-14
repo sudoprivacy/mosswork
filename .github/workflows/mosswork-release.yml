@@ -14,7 +14,7 @@ on:
         type: boolean
         default: false
       sign_bootstrap_candidate:
-        description: 'Qualify the Developer ID signed and notarized macOS bootstrap client from main'
+        description: 'Include the pinned Stack bootstrap when qualifying clients from the default branch'
         type: boolean
         default: false
       notary_submission_id:
@@ -69,8 +69,7 @@ jobs:
       tag: ${{ steps.version.outputs.tag }}
       version: ${{ steps.version.outputs.version }}
       prerelease: ${{ steps.version.outputs.prerelease }}
-      signed_mac: ${{ steps.signing.outputs.enabled }}
-      bootstrap_mac: ${{ steps.signing.outputs.bootstrap }}
+      bootstrap_mac: ${{ steps.bootstrap.outputs.enabled }}
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
@@ -109,9 +108,9 @@ jobs:
           with open(os.environ['GITHUB_OUTPUT'], 'a') as out:
               out.write(f'tag={tag}\nversion={version}\nprerelease={str(prerelease).lower()}\n')
           PY
-      - name: Select the macOS signing path
+      - name: Select the optional macOS Stack bootstrap
         if: ${{ !inputs.offline_bundle_only }}
-        id: signing
+        id: bootstrap
         env:
           SIGN_CANDIDATE: ${{ inputs.sign_bootstrap_candidate || false }}
           QUALIFY: ${{ inputs.qualify_clients_only || false }}
@@ -122,17 +121,13 @@ jobs:
           enabled=false
           if [[ "$SIGN_CANDIDATE" == true ]]; then
             [[ "$QUALIFY" == true && "$GITHUB_REF" == "refs/heads/$DEFAULT_BRANCH" ]] || {
-              echo 'Signed candidate qualification requires the default branch and qualify_clients_only.' >&2; exit 1;
+              echo 'Stack bootstrap qualification requires the default branch and qualify_clients_only.' >&2; exit 1;
             }
             enabled=true
           elif [[ -n "$SIGNED_RELEASE_TAG" && "$GITHUB_REF" == "refs/tags/$SIGNED_RELEASE_TAG" ]]; then
             # Reject a tag pointing outside the default branch's history.
             git fetch --unshallow --no-tags origin "$DEFAULT_BRANCH"
             git merge-base --is-ancestor "$GITHUB_SHA" FETCH_HEAD
-            enabled=true
-          fi
-          echo "bootstrap=$enabled" >> "$GITHUB_OUTPUT"
-          if [[ "$GITHUB_REF_TYPE" == tag && "$QUALIFY" != true ]]; then
             enabled=true
           fi
           echo "enabled=$enabled" >> "$GITHUB_OUTPUT"
@@ -186,9 +181,9 @@ jobs:
       contents: write
     runs-on: ${{ matrix.os }}
     environment:
-      name: ${{ matrix.target == 'darwin' && needs.source.outputs.signed_mac == 'true' && 'mosswork-macos-release' || 'client-build' }}
-      deployment: ${{ matrix.target == 'darwin' && needs.source.outputs.signed_mac == 'true' }}
-    timeout-minutes: ${{ matrix.target == 'darwin' && needs.source.outputs.signed_mac == 'true' && 360 || 90 }}
+      name: ${{ matrix.target == 'darwin' && 'mosswork-macos-release' || 'client-build' }}
+      deployment: ${{ matrix.target == 'darwin' }}
+    timeout-minutes: ${{ matrix.target == 'darwin' && 360 || 90 }}
     strategy:
       fail-fast: false
       matrix:
@@ -308,7 +303,7 @@ jobs:
             throw 'WebView2 installer signature validation failed'
           }
       - name: Set up Apple signing on the ephemeral Mac
-        if: runner.os == 'macOS' && needs.source.outputs.signed_mac == 'true'
+        if: runner.os == 'macOS'
         env:
           BUILD_CERTIFICATE_BASE64: ${{ secrets.BUILD_CERTIFICATE_BASE64 }}
           P12_PASSWORD: ${{ secrets.P12_PASSWORD }}
@@ -336,16 +331,15 @@ jobs:
           TARGET_ARCH: ${{ matrix.arch }}
           COMPANY_URL: ${{ vars.MOSSWORK_COMPANY_URL }}
           INCLUDE_BOOTSTRAP: ${{ runner.os == 'macOS' && needs.source.outputs.bootstrap_mac == 'true' }}
-          SIGN_MAC: ${{ runner.os == 'macOS' && needs.source.outputs.signed_mac == 'true' }}
-          SIGN_IDENTITY: ${{ runner.os == 'macOS' && needs.source.outputs.signed_mac == 'true' && secrets.IDENTITY || '' }}
-          SIGN_TEAM: ${{ runner.os == 'macOS' && needs.source.outputs.signed_mac == 'true' && secrets.TEAM_ID || '' }}
+          SIGN_IDENTITY: ${{ runner.os == 'macOS' && secrets.IDENTITY || '' }}
+          SIGN_TEAM: ${{ runner.os == 'macOS' && secrets.TEAM_ID || '' }}
         run: |
           company_args=()
           if [[ -n "$COMPANY_URL" ]]; then company_args+=(--company-url "$COMPANY_URL"); fi
           if [[ "$INCLUDE_BOOTSTRAP" == true ]]; then
             company_args+=(--bootstrap-bundle "$RUNNER_TEMP/stack-bootstrap")
           fi
-          if [[ "$SIGN_MAC" == true ]]; then
+          if [[ "$TARGET_PLATFORM" == darwin ]]; then
             company_args+=(--sign-identity "$SIGN_IDENTITY"
                            --team-id "$SIGN_TEAM" --notary-profile mosswork-release)
           fi
@@ -354,7 +348,7 @@ jobs:
             "${company_args[@]}" \
             --runtime-dir desktop/portable/release --webview2-dir webview2 \
             --output "$RUNNER_TEMP/client"
-          if [[ "$SIGN_MAC" == true ]]; then
+          if [[ "$TARGET_PLATFORM" == darwin ]]; then
             jq -e --arg team "$SIGN_TEAM" '.signing == "developer-id" and
               .macos_distribution.team_identifier == $team and
               (.macos_distribution.checks | index("gatekeeper") != null)' \
@@ -362,7 +356,7 @@ jobs:
           fi
           cp "$RUNNER_TEMP/client/company-package-status.json" "$RUNNER_TEMP/client/mosswork-${GREEN_HOST_PLAT}-build.json"
       - name: Preserve Apple submission IDs for reconciliation
-        if: always() && runner.os == 'macOS' && needs.source.outputs.signed_mac == 'true'
+        if: always() && runner.os == 'macOS'
         uses: actions/upload-artifact@v4
         with:
           name: macos-notary-receipts-${{ github.run_attempt }}

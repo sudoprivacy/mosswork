@@ -26,7 +26,7 @@ Web、Control 和多台 Worker 的发行操作见[多机部署包的 GitHub 发�
 
 要从分支生成单机离线部署包，在 GitHub Actions 的 **mosswork release → Run workflow** 选择该分支，所有选项保持默认。成功后从本次运行的 **Artifacts** 下载 `moss-server-installer-<tag>-linux-amd64-run-<运行编号>`，解压后运行 `sudo bash install-moss-server.sh --offline`。
 
-该包包含同一提交的服务端、Windows 和 macOS 客户端，保留 7 天。分支 macOS 客户端使用临时签名，正式 Release 的 macOS 客户端使用 Developer ID 签名并经过 Apple 公证。
+该包包含同一提交的服务端、Windows 和 macOS 客户端，保留 7 天。每次 CI 构建 DMG 时，macOS 应用和 DMG 都使用 Developer ID 签名并经过 Apple 公证。通过 Gatekeeper 校验后才上传安装包。
 
 单独验证两个原生客户端时勾选 `qualify_clients_only`。构建使用 `deploy.sh` 的离线 Compose 包时勾选 `offline_bundle_only`。这些分支构建只上传 Actions 产物。
 

@@ -2,8 +2,14 @@
 
 ### GitHub Actions
 
-The macOS job in `mosswork-release.yml` consumes an ARM64 Stack bootstrap
-package. The archive holds the bundle with `native-bundle.json` and
+To build signed clients for a reviewed branch commit, select the branch in
+**Actions → mosswork release → Run workflow**. Enable `qualify_clients_only`
+for client artifacts only, or leave the defaults for a branch offline installer.
+Every CI build of a DMG signs and notarizes both the app and disk image.
+Download the DMG and update ZIP from the run's `client-darwin-arm64` artifact.
+
+For builds that include the optional Stack bootstrap, the macOS job consumes
+an ARM64 Stack bootstrap package. The archive holds the bundle with `native-bundle.json` and
 `SHA256SUMS` at its root. It is stored on a draft release of this repository
 and pinned by [`desktop/stack-input.json`](../desktop/stack-input.json). The
 signed Mac job reads it directly from the draft release using its GitHub job
