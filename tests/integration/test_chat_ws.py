@@ -287,9 +287,10 @@ async def test_im_approval_resumes_original_execution(env: Any, monkeypatch, rep
     ]
     resumed = []
 
-    async def resume(agent, thread, decisions):
+    async def resume(agent, thread, decisions, *, user_id):
         active = current_execution.get()
         assert active is not None and active.run["thread_id"] == thread
+        assert active.run["agent_id"] == agent and active.run["user_id"] == user_id
         resumed.append((active.run["run_id"], decisions))
         yield {"type": "token", "node": "agent", "content": "approved result"}
         if reply == "/approve" and len(resumed) == 1:
