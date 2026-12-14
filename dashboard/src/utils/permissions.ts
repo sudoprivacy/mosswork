@@ -96,7 +96,7 @@ export const SECURITY_TAB_PERMISSIONS = {
   audit: "admin_console",
 } as const;
 
-/** Campaign accounts only use chat, threads, and the credit wallet. */
+/** Accounts subject to campaign isolation and role-managed module permissions. */
 export function isExternalEventUser(
   user: { role?: string | null; promo_registered?: boolean } | null | undefined,
 ): boolean {
@@ -113,7 +113,7 @@ export function userCan(
   if (!user) return false;
   if (user.role === "admin") return true;
   if (
-    user.promo_registered &&
+    isExternalEventUser(user) &&
     ["terminal", "browser", "mobile", "desktop"].includes(key)
   )
     return false;

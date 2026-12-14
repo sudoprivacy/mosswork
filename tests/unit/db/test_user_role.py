@@ -44,7 +44,8 @@ def test_seeded_roles_leave_existing_users_unchanged(tmp_path: Path) -> None:
     assert event.permissions == []
     published = public_role(event)
     assert published["deletable"] is False
-    assert published["immutable"] is True
+    assert published["immutable"] is False
+    assert "credentials" in published["editable_permission_keys"]
     assert frozenset({"admin", "user", "external_event_user"}) == BUILTIN_USER_ROLE_IDS
 
     # Built-in templates can be deleted at the repo layer, but migrate re-seeds them.

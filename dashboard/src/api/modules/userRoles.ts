@@ -15,6 +15,7 @@ export interface UserRole {
   policies: RolePolicy[];
   deletable: boolean;
   immutable: boolean;
+  editable_permission_keys?: string[] | null;
   can_grant_on_claim?: boolean;
   workspace_root_dir: string | null;
   token_quota: number | null;

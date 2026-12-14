@@ -11,6 +11,7 @@ class Role(StrEnum):
 
     ADMIN = "admin"
     USER = "user"
+    EXTERNAL_EVENT_USER = "external_event_user"
 
 
 @dataclass

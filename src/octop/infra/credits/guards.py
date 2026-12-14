@@ -102,7 +102,7 @@ def _event_module_permissions(conn: Any, user_id: int) -> set[str]:
 
     row = conn.execute(
         "SELECT r.permissions FROM users u JOIN user_role r ON r.user_role_id=u.role "
-        "WHERE u.id=? AND u.promo_registered=1 AND u.role<>?",
+        "WHERE u.id=? AND (u.promo_registered=1 OR u.role=?)",
         (user_id, EXTERNAL_EVENT_ROLE),
     ).fetchone()
     return set(parse_string_list(row["permissions"])) if row else set()
@@ -123,40 +123,33 @@ def external_event_http_denied(
     promo_registered: bool = False,
     permissions: tuple[str, ...] = (),
 ) -> bool:
-    if promo_registered and role != EXTERNAL_EVENT_ROLE:
-        parts = path.rstrip("/").split("/")
-        module = parts[2] if len(parts) > 2 else ""
-        if (
-            module in {"filesystem", "browser", "desktop", "mobile", "workspace", "admin"}
-            or "terminal" in parts
-        ):
-            return True
-        if module == "agents":
-            if len(parts) > 4 and parts[4] == "cron":
-                return "tasks" not in permissions
-            return external_event_http_denied(EXTERNAL_EVENT_ROLE, path, method)
-        module_permission = {
-            "cron": "tasks",
-            "connectors": "connectors",
-            "connector-instances": "connectors",
-            "knowledge-bases": "knowledge_bases",
-            "credentials": "credentials",
-            "credential-templates": "credentials",
-            "credential-bindings": "credentials",
-            "channels": "channels",
-            "experts": "experts",
-            "skill-packages": "skill_packages",
-            "resource-market": "resource_market",
-        }.get(module)
-        if module_permission:
-            return module_permission not in permissions
-        if module == "im":
-            return not ({"messaging", "contacts"} & set(permissions))
-        return external_event_http_denied(EXTERNAL_EVENT_ROLE, path, method)
-    if role != EXTERNAL_EVENT_ROLE:
+    if role != EXTERNAL_EVENT_ROLE and not promo_registered:
         return False
+    parts = path.rstrip("/").split("/")
+    module = parts[2] if len(parts) > 2 else ""
+    if module in {"filesystem", "browser", "desktop", "mobile", "workspace", "admin"}:
+        return True
     if "/terminal" in path:
         return True
+    module_permission = {
+        "cron": "tasks",
+        "connectors": "connectors",
+        "connector-instances": "connectors",
+        "knowledge-bases": "knowledge_bases",
+        "credentials": "credentials",
+        "credential-templates": "credentials",
+        "credential-bindings": "credentials",
+        "channels": "channels",
+        "experts": "experts",
+        "skill-packages": "skill_packages",
+        "resource-market": "resource_market",
+    }.get(module)
+    if module_permission:
+        return module_permission not in permissions
+    if module == "im":
+        return not ({"messaging", "contacts"} & set(permissions))
+    if module == "agents" and parts[4:5] == ["cron"]:
+        return "tasks" not in permissions
     if path.rstrip("/") == "/api/agents":
         return method.upper() not in {"GET", "HEAD"}
     if path.startswith("/api/agents/"):

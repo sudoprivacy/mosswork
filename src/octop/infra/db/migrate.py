@@ -1053,7 +1053,7 @@ def _create_user_role_table(db: DatabasePool) -> None:
 
 
 def _seed_user_roles(db: DatabasePool) -> None:
-    """Ensure locked built-in admin, user, and external event role templates exist.
+    """Ensure the built-in admin, user, and external event role templates exist.
 
     These ids are product constants matching ``users.role`` values.
     Existing users are never rewritten.
@@ -1090,20 +1090,20 @@ def _seed_user_roles(db: DatabasePool) -> None:
                 ") VALUES ('user', ?, ?, '[]', ?, ?)",
                 ("用户", payload, ts, ts),
             )
-    with db.connect() as conn:
-        event_role = conn.execute(
-            "SELECT id FROM user_role WHERE user_role_id = ?",
-            ("external_event_user",),
-        ).fetchone()
-    if event_role is None:
-        with db.transaction() as conn:
-            conn.execute(
-                "INSERT INTO user_role("
-                "user_role_id, user_role_name, description, permissions, policies, "
-                "created_at, updated_at"
-                ") VALUES ('external_event_user', ?, ?, '[]', '[]', ?, ?)",
-                ("活动用户", "外部活动账号，只读内置角色，不可删除。", ts, ts),
-            )
+    with db.transaction() as conn:
+        conn.execute(
+            "INSERT INTO user_role(user_role_id, user_role_name, description, permissions, "
+            "policies, created_at, updated_at) VALUES ('external_event_user', ?, ?, '[]', '[]', ?, ?) "
+            "ON CONFLICT (user_role_id) DO UPDATE SET description = excluded.description "
+            "WHERE user_role.description = ?",
+            (
+                "活动用户",
+                "活动用户的模块权限由此角色统一管理。",
+                ts,
+                ts,
+                "外部活动账号，只读内置角色，不可删除。",
+            ),
+        )
 
 
 def _ensure_thread_message_projection_schema(db: DatabasePool) -> None:

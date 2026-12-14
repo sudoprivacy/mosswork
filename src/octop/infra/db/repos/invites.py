@@ -8,6 +8,7 @@ from typing import Any
 
 from octop.infra.db.pool import DatabasePool
 from octop.infra.db.repos._base import DbRow, insert_returning_id, map_rows, now_ts
+from octop.infra.db.repos.user_roles import EXTERNAL_EVENT_USER_ROLE_ID, UserRoleRepo
 from octop.infra.utils.ulid import new_ulid
 
 
@@ -167,7 +168,9 @@ class InviteRepo:
                 if email_owner is not None:
                     raise ValueError("email_taken")
 
-            perm_list = list(permissions or [])
+            if account_role == EXTERNAL_EVENT_USER_ROLE_ID:
+                template = UserRoleRepo(self._db).lock_event_role(conn)
+                permissions, role_name = template.permissions, template.user_role_name
             user_id = insert_returning_id(
                 conn,
                 "INSERT INTO users(username, password_hash, role, display_name, locale, "
@@ -182,7 +185,7 @@ class InviteRepo:
                     locale,
                     email,
                     ts,
-                    json.dumps(perm_list, ensure_ascii=False),
+                    json.dumps(permissions or [], ensure_ascii=False),
                     role_name if role_name is not None else invite.role_name,
                 ),
             )

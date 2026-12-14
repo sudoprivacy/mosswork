@@ -32,7 +32,7 @@ PostgreSQL 领券、兑换在事务内 `SELECT … FOR UPDATE`。SQLite 单连�
 - 开启 `credit_billing` 后，可用余额低于 ¥0.05（50,000 微元）返回 `CREDIT_EXHAUSTED`。
 - 未定价模型返回 `MODEL_PRICING_MISSING`。
 - 单账号同时流式请求默认最多 3 路，超出返回 `CREDIT_STREAM_LIMIT`（HTTP 429）。`company_runtime` 的每一轮 `model` 以及 Web 工具循环的 `awrap_model_call` 都会重新预检。
-- `external_event_user` 访问 `/api/admin`、`/api/im`、`/api/knowledge`、`/api/filesystem`、`/api/voice`、`/api/plugins` 和终端路径时返回 403。Company runtime 的知识库检索、连接器调用同样 403。联网搜索、生图、语音在没有 `plugin:` 单价时 403；配置单价后按次扣微元。
+- 在「用户 → 角色管理」可编辑内置「活动用户」的模块权限。已绑定成员在下一次请求时使用最新权限，包括知识库检索、连接器调用和凭证库访问。后台管理、服务器文件系统和终端仍受活动账号隔离策略限制。联网搜索、生图、语音在没有 `plugin:` 单价时 403；配置单价后按次扣微元。
 - 扣费按 `expires_at, id` FEFO。超出余额扣到 0，并在 `meta_json.overflow_micro_cny` 记录差额。同一 `usage_log_id` 重复结算被唯一索引挡住。负向调账默认余额不足即拒绝。
 
 ## 对照 PRD 复验

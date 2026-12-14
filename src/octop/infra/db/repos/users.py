@@ -10,6 +10,11 @@ from typing import Any
 
 from octop.infra.db.pool import DatabasePool
 from octop.infra.db.repos._base import DbRow, bool_int, insert_returning_id, map_rows, now_ts
+from octop.infra.db.repos.user_roles import (
+    EXTERNAL_EVENT_USER_ROLE_ID,
+    InvalidPromoRole,
+    UserRoleRepo,
+)
 from octop.infra.db.retention import assert_user_deletable
 
 
@@ -73,7 +78,8 @@ class UserRow:
     @classmethod
     def from_row(cls, r: DbRow) -> UserRow:
         keys = set(r.keys())
-        inherited = "promo_registered" in keys and bool(r["promo_registered"])
+        promo_registered = "promo_registered" in keys and bool(r["promo_registered"])
+        inherited = promo_registered or r["role"] == EXTERNAL_EVENT_USER_ROLE_ID
         name_column = "inherited_role_name" if inherited else "role_name"
         permissions_column = "inherited_permissions" if inherited else "permissions"
         raw_name = r[name_column] if name_column in keys else None
@@ -98,7 +104,7 @@ class UserRow:
             permissions=_parse_permissions(
                 r[permissions_column] if permissions_column in keys else None
             ),
-            promo_registered=inherited,
+            promo_registered=promo_registered,
             role_name=role_name or None,
             avatar_icon=avatar_icon or None,
             phone=str(r["phone"]) if "phone" in keys and r["phone"] else None,
@@ -107,7 +113,8 @@ class UserRow:
 
 _USER_ROWS = """SELECT u.*, r.permissions AS inherited_permissions,
     r.user_role_name AS inherited_role_name FROM users u
-    LEFT JOIN user_role r ON u.promo_registered = 1 AND r.user_role_id = u.role"""
+    LEFT JOIN user_role r ON r.user_role_id = u.role
+    AND (u.promo_registered = 1 OR u.role = 'external_event_user')"""
 
 
 class UserRepo:
@@ -130,6 +137,9 @@ class UserRepo:
         phone: str | None = None,
     ) -> int:
         with self._db.transaction() as conn:
+            if role == EXTERNAL_EVENT_USER_ROLE_ID:
+                template = UserRoleRepo(self._db).lock_event_role(conn)
+                permissions, role_name = template.permissions, template.user_role_name
             return self.create_in_transaction(
                 conn,
                 username=username,
@@ -372,12 +382,10 @@ class UserRepo:
         self, user_id: int, role: str, *, grantable_permissions: Set[str] = frozenset()
     ) -> None:
         with self._db.transaction() as conn:
-            from octop.infra.db.repos.user_roles import InvalidPromoRole, UserRoleRepo
-
             row = conn.execute(
                 "SELECT promo_registered FROM users WHERE id = ?", (user_id,)
             ).fetchone()
-            if row and row["promo_registered"]:
+            if row and (row["promo_registered"] or role == EXTERNAL_EVENT_USER_ROLE_ID):
                 template = UserRoleRepo(self._db).lock_template(conn, role, shared=True)
                 if template is None or not template.can_grant_on_claim(grantable_permissions):
                     raise InvalidPromoRole
@@ -420,8 +428,8 @@ class UserRepo:
     def set_role_name(self, user_id: int, role_name: str | None) -> None:
         with self._db.transaction() as conn:
             conn.execute(
-                "UPDATE users SET role_name = ? WHERE id = ?",
-                (role_name, user_id),
+                "UPDATE users SET role_name = ? WHERE id = ? AND promo_registered = 0 AND role <> ?",
+                (role_name, user_id, EXTERNAL_EVENT_USER_ROLE_ID),
             )
 
     def set_avatar_icon(self, user_id: int, avatar_icon: str | None) -> None:
@@ -431,13 +439,14 @@ class UserRepo:
                 (avatar_icon, user_id),
             )
 
-    def set_permissions(self, user_id: int, permissions: builtins.list[str]) -> None:
+    def set_permissions(self, user_id: int, permissions: builtins.list[str]) -> bool:
         payload = json.dumps(permissions, ensure_ascii=False)
         with self._db.transaction() as conn:
-            conn.execute(
-                "UPDATE users SET permissions = ? WHERE id = ? AND promo_registered = 0",
-                (payload, user_id),
+            cur = conn.execute(
+                "UPDATE users SET permissions = ? WHERE id = ? AND promo_registered = 0 AND role <> ?",
+                (payload, user_id, EXTERNAL_EVENT_USER_ROLE_ID),
             )
+            return bool(cur.rowcount)
 
     def assert_deletable(self, user_id: int) -> None:
         with self._db.connect() as conn:

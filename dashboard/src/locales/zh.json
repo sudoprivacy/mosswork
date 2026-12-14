@@ -446,7 +446,7 @@
     "CREDIT_ADJUST_ZERO": "调账金额不能为 0。",
     "CREDIT_ADJUST_AMOUNT_INVALID": "请输入有效的人民币金额，例如 -0.000001。请勿使用千位分隔符。",
     "CREDIT_ADJUST_VALID_DAYS": "有效天数必须为正整数。",
-    "ROLE_IMMUTABLE": "内置角色不可修改。"
+    "ROLE_IMMUTABLE": "此内置角色不支持修改所选字段。"
   },
   "nav": {
     "chat": "任务",
@@ -5932,10 +5932,8 @@
     "roleDeleteBuiltin": "内置角色不能删除",
     "roleEmpty": "暂无角色",
     "roleBuiltin": "内置",
-    "roleAdminLocked": "管理员角色拥有全部权限，且不启用资源限制。内置角色不可修改，也不能删除。",
-    "roleBuiltinLocked": "此内置角色不可修改，也不能删除。",
-    "roleEditBuiltin": "内置角色不可编辑",
-    "roleTemplateHint": "角色只提供创建、编辑和邀请时的默认值。修改角色不会改写已经创建的用户。",
+    "roleEditBuiltin": "管理员角色权限固定",
+    "roleTemplateHint": "活动注册账号和使用「活动用户」角色的账号会继承角色的最新模块权限。其他账号在分配角色时复制权限。",
     "roleCustomHint": "自定义角色只提供权限和资源策略。账号类型在用户上单独设置。",
     "roleColName": "角色名称",
     "roleColId": "角色 ID",

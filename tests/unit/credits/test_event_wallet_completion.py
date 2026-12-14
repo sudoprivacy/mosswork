@@ -73,6 +73,58 @@ def wallet(
         pool.close()
 
 
+def test_builtin_event_role_permissions_persist_and_sync_existing_members(wallet):
+    from octop.infra.credits.guards import assert_runtime_capability, visible_event_tools
+    from octop.infra.db.repos.user_roles import (
+        EXTERNAL_EVENT_USER_ROLE_ID,
+        UserRoleRepo,
+        parse_string_list,
+    )
+    from octop.infra.users.permissions import EVENT_ROLE_PERMISSION_KEYS
+
+    db, uid = wallet
+    roles = UserRoleRepo(db)
+    users = UserRepo(db)
+    keys = ["knowledge_bases", "messaging"]
+    with db.transaction() as conn:
+        conn.execute(
+            "UPDATE user_role SET description=? WHERE user_role_id=?",
+            ("外部活动账号，只读内置角色，不可删除。", EXTERNAL_EVENT_USER_ROLE_ID),
+        )
+    tools = [{"name": "search_knowledge"}, {"name": "terminal"}]
+    for permissions in (keys, []):
+        roles.update(
+            EXTERNAL_EVENT_USER_ROLE_ID,
+            permissions=permissions,
+            grantable_permissions=EVENT_ROLE_PERMISSION_KEYS,
+        )
+        run_migrations(db)
+        role = roles.get(EXTERNAL_EVENT_USER_ROLE_ID)
+        assert (
+            role is not None and role.permissions == permissions and "只读" not in role.description
+        )
+        original = users.get(uid)
+        assert (
+            original is not None
+            and original.permissions == permissions
+            and not original.promo_registered
+        )
+        with db.connect() as conn:
+            snapshot = conn.execute("SELECT permissions FROM users WHERE id=?", (uid,)).fetchone()
+            assert parse_string_list(snapshot["permissions"]) == permissions
+            identity = conn.execute(
+                "SELECT payload FROM communication_identity_outbox WHERE user_id=? ORDER BY version DESC LIMIT 1",
+                (uid,),
+            ).fetchone()
+            assert json.loads(identity["payload"])["permissions"] == permissions
+        assert visible_event_tools(db, uid, tools) == (tools[:1] if permissions else [])
+        if permissions:
+            assert_runtime_capability(db, uid, "knowledge")
+        else:
+            with pytest.raises(MossworkError):
+                assert_runtime_capability(db, uid, "knowledge")
+
+
 def test_claim_assistant_retry_is_fenced_and_user_scoped(
     wallet: tuple[DatabasePool, int], monkeypatch: pytest.MonkeyPatch
 ) -> None:

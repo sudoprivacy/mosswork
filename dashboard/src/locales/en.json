@@ -446,7 +446,7 @@
     "CREDIT_ADJUST_ZERO": "Adjustment amount cannot be 0.",
     "CREDIT_ADJUST_AMOUNT_INVALID": "Enter a valid CNY amount such as -0.000001 without thousands separators.",
     "CREDIT_ADJUST_VALID_DAYS": "Valid days must be a positive integer.",
-    "ROLE_IMMUTABLE": "Built-in roles cannot be modified."
+    "ROLE_IMMUTABLE": "The selected fields are protected for this built-in role."
   },
   "nav": {
     "chat": "Tasks",
@@ -5932,10 +5932,8 @@
     "roleDeleteBuiltin": "Built-in roles cannot be deleted",
     "roleEmpty": "No roles yet",
     "roleBuiltin": "Built-in",
-    "roleAdminLocked": "The administrator role has every permission and no resource limits. Built-in roles cannot be edited or deleted.",
-    "roleBuiltinLocked": "This built-in role cannot be edited or deleted.",
-    "roleEditBuiltin": "Built-in roles cannot be edited",
-    "roleTemplateHint": "A role only supplies defaults for create, edit, and invite. Changing a role does not rewrite existing users.",
+    "roleEditBuiltin": "Administrator permissions are fixed",
+    "roleTemplateHint": "Campaign sign-ups and accounts assigned the Event User role inherit their role’s current module permissions. Other accounts copy permissions when the role is assigned.",
     "roleCustomHint": "A custom role supplies permissions and resource policy. Set the account type on the user.",
     "roleColName": "Role name",
     "roleColId": "Role ID",

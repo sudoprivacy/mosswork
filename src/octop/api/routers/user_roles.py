@@ -27,6 +27,7 @@ from octop.infra.users.identity import User
 from octop.infra.users.permissions import (
     ALL_PERMISSION_KEYS,
     CAMPAIGN_PERMISSION_KEYS,
+    EVENT_ROLE_PERMISSION_KEYS,
     validate_permission_keys,
 )
 from octop.infra.users.resource_policy import (
@@ -202,7 +203,10 @@ def public_role(row: UserRoleRow, *, avatar_url: str | None = None) -> dict[str,
         "permissions": permissions,
         "policies": policies,
         "deletable": row.user_role_id not in BUILTIN_USER_ROLE_IDS,
-        "immutable": row.is_immutable,
+        "immutable": row.is_admin,
+        "editable_permission_keys": sorted(EVENT_ROLE_PERMISSION_KEYS)
+        if row.is_event_role
+        else None,
         "can_grant_on_claim": row.can_grant_on_claim(CAMPAIGN_PERMISSION_KEYS),
         "workspace_root_dir": workspace_root_dir,
         "token_quota": token_quota,
@@ -228,24 +232,18 @@ def _delegated(actor: User) -> bool:
     return not actor.is_admin and "users" not in actor.permissions
 
 
-def _can_manage_role(actor: User, role: UserRoleRow) -> None:
-    if _delegated(actor) and (
-        not role.promo_managed
-        or not role.can_grant_on_claim(CAMPAIGN_PERMISSION_KEYS.intersection(actor.permissions))
-    ):
-        raise MossworkError.localized(ErrorCode.FORBIDDEN)
+def _can_manage_role(actor: User, role: UserRoleRow) -> bool:
+    return not _delegated(actor) or (
+        (role.promo_managed or role.is_event_role)
+        and role.can_grant_on_claim(CAMPAIGN_PERMISSION_KEYS.intersection(actor.permissions))
+    )
 
 
 def list_role_templates(server: Any, actor: User | None = None) -> list[dict[str, Any]]:
     return [
         _public(server, row)
         for row in _repo(server).list_all()
-        if actor is None
-        or not _delegated(actor)
-        or (
-            row.promo_managed
-            and row.can_grant_on_claim(CAMPAIGN_PERMISSION_KEYS.intersection(actor.permissions))
-        )
+        if actor is None or _can_manage_role(actor, row)
     ]
 
 
@@ -286,7 +284,11 @@ async def create_user_role(
     return _public(server, row)
 
 
-@router.patch("/{user_role_id}", summary="Update a role template")
+@router.patch(
+    "/{user_role_id}",
+    summary="Update a role template",
+    description="The built-in event role accepts only module permissions. Campaign members inherit changes on their next authorized request.",
+)
 async def patch_user_role(
     user_role_id: str,
     body: UserRolePatchBody,
@@ -296,13 +298,13 @@ async def patch_user_role(
     current = _repo(server).get(user_role_id)
     if current is None:
         raise MossworkError(ErrorCode.NOT_FOUND, "role not found")
-    _can_manage_role(actor, current)
-    if current.is_immutable:
-        if body.model_fields_set:
-            raise MossworkError(
-                ErrorCode.ROLE_IMMUTABLE, "built-in role cannot be modified", status=403
-            )
+    if not _can_manage_role(actor, current):
+        raise MossworkError.localized(ErrorCode.FORBIDDEN)
+    fields = body.model_fields_set
+    if not fields:
         return _public(server, current)
+    if current.is_admin or (current.is_event_role and fields - {"permissions"}):
+        raise MossworkError.localized(ErrorCode.ROLE_IMMUTABLE, status=403)
     name = _clean_name(body.user_role_name) if body.user_role_name is not None else None
     description: str | None | object = ...
     if "description" in body.model_fields_set:
@@ -321,6 +323,8 @@ async def patch_user_role(
         except ValueError as exc:
             raise MossworkError(ErrorCode.FORBIDDEN, str(exc), status=400) from exc
         _assert_can_assign(actor, permissions)
+    grantable = EVENT_ROLE_PERMISSION_KEYS if current.is_event_role else CAMPAIGN_PERMISSION_KEYS
+    delegated = _delegated(actor)
     try:
         updated = _repo(server).update(
             user_role_id,
@@ -329,7 +333,10 @@ async def patch_user_role(
             permissions=permissions,
             policies=_policies_for_write(body),
             avatar_icon=avatar_icon,
-            grantable_permissions=CAMPAIGN_PERMISSION_KEYS,
+            grantable_permissions=grantable.intersection(actor.permissions)
+            if delegated
+            else grantable,
+            require_current_grantable=delegated,
         )
     except InvalidPromoRole as exc:
         raise MossworkError.localized(ErrorCode.PROMO_ROLE_INVALID) from exc
@@ -354,7 +361,8 @@ async def delete_user_role(
     current = _repo(server).get(user_role_id)
     if current is None:
         raise MossworkError(ErrorCode.NOT_FOUND, "role not found")
-    _can_manage_role(actor, current)
+    if not _can_manage_role(actor, current):
+        raise MossworkError.localized(ErrorCode.FORBIDDEN)
     if current.user_role_id in BUILTIN_USER_ROLE_IDS:
         raise MossworkError(ErrorCode.FORBIDDEN, "built-in role cannot be deleted")
     try:
@@ -390,8 +398,9 @@ async def upload_role_avatar(
     row = _repo(server).get(user_role_id)
     if row is None:
         raise MossworkError(ErrorCode.NOT_FOUND, "role not found")
-    _can_manage_role(actor, row)
-    if row.is_immutable:
+    if not _can_manage_role(actor, row):
+        raise MossworkError.localized(ErrorCode.FORBIDDEN)
+    if row.is_admin or row.is_event_role:
         raise MossworkError(
             ErrorCode.ROLE_IMMUTABLE, "built-in role cannot be modified", status=403
         )
@@ -416,7 +425,8 @@ async def get_role_avatar(
     row = _repo(server).get(user_role_id)
     if row is None:
         raise MossworkError(ErrorCode.NOT_FOUND, "role not found")
-    _can_manage_role(actor, row)
+    if not _can_manage_role(actor, row):
+        raise MossworkError.localized(ErrorCode.FORBIDDEN)
     return avatar_response(server.services.paths.role_avatars_dir, user_role_id)
 
 
@@ -429,8 +439,9 @@ async def delete_role_avatar(
     row = _repo(server).get(user_role_id)
     if row is None:
         raise MossworkError(ErrorCode.NOT_FOUND, "role not found")
-    _can_manage_role(actor, row)
-    if row.is_immutable:
+    if not _can_manage_role(actor, row):
+        raise MossworkError.localized(ErrorCode.FORBIDDEN)
+    if row.is_admin or row.is_event_role:
         raise MossworkError(
             ErrorCode.ROLE_IMMUTABLE, "built-in role cannot be modified", status=403
         )

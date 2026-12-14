@@ -598,7 +598,7 @@
     "CREDIT_ADJUST_ZERO": "调账金额不能为 0。",
     "CREDIT_ADJUST_AMOUNT_INVALID": "请输入有效的人民币金额，例如 -0.000001。请勿使用千位分隔符。",
     "CREDIT_ADJUST_VALID_DAYS": "有效天数必须为正整数。",
-    "ROLE_IMMUTABLE": "内置角色不可修改。"
+    "ROLE_IMMUTABLE": "此内置角色不支持修改所选字段。"
   },
   "desktop": {
     "install_log_deps": "正在安装 Python 依赖…",

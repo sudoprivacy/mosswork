@@ -407,6 +407,12 @@ async def create_user(
         server, body.role
     )
     _require_admin_to_grant_admin(actor, role_id)
+    if (
+        role_id == Role.EXTERNAL_EVENT_USER
+        and "permissions" in body.model_fields_set
+        and set(body.permissions) != set(template_perms)
+    ):
+        raise MossworkError.localized(ErrorCode.PROMO_ROLE_INVALID)
     if role_id == Role.ADMIN:
         permissions: list[str] = []
     elif "permissions" in body.model_fields_set:
@@ -657,7 +663,11 @@ async def patch_user(
             ErrorCode.FORBIDDEN, "only administrators may assign knowledge to employees"
         )
     _assert_can_manage_target(actor, row)
-    if getattr(row, "promo_registered", False) and body.permissions is not None:
+    inherits_permissions = (
+        getattr(row, "promo_registered", False)
+        or (body.role or row.role).strip() == Role.EXTERNAL_EVENT_USER
+    )
+    if inherits_permissions and body.permissions is not None:
         raise MossworkError.localized(ErrorCode.PROMO_ROLE_INVALID)
     if body.model_access is not None:
         if not actor.is_admin or body.role == Role.ADMIN:
@@ -703,7 +713,7 @@ async def patch_user(
         await server.user_manager.set_role(row.username, role_id)
         if "role_name" not in body.model_fields_set:
             server.services.user_repo.set_role_name(user_id, template_name)
-        if body.permissions is None:
+        if body.permissions is None and not inherits_permissions:
             await server.user_manager.set_permissions(
                 row.username,
                 [] if role_id == Role.ADMIN else template_perms,

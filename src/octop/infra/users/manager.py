@@ -182,15 +182,9 @@ class UserManager:
                         f"email {normalized_email!r} already exists",
                     ) from exc
                 raise
-            user = User(
-                id=uid,
-                username=username,
-                role=role_id,
-                display_name=display_name,
-                locale=loc,
-                permissions=keys,
-            )
-            self._users[username] = user
+            row = self._services.user_repo.get(uid)
+            assert row is not None
+            user = self._cached_or_row_user(row)
             self._services.audit_repo.write(actor=username, action="user.create", target=username)
             return user
 
@@ -562,7 +556,8 @@ class UserManager:
             keys = validate_permission_keys(permissions)
         except ValueError as exc:
             raise MossworkError(ErrorCode.FORBIDDEN, str(exc), status=400) from exc
-        self._services.user_repo.set_permissions(row.id, keys)
+        if not self._services.user_repo.set_permissions(row.id, keys):
+            raise MossworkError.localized(ErrorCode.PROMO_ROLE_INVALID)
         async with self._lock:
             current = self._users.get(username)
             if current is not None:
@@ -648,9 +643,8 @@ class UserManager:
         role_id = str(role)
         assign_user_role(self._services.user_repo, row.id, role_id)
         async with self._lock:
-            current = self._users.get(username)
-            if current is not None:
-                current.role = role_id
+            if username in self._users:
+                self.get_by_id(row.id)
         self._services.audit_repo.write(
             actor=ACTOR_ADMIN,
             action="user.set_role",

@@ -14,6 +14,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Protocol
 
+from octop.infra.users.identity import Role
+
 
 class PermissionUser(Protocol):
     @property
@@ -254,6 +256,9 @@ CAMPAIGN_PERMISSION_KEYS = frozenset(
     key for key, item in PERMISSIONS.items() if item.category != "admin"
 )
 
+_EVENT_HOST_PERMISSIONS = frozenset({"terminal", "browser", "mobile", "desktop"})
+EVENT_ROLE_PERMISSION_KEYS = CAMPAIGN_PERMISSION_KEYS - _EVENT_HOST_PERMISSIONS
+
 # Pre-checked for new users. Stored explicitly — not granted unless written.
 # ``nav`` pages used to be open to everyone, so they stay in the default set.
 BASELINE_PERMISSIONS: set[str] = {
@@ -270,9 +275,9 @@ def user_has_permission(user: PermissionUser, key: str) -> bool:
         return False
     if user.is_admin:
         return True
-    if key in {"terminal", "browser", "mobile", "desktop"} and (
+    if key in _EVENT_HOST_PERMISSIONS and (
         getattr(user, "promo_registered", False)
-        or getattr(user, "role", "") == "external_event_user"
+        or getattr(user, "role", "") == Role.EXTERNAL_EVENT_USER
     ):
         return False
     return key in (user.permissions or [])

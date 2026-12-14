@@ -125,7 +125,7 @@ class UserRoleRow:
             created_at=int(row["created_at"]),
             updated_at=int(row["updated_at"]),
             avatar_icon=avatar_icon or None,
-            promo_managed=bool(row["promo_managed"]),
+            promo_managed="promo_managed" in keys and bool(row["promo_managed"]),
         )
 
     @property
@@ -133,8 +133,8 @@ class UserRoleRow:
         return self.user_role_id == ADMIN_USER_ROLE_ID
 
     @property
-    def is_immutable(self) -> bool:
-        return self.user_role_id in {ADMIN_USER_ROLE_ID, EXTERNAL_EVENT_USER_ROLE_ID}
+    def is_event_role(self) -> bool:
+        return self.user_role_id == EXTERNAL_EVENT_USER_ROLE_ID
 
     def can_grant_on_claim(self, allowed: Set[str]) -> bool:
         return (
@@ -180,6 +180,12 @@ class UserRoleRepo:
             "SELECT * FROM user_role WHERE user_role_id = ?" + lock, (role_id,)
         ).fetchone()
         return UserRoleRow.from_row(row) if row else None
+
+    def lock_event_role(self, conn: Any) -> UserRoleRow:
+        role = self.lock_template(conn, EXTERNAL_EVENT_USER_ROLE_ID, shared=True)
+        if role is None:
+            raise InvalidPromoRole
+        return role
 
     @staticmethod
     def promo_references(conn: Any, role_id: str) -> dict[str, int]:
@@ -256,6 +262,7 @@ class UserRoleRepo:
         policies: builtins.list[tuple[str, str]] | None = None,
         avatar_icon: str | None | object = ...,
         grantable_permissions: Set[str] = frozenset(),
+        require_current_grantable: bool = False,
     ) -> UserRoleRow | None:
         current = self.get(user_role_id)
         if current is None:
@@ -287,13 +294,19 @@ class UserRoleRepo:
                 locked = self.lock_template(conn, user_role_id)
                 if locked is None:
                     return None
+                if require_current_grantable and not locked.can_grant_on_claim(
+                    grantable_permissions
+                ):
+                    raise InvalidPromoRole
                 after = replace(
                     locked,
                     permissions=locked.permissions if permissions is None else permissions,
                     policies=locked.policies if policies is None else policies,
                 )
                 if not after.can_grant_on_claim(grantable_permissions) and (
-                    locked.promo_managed or any(self.promo_references(conn, user_role_id).values())
+                    locked.is_event_role
+                    or locked.promo_managed
+                    or any(self.promo_references(conn, user_role_id).values())
                 ):
                     raise InvalidPromoRole
                 conn.execute(
@@ -304,11 +317,12 @@ class UserRoleRepo:
                     # The communication identity outbox observes writes to users.
                     conn.execute(
                         "UPDATE users SET permissions = ?, role_name = ? "
-                        "WHERE role = ? AND promo_registered = 1",
+                        "WHERE role = ? AND (promo_registered = 1 OR role = ?)",
                         (
                             json.dumps(after.permissions),
                             user_role_name or locked.user_role_name,
                             user_role_id,
+                            EXTERNAL_EVENT_USER_ROLE_ID,
                         ),
                     )
         except Exception as exc:
