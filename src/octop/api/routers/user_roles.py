@@ -299,7 +299,7 @@ async def patch_user_role(
             permissions = validate_permission_keys(body.permissions)
         except ValueError as exc:
             raise MossworkError(ErrorCode.FORBIDDEN, str(exc), status=400) from exc
-        _assert_can_assign(actor, permissions)
+        _assert_can_assign(actor, permissions, previous=list(current.permissions or []))
     try:
         updated = _repo(server).update(
             user_role_id,

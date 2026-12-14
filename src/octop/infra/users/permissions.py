@@ -48,6 +48,8 @@ def _p(
     return PermissionDef(key, category, label_zh, label_en, page, page_zh, page_en, extra_tabs)
 
 
+MONITORING_VIEW = "monitoring_view"
+
 PERMISSIONS: dict[str, PermissionDef] = {
     "resource_market": _p(
         "resource_market", "control", "资源市场与提交", "Resource market and submissions"
@@ -77,6 +79,7 @@ PERMISSIONS: dict[str, PermissionDef] = {
     # --- control (nav.control) — page/tab labels ---
     "terminal": _p("terminal", "control", "工作台/终端", "Workbench / Terminal"),
     "browser": _p("browser", "control", "工作台/浏览器", "Workbench / Browser"),
+    MONITORING_VIEW: _p(MONITORING_VIEW, "control", "查看监控", "View monitoring"),
     "desktop": _p("desktop", "control", "远程桌面", "Remote Desktop"),
     "mobile": _p("mobile", "control", "远程手机", "Remote Phone"),
     # --- admin: grouped by page, chip = tab title ---
