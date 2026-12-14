@@ -33,7 +33,7 @@ session does not require Chrome or an extension on the user's device.
 
 ## Prometheus monitoring
 
-The server operator may set `MOSSWORK_MONITORING_PROMETHEUS_URL` to the
+On a standalone-sign-in deployment, the operator may set `MOSSWORK_MONITORING_PROMETHEUS_URL` to the
 dedicated Prometheus HTTP origin reachable from the Mosswork server. The
 monitoring address on Mosswork is `/monitoring`. Open it in the browser
 workbench, add it to the existing bookmarks, or open it in a local browser.
