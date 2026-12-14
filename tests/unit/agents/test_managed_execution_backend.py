@@ -11,7 +11,9 @@ from tests.unit.test_execution_service import setup as setup  # noqa: F401
 
 from octop.config import MossworkConfig
 from octop.infra.agents.manager import AgentManager
+from octop.infra.db.retention import RetainedResourceError
 from octop.infra.db.services import build_shared_services
+from octop.infra.execution.admission import CurrentAdmissionRequired
 from octop.infra.execution.gateway import GatewayExecution
 from octop.infra.execution.service import ExecutionService, current_execution
 from octop.infra.identity.request_principal import authenticate
@@ -34,6 +36,7 @@ class FixtureBackend:
         self.get_thread_model = Mock(return_value="fixture-model")
         self.set_thread_model = AsyncMock(return_value=None)
         self.clear_thread_model = AsyncMock(return_value=None)
+        self.assert_chat_current = AsyncMock(return_value=None)
         self.streams = []
         self.resumes = []
 
@@ -46,8 +49,13 @@ class FixtureBackend:
         yield {"type": "done"}
 
 
-def selected(manager, backend):
-    return AgentManager(repos=manager._repos, paths=manager.paths, managed_backend=backend)
+def selected(manager, backend, *, local_chat_authority=None):
+    return AgentManager(
+        repos=manager._repos,
+        paths=manager.paths,
+        managed_backend=backend,
+        local_chat_authority=local_chat_authority,
+    )
 
 
 async def test_selected_backend_boot_never_initializes_legacy_harness(manager, monkeypatch):
@@ -75,6 +83,77 @@ async def test_selected_backend_error_does_not_fall_through_to_harness(manager):
     backend.call.assert_awaited_once()
     legacy.call.assert_not_called()
     assert not registry.is_agent_active("expert")
+
+
+async def test_scoped_agent_uses_managed_execution_and_other_agents_use_harness(
+    manager, legacy_db, monkeypatch
+):
+    backend = FixtureBackend()
+    principal = await authenticate(_resolver(legacy_db, manager._repos.db), _token())
+    owner = principal.identity.projection.local_user_id
+    manager._repos.agent_repo.create(
+        agent_id="device", name="Managed device", user_id=owner, execution_backend="managed"
+    )
+    manager._repos.agent_repo.create(agent_id="expert", name="Moss expert", user_id=None)
+    local_chat_authority = AsyncMock(return_value=None)
+    registry = selected(manager, backend, local_chat_authority=local_chat_authority)
+    boot_harness = Mock()
+    monkeypatch.setattr("octop.infra.agents.manager.HarnessAgentManager", boot_harness)
+    start = AsyncMock()
+    monkeypatch.setattr(registry, "_start_agent", start)
+    await registry.boot()
+    backend.boot.assert_awaited_once()
+    boot_harness.assert_called_once()
+    assert [args.args[0].agent_id for args in start.await_args_list] == ["expert"]
+
+    moss = registry._harness_manager
+    moss.call = AsyncMock(return_value={"engine": "moss"})
+    monkeypatch.setattr(registry, "_prepare_stream_request", lambda _agent, request: request)
+    monkeypatch.setattr(registry, "_stream_model_label", lambda *_: "fixture")
+    request = {"thread_id": "original"}
+    assert await registry.call("device", request, admission=principal) == {"fixture": True}
+    assert await registry.call("expert", request, admission=principal) == {"engine": "moss"}
+    backend.call.assert_awaited_once_with("device", request, admission=principal)
+    moss.call.assert_awaited_once_with("expert", request)
+    local_chat_authority.assert_awaited_once_with(
+        "expert", "original", admission=principal, operation="submit"
+    )
+    backend.assert_chat_current.assert_not_awaited()
+    registry.cancel_stream("device", "original")
+    registry.cancel_stream("expert", "original")
+    backend.request_cancel.assert_called_once_with("device", "original")
+    moss.cancel.assert_called_once_with("expert", "original")
+
+    backend.call.side_effect = HostUnavailable("The device is unavailable")
+    with pytest.raises(HostUnavailable, match="device is unavailable"):
+        await registry.call("device", request, admission=principal)
+    assert await registry.call("expert", request, admission=principal) == {"engine": "moss"}
+    with pytest.raises(CurrentAdmissionRequired, match="current_human_admission_required"):
+        await registry.call("device", request)
+    assert moss.call.await_count == 2
+
+
+async def test_missing_provider_after_restart_preserves_registered_route_and_history(manager):
+    user = manager._repos.user_repo.create(username="operator", role="user")
+    repo = manager._repos.agent_repo
+    repo.create(agent_id="device", name="Device", user_id=user, execution_backend="managed")
+    manager._repos.thread_repo.insert(
+        thread_id="original",
+        agent_id="device",
+        user_id=user,
+        channel_type="dashboard",
+        session_key="original",
+    )
+    registry = AgentManager(repos=manager._repos, paths=manager.paths)
+    assert registry.uses_managed_backend_for("device")
+    assert not registry.uses_managed_backend_for("expert")
+    with pytest.raises(HostUnavailable):
+        await registry.call("device", {"thread_id": "original"})
+    with pytest.raises(RetainedResourceError):
+        await registry.delete_thread_checkpoint("device", "original")
+    with pytest.raises(RetainedResourceError):
+        repo.delete("device")
+    assert manager._repos.thread_repo.get("original") is not None
 
 
 async def test_stream_resume_and_cancel_route_to_the_same_selected_backend(manager):
@@ -123,7 +202,7 @@ async def test_boot_failure_remains_failure_in_selected_mode(manager, monkeypatc
     with pytest.raises(RuntimeError, match="provider unavailable"):
         await registry.boot()
     legacy.assert_not_called()
-    assert registry.uses_managed_backend is True
+    assert registry.uses_managed_backend_for("expert") is True
     with pytest.raises(HostUnavailable):
         await registry.call("expert", {"thread_id": "one"})
     backend.call.assert_not_called()
@@ -162,7 +241,7 @@ async def test_closed_product_backend_never_reactivates_legacy_harness(manager):
     await registry.shutdown()
     with pytest.raises(HostUnavailable):
         await registry.call("expert", {"thread_id": "one"})
-    assert registry.uses_managed_backend is True
+    assert registry.uses_managed_backend_for("expert") is True
     backend.call.assert_not_called()
 
 
@@ -178,7 +257,7 @@ async def test_real_server_boot_injects_one_backend_without_constructing_harness
     try:
         await server.start()
         await ensure_control_plane_bound(server)
-        assert server.app_runtime.agent_registry.uses_managed_backend is True
+        assert server.app_runtime.agent_registry.uses_managed_backend_for("expert") is True
         backend.boot.assert_awaited_once()
         legacy.assert_not_called()
     finally:

@@ -387,22 +387,29 @@ class GatewayExecution:
         self, run: dict[str, Any], decision: dict[str, Any] | None
     ) -> AsyncGenerator[dict[str, Any], None]:
         registry = self.server.app_runtime.agent_registry
+        agent_id = run["agent_id"]
+        managed = registry.uses_managed_backend_for(agent_id)
+        principal = None
         try:
             if self.service.human_admissions is not None:
                 active = current_execution.get()
                 if active is None or active.run["run_id"] != run["run_id"]:
                     raise CurrentAdmissionRequired("current_human_admission_required")
-                await active.canonical_principal()
+                principal = await active.canonical_principal()
             if run["agent_id"] in getattr(registry, "_runtime_config_dirty", set()):
                 if self.service.human_admissions is not None:
                     raise CurrentAdmissionRequired("canonical_reload_adapter_required")
                 await registry._reload_agent(run["agent_id"], except_run=run["run_id"])
             if self.service.human_admissions is None:
                 await self.server.employee_resources.authorize(run["user_id"], run["agent_id"])
-            if getattr(registry, "uses_managed_backend", False) is not True and (
+            if not managed and (
                 getattr(registry, "runtime_shards", None) is not None
-                or registry._mosswork_harness_or_none(run["agent_id"]) is None
+                or registry._mosswork_harness_or_none(agent_id) is None
             ):
+                if principal is not None:
+                    await registry.assert_chat_current(
+                        agent_id, run["thread_id"], admission=principal, operation="submit"
+                    )
                 shards = getattr(registry, "runtime_shards", None)
                 for attempt in range(11):
                     try:
@@ -470,14 +477,14 @@ class GatewayExecution:
             self.service.node_channel is not None
             and run.get("guarded_claim")
             and self.service.human_admissions is None
-            and not registry.uses_managed_backend
+            and not managed
             and checkpoint_resume.eligible(run, request)
         )
         if "checkpoint_resume" in run:
             if (
                 decision is None
                 or self.service.human_admissions is not None
-                or registry.uses_managed_backend
+                or managed
                 or not checkpoint_resume.eligible(run, request)
             ):
                 raise ExecutionConflict("checkpoint_resume_unavailable")

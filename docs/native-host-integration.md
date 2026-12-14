@@ -503,6 +503,21 @@ before successful boot or after close refuse rather than entering the harness.
 Successful lifecycle assertions complete with `None`; malformed verdicts refuse.
 The local boot flag describes adapter initialization and never caches a grant.
 
+Canonical deployments can supply a separate `local_chat_authority` for local
+Agent chat. In that composition an explicit managed registration selects the
+managed backend; other Agents use the existing MossWork harness. Without a
+separate local authority, an injected backend retains its existing all-managed
+behavior. The application selects the route before dispatch. Chat, reconnect,
+history and cancellation check the authority for that same Agent.
+
+Trusted provisioning records the managed registration with its owned expert
+row in one Product transaction. The registration references the immutable
+Agent row ID. Register before starting the dispatcher, which reads the routes
+at startup. The original native session remains in the retained selection
+store. The Product registration carries neither a second native session ID
+nor health, credentials or connection state. An installed managed Agent stays
+on its registered route even if its runtime cannot serve a request.
+
 Canonical chat uses the existing `/api/agents/{agent_id}/chat/ws` route and the
 same execution service and private admission carrier. It requires an existing
 thread and a stable client request key; no native input or replacement session

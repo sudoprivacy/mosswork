@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING, Protocol
 from moss_gateway.channels.feishu import FeishuChannel
 
 from octop.config import MossworkConfig
-from octop.infra.agents.execution_backend import ManagedExecutionBackend
+from octop.infra.agents.execution_backend import ChatAuthority, ManagedExecutionBackend
 from octop.infra.db.factory import resolve_sqlite_db_path
 from octop.infra.db.pool import SqlitePool
 from octop.infra.db.repos.canonical_identity import CanonicalIdentityProjectionRepo
@@ -109,6 +109,7 @@ class CanonicalProductConfiguration:
     node: str
     incarnation: str
     capacity: int
+    local_chat_authority: ChatAuthority | None = None
     login_policy_readiness: CanonicalLoginMethodReadiness | None = None
     platform_login_policy_readiness: CanonicalPlatformLoginMethodReadiness | None = None
     sms_configuration_vault: CanonicalSmsConfigurationVault | None = None
@@ -128,6 +129,8 @@ class CanonicalProductConfiguration:
             raise ValueError("Invalid Product executor capacity")
         if not callable(self.backend_factory):
             raise TypeError("A configured managed backend factory is required")
+        if self.local_chat_authority is not None and not callable(self.local_chat_authority):
+            raise TypeError("A configured local chat authority is required")
         if self.human_review_reader is not None and not callable(self.human_review_reader):
             raise TypeError("The actual current human review reader resolver is required")
         if self.login_policy_readiness is not None and not callable(

@@ -28,7 +28,11 @@ from octop.i18n.domains.agents import (
     NO_MODELS_CONFIGURED,
     format_agent_start_error,
 )
-from octop.infra.agents.execution_backend import ManagedExecutionBackend
+from octop.infra.agents.execution_backend import (
+    ChatAuthority,
+    ChatOperation,
+    ManagedExecutionBackend,
+)
 from octop.infra.agents.memory.backend import (
     memory_backend_from_agent_config,
     preserve_memory_layout,
@@ -463,6 +467,7 @@ class AgentManager:
         expert_catalog: ExpertCatalog | None = None,
         plugin_manager: PluginManager | None = None,
         managed_backend: ManagedExecutionBackend | None = None,
+        local_chat_authority: ChatAuthority | None = None,
     ) -> None:
         self._repos = repos
         self._paths = paths
@@ -473,6 +478,8 @@ class AgentManager:
         self.employee_resources: Any = None
         self.execution: Any = None
         self._managed_backend = managed_backend
+        self._local_chat_authority = local_chat_authority
+        self._managed_agent_ids = repos.agent_repo.managed_agent_ids()
         self._managed_backend_started = False
         self.runtime_shards: Any = None
         self.runtime_last_used: dict[str, float] = {}
@@ -549,6 +556,7 @@ class AgentManager:
 
     def replace_persistence(self, repos: RepoBundle, config: MossworkConfig) -> None:
         """Retarget repos/config and rebuild settings stores after control-plane rebind."""
+        self._managed_agent_ids = repos.agent_repo.managed_agent_ids()
         self._repos = repos
         self._config = config
         self._langfuse = LangfuseSettingsStore(
@@ -603,7 +611,8 @@ class AgentManager:
             self._managed_backend_started = False
             await _require_completion(self._managed_backend.boot())
             self._managed_backend_started = True
-            return
+            if self._local_chat_authority is None:
+                return
         self._tool_guard_rules.ensure_seeded()
         providers = self._providers.build_harness_configs()
         self._harness_manager = HarnessAgentManager(
@@ -636,7 +645,7 @@ class AgentManager:
                 row for row in rows if self.runtime_shards.owns_agent(row.user_id, row.agent_id)
             ]
         for row in rows:
-            if row.last_state == "stopped":
+            if row.last_state == "stopped" or self.uses_managed_backend_for(row.agent_id):
                 continue
             try:
                 await asyncio.wait_for(
@@ -1162,7 +1171,7 @@ class AgentManager:
         self, agent_id: str, *, admission: CanonicalAuthenticatedRequest | None = None
     ) -> None:
         """Load agent into harness runtime (no-op config merge)."""
-        if self._managed_backend is not None:
+        if self.uses_managed_backend_for(agent_id):
             async with self._lifecycle_lock_for(agent_id):
                 principal = await self._managed_effect_caller(agent_id, None, admission)
                 await _require_completion(
@@ -1215,7 +1224,7 @@ class AgentManager:
         self, agent_id: str, *, admission: CanonicalAuthenticatedRequest | None = None
     ) -> None:
         """Unload agent from harness runtime and persist ``last_state=stopped``."""
-        if self._managed_backend is not None:
+        if self.uses_managed_backend_for(agent_id):
             async with self._lifecycle_lock_for(agent_id):
                 principal = await self._managed_effect_caller(agent_id, None, admission)
                 await _require_completion(
@@ -1559,9 +1568,9 @@ class AgentManager:
             AGENT_FAILED — agent exists but last start failed
             AGENT_NOT_RUNNING — agent exists but is not loaded in harness
         """
-        self.runtime_last_used[agent_id] = time.monotonic()
-        if self._harness_manager is None:
+        if self._harness_manager is None or self.uses_managed_backend_for(agent_id):
             raise self._unavailable_error(agent_id)
+        self.runtime_last_used[agent_id] = time.monotonic()
         try:
             return self._harness_manager.get_agent(agent_id).agent
         except KeyError:
@@ -1704,11 +1713,21 @@ class AgentManager:
             self._apply_pending_skill_package_refresh(agent_id)
 
     @asynccontextmanager
-    async def _track_invocation(self, agent_id: str) -> AsyncIterator[None]:
+    async def _track_invocation(
+        self,
+        agent_id: str,
+        thread_id: str,
+        admission: CanonicalAuthenticatedRequest | None,
+    ) -> AsyncIterator[None]:
         await self._begin_invocation(agent_id)
         try:
             from octop.infra.users.expert_access import ExpertAccess
 
+            if self._local_chat_authority is not None:
+                principal = await self._managed_effect_caller(agent_id, thread_id, admission)
+                await self.assert_chat_current(
+                    agent_id, thread_id, admission=principal, operation="submit"
+                )
             ExpertAccess(self._repos).assert_owner_execution(agent_id)
             resources = getattr(self, "employee_resources", None)
             if resources is not None:
@@ -1717,9 +1736,31 @@ class AgentManager:
         finally:
             self._end_invocation(agent_id)
 
-    @property
-    def uses_managed_backend(self) -> bool:
-        return self._managed_backend is not None
+    def uses_managed_backend_for(self, agent_id: str) -> bool:
+        return agent_id in self._managed_agent_ids or (
+            self._managed_backend is not None and self._local_chat_authority is None
+        )
+
+    async def assert_chat_current(
+        self,
+        agent_id: str,
+        thread_id: str,
+        *,
+        admission: CanonicalAuthenticatedRequest,
+        operation: ChatOperation,
+    ) -> None:
+        authority = self._local_chat_authority
+        if self.uses_managed_backend_for(agent_id):
+            authority = self._require_managed_backend().assert_chat_current
+        if authority is None:
+            raise HostUnavailable("Selected chat authority is unavailable")
+        await admission.revalidate()
+        if (
+            await authority(agent_id, thread_id, admission=admission, operation=operation)
+            is not None
+        ):
+            raise MossworkError.localized(ErrorCode.FORBIDDEN, status=403)
+        await admission.revalidate()
 
     def _require_managed_backend(self) -> ManagedExecutionBackend:
         if self._managed_backend is None or not self._managed_backend_started:
@@ -1746,6 +1787,8 @@ class AgentManager:
             service = getattr(self.execution, "service", None)
             if getattr(service, "human_admissions", None) is not None and principal is None:
                 raise CurrentAdmissionRequired("current_human_admission_required")
+        if principal is None and self._local_chat_authority is not None:
+            raise CurrentAdmissionRequired("current_human_admission_required")
         if principal is not None:
             if type(principal) is not CanonicalAuthenticatedRequest:
                 raise CurrentAdmissionRequired("current_human_admission_required")
@@ -1787,7 +1830,7 @@ class AgentManager:
             ):
                 yield chunk
             return
-        if self._managed_backend is not None:
+        if self.uses_managed_backend_for(agent_id):
             backend = self._require_managed_backend()
             request = copy.deepcopy(request)
             thread_id = str(request.get("thread_id") or "")
@@ -1810,7 +1853,7 @@ class AgentManager:
         thread_id = str(request.get("thread_id") or "")
         async with (
             self._thread_execution_lock(agent_id, thread_id),
-            self._track_invocation(agent_id),
+            self._track_invocation(agent_id, thread_id, admission),
         ):
             self._apply_pending_bootstrap_graph_refresh(agent_id)
             req = self._prepare_stream_request(agent_id, request)
@@ -1855,7 +1898,7 @@ class AgentManager:
                 if chunk.get("type") == "execution.result":
                     return cast(dict[str, Any], chunk["result"])
             raise RuntimeError("execution result unavailable; inspect the durable task")
-        if self._managed_backend is not None:
+        if self.uses_managed_backend_for(agent_id):
             backend = self._require_managed_backend()
             request = copy.deepcopy(request)
             thread_id = str(request.get("thread_id") or "")
@@ -1874,7 +1917,8 @@ class AgentManager:
                 return result
         if self._harness_manager is None:
             raise self._unavailable_error(agent_id)
-        async with self._track_invocation(agent_id):
+        thread_id = str(request.get("thread_id") or thread_id_from_request(request) or "")
+        async with self._track_invocation(agent_id, thread_id, admission):
             self._apply_pending_bootstrap_graph_refresh(agent_id)
             req = self._prepare_stream_request(agent_id, request)
             thread_id = str(req.get("thread_id") or thread_id_from_request(req) or "")
@@ -1898,7 +1942,7 @@ class AgentManager:
         admission: CanonicalAuthenticatedRequest | None = None,
     ) -> AsyncIterator[Any]:
         """Resume a paused HITL interrupt for *thread_id*."""
-        if self._managed_backend is not None:
+        if self.uses_managed_backend_for(agent_id):
             backend = self._require_managed_backend()
             decisions = copy.deepcopy(decisions)
             async with (
@@ -1920,7 +1964,7 @@ class AgentManager:
             raise self._unavailable_error(agent_id)
         async with (
             self._thread_execution_lock(agent_id, thread_id),
-            self._track_invocation(agent_id),
+            self._track_invocation(agent_id, thread_id, admission),
         ):
             resume_options: dict[str, Any] = {}
             dialog = getattr(getattr(self, "_credential_broker", None), "dialog", None)
@@ -1959,27 +2003,27 @@ class AgentManager:
 
     def cancel_stream(self, agent_id: str, thread_id: str) -> None:
         """Signal moss-harness to stop the active stream for *(agent_id, thread_id)*."""
-        if self._managed_backend is not None:
+        if self.uses_managed_backend_for(agent_id):
             self._require_managed_backend().request_cancel(agent_id, thread_id)
             return
         if self._harness_manager is not None:
             self._harness_manager.cancel(agent_id, thread_id)
 
     def get_thread_model(self, agent_id: str, thread_id: str) -> str | None:
-        if self._managed_backend is not None:
+        if self.uses_managed_backend_for(agent_id):
             return self._require_managed_backend().get_thread_model(agent_id, thread_id)
         if self._harness_manager is None:
             return None
         return self._harness_manager.get_thread_model(agent_id, thread_id)
 
     def set_thread_model(self, agent_id: str, thread_id: str, model: str) -> None:
-        if self._managed_backend is not None:
+        if self.uses_managed_backend_for(agent_id):
             raise HostUnavailable("Managed model changes require awaited current admission")
         if self._harness_manager is not None:
             self._harness_manager.set_thread_model(agent_id, thread_id, model)
 
     def clear_thread_model(self, agent_id: str, thread_id: str) -> None:
-        if self._managed_backend is not None:
+        if self.uses_managed_backend_for(agent_id):
             raise HostUnavailable("Managed model changes require awaited current admission")
         if self._harness_manager is not None:
             self._harness_manager.clear_thread_model(agent_id, thread_id)
@@ -2001,6 +2045,13 @@ class AgentManager:
         if model is not None and not isinstance(model, str):
             raise TypeError("The selected model must be a string or None")
         async with self._thread_execution_lock(agent_id, thread_id):
+            if not self.uses_managed_backend_for(agent_id):
+                await self._admit_scoped_local_execution(agent_id, thread_id, admission)
+                if model is None:
+                    self.clear_thread_model(agent_id, thread_id)
+                else:
+                    self.set_thread_model(agent_id, thread_id, model)
+                return
             principal = await self._managed_effect_caller(agent_id, thread_id, admission)
             backend = self._require_managed_backend()
             if model is None:
@@ -2029,7 +2080,7 @@ class AgentManager:
         self, agent_id: str, *, admission: CanonicalAuthenticatedRequest | None = None
     ) -> None:
         """Rebuild harness runtime for one agent (e.g. after plugin install)."""
-        if self._managed_backend is not None:
+        if self.uses_managed_backend_for(agent_id):
             await self._reload_agent(agent_id, admission=admission)
         else:
             await self._reload_agent(agent_id)
@@ -2133,10 +2184,14 @@ class AgentManager:
         if self._harness_manager.shared_factory is None:
             return
         await self._reload_agents(
-            self._provider_reload_impact_ids(
-                provider_name=provider_name,
-                active_model_changed=active_model_changed,
-            )
+            [
+                agent_id
+                for agent_id in self._provider_reload_impact_ids(
+                    provider_name=provider_name,
+                    active_model_changed=active_model_changed,
+                )
+                if not self.uses_managed_backend_for(agent_id)
+            ]
         )
 
     # ------------------------------------------------------------------
@@ -3424,7 +3479,7 @@ class AgentManager:
         init_workspace: bool = True,
         admission: CanonicalAuthenticatedRequest | None = None,
     ) -> HarnessAgent | None:
-        if self._managed_backend is not None:
+        if self.uses_managed_backend_for(row.agent_id):
             await self.start(row.agent_id, admission=admission)
             return None
         assert self._harness_manager is not None, "_start_agent called before boot()"
@@ -3843,7 +3898,7 @@ class AgentManager:
         except_run: str = "",
         admission: CanonicalAuthenticatedRequest | None = None,
     ) -> None:
-        if self._managed_backend is not None:
+        if self.uses_managed_backend_for(agent_id):
             async with self._lifecycle_lock_for(agent_id):
                 principal = await self._managed_effect_caller(agent_id, None, admission)
                 await _require_completion(

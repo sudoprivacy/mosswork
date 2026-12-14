@@ -4,6 +4,7 @@ import asyncio
 import json
 import sqlite3
 from types import SimpleNamespace
+from unittest.mock import Mock
 from urllib.parse import urlencode
 
 import pytest
@@ -16,6 +17,7 @@ from tests.unit.identity.test_canonical_human_request_projection import product 
 
 from octop.api.routers.chat.ws import router
 from octop.config import MossworkConfig
+from octop.infra.agents.manager import AgentManager
 from octop.infra.db.repos.agents import AgentRepo
 from octop.infra.db.repos.threads import ThreadRepo
 from octop.infra.db.services import build_shared_services
@@ -64,7 +66,20 @@ def chat(legacy_db, product, tmp_path):
             return self.verdict
 
     backend = FixtureGrants()
-    registry = SimpleNamespace(_managed_backend=backend, cancel_stream=lambda *_: None)
+
+    async def current(agent, thread, *, admission, operation):
+        await admission.revalidate()
+        verdict = await backend.assert_chat_current(
+            agent, thread, admission=admission, operation=operation
+        )
+        await admission.revalidate()
+        return verdict
+
+    registry = SimpleNamespace(
+        _managed_backend=backend,
+        assert_chat_current=current,
+        cancel_stream=lambda *_: None,
+    )
     processor = SimpleNamespace()
     gateway = SimpleNamespace(processor=processor)
     server = SimpleNamespace(
@@ -96,8 +111,8 @@ def chat(legacy_db, product, tmp_path):
     asyncio.run(service.io.drain())
 
 
-def url(token=None):
-    return "/api/agents/expert/chat/ws?" + urlencode({"token": token or _token()})
+def url(token=None, *, agent="expert"):
+    return f"/api/agents/{agent}/chat/ws?" + urlencode({"token": token or _token()})
 
 
 def turn(**overrides):
@@ -154,6 +169,115 @@ def test_mounted_canonical_chat_submits_same_real_queue_without_serialized_crede
         assert socket.receive_json() == {"type": "pong"}
     assert chat.repo.get(run_id)["state"] == "queued"
     assert {operation for _, operation in chat.backend.calls} == {"submit", "observe"}
+
+
+def test_canonical_chat_dispatches_both_agents_and_keeps_original_runs(chat, monkeypatch):
+    services = chat.server.services
+    services.agent_repo.create(
+        agent_id="device", name="Managed device", user_id=chat.user, execution_backend="managed"
+    )
+    services.thread_repo.insert(
+        thread_id="two",
+        agent_id="device",
+        user_id=chat.user,
+        channel_type="dashboard",
+        session_key="two",
+    )
+    with chat.product.transaction() as conn:
+        conn.execute("UPDATE agents SET user_id = NULL WHERE agent_id = 'expert'")
+
+    effects = []
+
+    async def local_guard(agent, thread, *, admission, operation):
+        if (agent, thread) != ("expert", "one"):
+            raise MossworkError.localized(ErrorCode.FORBIDDEN, status=403)
+
+    async def native_guard(agent, thread, *, admission, operation):
+        if (agent, thread) != ("device", "two"):
+            raise MossworkError.localized(ErrorCode.FORBIDDEN, status=403)
+
+    async def native_stream(agent, request, *, admission):
+        effects.append((agent, request["thread_id"]))
+        yield {"type": "token", "content": "managed"}
+        yield {"type": "done"}
+
+    async def local_stream(agent, request):
+        effects.append((agent, request["thread_id"]))
+        yield {"type": "token", "content": "harness"}
+        yield {"type": "done"}
+
+    async def ready():
+        pass
+
+    backend = SimpleNamespace(boot=ready, assert_chat_current=native_guard, stream=native_stream)
+    registry = AgentManager(
+        repos=services.repos,
+        paths=services.paths,
+        managed_backend=backend,
+        local_chat_authority=local_guard,
+    )
+    monkeypatch.setattr(
+        "octop.infra.agents.manager.HarnessAgentManager",
+        lambda **_: SimpleNamespace(
+            stream=local_stream,
+            get_agent=lambda *_: SimpleNamespace(agent=object()),
+            team=Mock(),
+            set_security_policy=Mock(),
+        ),
+    )
+    monkeypatch.setattr(registry, "_prepare_stream_request", lambda _agent, request: request)
+    monkeypatch.setattr(registry, "_stream_model_label", lambda *_: "fixture")
+    service = ExecutionService(
+        chat.repo,
+        node="both-routes",
+        incarnation="boot",
+        role="monolith",
+        human_admissions=chat.gate,
+    )
+    chat.server.canonical.backend = backend
+    chat.server.execution = service
+    chat.server.app_runtime.agent_registry = registry
+    dispatcher = GatewayExecution(chat.server, service)
+    chat.server.app_runtime.gateway.processor.execution = registry.execution = dispatcher
+    service.handler = dispatcher.execute
+
+    def finish(socket):
+        output = []
+        for _ in range(12):
+            frame = socket.receive_json()
+            assert frame["type"] != "error", frame
+            if frame["type"] == "token":
+                output.append(frame["content"])
+            if frame["type"] == "done":
+                return frame["execution_id"], output
+        pytest.fail("Chat did not deliver a terminal frame")
+
+    with TestClient(chat.app) as client:
+        client.portal.call(lambda: registry.boot(lazy=True))
+        client.portal.call(service.start)
+        try:
+            for agent, thread, marker in (
+                ("expert", "one", "harness"),
+                ("device", "two", "managed"),
+            ):
+                with client.websocket_connect(url(agent=agent)) as socket:
+                    socket.send_json(turn(thread_id=thread, client_request_id=f"request-{agent}"))
+                    run, output = finish(socket)
+                    assert output == [marker]
+                assert chat.repo.get(run)["state"] == "completed"
+                with client.websocket_connect(url(agent=agent)) as socket:
+                    socket.send_json(
+                        {"type": "subscribe", "thread_id": thread, "execution_id": run}
+                    )
+                    assert finish(socket) == (run, [marker])
+            with client.websocket_connect(url(agent="device")) as socket:
+                socket.send_json(turn(thread_id="one", client_request_id="cross-route"))
+                with pytest.raises(WebSocketDisconnect) as denied:
+                    socket.receive_json()
+                assert denied.value.code == 4003
+        finally:
+            client.portal.call(service.close)
+    assert effects == [("expert", "one"), ("device", "two")]
 
 
 @pytest.mark.parametrize(

@@ -13,8 +13,12 @@ def assert_agent_deletable(conn: Any, agent_id: str) -> None:
     retained = conn.execute(
         """SELECT 1 FROM retained_session_projections WHERE agent_id = ?
         UNION ALL
-        SELECT 1 FROM agents a JOIN canonical_user_projections p ON p.local_user_id = a.user_id
-        WHERE a.agent_id = ?
+        SELECT 1 FROM agents a WHERE a.agent_id = ? AND (
+          EXISTS (SELECT 1 FROM managed_agent_placements m WHERE m.agent_row_id = a.id)
+          OR EXISTS (
+            SELECT 1 FROM canonical_user_projections p WHERE p.local_user_id = a.user_id
+          )
+        )
         UNION ALL
         SELECT 1 FROM threads t JOIN canonical_user_projections p ON p.local_user_id = t.user_id
         WHERE t.agent_id = ?
@@ -35,8 +39,13 @@ def assert_thread_deletable(conn: Any, thread_id: str) -> None:
         WHERE thread_id = ? OR agent_id = (SELECT agent_id FROM threads WHERE thread_id = ?)
         UNION ALL
         SELECT 1 FROM threads t JOIN agents a ON a.agent_id = t.agent_id
-        JOIN canonical_user_projections p ON p.local_user_id IN (t.user_id, a.user_id)
-        WHERE t.thread_id = ? LIMIT 1""",
+        WHERE t.thread_id = ? AND (
+          EXISTS (SELECT 1 FROM managed_agent_placements m WHERE m.agent_row_id = a.id)
+          OR EXISTS (
+            SELECT 1 FROM canonical_user_projections p
+            WHERE p.local_user_id IN (t.user_id, a.user_id)
+          )
+        ) LIMIT 1""",
         (thread_id, thread_id, thread_id),
     ).fetchone()
     if retained is not None:

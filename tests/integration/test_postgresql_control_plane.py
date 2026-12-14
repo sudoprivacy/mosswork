@@ -52,6 +52,7 @@ def _pg_payload_from_url(url: str) -> dict[str, object]:
 def test_pg_migrate_and_user_roundtrip() -> None:
     from octop.infra.db.migrate import run_migrations
     from octop.infra.db.pool import PostgresPool
+    from octop.infra.db.repos.agents import AgentRepo
     from octop.infra.db.repos.users import UserRepo
 
     pool = PostgresPool(_conninfo())
@@ -64,6 +65,12 @@ def test_pg_migrate_and_user_roundtrip() -> None:
         row = repo.get(uid)
         assert row is not None
         assert row.username == username
+
+        agents = AgentRepo(pool)
+        agents.create(agent_id="local", name="Local", user_id=uid)
+        agents.create(agent_id="managed", name="Managed", user_id=uid, execution_backend="managed")
+        run_migrations(pool)
+        assert agents.managed_agent_ids() == {"managed"}
     finally:
         pool.close()
 

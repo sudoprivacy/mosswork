@@ -80,7 +80,7 @@ async def canonical_chat_ws(websocket: WebSocket, agent_id: str) -> None:
         adapter = getattr(getattr(gateway, "processor", None), "execution", None)
         admissions = getattr(canonical, "admissions", None)
         backend = getattr(canonical, "backend", None)
-        guard = getattr(backend, "assert_chat_current", None)
+        guard = getattr(registry, "assert_chat_current", None)
         if (
             type(service) is not ExecutionService
             or type(admissions) is not CanonicalRunAdmissions
@@ -90,6 +90,7 @@ async def canonical_chat_ws(websocket: WebSocket, agent_id: str) -> None:
             or admissions.repo is not service.repo
             or getattr(registry, "execution", None) is not adapter
             or getattr(registry, "_managed_backend", None) is not backend
+            or not callable(getattr(backend, "assert_chat_current", None))
             or not callable(guard)
         ):
             await close()
@@ -97,11 +98,9 @@ async def canonical_chat_ws(websocket: WebSocket, agent_id: str) -> None:
         dispatcher = cast(GatewayExecution, adapter)
 
         async def current(thread: str, operation: Literal["submit", "observe", "cancel"]) -> None:
-            await principal.revalidate()
             verdict = await guard(agent_id, thread, admission=principal, operation=operation)
             if verdict is not None:
                 raise MossworkError.localized(ErrorCode.FORBIDDEN, status=403)
-            await principal.revalidate()
 
         async def send(frame: dict[str, Any], thread: str) -> None:
             await current(thread, "observe")

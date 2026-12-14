@@ -12,6 +12,19 @@ from typing import Any, Literal, Protocol
 
 from octop.infra.identity.request_principal import CanonicalAuthenticatedRequest
 
+ChatOperation = Literal["submit", "observe", "cancel"]
+
+
+class ChatAuthority(Protocol):
+    async def __call__(
+        self,
+        agent_id: str,
+        thread_id: str,
+        *,
+        admission: CanonicalAuthenticatedRequest,
+        operation: ChatOperation,
+    ) -> None: ...
+
 
 class ManagedExecutionBackend(Protocol):
     """Owner6 implements this consumer port using shared SudoCode/Nexus.
@@ -34,7 +47,7 @@ class ManagedExecutionBackend(Protocol):
         thread_id: str,
         *,
         admission: CanonicalAuthenticatedRequest,
-        operation: Literal["submit", "observe", "cancel"],
+        operation: ChatOperation,
     ) -> None:
         """Assert current original resource/action grants for the exact actor.
 

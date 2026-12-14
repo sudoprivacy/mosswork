@@ -18,6 +18,7 @@ async def test_sandbox_preflight_denial_has_failed_receipt_and_releases_thread(s
 
     pool, repo, user = setup
     registry = SimpleNamespace(
+        uses_managed_backend_for=lambda _: False,
         start=AsyncMock(side_effect=ExecutionConflict("sandbox_memory_exhausted")),
         cancel_stream=Mock(),
         _mosswork_harness_or_none=lambda _: None,
@@ -171,7 +172,10 @@ async def test_durable_call_preserves_tool_messages_and_deduplicates(setup):
         return {"ok": True}
 
     registry = SimpleNamespace(
-        call=call, cancel_stream=Mock(), _mosswork_harness_or_none=lambda _: object()
+        uses_managed_backend_for=lambda _: False,
+        call=call,
+        cancel_stream=Mock(),
+        _mosswork_harness_or_none=lambda _: object(),
     )
     server = SimpleNamespace(
         services=SimpleNamespace(thread_repo=ThreadRepo(pool)),
@@ -213,6 +217,7 @@ async def test_claimed_turn_waits_for_idle_sandbox_reclamation_before_any_model(
     call = AsyncMock(return_value={"ok": True})
     reap = AsyncMock(return_value=["old-idle-expert"])
     registry = SimpleNamespace(
+        uses_managed_backend_for=lambda _: False,
         start=start,
         call=call,
         cancel_stream=Mock(),

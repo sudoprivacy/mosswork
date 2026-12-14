@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
+from typing import Literal
 
 from octop.infra.db.pool import DatabasePool
 from octop.infra.db.repos._base import UNSET, DbRow, bool_int, map_rows, now_ts, optional_updates
@@ -121,7 +122,14 @@ class AgentRepo:
         mcp_servers: str | None = None,
         kind: str = "expert",
         creation_executor: tuple[str, str] | None = None,
+        execution_backend: Literal["managed"] | None = None,
     ) -> str:
+        if execution_backend is not None and (
+            execution_backend != "managed" or user_id is None or kind != "expert"
+        ):
+            raise ValueError("Managed execution requires an owned expert")
+        if execution_backend is not None and creation_executor is not None:
+            raise ValueError("An Agent cannot use two execution placements")
         ts = now_ts()
         agent_kind = kind if kind in {"expert", "team"} else "expert"
         with self._db.transaction() as conn:
@@ -156,6 +164,12 @@ class AgentRepo:
                     ts,
                 ),
             )
+            if execution_backend == "managed":
+                conn.execute(
+                    "INSERT INTO managed_agent_placements(agent_row_id) "
+                    "SELECT id FROM agents WHERE agent_id = ?",
+                    (agent_id,),
+                )
             if creation_executor is not None:
                 from octop.infra.db.repos.execution import ExecutionRepo
 
@@ -163,6 +177,15 @@ class AgentRepo:
                     conn, int(user_id or 0), agent_id, *creation_executor
                 )
         return agent_id
+
+    def managed_agent_ids(self) -> frozenset[str]:
+        """Read immutable provider placements before starting the dispatch loop."""
+        with self._db.connect() as conn:
+            rows = conn.execute(
+                "SELECT a.agent_id FROM managed_agent_placements m "
+                "JOIN agents a ON a.id = m.agent_row_id"
+            ).fetchall()
+        return frozenset(row["agent_id"] for row in rows)
 
     def get(self, agent_id: str) -> AgentRow | None:
         with self._db.connect() as conn:

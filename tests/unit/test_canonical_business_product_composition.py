@@ -13,6 +13,7 @@ from starlette.requests import Request
 from octop.api.app import build_app
 from octop.api.common.canonical_identity import canonical_authenticated_request
 from octop.config import MossworkConfig
+from octop.infra.db.migrate import run_migrations
 from octop.infra.db.repos.agents import AgentRepo
 from octop.infra.db.repos.execution import ExecutionRepo
 from octop.infra.db.repos.retained_cohost import RetainedCohostBindingRepo
@@ -193,6 +194,24 @@ async def queued_original(application, environment):
         carrier=carrier,
         run=run,
     )
+
+
+@pytest.mark.parametrize("watermark", [39, 45])
+async def test_upgrade_retains_native_agent_route(application, environment, watermark):
+    existing = await retained_original(application, environment)
+    repo = AgentRepo(environment.product)
+    repo.create(agent_id="local", user_id=existing.user, name="Local expert")
+    with environment.product.transaction() as conn:
+        conn.execute("DROP TABLE managed_agent_placements")
+        conn.execute("UPDATE _schema_version SET version = ?", (watermark,))
+
+    run_migrations(environment.product)
+    run_migrations(environment.product)
+
+    assert repo.managed_agent_ids() == {existing.selection.agent_id}
+    assert (
+        await existing.selections.current(existing.principal.identity.snapshot, existing.selection)
+    ).durable_session_id == "original_native_history"
 
 
 async def test_employee_discovers_only_current_original_conversations(application, environment):
