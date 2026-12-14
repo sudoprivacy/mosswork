@@ -4,9 +4,11 @@ import { useTranslation } from "react-i18next";
 import { createRuntimeTaskId } from "../../api/desktopRuntime";
 import { buildDashboardChatWsUrl } from "../../api/modules/wsChat";
 import { request } from "../../api/request";
+import { AgentPickerSelect } from "../../components/AgentSelector";
 
 interface Conversation {
   agent_id: string;
+  agent_name?: string;
   thread_id: string;
   title: string;
 }
@@ -22,7 +24,8 @@ export function CanonicalConversations() {
   const [items, setItems] = useState<Conversation[]>();
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(false);
-  const [selected, setSelected] = useState<Conversation>();
+  const [agentId, setAgentId] = useState<string>();
+  const [threadId, setThreadId] = useState<string>();
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     let active = true;
@@ -34,7 +37,7 @@ export function CanonicalConversations() {
           throw new Error("Unexpected conversation list");
         if (active) {
           setItems(result);
-          if (result.length === 1) setSelected(result[0]);
+          if (result.length === 1) setThreadId(result[0].thread_id);
         }
       })
       .catch(() => {
@@ -47,14 +50,19 @@ export function CanonicalConversations() {
       active = false;
     };
   }, [attempt]);
-  if (selected)
-    return (
-      <CurrentConversation
-        key={selected.thread_id}
-        item={selected}
-        back={() => setSelected(undefined)}
-      />
-    );
+  const agents = new Map(
+    items?.map(({ agent_id, agent_name }) => [
+      agent_id,
+      agent_name || agent_id,
+    ]),
+  );
+  const currentAgentId =
+    agentId && agents.has(agentId) ? agentId : agents.keys().next().value;
+  const conversations = items?.filter(
+    (item) => item.agent_id === currentAgentId,
+  );
+  const selected = conversations?.find((item) => item.thread_id === threadId);
+  const pickerLabel = t("agentSelector.label", "Experts");
   return (
     <Space direction="vertical">
       <Button
@@ -69,11 +77,33 @@ export function CanonicalConversations() {
       {items?.length === 0 && !error && (
         <Typography.Text>{t("canonical.noConversations")}</Typography.Text>
       )}
+      {!error && agents.size > 1 && (
+        <AgentPickerSelect
+          aria-label={pickerLabel}
+          value={currentAgentId}
+          options={Array.from(agents, ([value, label]) => ({ value, label }))}
+          onChange={(next) => {
+            setAgentId(next);
+            setThreadId(undefined);
+          }}
+        />
+      )}
       {!error &&
-        items?.map((item) => (
-          <Button key={item.thread_id} onClick={() => setSelected(item)}>
-            {item.title}
-          </Button>
+        (selected ? (
+          <CurrentConversation
+            key={selected.thread_id}
+            item={selected}
+            back={() => setThreadId(undefined)}
+          />
+        ) : (
+          conversations?.map((item) => (
+            <Button
+              key={item.thread_id}
+              onClick={() => setThreadId(item.thread_id)}
+            >
+              {item.title}
+            </Button>
+          ))
         ))}
     </Space>
   );

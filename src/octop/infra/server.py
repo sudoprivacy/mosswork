@@ -714,9 +714,7 @@ class MossworkServer:
             plugin_manager=self.plugin_manager,
             managed_backend=self._managed_backend,
             local_chat_authority=(
-                self.canonical_configuration.local_chat_authority
-                if self.canonical_configuration is not None
-                else None
+                self.canonical.local_chat_authority if self.canonical is not None else None
             ),
         )
         registry.runtime_shards = self.runtime_shards

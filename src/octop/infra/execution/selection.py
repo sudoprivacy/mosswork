@@ -7,16 +7,27 @@ port. It selects no credentials, entitlement kind, runtime, grant or engine.
 from __future__ import annotations
 
 import asyncio
+from typing import TYPE_CHECKING
 
-from octop.infra.db.repos.retained_cohost import RetainedCohostBinding, RetainedCohostBindingRepo
+from octop.infra.db.repos.retained_cohost import (
+    RetainedCohostBinding,
+    RetainedCohostBindingRepo,
+    RetainedSessionUnavailable,
+)
 from octop.infra.db.repos.retained_session_projection import (
     RetainedSessionProjection,
     RetainedSessionProjectionRepo,
     SessionProjectionUnavailable,
 )
+from octop.infra.errors import MossworkError
 from octop.infra.identity.canonical import CanonicalIdentitySnapshot
 from octop.infra.identity.projection import CanonicalLocalUserProjection
 from octop.infra.native_host.context import HostSelection
+
+if TYPE_CHECKING:
+    from octop.infra.agents.manager import AgentManager
+    from octop.infra.db.repos.threads import ChatReference, ThreadRepo
+    from octop.infra.identity.request_principal import CanonicalAuthenticatedRequest
 
 
 class ProductCohostSelections:
@@ -25,7 +36,7 @@ class ProductCohostSelections:
     ) -> None:
         self._products, self._originals = products, originals
 
-    async def for_member(self, member: CanonicalLocalUserProjection) -> list[tuple[str, str, str]]:
+    async def for_member(self, member: CanonicalLocalUserProjection) -> list[ChatReference]:
         """Find candidate product IDs. The caller must check current observation authority."""
         return await asyncio.to_thread(self._products.for_member, member)
 
@@ -97,3 +108,49 @@ class ProductCohostSelections:
             raise SessionProjectionUnavailable("Original product selection changed")
         await asyncio.to_thread(self._originals.assert_current, original)
         return original
+
+
+async def list_current_chat_references(
+    principal: CanonicalAuthenticatedRequest,
+    selections: ProductCohostSelections,
+    threads: ThreadRepo,
+    registry: AgentManager,
+) -> list[ChatReference]:
+    """Return only existing conversations the selected runtime allows observing."""
+    identity = await principal.revalidate()
+    visible = []
+
+    async def can_observe(item: ChatReference, *, managed: bool) -> bool:
+        if registry.uses_managed_backend_for(item.agent_id) != managed:
+            return False
+        try:
+            if managed:
+                await selections.current(
+                    identity.snapshot, HostSelection(item.agent_id, item.thread_id)
+                )
+            await registry.assert_chat_current(
+                item.agent_id, item.thread_id, admission=principal, operation="observe"
+            )
+            if managed:
+                await selections.current(
+                    identity.snapshot, HostSelection(item.agent_id, item.thread_id)
+                )
+        except (PermissionError, SessionProjectionUnavailable, RetainedSessionUnavailable):
+            return False
+        except MossworkError as error:
+            if error.status != 403:
+                raise
+            return False
+        return True
+
+    for item in await selections.for_member(identity.projection):
+        if await can_observe(item, managed=True):
+            visible.append(item)
+    if registry.has_local_chat_authority:
+        for item in await asyncio.to_thread(
+            threads.local_dashboard_threads, identity.projection.local_user_id
+        ):
+            if await can_observe(item, managed=False):
+                visible.append(item)
+    await principal.revalidate()
+    return visible

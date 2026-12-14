@@ -1741,6 +1741,10 @@ class AgentManager:
             self._managed_backend is not None and self._local_chat_authority is None
         )
 
+    @property
+    def has_local_chat_authority(self) -> bool:
+        return self._local_chat_authority is not None
+
     async def assert_chat_current(
         self,
         agent_id: str,

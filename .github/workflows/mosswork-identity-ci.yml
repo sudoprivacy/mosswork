@@ -175,6 +175,7 @@ jobs:
             src/components/AuthGuard.canonical.test.tsx \
             src/components/AuthGuard.humanReview.test.tsx \
             src/pages/Login/CanonicalLogin.test.tsx \
+            src/pages/Login/CanonicalConversations.test.tsx \
             src/pages/Login/Login.remember.test.tsx \
             src/pages/Login/Login.forgotPassword.test.tsx \
             --reporter=default --reporter=junit --outputFile=canonical-frontend-results.xml
