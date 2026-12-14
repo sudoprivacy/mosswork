@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { Ticket } from "lucide-react";
+import { Ticket, Wallet } from "lucide-react";
 import {
   Monitor,
   Bot,
@@ -73,11 +73,13 @@ export const SIDEBAR_NAV_KEYS = [
   "workbench",
   "remote-desktop",
   "acp",
+  "wallet",
   "admin-users",
   "models",
   "admin-storage",
   "admin-plugins",
   "admin-promos",
+  "admin-billing",
   "admin-security",
   "admin-advanced",
   "resource-monitoring",
@@ -137,6 +139,7 @@ export const SIDEBAR_GROUPED_NAV_KEYS = [
   "admin-storage",
   "admin-plugins",
   "admin-promos",
+  "admin-billing",
   "admin-security",
   "admin-advanced",
   "resource-monitoring",
@@ -175,6 +178,12 @@ export function buildNavSections(
     path: "/chat",
     icon: <Bot size={iconSize} strokeWidth={iconStroke} />,
     labelKey: "nav.chat",
+  });
+  topItems.push({
+    key: "wallet",
+    path: "/wallet",
+    icon: <Wallet size={iconSize} strokeWidth={iconStroke} />,
+    labelKey: "nav.wallet",
   });
   if (navAllowed(user, "experts")) {
     topItems.push({
@@ -359,6 +368,12 @@ export function buildNavSections(
       path: "/admin/promos",
       icon: <Ticket size={iconSize} strokeWidth={iconStroke} />,
       labelKey: "nav.adminPromos",
+    });
+    adminItems.push({
+      key: "admin-billing",
+      path: "/admin/billing",
+      icon: <Wallet size={iconSize} strokeWidth={iconStroke} />,
+      labelKey: "nav.adminBilling",
     });
   }
   if (navAllowed(user, "admin-security")) {

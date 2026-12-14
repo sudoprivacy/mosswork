@@ -31,7 +31,6 @@ from octop.infra.company_runtime.skill_services import SkillRequest, call_task_s
 from octop.infra.connectors.service import ConnectorService
 from octop.infra.credentials.broker import ScriptGrant, ServiceReply
 from octop.infra.credits.guards import guard_company_capability
-from octop.infra.credits.runtime_billing import billed_stream
 from octop.infra.db.repos.company_runtime import RuntimeConflict
 from octop.infra.error_diagnostics import log_exception
 from octop.infra.utils.asyncio import offload
@@ -391,7 +390,8 @@ async def model_service(
 ) -> AsyncIterator[CompanyRuntimeService]:
     await svc.task(task_id, active=True)
     # Admission completes before the response sends HTTP headers.
-    async with billed_stream(svc.services.db, svc.owner, body.model):
+    async with svc.reserve_model(body.model_dump()) as hold_id:
+        svc.model_hold_id = hold_id
         yield svc
 
 
@@ -414,7 +414,7 @@ async def model(
         emitted = False
         try:
             async for chunk in bounded_stream(
-                svc.admitted_model(task_id, body.model_dump()),
+                svc.admitted_model(task_id, body.model_dump(), hold_id=svc.model_hold_id),
                 stage="model.server",
                 first=210,
                 idle=120,

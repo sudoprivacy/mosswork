@@ -9,7 +9,7 @@ import logging
 import time
 import uuid
 from collections.abc import AsyncGenerator, AsyncIterator
-from contextlib import aclosing, suppress
+from contextlib import AbstractAsyncContextManager, aclosing, suppress
 from importlib.metadata import version
 from typing import Any
 
@@ -27,6 +27,7 @@ from octop.infra.company_runtime.compatibility import validated_snapshot
 from octop.infra.company_runtime.model_context import model_token_limits
 from octop.infra.credits.billing import settle_usage
 from octop.infra.credits.guards import desktop_capabilities, visible_event_tools
+from octop.infra.credits.holds import mark_settlement_failed, settle_hold
 from octop.infra.credits.runtime_billing import billed_stream
 from octop.infra.db.repos.company_runtime import CompanyRuntimeRepo, RuntimeConflict, encode
 from octop.infra.db.repos.execution import ExecutionConflict
@@ -150,6 +151,7 @@ def _known_model_failure(exc: BaseException) -> dict[str, Any] | None:
 
 class CompanyRuntimeService:
     def __init__(self, server: Any, identity: dict[str, Any]) -> None:
+        self.model_hold_id: int | None = None
         self.server = server
         self.services = server.services
         self.identity = identity
@@ -601,13 +603,27 @@ class CompanyRuntimeService:
 
     async def model(self, task_id: str, body: dict[str, Any]) -> AsyncIterator[str]:
         async with (
-            billed_stream(self.services.db, self.owner, body["model"]),
-            aclosing(self.admitted_model(task_id, body)) as stream,
+            self.reserve_model(body) as hold,
+            aclosing(self.admitted_model(task_id, body, hold_id=hold)) as stream,
         ):
             async for chunk in stream:
                 yield chunk
 
-    async def admitted_model(self, task_id: str, body: dict[str, Any]) -> AsyncGenerator[str]:
+    def reserve_model(self, body: dict[str, Any]) -> AbstractAsyncContextManager[int | None]:
+        prompt = json.dumps([body.get("messages", []), body.get("tools", [])], ensure_ascii=False)
+        return billed_stream(
+            self.services.db,
+            self.owner,
+            body["model"],
+            prompt_tokens=max(1, len(prompt) // 4),
+            max_output_tokens=int(
+                body.get("max_tokens") or body.get("max_completion_tokens") or 1024
+            ),
+        )
+
+    async def admitted_model(
+        self, task_id: str, body: dict[str, Any], *, hold_id: int | None = None
+    ) -> AsyncGenerator[str, None]:
         task = await self.task(task_id, active=True)
         snapshot = json.loads(task["expert_json"])
         ref = body["model"]
@@ -768,6 +784,7 @@ class CompanyRuntimeService:
                     thread_id=task["thread_id"],
                     model=ref,
                     source="company_runtime",
+                    credit_hold_id=hold_id,
                     input_tokens=usage["input_tokens"],
                     output_tokens=usage["output_tokens"],
                     uncached_input_tokens=usage["uncached_input_tokens"],
@@ -777,12 +794,19 @@ class CompanyRuntimeService:
                     **({"execution_id": shared["run_id"]} if shared is not None else {}),
                 )
                 try:
-                    await offload(
-                        settle_usage,
-                        self.services.db,
-                        usage_log_id=int(usage_id),
-                    )
-                except Exception:
+                    if hold_id is None:
+                        await offload(settle_usage, self.services.db, usage_log_id=int(usage_id))
+                    elif succeeded or usage["total_tokens"]:
+                        await offload(settle_hold, self.services.db, hold_id, usage, int(usage_id))
+                except Exception as exc:
+                    if hold_id is not None:
+                        await offload(
+                            mark_settlement_failed,
+                            self.services.db,
+                            hold_id,
+                            usage=usage,
+                            error=str(exc),
+                        )
                     logger.error(
                         "credit settlement failed user_id=%s usage_log_id=%s model=%s",
                         self.owner,

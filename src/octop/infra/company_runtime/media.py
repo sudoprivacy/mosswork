@@ -151,6 +151,9 @@ async def _generate(
             }
         )
     payload = {"status": "completed", "operation_id": operation, "artifacts": artifacts}
+    if kind == "video":
+        actual = getattr(result, "duration", None)
+        payload["duration"] = int(actual if actual is not None else body.get("duration") or 5)
     await offload(svc.repo.finish_operation, task_id, operation, payload)
     return payload
 
