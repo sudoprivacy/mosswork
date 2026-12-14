@@ -16,6 +16,12 @@ from typing import TYPE_CHECKING, Any, Literal, NoReturn, SupportsIndex
 from acp.connection import Connection, StreamDirection, StreamEvent
 from acp.exceptions import RequestError
 from moss_harness.acp.attention import OrderedAttentionProjection
+from moss_harness.acp.interactions import (
+    InteractionDecision,
+    InteractionResult,
+    InteractionSnapshot,
+    OrderedInteractionProjection,
+)
 from moss_harness.acp.peer_arrival import PeerArrival
 from moss_harness.acp.runtime_status import supports_engine_observation
 
@@ -28,7 +34,11 @@ from .context import (
     TrustedHostContext,
     _require_completion,
 )
-from .inputs import NativeInputContext, NativeInputSubmission, OrderedInputProjection
+from .inputs import (
+    NativeInputContext,
+    NativeInputSubmission,
+    OrderedInputProjection,
+)
 
 if TYPE_CHECKING:
     from octop.infra.db.repos.retained_ontology import RetainedOntologyBinding
@@ -39,6 +49,9 @@ if TYPE_CHECKING:
 UpdateSink = Callable[[str, dict[str, Any]], Awaitable[None]]
 InputLifecycleSink = Callable[[HostBinding, dict[str, Any]], Awaitable[None]]
 _INPUT_METHOD = "_sudocode/session/input"
+_INTERACTION_METHOD = "_sudocode/session/interactions"
+_INTERACTION_UPDATE = "_sudocode/session/interactions_update"
+_INTERACTION_READ = "session_interaction_read"
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -70,6 +83,7 @@ class AcpFailureReceipt:
     input_acceptance: NativeInputSubmission | None = None
     input_context: NativeInputContext | None = None
     input_lifecycle_update: dict[str, Any] | None = None
+    interaction_decision: InteractionDecision | None = None
 
     def __reduce_ex__(self, protocol: SupportsIndex) -> NoReturn:
         raise TypeError("ACP failure receipts are controller-private")
@@ -127,6 +141,10 @@ class CohostAcpSession:
         self._native_delivery = False
         self._attention_supported = False
         self._attention = OrderedAttentionProjection()
+        self._interactions_supported = False
+        self._interactions_enabled = False
+        self._interactions = OrderedInteractionProjection(self.session_id)
+        self._interaction_lock = asyncio.Lock()
         self._legacy_prompt_used = False
         self._inputs = OrderedInputProjection(host.binding)
         self._context_input: ContextVar[NativeInputContext | None] = ContextVar(
@@ -148,6 +166,22 @@ class CohostAcpSession:
                 and not isinstance(request_id, bool)
             ):
                 self._request_ids[method] = request_id
+        elif event.message.get("method") == _INTERACTION_UPDATE:
+            if not self._inputs.interactions:
+                return
+            try:
+                params = event.message.get("params")
+                if (
+                    not self._interactions_supported
+                    or not isinstance(params, dict)
+                    or params.get("sessionId") != self.session_id
+                ):
+                    raise HostUnavailable("Foreign native interaction stream")
+                self._interactions.observe(params.get("snapshot"))
+            except Exception:
+                self._interactions.invalidate()
+                self._ready = False
+                self._host.close()
         elif event.message.get("method") == "_sudocode/session/attention_update":
             try:
                 params = event.message.get("params")
@@ -218,7 +252,14 @@ class CohostAcpSession:
         request_id = self._request_ids.get(method) if method else None
         rejection = None
         if (
-            phase in {"initialize", "load", "prompt", "input_submit"}
+            phase
+            in {
+                "initialize",
+                "load",
+                "prompt",
+                "input_submit",
+                "interaction_control",
+            }
             and isinstance(error, RequestError)
             and request_id is not None
         ):
@@ -295,6 +336,9 @@ class CohostAcpSession:
                 raise HostUnavailable("The original engine lacks required ACP capabilities")
             self._attention_supported = supports_engine_observation(
                 initialized.get("_meta"), "attention"
+            )
+            self._interactions_supported = supports_engine_observation(
+                initialized.get("_meta"), "interactions"
             )
             phase, method = "pre_load", None
             await host.check_ready("session_load", resource_ref, preparing_load=True)
@@ -431,6 +475,7 @@ class CohostAcpSession:
                 "session/update",
                 "_sudocode/session/input_update",
                 "_sudocode/session/attention_update",
+                _INTERACTION_UPDATE,
             }
             and notification
         ):
@@ -439,7 +484,9 @@ class CohostAcpSession:
                     self._closed
                     or not isinstance(params, dict)
                     or params.get("sessionId") != self.session_id
-                    or not isinstance(params.get("update"), dict)
+                    or not isinstance(
+                        params.get("snapshot" if method == _INTERACTION_UPDATE else "update"), dict
+                    )
                 ):
                     raise HostUnavailable("ACP update does not belong to the original session")
                 if (
@@ -451,7 +498,12 @@ class CohostAcpSession:
                 await self._host.check_current()
                 if self._closed:
                     raise HostUnavailable("ACP update was withdrawn")
-                if method == "_sudocode/session/attention_update":
+                if method == _INTERACTION_UPDATE:
+                    if self._inputs.interactions:
+                        await self._interactions.deliver_current(
+                            params["snapshot"]["revision"], self._publish_interactions
+                        )
+                elif method == "_sudocode/session/attention_update":
                     # Parsed wire order owns this projection. A delayed async
                     # handler may not put an older request back on screen.
                     snapshot = self._attention.snapshot
@@ -584,6 +636,118 @@ class CohostAcpSession:
 
         return record
 
+    async def _publish_interactions(self, snapshot: InteractionSnapshot) -> None:
+        # A grant may change while a notification waits behind a slow UI sink.
+        try:
+            await self._host.check_ready(_INTERACTION_READ, self._resource_ref)
+        except PermissionError:
+            return
+        self._check_ready()
+        await self._on_update(_INTERACTION_UPDATE, snapshot.model_dump(mode="json"))
+
+    async def enable_interactions(self) -> InteractionSnapshot:
+        """Select native v1 before work; the existing lifecycle writer is required.
+
+        The installed writer/context provider must accept the original engine's
+        structured interaction source and correlate it with the original pending
+        input. This method creates no input IDs, records or human grants.
+        """
+        async with self._prompt_lock:
+            self._check_ready()
+            if not self._interactions_enabled:
+                if not self._interactions_supported or self._on_input_lifecycle is None:
+                    raise HostUnavailable(
+                        "Native interactions and their lifecycle recorder are required"
+                    )
+                if self._legacy_prompt_used or self._native_delivery:
+                    raise HostUnavailable("Select native interactions before the first chat input")
+                result = await self._interaction_request(
+                    {"action": "configure", "enabled": True}, "session_interaction_configure"
+                )
+                self._interactions_enabled = True
+                return self._interactions.parse(result)
+        return await self.interaction_snapshot()
+
+    async def interaction_snapshot(self) -> InteractionSnapshot:
+        result = await self._interaction_request({"action": "snapshot"}, _INTERACTION_READ)
+        return self._interactions.parse(result)
+
+    async def reply_interaction(
+        self, interaction_id: str, revision: int, reply: object
+    ) -> InteractionSnapshot:
+        """Send one explicit answer with its original identity, independently of chat."""
+        decision = InteractionDecision.model_validate(
+            {"interaction_id": interaction_id, "revision": revision, "reply": reply}
+        )
+        result = await self._interaction_request(
+            {"action": "reply", **decision.model_dump(mode="json")},
+            "session_interaction_reply",
+            decision=decision,
+        )
+        return self._interactions.parse(result)
+
+    async def interaction_result(self, interaction_id: str) -> InteractionResult:
+        if not isinstance(interaction_id, str) or not interaction_id:
+            raise ValueError("Require the original interaction identity")
+        result = await self._interaction_request(
+            {"action": "result", "interaction_id": interaction_id}, _INTERACTION_READ
+        )
+        return InteractionResult.model_validate(result)
+
+    async def _interaction_request(
+        self, action: dict[str, Any], operation: str, *, decision: InteractionDecision | None = None
+    ) -> dict[str, Any]:
+        # Serialize only interaction controls. Never hold the chat lock while
+        # waiting for a human reply or its durable storage acknowledgement.
+        async with self._interaction_lock:
+            connection = self._check_ready()
+            if not self._interactions_supported or (
+                not self._interactions_enabled and action["action"] != "configure"
+            ):
+                raise HostUnavailable("Native interactions have not been selected")
+            phase, attempted = "interaction_admission", False
+            self._request_ids.pop(_INTERACTION_METHOD, None)
+            try:
+                if operation != _INTERACTION_READ:
+                    # Configure and reply both return the entire session snapshot.
+                    await self._host.check_ready(_INTERACTION_READ, self._resource_ref)
+                await self._host.check_ready(operation, self._resource_ref)
+                self._check_ready()
+                if action["action"] == "configure":
+                    # A restored answer can request context before the RPC returns.
+                    self._native_delivery = True
+                    self._inputs.interactions = True
+                phase, attempted = "interaction_control", True
+                result = await connection.send_request(
+                    _INTERACTION_METHOD, {"sessionId": self.session_id, **action}
+                )
+                phase = "interaction_result"
+                if action["action"] == "result":
+                    record = InteractionResult.model_validate(result)
+                    if record.request_id != action["interaction_id"]:
+                        raise HostUnavailable("Foreign interaction execution result")
+                else:
+                    self._interactions.parse(result)
+                await self._host.check_ready(_INTERACTION_READ, self._resource_ref)
+                self._check_ready()
+                return copy.deepcopy(result)
+            except (Exception, asyncio.CancelledError) as error:
+                receipt = replace(
+                    self._failure(phase, _INTERACTION_METHOD, error, possibly_sent=attempted),
+                    interaction_decision=decision,
+                )
+                # Stale/conflicting replies are normal engine rejections; they
+                # must not disable unrelated chat. An uncertain write is never
+                # retried or converted to a different request on this connection.
+                if attempted and (receipt.outcome != "rejected" or action["action"] == "configure"):
+                    self._ready = False
+                    self._inputs.invalidate()
+                    self._interactions.invalidate()
+                if isinstance(error, asyncio.CancelledError):
+                    raise AcpRequestCancelled(receipt) from None
+                failure = AcpOutcomeUnknown if receipt.outcome == "unknown" else AcpRequestFailed
+                raise failure("Original native interaction control failed", receipt) from None
+
     async def submit_input(
         self, client_id: str, text: str, *, delivery: Literal["steer", "queue"]
     ) -> NativeInputSubmission:
@@ -625,7 +789,9 @@ class CohostAcpSession:
                     },
                 )
                 phase = "input_result"
-                accepted = NativeInputSubmission.parse(client_id, result)
+                accepted = NativeInputSubmission.parse(
+                    client_id, result, interactions=self._inputs.interactions
+                )
                 # The receipt may predate newer state notifications. Never feed
                 # it back as the current wire projection or wait for commit here.
                 await self._host.check_current()
@@ -703,6 +869,7 @@ class CohostAcpSession:
     async def close(self) -> None:
         """Withdraw context and close RPC tasks; native cleanup stays with its owner."""
         self._attention.invalidate()
+        self._interactions.invalidate()
         self._input_epoch += 1
         self._inputs.invalidate()
         self._ready = False

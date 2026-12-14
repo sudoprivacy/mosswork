@@ -45,6 +45,7 @@ class InputPeer(Peer):
         self.committed = False
         self.context_replies = []
         self.during_context = None
+        self.expected_content = [{"type": "text", "text": "原始输入 🧩"}]
 
     async def update(self, update):
         await self.connection.send_notification(
@@ -60,7 +61,7 @@ class InputPeer(Peer):
             "sessionId": BINDING.native.durable_session_id,
             "action": "submit",
             "clientId": "original-client",
-            "content": [{"type": "text", "text": "原始输入 🧩"}],
+            "content": self.expected_content,
             "delivery": "queue",
         }
         if self.baseline:
