@@ -133,7 +133,7 @@ sudo ss -lnt
 | `docker info --format` | 按给定模板只显示需要的 Docker 字段。第一次读平台和限额能力，第二次读 Docker 镜像与卷所在的数据目录。 |
 | `docker compose version` | 应打印 Compose v2 的版本号。缺少插件时先为目标机安装 Compose v2。 |
 | `df -h /data` | `-h` 用易读单位显示容量。将路径换成实际数据盘、上传目录以及上一步查出的 Docker 数据目录，核对各自的 `Avail`。 |
-| `ip -4 addr show`、`ss -lnt` | `-4` 只列 IPv4。对 `ss`，`-l` 表示监听，`-n` 显示数字端口，`-t` 只看 TCP。新站预留的 IP 必须属于该机，预留端口应可绑定。 |
+| `ip -4 addr show`、`ss -lnt` | `-4` 只列 IPv4。对 `ss`，`-l` 表示监听，`-n` 显示数字端口，`-t` 只看 TCP。确认其他机器能访问配置的私网地址，并为同机每个监听端口留出位置。 |
 
 <a id="unpack"></a>
 
@@ -199,14 +199,16 @@ WORKERS='[{"id":"worker-a","ip":"192.168.10.10","port":18088,"slots":2},{"id":"w
 | --- | --- |
 | `SITE_ID`、`DATA_ROOT` | 全站使用同一站点 ID。`DATA_ROOT=` 留空时解析为各机安装目录下的 `data/`，默认 `/data/moss-server/data`。自定义数据盘填写专用绝对路径，新站从空目录开始。 |
 | `PUBLIC_URL`、`CONTROL_URL`、`EDGE_IP` | PUBLIC_URL 供员工登录，CONTROL_URL 供 Worker 注册，两者都到 A 的 `EDGE_IP`，分别使用 8080、8091。B 必须能访问 A 的节点入口。 |
-| `PG_ENDPOINT`、`IM_ENDPOINT` | 本例都在 A，分别监听 5432、8090。允许执行机连接。 |
-| `WEB_ENDPOINT`、`CONTROL_ENDPOINT` | 本例都在 A，分别监听 18080、18081，由 Edge 转发。Web 也直接连接 Control。四个端点都写私网 IPv4 和端口。 |
+| `PG_ENDPOINT`、`IM_ENDPOINT` | 填应用和执行机可达的私网 IP 和端口。自部署 PG 和通信服务在本例分别发布为 `5432:5432`、`8090:8090`。客户提供的 PG 由 DBA 管理监听和访问范围。 |
+| `WEB_ENDPOINT`、`CONTROL_ENDPOINT` | 填 Edge 能访问的私网 IPv4 和端口。本例生成 `18080:8088`（Web）和 `18081:8088`（Control）。Web 通过完整的 `CONTROL_ENDPOINT` 访问 Control。 |
 | `WORKERS` | `id` 对应部署参数和节点包名，`ip` 是节点本机私网地址，`port` 是 Web 必须能访问的监听端口，`slots` 是本节点的任务及沙箱槽位。相同端口可用于不同主机。 |
 | `RESOURCE_PROFILE` | 按站点可用资源选择 `4g`、`8g` 或 `16g`。本例用 `4g`，每个节点声明 2 个槽位。 |
 
 样例使用 HTTP，可以直接进行 1.4。使用 HTTPS 的站点先完成下方证书配置。配置字段的完整格式和可选项见[架构说明](架构说明.md#站点配置与网络方向)。
 
 #### 使用 HTTPS 时准备证书
+
+Web、Control、通信和自部署 PG 的 Docker 映射均为 `宿主端口:容器端口`，发布范围遵循 Docker 宿主机的默认设置。Edge 和 Worker 用宿主机网络，在本机全部 IPv4 接口监听配置的端口。同一台机器上的角色必须使用不同端口。请按调用方限制端口的入站网段，尤其是数据库、Control 和 Worker。跨机通信、Edge 转发和 Worker 来源校验继续使用配置中的实际地址。
 
 员工和 Control 入口可独立选 HTTP 或 HTTPS。受控内网可设 `PUBLIC_URL=http://192.168.10.10:8080`、`CONTROL_URL=http://192.168.10.10:8091`，两个入口均无需证书。HTTP 明文传输凭据。Control 使用 HTTP 域名时，Worker 固定连接已签发的 `EDGE_IP` 并保留 URL 的 Host。
 
@@ -700,6 +702,8 @@ sudo "$ROOT/deploy.sh" --install-dir "$ROOT" --role worker --node "$NODE"
 4. 在管理页刷新，核对每台 Worker 的集合摘要、实际插件摘要和加载结果，再让每个节点上的专家调用该插件。旧集合保存于节点应用目录的 `plugin-releases/`；需要回退时，使用上一份已核验的交付目录及其摘要，重复应用和启动步骤。已采用集合的单 Worker 站点也沿用此流程。
 
 ### 在维护窗口内升级三台主机
+
+升级后，自部署 PG、通信、Control 和 Web 都按端口发布，Edge 和 Worker 在宿主机所有 IPv4 接口监听。请在各机核对其他网卡上的同端口占用和入站规则。员工继续使用 `PUBLIC_URL` 登录。用 `sudo docker compose --project-directory /data/moss-server port web 8088` 查看 Web 的实际映射，自定义安装时替换目录。用 `sudo ss -lntp` 核对 Edge 和 Worker 的监听。
 
 把同一份新包和校验文件交给三台机器。例如将 `NEXT=/srv/delivery/moss-server-v0.0.18-linux-amd64.tar.gz` 设为各机实际路径，在该目录执行 `sha256sum -c "${NEXT##*/}.sha256"`。先记录原员工、专家 ID、旧会话及工作区标记文件的摘要。
 
