@@ -71,6 +71,7 @@ elif 'init' in args:
         directory=install,
         script=None,
         source=bundle,
+        bind=None,
     ):
         if script:
             command = ["bash", str(directory / script)]
@@ -85,6 +86,8 @@ elif 'init' in args:
             ]
             if upgrade:
                 command.append("--upgrade")
+            if bind is not None:
+                command.extend(["--bind", bind])
         return subprocess.run(
             command,
             env={**env, "DEPLOY_TEST_FAILURE": failure},
@@ -156,6 +159,30 @@ def test_failed_first_install_resumes_without_rotating_keys(shell_deployment, fa
     assert result.returncode == 0, result.stderr
     assert (install / "data/secrets/im_identity").read_bytes() == key
     assert sum("init" in call for call in calls()) == 1
+
+
+@pytest.mark.parametrize(
+    ("bind", "configured", "expected"),
+    [
+        ("10.23.45.67", "", "10.23.45.67"),
+        ("172.31.0.2", "", "172.31.0.2"),
+        ("192.168.1.2", "", "192.168.1.2"),
+        ("0.0.0.0", "", ""),
+        ("127.0.0.1", "", ""),
+        ("172.32.0.2", "", ""),
+        ("10.23.45.67", "console.example.test", "console.example.test"),
+    ],
+)
+def test_first_install_persists_lan_host(shell_deployment, bind, configured, expected):
+    install, run, _ = shell_deployment
+    install.mkdir(parents=True)
+    (install / ".env").write_text(f"MOSSWORK_ENTERPRISE_LAN_HOST={configured}\n")
+    result = run(bind=bind)
+    assert result.returncode == 0, result.stderr
+    config = (install / ".env").read_text().splitlines()
+    assert [line for line in config if line.startswith("MOSSWORK_ENTERPRISE_LAN_HOST=")] == (
+        [f"MOSSWORK_ENTERPRISE_LAN_HOST={expected}"] if expected else []
+    )
 
 
 def test_upgrade_checks_database_and_only_commits_after_health(shell_deployment):
