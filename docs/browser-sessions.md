@@ -31,6 +31,17 @@ flowchart LR
 The viewer may run in any supported local browser. Viewing a cloud Chrome
 session does not require Chrome or an extension on the user's device.
 
+## Prometheus monitoring
+
+The server operator may set `MOSSWORK_MONITORING_PROMETHEUS_URL` to the
+dedicated Prometheus HTTP origin reachable from the Mosswork server. The
+monitoring address on Mosswork is `/monitoring`. Open it in the browser
+workbench, add it to the existing bookmarks, or open it in a local browser.
+An administrator grants **View monitoring** to individual Users or includes it
+in a role template. The monitoring browser uses its own Mosswork sign-in.
+Mosswork checks current permissions on each page and query request. The
+monitoring grant covers read access to all metrics in the configured instance.
+
 ## Execution and display matrix
 
 Execution mode and viewing surface are separate choices.
