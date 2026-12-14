@@ -19,6 +19,7 @@ from octop.config import DatabaseConfig, MossworkConfig, load_config
 from octop.infra.db.rebind import rebind_control_plane
 from octop.infra.errors import MossworkError
 from octop.infra.execution.composition import CanonicalProductConfiguration
+from octop.infra.execution.dashboard_authority import DashboardChatAuthority
 from octop.infra.execution.service import current_execution
 from octop.infra.identity.request_principal import authenticate
 from octop.infra.server import MossworkServer
@@ -260,6 +261,22 @@ async def start(configuration, home):
     server = MossworkServer(home, canonical_configuration=configuration)
     await server.start()
     return server
+
+
+async def test_mixed_chat_boot_connects_product_authority_to_agent_manager(
+    configuration, isolated_boot
+):
+    configuration = replace(configuration, enable_local_dashboard_chat=True)
+    server = await start(configuration, isolated_boot)
+    try:
+        bound = server.canonical
+        manager = server.app_runtime.agent_registry
+        assert isinstance(bound.local_chat_authority, DashboardChatAuthority)
+        assert manager._local_chat_authority is bound.local_chat_authority
+        assert manager._managed_backend is bound.backend
+        assert manager._harness_manager is not None
+    finally:
+        await server.stop()
 
 
 async def test_actual_boot_wires_one_bundle_pool_queue_and_private_actor(
