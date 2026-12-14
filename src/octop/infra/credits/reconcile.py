@@ -94,11 +94,15 @@ def _report(
             if ledger_limit is None
             else "ORDER BY created_at DESC,id DESC LIMIT ?"
         )
+        direction = "ASC" if ledger_limit is None else "DESC"
         query_params = params if ledger_limit is None else [*params, max(1, ledger_limit)]
         ledger = [
             dict(r)
             for r in conn.execute(
-                f"SELECT * FROM credit_ledger WHERE {window} {order}", query_params
+                f"""SELECT l.*, COALESCE(NULLIF(u.display_name, ''),u.username) AS user_name, u.phone AS user_phone
+                    FROM (SELECT * FROM credit_ledger WHERE {window} {order}) l
+                    LEFT JOIN users u ON u.id=l.user_id ORDER BY l.created_at {direction},l.id {direction}""",
+                query_params,
             ).fetchall()
         ]
         sms = _sms_delivery(conn, campaign_id, start, end)

@@ -1764,7 +1764,11 @@ export default function UsersListPanel() {
           display_name: values.display_name?.trim() || null,
           email: values.email?.trim() || null,
           role: values.role,
-          permissions: values.role === "admin" ? [] : values.permissions ?? [],
+          permissions: editTarget.promo_registered
+            ? undefined
+            : values.role === "admin"
+            ? []
+            : values.permissions ?? [],
           role_name: values.role_name?.trim() || null,
           knowledge_base_ids:
             values.role === "admin" ? undefined : knowledgeIds ?? undefined,
@@ -2620,10 +2624,20 @@ export default function UsersListPanel() {
               className={`${styles.permAdminHint} ${styles.permSectionHint}`}
             >
               <CircleHelp size={15} strokeWidth={2} />
-              <span>{t("adminUsers.permEditHint")}</span>
+              <span>
+                {editTarget?.promo_registered
+                  ? t("promos.inheritedRole", {
+                      role: editTarget.role_name || editTarget.role,
+                    })
+                  : t("adminUsers.permEditHint")}
+              </span>
             </div>
             <UserRoleField
-              roles={userRoles}
+              roles={
+                editTarget?.promo_registered
+                  ? userRoles.filter((role) => role.can_grant_on_claim)
+                  : userRoles
+              }
               workspaceRootAllowed={workspaceRootAllowed}
               confirmOverwrite
               actorIsAdmin={actorIsAdmin}
@@ -2655,6 +2669,7 @@ export default function UsersListPanel() {
             >
               {({ getFieldValue }) => {
                 const isAdminRole = getFieldValue("role") === "admin";
+                if (editTarget?.promo_registered) return null;
                 if (isAdminRole) {
                   return (
                     <div className={styles.permAdminHint}>

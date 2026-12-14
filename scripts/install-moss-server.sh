@@ -3,12 +3,16 @@ set -euo pipefail
 
 release_tag="${MOSSWORK_RELEASE_TAG:-@@MOSSWORK_RELEASE_TAG@@}"
 offline_dir=
+mode=full
 arguments=()
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --version)
       [[ $# -ge 2 ]] || { echo '--version requires a tag' >&2; exit 1; }
       release_tag="$2"; shift 2 ;;
+    --service-only|--clients-only)
+      [ "$mode" = full ] || { echo 'Choose one component mode.' >&2; exit 1; }
+      mode=${1#--}; arguments+=("$1"); shift ;;
     --offline)
       offline_dir=.; shift ;;
     --offline-dir|--local-dir)
@@ -25,6 +29,8 @@ No Python, Node or package manager is needed on the deployment host.
   --port PORT          Published port (new installation: 8088)
   --socket PATH        Local Docker socket (default: /var/run/docker.sock)
   --upgrade            Upgrade an existing installation; retain data and keys
+  --service-only       Deploy services without desktop clients
+  --clients-only       Publish clients to an existing installation without restarting services
   --offline            Use release files from the current directory
   --offline-dir PATH    Use release files from PATH; --local-dir is an alias
                         Put the deployment archive and SHA256SUMS.txt there.
@@ -40,7 +46,9 @@ done
 [[ "$(uname -s)" == Linux && "$(id -u)" == 0 ]] || {
   echo 'Run on the Linux Docker host with sudo bash.' >&2; exit 1;
 }
-for tool in tar sha256sum docker; do
+required=(tar sha256sum)
+[ "$mode" = clients-only ] || required+=(docker)
+for tool in "${required[@]}"; do
   command -v "$tool" >/dev/null || { echo "Missing required tool: $tool" >&2; exit 1; }
 done
 if [ -z "$offline_dir" ]; then
@@ -49,8 +57,10 @@ else
   [ -d "$offline_dir" ] || { echo "Offline directory does not exist: $offline_dir" >&2; exit 1; }
   offline_dir=$(CDPATH='' cd -- "$offline_dir" && pwd)
 fi
-docker info >/dev/null
-docker compose version >/dev/null
+if [ "$mode" != clients-only ]; then
+  docker info >/dev/null
+  docker compose version >/dev/null
+fi
 
 case "$(uname -m)" in
   x86_64|amd64) image_arch=amd64 ;;
@@ -93,7 +103,7 @@ if [ -n "$offline_dir" ]; then
       exit 1
     }
   done
-  if [ ! -f "$asset_dir/$images" ] && [ ! -f "$asset_dir/$images.parts" ]; then
+  if [ "$mode" != clients-only ] && [ ! -f "$asset_dir/$images" ] && [ ! -f "$asset_dir/$images.parts" ]; then
     echo "Offline image archive not found; using already-loaded Docker images: $images" >&2
   fi
 else
@@ -116,11 +126,11 @@ verify_checksum() {
     exit 1
   fi
 }
-if [ -z "$offline_dir" ] && [ -z "$(expected_checksum "$images.parts")" ]; then
+if [ "$mode" != clients-only ] && [ -z "$offline_dir" ] && [ -z "$(expected_checksum "$images.parts")" ]; then
   curl --fail --silent --show-error --location --retry 3 "$base/$images" -o "$asset_dir/$images"
 fi
 verify_checksum "$asset"
-if [ -n "$(expected_checksum "$client_updates")" ]; then
+if [ "$mode" != service-only ] && { [ "$mode" = clients-only ] || [ -n "$(expected_checksum "$client_updates")" ]; }; then
   if [ -z "$offline_dir" ]; then
     curl --fail --silent --show-error --location --retry 3 "$base/$client_updates" \
       -o "$download_dir/$client_updates"
@@ -129,8 +139,20 @@ if [ -n "$(expected_checksum "$client_updates")" ]; then
     exit 1
   fi
 fi
-if [ -f "$asset_dir/$client_updates" ]; then
+if [ "$mode" != service-only ] && [ -f "$asset_dir/$client_updates" ]; then
   verify_checksum "$client_updates"
+fi
+tar -xzf "$asset_dir/$asset" -C "$download_dir"
+if [ -n "$(expected_checksum CLIENT-SHA256.txt)" ]; then
+  verify_checksum CLIENT-SHA256.txt
+  export MOSSWORK_INSTALL_CLIENT_CHECKSUMS="$asset_dir/CLIENT-SHA256.txt"
+else
+  unset MOSSWORK_INSTALL_CLIENT_CHECKSUMS
+fi
+if [ "$mode" = clients-only ]; then
+  tar -xzf "$asset_dir/$client_updates" -C "$download_dir"
+  bash "$download_dir/moss-server/deploy.sh" --version "$release_tag" "${arguments[@]}"
+  exit
 fi
 if [ -n "$(expected_checksum "$images.parts")" ] && { [ -z "$offline_dir" ] || compgen -G "$asset_dir/$images.part*" >/dev/null; }; then
   if [ -z "$offline_dir" ]; then
@@ -147,7 +169,6 @@ if [ -n "$(expected_checksum "$images.parts")" ] && { [ -z "$offline_dir" ] || c
     verify_checksum "$part"
     cat "$asset_dir/$part" >> "$download_dir/joined-images.tar.gz"
   done
-  docker image load --input "$download_dir/joined-images.tar.gz"
 elif [ -f "$asset_dir/$images" ]; then
   verify_checksum "$images"
 fi
@@ -155,16 +176,38 @@ if [ -n "$(expected_checksum "$database_image")" ]; then
   if [ -z "$offline_dir" ]; then
     curl --fail --silent --show-error --location --retry 3 "$base/$database_image" -o "$asset_dir/$database_image"
   fi
-  if [ -f "$asset_dir/$database_image" ]; then
-    verify_checksum "$database_image"
-    docker image load --input "$asset_dir/$database_image"
-  fi
 fi
-if [ -f "$asset_dir/$images" ]; then
+if [ -f "$asset_dir/$database_image" ]; then
+  verify_checksum "$database_image"
+fi
+if [ -n "$(expected_checksum IMAGE-IDS.txt)" ]; then
+  verify_checksum IMAGE-IDS.txt
+  while read -r ref expected; do
+    if [[ "$ref" == postgres:* ]]; then
+      [ ! -f "$asset_dir/$database_image" ] || continue
+    elif [ -f "$download_dir/joined-images.tar.gz" ] || [ -f "$asset_dir/$images" ]; then
+      continue
+    fi
+    actual=$(docker image inspect --format '{{.Id}}' "$ref" 2>/dev/null || true)
+    [ "$actual" = "$expected" ] || { echo "Missing or mismatched Docker image: $ref ($expected)" >&2; exit 1; }
+  done < "$asset_dir/IMAGE-IDS.txt"
+fi
+if [ -f "$asset_dir/$database_image" ]; then
+  docker image load --input "$asset_dir/$database_image"
+fi
+if [ -f "$download_dir/joined-images.tar.gz" ]; then
+  docker image load --input "$download_dir/joined-images.tar.gz"
+elif [ -f "$asset_dir/$images" ]; then
   docker image load --input "$asset_dir/$images"
 fi
-tar -xzf "$asset_dir/$asset" -C "$download_dir"
-if [ -f "$asset_dir/$client_updates" ]; then
+if [ -n "$(expected_checksum IMAGE-IDS.txt)" ]; then
+  verify_checksum IMAGE-IDS.txt
+  while read -r ref expected; do
+    actual=$(docker image inspect --format '{{.Id}}' "$ref" 2>/dev/null || true)
+    [ "$actual" = "$expected" ] || { echo "Missing or mismatched Docker image: $ref ($expected)" >&2; exit 1; }
+  done < "$asset_dir/IMAGE-IDS.txt"
+fi
+if [ "$mode" != service-only ] && [ -f "$asset_dir/$client_updates" ]; then
   tar -xzf "$asset_dir/$client_updates" -C "$download_dir"
 fi
 bash "$download_dir/moss-server/deploy.sh" --version "$release_tag" "${arguments[@]+"${arguments[@]}"}"

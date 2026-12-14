@@ -22,6 +22,8 @@ class User:
     locale: str = "zh"
     permissions: list[str] = field(default_factory=list)
 
+    promo_registered: bool = False
+
     @property
     def label(self) -> str:
         return self.display_name or self.username

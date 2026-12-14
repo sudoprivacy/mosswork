@@ -135,6 +135,17 @@ sudo bash /srv/moss-server-release/install-moss-server.sh \
   --offline-dir /srv/moss-server-release --version v0.0.7
 ```
 
+分支构建的脚本、业务镜像、PostgreSQL 镜像和客户端分别下载。将同一次运行所需的 ZIP 解压到同一目录后执行安装脚本。
+
+| 操作 | 所需组件 | 安装参数 |
+| --- | --- | --- |
+| 完整首装 | scripts、images、postgres、clients | `--offline` |
+| 仅部署服务 | scripts、images、postgres | `--offline --service-only` |
+| 升级服务 | scripts、images；本机缺少清单指定的 PostgreSQL 镜像时另取 postgres | `--offline --service-only --upgrade` |
+| 补发同版本客户端 | scripts、clients | `--offline --clients-only` |
+
+已有安装请加 `--install-dir /实际安装目录`。仅更新客户端会校验两个原生安装器，在运行中的服务上发布，无需重启容器。仅部署服务时仍可通过网页使用。
+
 `--offline` 表示使用当前工作目录，`--local-dir PATH` 与 `--offline-dir PATH` 等价。安装器直接读取本地文件，校验后导入镜像，不下载附件、不查询 GitHub 最新版本，也不会将大镜像包复制到临时目录。源文件会保留，缺文件或校验失败直接报错，不转为在线下载。源码脚本未指定版本时，只在目录内有唯一部署包时推断版本；有多个版本时必须传 `--version`。
 
 如果 Docker 中已经加载了对应版本的 moss-server、moss-enterprise、moss-server-im 和 PostgreSQL 镜像，可以省略镜像包。部署脚本会检查本地四个镜像，缺少时会报错。目录中仍有镜像包时会校验并重新导入。

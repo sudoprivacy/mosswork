@@ -23,9 +23,11 @@ from octop.infra.db.pool import DatabasePool
 from octop.infra.db.repos._base import now_ts
 from octop.infra.db.repos.promo_agent_jobs import PromoAgentJobRepo
 from octop.infra.db.repos.settings import SettingsRepo
+from octop.infra.db.repos.user_roles import UserRoleRepo, UserRoleRow
 from octop.infra.db.repos.users import UserRepo
 from octop.infra.errors import ErrorCode, MossworkError
 from octop.infra.identity.phone_auth import normalize_phone
+from octop.infra.users.permissions import CAMPAIGN_PERMISSION_KEYS
 from octop.infra.utils.ulid import new_ulid
 
 _QR_ALPHABET = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
@@ -43,18 +45,6 @@ def allow_direct_code_redeem() -> bool:
     """
     raw = os.environ.get("MOSSWORK_PROMO_ALLOW_DIRECT_CODE_REDEEM", "true").strip().lower()
     return raw not in {"0", "false", "no", "off"}
-
-
-def _locked_event_role(value: object) -> str:
-    role = EXTERNAL_EVENT_ROLE if value is None or str(value).strip() == "" else str(value).strip()
-    if role != EXTERNAL_EVENT_ROLE:
-        raise MossworkError(
-            ErrorCode.FORBIDDEN,
-            "grant role must be external_event_user",
-            status=400,
-            details={"reason": "grant_role_locked"},
-        )
-    return EXTERNAL_EVENT_ROLE
 
 
 def mask_phone(phone: str | None) -> str | None:
@@ -90,8 +80,36 @@ class PromoService:
         self._base_url = base_url.rstrip("/")
         self._users = UserRepo(db)
 
+    def grant_roles(self, allowed: set[str] | None) -> list[dict[str, str]]:
+        grantable = (
+            CAMPAIGN_PERMISSION_KEYS if allowed is None else CAMPAIGN_PERMISSION_KEYS & allowed
+        )
+        return [
+            {"value": role.user_role_id, "label": role.user_role_name}
+            for role in UserRoleRepo(self._db).list_all()
+            if role.can_grant_on_claim(grantable)
+        ]
+
+    def _grant_role(
+        self, conn: Any, role_id: object, allowed: set[str] | None = None
+    ) -> UserRoleRow:
+        role = UserRoleRepo(self._db).lock_template(
+            conn, str(role_id or EXTERNAL_EVENT_ROLE), shared=True
+        )
+        grantable = (
+            CAMPAIGN_PERMISSION_KEYS if allowed is None else CAMPAIGN_PERMISSION_KEYS & allowed
+        )
+        if role is None or not role.can_grant_on_claim(grantable):
+            raise MossworkError.localized(ErrorCode.PROMO_ROLE_INVALID)
+        return role
+
     def create_campaign(
-        self, actor_id: int, body: dict[str, Any], *, now: int | None = None
+        self,
+        actor_id: int,
+        body: dict[str, Any],
+        *,
+        now: int | None = None,
+        allowed_permissions: set[str] | None = None,
     ) -> dict[str, Any]:
         ts = now if now is not None else now_ts()
         slug = str(body["slug"]).strip()
@@ -101,10 +119,12 @@ class PromoService:
         amount = int(body["amount_micro_cny"])
         auto = 1 if body.get("auto_redeem_on_claim", True) else 0
         billing = 1 if body.get("require_credit_billing", True) else 0
-        role = _locked_event_role(body.get("grant_role_id"))
         refs = list(body.get("grant_model_refs") or [])
         status = str(body.get("status") or "draft")
         with self._db.transaction() as conn:
+            role = self._grant_role(
+                conn, body.get("grant_role_id"), allowed_permissions
+            ).user_role_id
             _validate_campaign(conn, status, refs, body.get("starts_at"), body.get("ends_at"), ts)
             row = conn.execute(
                 """
@@ -139,11 +159,16 @@ class PromoService:
         return self.campaign_detail(int(row["id"]), now=ts)
 
     def update_campaign(
-        self, campaign_id: int, body: dict[str, Any], *, actor_id: int
+        self,
+        campaign_id: int,
+        body: dict[str, Any],
+        *,
+        actor_id: int,
+        allowed_permissions: set[str] | None = None,
     ) -> dict[str, Any]:
         if "grant_role_id" in body:
             body = dict(body)
-            body["grant_role_id"] = _locked_event_role(body.get("grant_role_id"))
+            body["grant_role_id"] = body.get("grant_role_id") or EXTERNAL_EVENT_ROLE
         ts = now_ts()
         sets: list[str] = []
         params: list[Any] = []
@@ -174,6 +199,9 @@ class PromoService:
         params.extend([ts, campaign_id])
         with self._db.transaction() as conn:
             previous = self._lock_campaign(conn, campaign_id)
+            self._grant_role(
+                conn, body.get("grant_role_id", previous["grant_role_id"]), allowed_permissions
+            )
             status = body.get("status", previous["status"])
             starts = body.get("starts_at", previous["starts_at"])
             ends = body.get("ends_at", previous["ends_at"])
@@ -243,6 +271,7 @@ class PromoService:
         batch_no: str,
         code_prefix: str,
         actor_id: int,
+        allowed_permissions: set[str] | None = None,
     ) -> dict[str, Any]:
         if not 1 <= count <= 5000:
             raise MossworkError(ErrorCode.FORBIDDEN, "count must be between 1 and 5000", status=400)
@@ -253,6 +282,7 @@ class PromoService:
             campaign = self._lock_campaign(conn, campaign_id)
             if _campaign_ended(campaign, ts):
                 raise MossworkError(ErrorCode.CAMPAIGN_INACTIVE, "campaign ended")
+            self._grant_role(conn, campaign["grant_role_id"], allowed_permissions)
             for seq in range(1, count + 1):
                 qr_token, voucher_code = self._unique_pair(conn, prefix)
                 conn.execute(
@@ -296,11 +326,12 @@ class PromoService:
                 raise MossworkError(ErrorCode.NOT_FOUND, "campaign not found")
             rows = conn.execute(
                 """
-                SELECT id, batch_no, voucher_code, status, claimed_by_user_id,
-                       claimed_at, redeemed_at
-                FROM promo_vouchers
+                SELECT v.id, batch_no, voucher_code, status, claimed_by_user_id,
+                       claimed_at, redeemed_at, COALESCE(NULLIF(u.display_name, ''), u.username) AS user_name,
+                       COALESCE(u.phone, v.claimed_phone) AS user_phone
+                FROM promo_vouchers v LEFT JOIN users u ON u.id = v.claimed_by_user_id
                 WHERE campaign_id = ?
-                ORDER BY id DESC
+                ORDER BY v.id DESC
                 LIMIT ? OFFSET ?
                 """,
                 (campaign_id, bounded, offset),
@@ -312,6 +343,8 @@ class PromoService:
                 "voucher_code": str(row["voucher_code"]),
                 "status": _voucher_status(row["status"], campaign, now),
                 "claimed_by_user_id": row["claimed_by_user_id"],
+                "user_name": row["user_name"],
+                "user_phone": row["user_phone"],
                 "claimed_at": row["claimed_at"],
                 "redeemed_at": row["redeemed_at"],
             }
@@ -448,6 +481,7 @@ class PromoService:
         qr_token: str,
         phone: str,
         display_name: str | None,
+        browser_secret: str | None = None,
         now: int | None = None,
     ) -> dict[str, Any]:
         normalized = normalize_phone(phone)
@@ -464,6 +498,7 @@ class PromoService:
                 campaign=campaign,
                 phone=normalized,
                 display_name=display_name,
+                browser_secret=browser_secret,
                 now=ts,
             )
             if result["is_new_user"] or result["auto_redeemed"]:
@@ -529,7 +564,14 @@ class PromoService:
             "valid_days": int(campaign["valid_days"]),
         }
 
-    def consume_handoff(self, token: str, *, now: int | None = None) -> dict[str, Any]:
+    def consume_handoff(
+        self,
+        token: str,
+        *,
+        browser_secret: str | None = None,
+        current_user_id: int | None = None,
+        now: int | None = None,
+    ) -> dict[str, Any]:
         ts = now if now is not None else now_ts()
         digest = hashlib.sha256(token.encode("utf-8")).hexdigest()
         cooldown = load_sms_verification(SettingsRepo(self._db)).cooldown_seconds
@@ -540,16 +582,32 @@ class PromoService:
             ).fetchone()
             if row is None or row["consumed_at"] is not None or int(row["expires_at"]) <= ts:
                 raise MossworkError(ErrorCode.HANDOFF_INVALID, "handoff token invalid")
-            updated = conn.execute(
-                """
-                UPDATE promo_handoff_tokens
-                SET consumed_at = ?
-                WHERE token_hash = ? AND consumed_at IS NULL
-                """,
-                (ts, digest),
-            )
-            if updated.rowcount != 1:
-                raise MossworkError(ErrorCode.HANDOFF_INVALID, "handoff token invalid")
+            if browser_secret is not None:
+                expected = row["browser_hash"]
+                if not expected or not secrets.compare_digest(
+                    str(expected), hashlib.sha256(browser_secret.encode()).hexdigest()
+                ):
+                    raise MossworkError(ErrorCode.HANDOFF_INVALID, "browser binding invalid")
+                if current_user_id is not None and current_user_id != int(row["user_id"]):
+                    raise MossworkError(
+                        ErrorCode.FORBIDDEN,
+                        "account switch requires confirmation",
+                        status=409,
+                        details={"reason": "confirm_account_switch"},
+                    )
+            # Prefilling another browser must not consume a browser-bound sign-in.
+            # Older links carry only a one-use prefill token.
+            if browser_secret is not None or not row["browser_hash"]:
+                updated = conn.execute(
+                    """
+                    UPDATE promo_handoff_tokens
+                    SET consumed_at = ?
+                    WHERE token_hash = ? AND consumed_at IS NULL
+                    """,
+                    (ts, digest),
+                )
+                if updated.rowcount != 1:
+                    raise MossworkError(ErrorCode.HANDOFF_INVALID, "handoff token invalid")
             card = conn.execute(
                 "SELECT v.status AS voucher_status, c.status, c.ends_at FROM promo_vouchers v "
                 "JOIN promo_campaigns c ON c.id = v.campaign_id WHERE voucher_code = ?",
@@ -590,6 +648,7 @@ class PromoService:
         campaign: Any,
         phone: str,
         display_name: str | None,
+        browser_secret: str | None,
         now: int,
     ) -> dict[str, Any]:
         status = _voucher_status(voucher["status"], campaign, now)
@@ -610,7 +669,7 @@ class PromoService:
                 conn,
                 phone=phone,
                 display_name=display_name,
-                role=str(campaign["grant_role_id"] or EXTERNAL_EVENT_ROLE),
+                role=str(voucher["grant_role_id"] or EXTERNAL_EVENT_ROLE),
                 now=now,
             )
             self._assert_claim_limit(conn, campaign, user_id, exclude_voucher_id=int(voucher["id"]))
@@ -654,6 +713,7 @@ class PromoService:
             user_id=user_id,
             phone=phone,
             voucher_code=str(voucher["voucher_code"]),
+            browser_secret=browser_secret,
             now=now,
         )
         return {
@@ -712,7 +772,6 @@ class PromoService:
         role: str,
         now: int,
     ) -> tuple[int, bool]:
-        del now
         if self._db.dialect == "postgresql":
             # The same new customer can claim vouchers in different campaigns at once.
             conn.execute("SELECT pg_advisory_xact_lock(17432, hashtext(?))", (phone,))
@@ -723,6 +782,7 @@ class PromoService:
             if existing["disabled"]:
                 raise MossworkError(ErrorCode.USER_DISABLED, "user disabled")
             return int(existing["id"]), False
+        template = self._grant_role(conn, role)
         username = f"u_{phone}"
         taken = conn.execute("SELECT id FROM users WHERE username = ?", (username,)).fetchone()
         if taken is not None:
@@ -735,8 +795,12 @@ class PromoService:
             display_name=display_name or f"手机用户{phone[-4:]}",
             locale="zh",
             phone=phone,
-            permissions=[],
+            permissions=template.permissions,
+            role_name=template.user_role_name,
         )
+        conn.execute("UPDATE users SET promo_registered = 1 WHERE id = ?", (user_id,))
+        for name, value in template.policies:
+            _upsert_policy(conn, user_id, name, value, now)
         return user_id, True
 
     def _assert_claim_limit(
@@ -791,17 +855,32 @@ class PromoService:
         return row
 
     def _issue_handoff(
-        self, conn: Any, *, user_id: int, phone: str, voucher_code: str, now: int
+        self,
+        conn: Any,
+        *,
+        user_id: int,
+        phone: str,
+        voucher_code: str,
+        browser_secret: str | None,
+        now: int,
     ) -> str:
         token = "ht_" + secrets.token_urlsafe(18)
         digest = hashlib.sha256(token.encode("utf-8")).hexdigest()
         conn.execute(
             """
             INSERT INTO promo_handoff_tokens(
-              token_hash, user_id, phone, voucher_code, created_at, expires_at, consumed_at
-            ) VALUES (?, ?, ?, ?, ?, ?, NULL)
+              token_hash, user_id, phone, voucher_code, created_at, expires_at, consumed_at, browser_hash
+            ) VALUES (?, ?, ?, ?, ?, ?, NULL, ?)
             """,
-            (digest, user_id, phone, voucher_code, now, now + _HANDOFF_TTL),
+            (
+                digest,
+                user_id,
+                phone,
+                voucher_code,
+                now,
+                now + _HANDOFF_TTL,
+                hashlib.sha256(browser_secret.encode()).hexdigest() if browser_secret else None,
+            ),
         )
         return token
 

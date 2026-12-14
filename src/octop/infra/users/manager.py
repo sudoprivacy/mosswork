@@ -19,13 +19,14 @@ except ImportError:  # pragma: no cover - optional PostgreSQL driver
 
 from octop.infra.db.repos._base import UNSET
 from octop.infra.db.repos.audit import ACTOR_ADMIN
+from octop.infra.db.repos.user_roles import InvalidPromoRole
 from octop.infra.db.repos.users import UserRepo
 from octop.infra.db.services import SharedServices
 from octop.infra.errors import ErrorCode, MossworkError
 from octop.infra.users.email import normalize_email, parse_optional_email
 from octop.infra.users.identity import Role, User
 from octop.infra.users.password import hash_password, validate_password_policy, verify_password
-from octop.infra.users.permissions import validate_permission_keys
+from octop.infra.users.permissions import CAMPAIGN_PERMISSION_KEYS, validate_permission_keys
 from octop.infra.users.preferences import (
     ModelReasoningPreference,
     RemoteBrowserBookmark,
@@ -39,6 +40,13 @@ from octop.infra.utils.locale import normalize_locale
 logger = logging.getLogger(__name__)
 _USERNAME_ALLOWED = re.compile(r"[^a-zA-Z0-9_.-]")
 _MAX_USERNAME_LENGTH = 64
+
+
+def assign_user_role(repo: UserRepo, user_id: int, role: str) -> None:
+    try:
+        repo.set_role(user_id, role, grantable_permissions=CAMPAIGN_PERMISSION_KEYS)
+    except InvalidPromoRole as exc:
+        raise MossworkError.localized(ErrorCode.PROMO_ROLE_INVALID) from exc
 
 
 def allocate_username(repo: UserRepo, claims: dict[str, Any], subject: str) -> str:
@@ -110,6 +118,7 @@ class UserManager:
                     display_name=row.display_name,
                     locale=normalize_locale(row.locale),
                     permissions=list(row.permissions),
+                    promo_registered=getattr(row, "promo_registered", False),
                 )
                 self._users[row.username] = user
 
@@ -330,6 +339,7 @@ class UserManager:
                     display_name=row.display_name,
                     locale=normalize_locale(row.locale),
                     permissions=list(row.permissions),
+                    promo_registered=getattr(row, "promo_registered", False),
                 )
                 self._users[row.username] = user
                 return user
@@ -387,6 +397,7 @@ class UserManager:
                     display_name=row.display_name,
                     locale=normalize_locale(row.locale),
                     permissions=list(row.permissions),
+                    promo_registered=getattr(row, "promo_registered", False),
                 )
                 self._users[row.username] = cached
             return cached
@@ -427,6 +438,7 @@ class UserManager:
             cached.display_name = row.display_name
             cached.locale = normalize_locale(row.locale)
             cached.permissions = list(row.permissions)
+            cached.promo_registered = getattr(row, "promo_registered", False)
             return cached
         user = User(
             id=row.id,
@@ -435,6 +447,7 @@ class UserManager:
             display_name=row.display_name,
             locale=normalize_locale(row.locale),
             permissions=list(row.permissions),
+            promo_registered=getattr(row, "promo_registered", False),
         )
         self._users[row.username] = user
         return user
@@ -633,7 +646,7 @@ class UserManager:
         if row is None:
             raise MossworkError(ErrorCode.NOT_FOUND, "user not found")
         role_id = str(role)
-        self._services.user_repo.set_role(row.id, role_id)
+        assign_user_role(self._services.user_repo, row.id, role_id)
         async with self._lock:
             current = self._users.get(username)
             if current is not None:
@@ -750,6 +763,7 @@ class UserManager:
             display_name=row.display_name,
             locale=normalize_locale(row.locale),
             permissions=list(row.permissions),
+            promo_registered=getattr(row, "promo_registered", False),
         )
         async with self._lock:
             self._users[username] = user

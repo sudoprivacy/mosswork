@@ -96,7 +96,7 @@ def test_schema_defaults_and_user_delete_is_restricted(tmp_path: Path) -> None:
         auto = conn.execute(
             "SELECT auto_redeem_on_claim FROM promo_campaigns WHERE slug = 'default-switch'"
         ).fetchone()[0]
-    assert version == 43
+    assert version == 44
     assert auto == 1
     detail = _campaign(pool, admin)
     batch = PromoService(pool).issue_batch(
@@ -713,12 +713,12 @@ def test_failed_sms_does_not_consume_the_hourly_allowance(
     )
 
 
-def test_grant_role_is_locked_to_external_event_user(tmp_path: Path) -> None:
+def test_grant_role_accepts_ordinary_roles_and_rejects_admin(tmp_path: Path) -> None:
     pool, admin = _db(tmp_path)
     service = PromoService(pool)
-    with pytest.raises(MossworkError) as denied:
-        _campaign(pool, admin, slug="other-role", grant_role_id="user")
-    assert denied.value.details["reason"] == "grant_role_locked"
+    assert (
+        _campaign(pool, admin, slug="other-role", grant_role_id="user")["grant_role_id"] == "user"
+    )
     created = _campaign(pool, admin, slug="locked")
     with pytest.raises(MossworkError):
         service.update_campaign(int(created["id"]), {"grant_role_id": "admin"}, actor_id=admin)

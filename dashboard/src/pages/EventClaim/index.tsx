@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { useParams } from "react-router-dom";
+import { useNavigate, useParams } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 import { Alert, Button, Input, Spin, Tag } from "antd";
 import {
@@ -12,7 +12,7 @@ import {
   UserX,
 } from "lucide-react";
 import BrandLockup from "../../components/BrandLockup";
-import { request } from "../../api/request";
+import { request, setAuthToken } from "../../api/request";
 import { message } from "../../utils/antdMessage";
 import {
   apiErrorMessage,
@@ -92,7 +92,17 @@ function VoucherPage({ qrToken }: { qrToken: string }) {
   const [code, setCode] = useState("");
   const [name, setName] = useState("");
   const [captchaToken, setCaptchaToken] = useState("");
-  const [result, setResult] = useState<ClaimResult | null>(null);
+  const navigate = useNavigate();
+  const resultKey = "promo-claim:" + qrToken;
+  const [result, setResult] = useState<ClaimResult | null>(() => {
+    try {
+      const saved = JSON.parse(sessionStorage.getItem(resultKey) || "null");
+      return saved?.until > Date.now() ? saved.result : null;
+    } catch {
+      return null;
+    }
+  });
+  const exchanging = useRef(false);
   const [busy, setBusy] = useState(false);
   const [cooldown, setCooldown] = useState(0);
   const [copied, setCopied] = useState(false);
@@ -198,9 +208,68 @@ function VoucherPage({ qrToken }: { qrToken: string }) {
         }),
       });
       setResult(payload);
+      try {
+        sessionStorage.setItem(
+          resultKey,
+          JSON.stringify({ result: payload, until: Date.now() + 300_000 }),
+        );
+      } catch {
+        /* Storage is optional in private browsing. */
+      }
     } catch (exc: unknown) {
       setError(apiErrorMessage(exc, t("eventClaim.claimFailed"), t));
     } finally {
+      setBusy(false);
+    }
+  }
+
+  async function openWeb(claim: ClaimResult) {
+    if (exchanging.current) return;
+    exchanging.current = true;
+    setBusy(true);
+    try {
+      const link = new URL(claim.web_login_url, window.location.href);
+      const handoff = link.searchParams.get("handoff_token");
+      const exchange = (confirm_switch: boolean) =>
+        request<{
+          access_token: string;
+          voucher_status: string;
+          voucher_code: string;
+        }>("/auth/phone/handoff", {
+          method: "POST",
+          body: JSON.stringify({ handoff_token: handoff, confirm_switch }),
+        });
+      let session;
+      try {
+        session = await exchange(false);
+      } catch (error) {
+        if (parseApiError(error)?.details?.reason !== "confirm_account_switch")
+          throw error;
+        if (!window.confirm(t("eventClaim.confirmSwitch"))) return;
+        session = await exchange(true);
+      }
+      setAuthToken(session.access_token, true);
+      sessionStorage.removeItem(resultKey);
+      navigate("/chat", {
+        replace: true,
+        state:
+          session.voucher_status === "claimed"
+            ? { voucherCode: session.voucher_code }
+            : null,
+      });
+    } catch (exc) {
+      const code = parseApiError(exc)?.code;
+      if (
+        code === "HANDOFF_INVALID" ||
+        code === "TOKEN_EXPIRED" ||
+        code === "AUTH_FAILED"
+      ) {
+        window.location.assign(claim.web_login_url);
+      } else {
+        setError(apiErrorMessage(exc, t("login.phone.failed"), t));
+      }
+    } finally {
+      exchanging.current = false;
       setBusy(false);
     }
   }
@@ -300,6 +369,7 @@ function VoucherPage({ qrToken }: { qrToken: string }) {
         {result ? (
           <div className={styles.form}>
             <p className={styles.code}>{result.voucher_code}</p>
+            {error ? <Alert type="error" showIcon message={error} /> : null}
             <Button
               icon={copied ? <Check size={16} /> : <Copy size={16} />}
               onClick={() => {
@@ -329,6 +399,11 @@ function VoucherPage({ qrToken }: { qrToken: string }) {
                 size="large"
                 block
                 href={result.web_login_url}
+                loading={busy}
+                onClick={(event) => {
+                  event.preventDefault();
+                  void openWeb(result);
+                }}
                 style={{ borderRadius: 8, height: 40, fontWeight: 500 }}
               >
                 {t("eventClaim.openWeb")}
@@ -394,9 +469,6 @@ function VoucherPage({ qrToken }: { qrToken: string }) {
             {view?.captcha.provider === "turnstile" ? (
               <div id="turnstile-host" className={styles.captcha} />
             ) : null}
-            {view?.captcha.mock ? (
-              <p className={styles.lead}>{t("eventClaim.mockCaptcha")}</p>
-            ) : null}
             <Button
               htmlType="button"
               size="large"
@@ -433,7 +505,7 @@ function VoucherPage({ qrToken }: { qrToken: string }) {
             </Button>
           </form>
         ) : null}
-        {error && showForm ? null : error && !exception ? (
+        {error && !result && !showForm && !exception ? (
           <Alert type="error" showIcon message={error} />
         ) : null}
       </section>

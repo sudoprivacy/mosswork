@@ -607,6 +607,17 @@ def test_upgrade_039_keeps_users_and_identifies_only_previously_billable_usage(
                          VALUES(?,'b','t','c','claimed',?,10,10)""",
                 (cid, uid),
             )
+            old_member = conn.execute(
+                """INSERT INTO users(username,password_hash,role,created_at,permissions)
+                   VALUES('event-member','hash','external_event_user',1,'["credentials"]') RETURNING id"""
+            ).fetchone()[0]
+            conn.execute(
+                """UPDATE user_role SET permissions='["credentials"]' WHERE user_role_id='external_event_user'"""
+            )
+            conn.execute(
+                "INSERT INTO audit_log(ts,actor,action,target,payload) VALUES(10,?,'promo.voucher.claim','c',?)",
+                (str(old_member), '{"is_new_user": true}'),
+            )
             grant = conn.execute(
                 """INSERT INTO credit_grants(user_id,source,initial_micro_cny,remaining_micro_cny,expires_at,created_at)
                                   VALUES(?,'manual_adjust',500,500,1000,11) RETURNING id""",
@@ -622,7 +633,23 @@ def test_upgrade_039_keeps_users_and_identifies_only_previously_billable_usage(
         migrate.run_migrations(db)
         migrate.run_migrations(db)
         with db.connect() as conn:
-            assert conn.execute("SELECT version FROM _schema_version").fetchone()[0] == 43
+            assert conn.execute("SELECT version FROM _schema_version").fetchone()[0] == 44
+            member = conn.execute(
+                "SELECT promo_registered, permissions FROM users WHERE id=?", (old_member,)
+            ).fetchone()
+            assert member["promo_registered"] == 1
+            assert member["permissions"] in ("[]", [])
+            assert (
+                conn.execute("SELECT promo_registered FROM users WHERE id=?", (uid,)).fetchone()[0]
+                == 0
+            )
+            voucher = conn.execute(
+                "SELECT qr_token, voucher_code, status, grant_role_id FROM promo_vouchers WHERE campaign_id=?",
+                (cid,),
+            ).fetchone()
+            assert [
+                voucher[key] for key in ("qr_token", "voucher_code", "status", "grant_role_id")
+            ] == ["t", "c", "claimed", "external_event_user"]
             assert (
                 conn.execute("SELECT password_hash FROM users WHERE id=?", (uid,)).fetchone()[0]
                 == "hash"
@@ -646,3 +673,65 @@ def test_upgrade_039_keeps_users_and_identifies_only_previously_billable_usage(
         assert legacy.value.details["reason"] == "legacy_review"
     finally:
         db.close()
+
+
+def test_imported_voucher_role_snapshot_and_bound_login(wallet):
+    from octop.infra.db.repos.user_roles import RoleInUse, UserRoleRepo
+    from octop.infra.promos.service import PromoService
+
+    db, actor = wallet
+    roles = UserRoleRepo(db)
+    role = roles.create(
+        user_role_name="Registration", permissions=["tasks"], policies=[("max_agents", "2")]
+    )
+    service = PromoService(db)
+    campaign = service.create_campaign(
+        actor,
+        {
+            "slug": "direct-import",
+            "name": "Event",
+            "status": "active",
+            "amount_micro_cny": 100,
+            "grant_role_id": role.user_role_id,
+        },
+    )
+    with db.transaction() as conn:
+        conn.execute(
+            """INSERT INTO promo_vouchers(campaign_id,batch_no,qr_token,voucher_code,status,created_at)
+                     VALUES (?,'import','imported-token','IMPORT','unclaimed',0)""",
+            (campaign["id"],),
+        )
+    service.update_campaign(campaign["id"], {"grant_role_id": "user"}, actor_id=actor)
+    with pytest.raises(RoleInUse) as reserved:
+        roles.delete(role.user_role_id)
+    assert reserved.value.references["vouchers"] == 1
+    claimed = service.claim(
+        qr_token="imported-token",
+        phone="13800001999",
+        display_name="Import",
+        now=10,
+        browser_secret="browser",
+    )
+    user = UserRepo(db).get(claimed["user_id"])
+    assert (
+        user.promo_registered and user.role == role.user_role_id and user.permissions == ["tasks"]
+    )
+    with db.connect() as conn:
+        assert (
+            conn.execute(
+                "SELECT value FROM user_policies WHERE user_id=? AND name='max_agents'", (user.id,)
+            ).fetchone()[0]
+            == "2"
+        )
+    token = claimed["web_login_url"].split("handoff_token=")[1]
+    with pytest.raises(MossworkError) as expired:
+        service.consume_handoff(token, now=310, browser_secret="browser")
+    assert expired.value.code == ErrorCode.HANDOFF_INVALID
+    staff = UserRepo(db).create(
+        username="staff", role="user", phone="13800001998", permissions=["contacts"]
+    )
+    service.issue_batch(campaign["id"], count=1, batch_no="new", actor_id=actor, code_prefix="B")
+    qr = service.export_rows(campaign["id"], "new")[0]["qr_token"]
+    service.claim(qr_token=qr, phone="13800001998", display_name=None)
+    existing = UserRepo(db).get(staff)
+    assert not existing.promo_registered and existing.permissions == ["contacts"]

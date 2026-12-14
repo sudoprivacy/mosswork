@@ -3311,7 +3311,9 @@ class AgentManager:
                 if row is not None and row.user_id is not None
                 else None
             )
-            if owner is not None and owner.role == EXTERNAL_EVENT_ROLE:
+            if owner is not None and (
+                owner.role == EXTERNAL_EVENT_ROLE or getattr(owner, "promo_registered", False)
+            ):
                 disabled = set(disabled) | event_registration_denylist()
             setter(disabled)
 
@@ -4524,7 +4526,9 @@ class AgentManager:
             )
 
             owner = self._repos.user_repo.get(row.user_id) if row.user_id is not None else None
-            external_owner = owner is not None and owner.role == EXTERNAL_EVENT_ROLE
+            external_owner = owner is not None and (
+                owner.role == EXTERNAL_EVENT_ROLE or getattr(owner, "promo_registered", False)
+            )
             if isolation_enabled():
                 disabled = set(disabled) | HOST_TOOLS
                 harness_cfg.acp_runners = {}

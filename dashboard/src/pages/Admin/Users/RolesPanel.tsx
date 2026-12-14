@@ -40,6 +40,7 @@ import {
 } from "../../../api/modules/userRoles";
 import { request } from "../../../api/request";
 import { apiErrorMessage } from "../../../utils/apiError";
+import { useCurrentUser } from "../../../hooks/useCurrentUser";
 import { useCardTableView } from "../../../hooks/useCardTableView";
 import { fetchFilesystemDefaults } from "../../Experts/components/agentBackendForm";
 import { HOST_FS_ROOT } from "../../Experts/components/rootDirTree";
@@ -73,6 +74,10 @@ function isValidRoleId(value: string): boolean {
 }
 
 export default function RolesPanel() {
+  const actor = useCurrentUser();
+  const delegated = Boolean(
+    actor && actor.role !== "admin" && !actor.permissions?.includes("users"),
+  );
   const { t } = useTranslation();
   const [rows, setRows] = useState<UserRole[]>([]);
   const [loading, setLoading] = useState(false);
@@ -110,8 +115,22 @@ export default function RolesPanel() {
   useEffect(() => {
     void refresh();
     request<PermissionCatalogItem[]>("/users/permissions")
-      .then(setPermCatalog)
+      .then((items) =>
+        setPermCatalog(
+          delegated
+            ? items.filter(
+                (item) =>
+                  item.category !== "admin" &&
+                  actor?.permissions?.includes(item.key),
+              )
+            : items,
+        ),
+      )
       .catch(() => setPermCatalog([]));
+    if (delegated) {
+      setWorkspaceRootAllowed(false);
+      return;
+    }
     fetchFilesystemDefaults()
       .then((defaults) => {
         setFsTreeRoots(
@@ -125,7 +144,7 @@ export default function RolesPanel() {
         setFsTreeRoots([HOST_FS_ROOT]);
         setWorkspaceRootAllowed(true);
       });
-  }, [refresh]);
+  }, [refresh, delegated, actor]);
 
   const descriptionForForm = useCallback(
     (row: UserRole) => {

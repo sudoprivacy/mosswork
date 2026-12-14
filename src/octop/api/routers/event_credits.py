@@ -9,7 +9,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, Field, field_validator, model_validator
 
-from octop.api.deps import current_user, get_server, require_admin
+from octop.api.deps import current_user, get_server, require_admin, require_permission
 from octop.infra.agents.experts.default_agent import try_bootstrap_default_agent
 from octop.infra.auth.phone_sms import PhoneSmsService
 from octop.infra.auth.sms_delivery import (
@@ -180,7 +180,7 @@ async def ledger(
 
 @admin_router.get("/pricing", summary="List model RMB prices")
 async def get_pricing(
-    _user: User = Depends(require_admin()),
+    _user: User = Depends(require_permission("promo_campaigns")),
     server: Any = Depends(get_server),
 ) -> dict[str, Any]:
     items = list_pricing(server.services.db)

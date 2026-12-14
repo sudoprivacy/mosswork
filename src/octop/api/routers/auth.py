@@ -38,6 +38,7 @@ def _user_json(user: Any, *, locale: str | None = None) -> dict[str, Any]:
         "display_name": user.display_name,
         "locale": loc,
         "permissions": effective_permissions(user),
+        "promo_registered": getattr(user, "promo_registered", False),
     }
 
 

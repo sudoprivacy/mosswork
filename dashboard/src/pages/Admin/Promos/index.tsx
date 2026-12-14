@@ -27,6 +27,7 @@ import { TabPanelHeader } from "../../Settings/AdvancedSettings/TabPanelHeader";
 import { request, requestBlob } from "../../../api/request";
 import { apiErrorMessage, parseApiError } from "../../../utils/apiError";
 import { message } from "../../../utils/antdMessage";
+import { useCurrentUser } from "../../../hooks/useCurrentUser";
 import { useServerTimezone } from "../../../hooks/useServerTimezone";
 import { formatServerDateTime } from "../../../utils/formatMessageTime";
 import styles from "./index.module.less";
@@ -65,7 +66,13 @@ function storeCampaign(id: number | null) {
   }
 }
 
+type PromoUser = { user_name?: string | null; user_phone?: string | null };
+function userLabel(_: unknown, row: PromoUser) {
+  return [row.user_name, row.user_phone].filter(Boolean).join(" · ") || "—";
+}
+
 type Campaign = {
+  grant_role_id?: string;
   id: number;
   slug: string;
   name: string;
@@ -98,7 +105,7 @@ type PricingRow = {
   active: boolean;
 };
 
-type Voucher = {
+type Voucher = PromoUser & {
   id: number;
   batch_no: string;
   voucher_code: string;
@@ -178,14 +185,14 @@ type Overview = {
   unsettled_count: number;
   settlement_anomaly_count: number;
   settlement_issues: { usage_log_id: number; status: string }[];
-  ledger: {
+  ledger: (PromoUser & {
     id: number;
     user_id: number;
     kind: string;
     delta_cny: string;
     model_ref?: string | null;
     created_at: number;
-  }[];
+  })[];
 };
 
 const TABS: TabBarItem<TabKey>[] = [
@@ -242,11 +249,13 @@ async function download(path: string, filename: string) {
 }
 
 export default function AdminPromosPage() {
+  const isAdmin = useCurrentUser()?.role === "admin";
+  const [roles, setRoles] = useState<{ value: string; label: string }[]>([]);
   const { t } = useTranslation();
   const timeZone = useServerTimezone();
   const [searchParams, setSearchParams] = useSearchParams();
   const [activeTab, setActiveTab] = useState<TabKey>(() =>
-    parseTab(searchParams.get("tab")),
+    isAdmin ? parseTab(searchParams.get("tab")) : "campaigns",
   );
   const [campaigns, setCampaigns] = useState<Campaign[]>([]);
   const [voucherPage, setVoucherPage] = useState(1);
@@ -320,14 +329,18 @@ export default function AdminPromosPage() {
       setCatalog([]);
       setPrices([]);
     });
-    void request<SmsConfig>("/admin/sms-config")
-      .then(setSms)
-      .catch(() => setSms(null));
-  }, [fail, loadPricing, reload, t]);
+    void request<typeof roles>("/admin/promos/grant-roles")
+      .then(setRoles)
+      .catch((exc: unknown) => fail(exc, t("promos.loadFailed")));
+    if (isAdmin)
+      void request<SmsConfig>("/admin/sms-config")
+        .then(setSms)
+        .catch(() => setSms(null));
+  }, [isAdmin, fail, loadPricing, reload, t]);
 
   useEffect(() => {
-    setActiveTab(parseTab(searchParams.get("tab")));
-  }, [searchParams]);
+    setActiveTab(isAdmin ? parseTab(searchParams.get("tab")) : "campaigns");
+  }, [searchParams, isAdmin]);
 
   const selectTab = (key: TabKey) => {
     setLoadError("");
@@ -786,15 +799,17 @@ export default function AdminPromosPage() {
         description={t("promos.campaignsHint")}
         actions={
           <Space>
-            <Button
-              onClick={() => {
-                setAdjustError("");
-                setLoadError("");
-                setAdjustOpen(true);
-              }}
-            >
-              {t("promos.adjust")}
-            </Button>
+            {isAdmin && (
+              <Button
+                onClick={() => {
+                  setAdjustError("");
+                  setLoadError("");
+                  setAdjustOpen(true);
+                }}
+              >
+                {t("promos.adjust")}
+              </Button>
+            )}
             <Button type="primary" onClick={() => setCreateOpen(true)}>
               {t("promos.create")}
             </Button>
@@ -983,8 +998,7 @@ export default function AdminPromosPage() {
             },
             {
               title: t("promos.colUser"),
-              dataIndex: "claimed_by_user_id",
-              render: (value: number | null) => value ?? "—",
+              render: userLabel,
             },
             {
               title: t("common.actions"),
@@ -1129,7 +1143,7 @@ export default function AdminPromosPage() {
               </span>
             ),
           },
-          { title: t("promos.colUser"), dataIndex: "user_id" },
+          { title: t("promos.colUser"), render: userLabel },
           {
             title: t("promos.colModel"),
             dataIndex: "model_ref",
@@ -1396,7 +1410,13 @@ export default function AdminPromosPage() {
     <PageShell.Tabbed
       title={t("pageShell.adminPromos.title")}
       subtitle={t("pageShell.adminPromos.subtitle")}
-      tabBar={<TabBar tabs={TABS} activeKey={activeTab} onChange={selectTab} />}
+      tabBar={
+        <TabBar
+          tabs={isAdmin ? TABS : TABS.filter((tab) => tab.key === "campaigns")}
+          activeKey={activeTab}
+          onChange={selectTab}
+        />
+      }
     >
       {body}
       <Modal
@@ -1532,6 +1552,7 @@ export default function AdminPromosPage() {
             status: "active",
             max_claims_per_user: 1,
             grant_model_refs: [],
+            grant_role_id: "external_event_user",
           }}
           onFinish={(
             values: Record<string, unknown> & {
@@ -1581,6 +1602,14 @@ export default function AdminPromosPage() {
             rules={[{ required: true }]}
           >
             <InputNumber min={1} style={{ width: "100%" }} />
+          </Form.Item>
+          <Form.Item
+            name="grant_role_id"
+            label={t("promos.claimRole")}
+            extra={t("promos.claimRoleHint")}
+            rules={[{ required: true }]}
+          >
+            <Select options={roles} />
           </Form.Item>
           <Form.Item name="grant_model_refs" label={t("promos.grantModels")}>
             <Select mode="multiple" options={grantOptions} />
@@ -1635,6 +1664,7 @@ export default function AdminPromosPage() {
                       .format(WALL_TIME),
               auto_redeem_on_claim: editTarget.auto_redeem_on_claim,
               status: editTarget.status,
+              grant_role_id: editTarget.grant_role_id || "external_event_user",
               grant_model_refs: editTarget.grant_model_refs ?? [],
               max_claims_per_user: editTarget.max_claims_per_user ?? 1,
             }}
@@ -1642,6 +1672,7 @@ export default function AdminPromosPage() {
               name: string;
               subtitle?: string;
               status: string;
+              grant_role_id: string;
               grant_model_refs?: string[];
               max_claims_per_user: number;
               starts_at?: string;
@@ -1653,6 +1684,7 @@ export default function AdminPromosPage() {
                 name: values.name,
                 subtitle: values.subtitle ?? "",
                 status: values.status,
+                grant_role_id: values.grant_role_id,
                 grant_model_refs: values.grant_model_refs ?? [],
                 max_claims_per_user: values.max_claims_per_user,
                 ...schedulePayload(values),
@@ -1692,6 +1724,14 @@ export default function AdminPromosPage() {
               rules={[{ required: true }]}
             >
               <InputNumber min={1} style={{ width: "100%" }} />
+            </Form.Item>
+            <Form.Item
+              name="grant_role_id"
+              label={t("promos.claimRole")}
+              extra={t("promos.claimRoleHint")}
+              rules={[{ required: true }]}
+            >
+              <Select options={roles} />
             </Form.Item>
             <Form.Item name="grant_model_refs" label={t("promos.grantModels")}>
               <Select

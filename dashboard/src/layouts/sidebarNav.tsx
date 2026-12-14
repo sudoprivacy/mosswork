@@ -348,7 +348,7 @@ export function buildNavSections(
       labelKey: "nav.adminPlugins",
     });
   }
-  if (user?.role === "admin") {
+  if (userCan(user, "promo_campaigns")) {
     adminItems.push({
       key: "admin-promos",
       path: "/admin/promos",

@@ -15,6 +15,7 @@ export interface UserRole {
   policies: RolePolicy[];
   deletable: boolean;
   immutable: boolean;
+  can_grant_on_claim?: boolean;
   workspace_root_dir: string | null;
   token_quota: number | null;
   max_agents: number | null;

@@ -67,6 +67,11 @@ _COMPANY_TOOLS = frozenset(
         "load_company_skill",
     }
 )
+_EVENT_TOOL_MODULES = {
+    "search_knowledge": "knowledge_bases",
+    "company_connector_call": "connectors",
+    "load_company_skill": "skill_packages",
+}
 _DENIED_PREFIXES = (
     "/api/admin",
     "/api/im",
@@ -92,18 +97,62 @@ def max_concurrent_streams() -> int:
     return min(3, max(2, value))
 
 
-def user_role(conn: Any, user_id: int) -> str:
-    row = conn.execute("SELECT role FROM users WHERE id = ?", (user_id,)).fetchone()
-    if row is None:
-        return ""
-    return str(row["role"])
+def _event_module_permissions(conn: Any, user_id: int) -> set[str]:
+    from octop.infra.db.repos.user_roles import parse_string_list
+
+    row = conn.execute(
+        "SELECT r.permissions FROM users u JOIN user_role r ON r.user_role_id=u.role "
+        "WHERE u.id=? AND u.promo_registered=1 AND u.role<>?",
+        (user_id, EXTERNAL_EVENT_ROLE),
+    ).fetchone()
+    return set(parse_string_list(row["permissions"])) if row else set()
 
 
 def is_external_event_user(conn: Any, user_id: int) -> bool:
-    return user_role(conn, user_id) == EXTERNAL_EVENT_ROLE
+    row = conn.execute(
+        "SELECT role, promo_registered FROM users WHERE id = ?", (user_id,)
+    ).fetchone()
+    return row is not None and (row["role"] == EXTERNAL_EVENT_ROLE or bool(row["promo_registered"]))
 
 
-def external_event_http_denied(role: str, path: str, method: str = "GET") -> bool:
+def external_event_http_denied(
+    role: str,
+    path: str,
+    method: str = "GET",
+    *,
+    promo_registered: bool = False,
+    permissions: tuple[str, ...] = (),
+) -> bool:
+    if promo_registered and role != EXTERNAL_EVENT_ROLE:
+        parts = path.rstrip("/").split("/")
+        module = parts[2] if len(parts) > 2 else ""
+        if (
+            module in {"filesystem", "browser", "desktop", "mobile", "workspace", "admin"}
+            or "terminal" in parts
+        ):
+            return True
+        if module == "agents":
+            if len(parts) > 4 and parts[4] == "cron":
+                return "tasks" not in permissions
+            return external_event_http_denied(EXTERNAL_EVENT_ROLE, path, method)
+        module_permission = {
+            "cron": "tasks",
+            "connectors": "connectors",
+            "connector-instances": "connectors",
+            "knowledge-bases": "knowledge_bases",
+            "credentials": "credentials",
+            "credential-templates": "credentials",
+            "credential-bindings": "credentials",
+            "channels": "channels",
+            "experts": "experts",
+            "skill-packages": "skill_packages",
+            "resource-market": "resource_market",
+        }.get(module)
+        if module_permission:
+            return module_permission not in permissions
+        if module == "im":
+            return not ({"messaging", "contacts"} & set(permissions))
+        return external_event_http_denied(EXTERNAL_EVENT_ROLE, path, method)
     if role != EXTERNAL_EVENT_ROLE:
         return False
     if "/terminal" in path:
@@ -172,6 +221,7 @@ def visible_event_tools(db: DatabasePool, user_id: int, tools: Any) -> list[Any]
         return []
     with db.connect() as conn:
         external = is_external_event_user(conn, user_id)
+        modules = _event_module_permissions(conn, user_id) if external else set()
         paid = {
             name
             for name, plugin in _PLUGIN_TOOLS.items()
@@ -184,7 +234,9 @@ def visible_event_tools(db: DatabasePool, user_id: int, tools: Any) -> list[Any]
         if host_mcp(tool):
             continue
         label = _tool_label(tool)
-        if label in _COMPANY_TOOLS or (label in _PLUGIN_TOOLS and label not in paid):
+        if (label in _COMPANY_TOOLS and _EVENT_TOOL_MODULES.get(label) not in modules) or (
+            label in _PLUGIN_TOOLS and label not in paid
+        ):
             continue
         if label in HOST_TOOLS or label in _HOST_SHELL_ALIASES:
             continue
@@ -259,6 +311,13 @@ def assert_runtime_capability(db: DatabasePool, user_id: int, capability: str) -
     if capability in {"server_tool", "knowledge", "connector", "memory", "skills"}:
         with db.connect() as conn:
             external = is_external_event_user(conn, user_id)
+            module = {
+                "knowledge": "knowledge_bases",
+                "connector": "connectors",
+                "skills": "skill_packages",
+            }.get(capability)
+            if module and external and module in _event_module_permissions(conn, user_id):
+                return
         if external:
             raise MossworkError(
                 ErrorCode.FORBIDDEN,

@@ -431,17 +431,17 @@ async def current_user(
     return resolve_user_from_token(server, raw)
 
 
-def require_permission(key: str) -> Callable[..., Awaitable[User]]:
+def require_permission(key: str, *alternatives: str) -> Callable[..., Awaitable[User]]:
     """Dependency factory: require the module permission ``key``.
 
     ``admin`` is bypassed inside ``user_has_permission``. Unknown keys fail
     fast at construction so typos cannot silently grant access.
     """
-    if key not in PERMISSIONS:
+    if any(item not in PERMISSIONS for item in (key, *alternatives)):
         raise RuntimeError(f"unknown permission key: {key}")
 
     async def _dep(user: User = Depends(current_user)) -> User:
-        if not user_has_permission(user, key):
+        if not any(user_has_permission(user, item) for item in (key, *alternatives)):
             raise MossworkError(
                 ErrorCode.FORBIDDEN,
                 "permission required",

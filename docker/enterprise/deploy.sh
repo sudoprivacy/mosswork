@@ -5,7 +5,7 @@ umask 077
 usage() {
   cat >&2 <<'USAGE'
 Usage: deploy.sh --version vX.Y.Z [--install-dir PATH] [--bind IPV4]
-                 [--port PORT] [--socket PATH] [--upgrade]
+                 [--port PORT] [--socket PATH] [--upgrade] [--service-only | --clients-only]
 USAGE
   exit 2
 }
@@ -16,6 +16,7 @@ socket=
 bind=
 port=
 upgrade=0
+mode=full
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --version) [ "$#" -ge 2 ] || usage; version=$2; shift 2 ;;
@@ -24,6 +25,7 @@ while [ "$#" -gt 0 ]; do
     --bind) [ "$#" -ge 2 ] || usage; bind=$2; shift 2 ;;
     --port) [ "$#" -ge 2 ] || usage; port=$2; shift 2 ;;
     --upgrade) upgrade=1; shift ;;
+    --service-only|--clients-only) [ "$mode" = full ] || usage; mode=${1#--}; shift ;;
     --help|-h) usage ;;
     *) echo "Unknown option: $1" >&2; usage ;;
   esac
@@ -53,6 +55,89 @@ if [ -f "$config" ]; then
   # shellcheck disable=SC1090
   . "$config"
   set +a
+fi
+
+# Each container sees one complete pair through a versioned link inside the bind mount.
+publish_manifest_clients() (
+  set -e
+  root="$MOSSWORK_DATA_ROOT/desktop-clients"
+  mkdir -p "$root"
+  chmod 755 "$root"
+  manifest=$MOSSWORK_INSTALL_CLIENT_CHECKSUMS
+  bundle=$(sha256sum "$manifest" | cut -d ' ' -f1)
+  live="published-$version"
+  generation="bundle-$bundle"
+  stage=$(mktemp -d "$root/.clients.XXXXXX")
+  trap 'rm -rf "$stage"' EXIT
+  if [ -d "$root/$generation" ] && (cd "$root/$generation" && sha256sum -c "$manifest" >/dev/null 2>&1); then
+    : # Identical files from an earlier deployment.
+  else
+    mkdir "$stage/files"
+    complete=1
+    while read -r digest name; do
+      src="$source_dir/desktop-clients/$name"
+      if [ "$mode" = service-only ]; then src="$root/$name"; fi
+      if [ ! -s "$src" ]; then complete=0; break; fi
+      # A hard link retains matching legacy files without a second large copy.
+      ln "$src" "$stage/files/$name" 2>/dev/null || cp "$src" "$stage/files/$name"
+    done < "$manifest"
+    if [ "$complete" -eq 1 ] && (cd "$stage/files" && sha256sum -c "$manifest" >/dev/null 2>&1); then
+      chmod 755 "$stage/files"
+      chmod 644 "$stage/files/"*
+      if [ -e "$root/$generation" ]; then generation="$generation-${stage##*.}"; fi
+      mv "$stage/files" "$root/$generation"
+    elif [ "$mode" = service-only ]; then
+      generation=unpublished
+      mkdir -p "$root/$generation"
+    else
+      echo 'Client installers are missing or do not match CLIENT-SHA256.txt.' >&2
+      exit 1
+    fi
+  fi
+  ln -s "$generation" "$stage/next"
+  if [ "$(uname -s)" = Darwin ]; then mv -fh "$stage/next" "$root/$live"; else mv -Tf "$stage/next" "$root/$live"; fi
+)
+
+publish_clients() (
+  set -e
+  source="$source_dir/desktop-clients"
+  target="$MOSSWORK_DATA_ROOT/desktop-clients"
+  v=${version#v}
+  files=("mosswork-company-windows-amd64-$v.exe" "mosswork-company-macos-arm64-$v.dmg")
+  feed="desktop-update-$v.json"
+  if [ -f "$source/$feed" ] || [ -f "$target/$feed" ]; then
+    files+=("mosswork-company-windows-amd64-$v-update.exe" "mosswork-company-macos-arm64-$v-update.zip" "$feed")
+  fi
+  for file in "${files[@]}"; do
+    if [ ! -s "$source/$file" ] && { [ "$mode" = clients-only ] || [ ! -s "$target/$file" ]; }; then
+      echo "Missing matching client installer: $source/$file" >&2
+      exit 1
+    fi
+  done
+  mkdir -p "$target"
+  chmod 755 "$target"
+  stage=$(mktemp -d "$target/.staging.XXXXXX")
+  trap 'rm -rf "$stage"' EXIT
+  for file in "${files[@]}"; do
+    if [ -s "$source/$file" ] && ! cmp -s "$source/$file" "$target/$file"; then
+      install -m 644 "$source/$file" "$stage/$file"
+    fi
+  done
+  for file in "${files[@]}"; do
+    if [ -f "$stage/$file" ]; then mv -f "$stage/$file" "$target/$file"; fi
+  done
+)
+
+if [ "$mode" = clients-only ]; then
+  [ "${MOSSWORK_RELEASE_TAG:-}" = "$version" ] && [ -d "${MOSSWORK_DATA_ROOT:-}/desktop-clients" ] || {
+    echo "Client update requires an installed $version service." >&2; exit 1;
+  }
+  if [ -n "${MOSSWORK_INSTALL_CLIENT_CHECKSUMS:-}" ] && [ -n "${MOSSWORK_PACKAGED_CLIENT_SOURCE:-}" ]; then
+    publish_manifest_clients
+  else
+    publish_clients
+  fi
+  exit
 fi
 
 bind=${bind:-${MOSSWORK_BIND_ADDRESS:-0.0.0.0}}
@@ -128,6 +213,11 @@ else
   done
 fi
 set_env MOSSWORK_ENTERPRISE_IMAGE "moss-enterprise:${version#v}" "$runtime_config"
+if [ -n "${MOSSWORK_INSTALL_CLIENT_CHECKSUMS:-}" ]; then
+  set_env MOSSWORK_PACKAGED_CLIENT_SOURCE "desktop-clients/published-$version" "$runtime_config"
+else
+  set_env MOSSWORK_PACKAGED_CLIENT_SOURCE "" "$runtime_config"
+fi
 set_env MOSSWORK_RELEASE_TAG "$version" "$runtime_config"
 set_env MOSSWORK_APP_IMAGE "$image" "$runtime_config"
 set_env MOSSWORK_IM_IMAGE "$im_image" "$runtime_config"
@@ -143,31 +233,14 @@ set -a
 . "$runtime_config"
 set +a
 
-# Versioned filenames allow old and new servers to read their own installers
-# throughout an upgrade. Stage each copy before exposing it to readers.
-client_source=$source_dir/desktop-clients
-client_target=$MOSSWORK_DATA_ROOT/desktop-clients
-mkdir -p "$client_target"
-chmod 755 "$client_target"
-client_version=${version#v}
-client_files=("mosswork-company-windows-amd64-$client_version.exe" "mosswork-company-macos-arm64-$client_version.dmg")
-feed="desktop-update-$client_version.json"
-if [ -e "$client_source/$feed" ] || [ -e "$client_target/$feed" ]; then
-  client_files+=("mosswork-company-windows-amd64-$client_version-update.exe"
-    "mosswork-company-macos-arm64-$client_version-update.zip" "$feed")
+if [ -n "${MOSSWORK_INSTALL_CLIENT_CHECKSUMS:-}" ]; then
+  publish_manifest_clients
+elif [ "$mode" = service-only ]; then
+  mkdir -p "$MOSSWORK_DATA_ROOT/desktop-clients"
+  chmod 755 "$MOSSWORK_DATA_ROOT/desktop-clients"
+else
+  publish_clients
 fi
-for installer in "${client_files[@]}"; do
-  if [ -s "$client_source/$installer" ]; then
-    staged=$(mktemp "$client_target/.installer.XXXXXX")
-    if ! install -m 644 "$client_source/$installer" "$staged" || ! mv -f "$staged" "$client_target/$installer"; then
-      rm -f "$staged"
-      exit 1
-    fi
-  elif [ ! -s "$client_target/$installer" ]; then
-    echo "Missing matching client installer: $client_source/$installer" >&2
-    exit 1
-  fi
-done
 
 release_dir=$install_dir/releases/$version
 mkdir -p "$release_dir"

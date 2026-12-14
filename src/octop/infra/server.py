@@ -52,37 +52,6 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
-def _backfill_baseline_permissions(services: SharedServices) -> None:
-    """Grant new baseline settings permissions to existing users and role templates.
-
-    ``BASELINE_PERMISSIONS`` only pre-checks newly created users; existing rows
-    store their permission list explicitly, and the non-admin ``user_role``
-    template seeds permissions for users created via POST /api/users — both
-    hold explicit lists, so without this backfill a new key like
-    ``credentials`` would stay invisible to everyone but admins. Only adds
-    missing baseline keys; never removes admin-customized entries.
-    """
-
-    from octop.infra.db.repos.user_roles import UserRoleRepo  # noqa: PLC0415
-    from octop.infra.users.permissions import BASELINE_PERMISSIONS  # noqa: PLC0415
-
-    for key in sorted(k for k in BASELINE_PERMISSIONS if k == "credentials"):
-        user_repo = services.user_repo
-        for user in user_repo.list():
-            if user.role == "admin" or key in (user.permissions or []):
-                continue
-            user_repo.set_permissions(user.id, [*(user.permissions or []), key])
-
-        role_repo = UserRoleRepo(services.db)
-        for role in role_repo.list_all():
-            if role.is_admin or key in (role.permissions or []):
-                continue
-            role_repo.update(
-                role.user_role_id,
-                permissions=[*(role.permissions or []), key],
-            )
-
-
 # Default 100 MiB per active log file before size-triggered rollover (in addition to daily).
 DEFAULT_LOG_MAX_BYTES = 100 * 1024 * 1024
 DEFAULT_LOG_RETENTION_DAYS = 14
@@ -591,7 +560,6 @@ class MossworkServer:
         else:
             run_migrations(db)
         self.services = build_shared_services(db=db, paths=self.paths, config=config)
-        _backfill_baseline_permissions(self.services)
         if self.canonical_configuration is not None:
             self.canonical = self.canonical_configuration.build(self.services)
             self.execution = self.canonical.execution
@@ -712,7 +680,6 @@ class MossworkServer:
             db.close()
             raise
         self.services = build_shared_services(db=db, paths=self.paths, config=config)
-        _backfill_baseline_permissions(self.services)
         if self.role != "worker":
             from octop.infra.market.packaged_skills import seed_startup_market
             from octop.infra.utils.asyncio import offload

@@ -11,7 +11,7 @@ from typing import Any, Literal
 from fastapi import APIRouter, Depends, Request, Response
 from pydantic import BaseModel, Field
 
-from octop.api.deps import get_server, sign_token
+from octop.api.deps import extract_raw_token, get_server, resolve_user_from_token, sign_token
 from octop.api.routers.auth import _client_ip, _user_json
 from octop.api.routers.desktop_phone_challenge import router as desktop_challenge_router
 from octop.infra.auth.phone_sms import PhoneSmsService
@@ -125,6 +125,10 @@ async def phone_login(
     row = server.services.user_repo.get_by_phone(phone)
     if row is None:
         raise MossworkError(ErrorCode.PHONE_AUTH_FAILED, "phone is not registered", status=404)
+    return _phone_session(server, row)
+
+
+def _phone_session(server: Any, row: Any) -> dict[str, Any]:
     if row.disabled:
         raise MossworkError(ErrorCode.USER_DISABLED, "user disabled")
     secret = server.services.secret_repo.get("jwt")
@@ -133,6 +137,8 @@ async def phone_login(
     ttl = server.services.config.access_token_ttl_seconds
     token = sign_token(secret, sub=row.id, uname=row.username, role=row.role, ttl_seconds=ttl)
     user = server.user_manager.get_by_id(row.id)
+    if user is None:
+        raise MossworkError(ErrorCode.USER_DISABLED, "user disabled")
     payload = _user_json(user, locale=row.locale)
     payload["phone"] = _mask_phone(row.phone)
     return {
@@ -144,7 +150,52 @@ async def phone_login(
     }
 
 
-@router.get("/phone/handoff", summary="Exchange a one-time claim handoff token")
+class ClaimSession(BaseModel):
+    access_token: str
+    token_type: Literal["Bearer"]
+    expires_in: int
+    user: dict[str, Any]
+    pending_vouchers_count: int
+    voucher_status: str | None
+    voucher_code: str
+
+
+class ClaimLoginBody(BaseModel):
+    handoff_token: str = Field(min_length=1, max_length=128, pattern=r"^ht_[A-Za-z0-9_-]+$")
+    confirm_switch: bool = False
+
+
+@router.post(
+    "/phone/handoff",
+    response_model=ClaimSession,
+    summary="Sign in from a verified claim in the same browser",
+)
+def claim_login(
+    body: ClaimLoginBody, request: Request, response: Response, server: Any = Depends(get_server)
+) -> dict[str, Any]:
+    _no_referrer(response)
+    cookie = "promo_browser_" + body.handoff_token
+    secret = request.cookies.get(cookie)
+    if not secret:
+        raise MossworkError(ErrorCode.HANDOFF_INVALID, "browser binding missing")
+    raw = extract_raw_token(authorization=request.headers.get("authorization"), access_token=None)
+    current = resolve_user_from_token(server, raw).id if raw and not body.confirm_switch else None
+    claim = _promo(server).consume_handoff(
+        body.handoff_token, browser_secret=secret, current_user_id=current
+    )
+    row = server.services.user_repo.get_by_phone(claim["phone"])
+    if row is None or row.id != claim["user_id"]:
+        raise MossworkError(ErrorCode.HANDOFF_INVALID, "claim account changed")
+    enforce_phone_login_limit(_client_ip(request), claim["phone"])
+    response.delete_cookie(cookie, path="/api/auth/phone/handoff", httponly=True, samesite="strict")
+    return {
+        **_phone_session(server, row),
+        "voucher_status": claim["voucher_status"],
+        "voucher_code": claim["voucher_code"],
+    }
+
+
+@router.get("/phone/handoff", summary="Prefill phone login from a claim link")
 def consume_handoff(
     response: Response,
     handoff_token: str,

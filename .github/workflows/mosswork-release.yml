@@ -582,12 +582,54 @@ jobs:
             "$RUNNER_TEMP/images/moss-server-images-${RELEASE_TAG}-linux-${IMAGE_ARCH}.tar.gz"* \
             "$RUNNER_TEMP/images/moss-server-postgres-${RELEASE_TAG}-linux-${IMAGE_ARCH}.tar.gz" .
           bash "$RUNNER_TEMP/source/tools/package_deploy_clients.sh" "$RELEASE_TAG" "$RUNNER_TEMP/clients" .
+          printf 'version=%s\narch=linux-%s\ncommit=%s\nrun=%s\n' "$RELEASE_TAG" "$IMAGE_ARCH" "$GITHUB_SHA" "$GITHUB_RUN_ID" > BUILD-INFO.txt
+          python - "$RUNNER_TEMP/images/moss-server-linux-${IMAGE_ARCH}-images.json" <<'PYIMAGES' > IMAGE-IDS.txt
+          import json, os, sys
+          version = os.environ["RELEASE_VERSION"]
+          images = {tag: image["Id"] for image in json.load(open(sys.argv[1])) for tag in image["RepoTags"]}
+          for tag in (f"moss-server:{version}", f"moss-enterprise:{version}", f"moss-server-im:{version}", "postgres:17.11-bookworm"):
+              print(tag, images[tag])
+          PYIMAGES
+          (cd "$RUNNER_TEMP/clients" && sha256sum "mosswork-company-windows-amd64-$RELEASE_VERSION.exe" "mosswork-company-macos-arm64-$RELEASE_VERSION.dmg") > CLIENT-SHA256.txt
           sha256sum -- * > SHA256SUMS.txt
       - uses: actions/upload-artifact@v4
         if: env.BRANCH_INSTALLER == 'true'
         with:
-          name: moss-server-installer-${{ needs.source.outputs.tag }}-linux-${{ matrix.arch }}-run-${{ github.run_id }}
-          path: ${{ runner.temp }}/installer/*
+          name: moss-server-scripts-${{ needs.source.outputs.tag }}-linux-${{ matrix.arch }}-run-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/installer/install-moss-server.sh
+            ${{ runner.temp }}/installer/moss-server-deploy-*.tar.gz
+            ${{ runner.temp }}/installer/SHA256SUMS.txt
+            ${{ runner.temp }}/installer/CLIENT-SHA256.txt
+            ${{ runner.temp }}/installer/BUILD-INFO.txt
+            ${{ runner.temp }}/installer/IMAGE-IDS.txt
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        if: env.BRANCH_INSTALLER == 'true'
+        with:
+          name: moss-server-images-${{ needs.source.outputs.tag }}-linux-${{ matrix.arch }}-run-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/installer/moss-server-images-*.tar.gz*
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        if: env.BRANCH_INSTALLER == 'true'
+        with:
+          name: moss-server-postgres-${{ needs.source.outputs.tag }}-linux-${{ matrix.arch }}-run-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/installer/moss-server-postgres-*.tar.gz
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        if: env.BRANCH_INSTALLER == 'true'
+        with:
+          name: moss-server-clients-${{ needs.source.outputs.tag }}-linux-${{ matrix.arch }}-run-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/installer/mosswork-client-updates-*.tar.gz
           compression-level: 0
           if-no-files-found: error
           retention-days: 7

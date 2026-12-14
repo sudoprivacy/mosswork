@@ -1,6 +1,7 @@
 /** Client-side helpers mirroring backend ``user_has_permission``. */
 
 export type PermissionHolder = {
+  promo_registered?: boolean;
   expert_access_mode?: "legacy" | "assigned_only";
   role: "admin" | "user" | string;
   permissions?: string[] | null;
@@ -26,7 +27,7 @@ export const PERM = {
   terminal: ["terminal"],
   desktop: ["desktop"],
   mobile: ["mobile"],
-  usersPage: ["users", "sso", "departments"],
+  usersPage: ["promo_roles", "users", "sso", "departments"],
   modelsPage: ["providers", "ollama_models", "onnx_models", "voice", "search"],
   storage: ["storage_backends"],
   plugins: ["plugins"],
@@ -67,7 +68,7 @@ export type NavPermissionKey = keyof typeof NAV_PERMISSIONS;
 export const USERS_TAB_PERMISSIONS = {
   departments: "departments",
   local: "users",
-  roles: "users",
+  roles: ["users", "promo_roles"],
   feishu: "sso",
   wecom: "sso",
   dingtalk: "sso",
@@ -97,9 +98,11 @@ export const SECURITY_TAB_PERMISSIONS = {
 
 /** Campaign accounts only use chat, threads, and the credit wallet. */
 export function isExternalEventUser(
-  user: { role?: string | null } | null | undefined,
+  user: { role?: string | null; promo_registered?: boolean } | null | undefined,
 ): boolean {
-  return user?.role === "external_event_user";
+  return (
+    user?.role === "external_event_user" || Boolean(user?.promo_registered)
+  );
 }
 
 /** True when the user may access the module ``key`` (admin bypasses). */
@@ -109,6 +112,11 @@ export function userCan(
 ): boolean {
   if (!user) return false;
   if (user.role === "admin") return true;
+  if (
+    user.promo_registered &&
+    ["terminal", "browser", "mobile", "desktop"].includes(key)
+  )
+    return false;
   if (key === "experts" && user.expert_access_mode === "assigned_only")
     return false;
   return (user.permissions ?? []).includes(key);
@@ -195,6 +203,7 @@ export function pathPermissionKeys(pathname: string): PermissionKeys | null {
   ) {
     return PERM.advancedPage;
   }
+  if (pathname === "/admin/promos") return ["promo_campaigns"];
   if (pathname.startsWith("/admin/")) {
     return "admin";
   }

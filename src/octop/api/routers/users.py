@@ -166,6 +166,7 @@ def _row_to_dict(r: Any, policy: Any | None = None, server: Any = None) -> dict[
         "login_retry_after_seconds": retry_after,
         "created_at": int(r.created_at),
         "permissions": list(getattr(r, "permissions", None) or []),
+        "promo_registered": getattr(r, "promo_registered", False),
         "role_name": getattr(r, "role_name", None) or None,
         "avatar_icon": getattr(r, "avatar_icon", None) or None,
         "avatar_url": _user_avatar_url(server, int(r.id)) if server is not None else None,
@@ -330,11 +331,12 @@ async def list_permission_catalog(
 
 @router.get("/roles", summary="List role templates")
 async def list_user_roles(
-    _: User = Depends(require_permission("users")), server: Any = Depends(get_server)
+    actor: User = Depends(require_permission("users", "promo_roles")),
+    server: Any = Depends(get_server),
 ) -> list[dict[str, Any]]:
     from octop.api.routers.user_roles import list_role_templates
 
-    return await management_read(server, list_role_templates, server)
+    return await management_read(server, list_role_templates, server, actor)
 
 
 @router.get("")
@@ -655,6 +657,8 @@ async def patch_user(
             ErrorCode.FORBIDDEN, "only administrators may assign knowledge to employees"
         )
     _assert_can_manage_target(actor, row)
+    if getattr(row, "promo_registered", False) and body.permissions is not None:
+        raise MossworkError.localized(ErrorCode.PROMO_ROLE_INVALID)
     if body.model_access is not None:
         if not actor.is_admin or body.role == Role.ADMIN:
             raise MossworkError(

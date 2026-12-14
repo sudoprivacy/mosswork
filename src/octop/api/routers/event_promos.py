@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import secrets
 import threading
 import time
 from datetime import datetime
@@ -17,7 +18,7 @@ from fastapi.responses import Response as RawResponse
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 from octop import __version__
-from octop.api.deps import get_server, require_admin
+from octop.api.deps import get_server, require_admin, require_permission
 from octop.api.routers.auth import _client_ip, matching_client_downloads
 from octop.api.routers.auth_phone import _promo
 from octop.infra.auth.phone_sms import PhoneSmsService
@@ -135,6 +136,8 @@ class AdminVoucher(BaseModel):
 class ListedVoucher(AdminVoucher):
     batch_no: str
     claimed_by_user_id: int | None
+    user_name: str | None
+    user_phone: str | None
 
 
 class VoucherPage(BaseModel):
@@ -172,13 +175,27 @@ async def claim_voucher(
 ) -> dict[str, Any]:
     _no_referrer(response)
     _burst(_client_ip(request))
-    result = await asyncio.to_thread(_verified_claim, server, body)
+    browser_secret = secrets.token_urlsafe(32)
+    result = await asyncio.to_thread(_verified_claim, server, body, browser_secret)
+    handoff = result["web_login_url"].rsplit("handoff_token=", 1)[1]
+    response.set_cookie(
+        "promo_browser_" + handoff,
+        browser_secret,
+        max_age=300,
+        httponly=True,
+        secure=request.scope.get("scheme") == "https"
+        or str(server.services.config.company_url or "").startswith("https://"),
+        samesite="strict",
+        path="/api/auth/phone/handoff",
+    )
     if result["is_new_user"] or result["auto_redeemed"]:
         server.promo_assistants.notify()
     return result
 
 
-def _verified_claim(server: Any, body: ClaimBody) -> dict[str, Any]:
+def _verified_claim(
+    server: Any, body: ClaimBody, browser_secret: str | None = None
+) -> dict[str, Any]:
     # Turnstile is single-use. send-code already consumed it; claim only checks the SMS code.
     started = time.perf_counter()
     sms = PhoneSmsService.from_services(server.services)
@@ -188,6 +205,7 @@ def _verified_claim(server: Any, body: ClaimBody) -> dict[str, Any]:
         qr_token=body.qr_token,
         phone=phone,
         display_name=body.display_name,
+        browser_secret=browser_secret,
     )
     claimed = time.perf_counter()
     user_id = int(result.pop("user_id"))
@@ -210,9 +228,26 @@ def _verified_claim(server: Any, body: ClaimBody) -> dict[str, Any]:
     return result
 
 
+class CampaignRoleOption(BaseModel):
+    value: str
+    label: str
+
+
+@admin_router.get(
+    "/grant-roles",
+    response_model=list[CampaignRoleOption],
+    summary="List roles assignable to new campaign accounts",
+)
+def grant_roles(
+    user: User = Depends(require_permission("promo_campaigns")), server: Any = Depends(get_server)
+) -> list[dict[str, str]]:
+    allowed = None if user.is_admin else set(user.permissions)
+    return _promo(server).grant_roles(allowed)
+
+
 @admin_router.get("/campaigns", summary="List campaigns")
 async def list_campaigns(
-    _user: User = Depends(require_admin()),
+    _user: User = Depends(require_permission("promo_campaigns")),
     server: Any = Depends(get_server),
 ) -> dict[str, Any]:
     return {"items": _promo(server).list_campaigns()}
@@ -221,18 +256,20 @@ async def list_campaigns(
 @admin_router.post("/campaigns", summary="Create an external event campaign")
 async def create_campaign(
     body: CampaignBody,
-    user: User = Depends(require_admin()),
+    user: User = Depends(require_permission("promo_campaigns")),
     server: Any = Depends(get_server),
 ) -> dict[str, Any]:
     payload = body.model_dump()
     payload["amount_micro_cny"] = cny_to_micro(body.amount_cny)
-    return _promo(server).create_campaign(user.id, payload)
+    return _promo(server).create_campaign(
+        user.id, payload, allowed_permissions=None if user.is_admin else set(user.permissions)
+    )
 
 
 @admin_router.get("/campaigns/{campaign_id}", summary="Campaign totals")
 async def get_campaign(
     campaign_id: int,
-    _user: User = Depends(require_admin()),
+    _user: User = Depends(require_permission("promo_campaigns")),
     server: Any = Depends(get_server),
 ) -> dict[str, Any]:
     return _promo(server).campaign_detail(campaign_id)
@@ -242,13 +279,14 @@ async def get_campaign(
 async def patch_campaign(
     campaign_id: int,
     body: CampaignPatch,
-    user: User = Depends(require_admin()),
+    user: User = Depends(require_permission("promo_campaigns")),
     server: Any = Depends(get_server),
 ) -> dict[str, Any]:
     return _promo(server).update_campaign(
         campaign_id,
         body.model_dump(exclude_unset=True),
         actor_id=user.id,
+        allowed_permissions=None if user.is_admin else set(user.permissions),
     )
 
 
@@ -258,7 +296,7 @@ async def patch_campaign(
 async def issue_batch(
     campaign_id: int,
     body: BatchBody,
-    user: User = Depends(require_admin()),
+    user: User = Depends(require_permission("promo_campaigns")),
     server: Any = Depends(get_server),
 ) -> dict[str, Any]:
     return _promo(server).issue_batch(
@@ -267,6 +305,7 @@ async def issue_batch(
         batch_no=body.batch_no,
         code_prefix=body.code_prefix,
         actor_id=user.id,
+        allowed_permissions=None if user.is_admin else set(user.permissions),
     )
 
 
@@ -279,7 +318,7 @@ async def list_vouchers(
     campaign_id: int,
     page: int = Query(default=1, ge=1, le=2**31 - 1),
     page_size: int = Query(default=200, ge=1, le=500),
-    _user: User = Depends(require_admin()),
+    _user: User = Depends(require_permission("promo_campaigns")),
     server: Any = Depends(get_server),
 ) -> dict[str, Any]:
     items, total = _promo(server).voucher_page(campaign_id, page=page, page_size=page_size)
@@ -311,7 +350,7 @@ def export_vouchers(
     request: Request,
     batch_no: str | None = None,
     format: Literal["csv", "zip"] = Query(default="csv"),  # noqa: A002
-    _user: User = Depends(require_admin()),
+    _user: User = Depends(require_permission("promo_campaigns")),
     server: Any = Depends(get_server),
 ) -> RawResponse:
     service = _promo(server, fallback_base=str(request.base_url))
@@ -343,7 +382,7 @@ def export_vouchers(
 def download_voucher_qr(
     voucher_id: int,
     request: Request,
-    _user: User = Depends(require_admin()),
+    _user: User = Depends(require_permission("promo_campaigns")),
     server: Any = Depends(get_server),
 ) -> RawResponse:
     return RawResponse(
@@ -360,7 +399,7 @@ def download_voucher_qr(
 async def revoke_voucher(
     voucher_id: int,
     body: RevokeBody,
-    user: User = Depends(require_admin()),
+    user: User = Depends(require_permission("promo_campaigns")),
     server: Any = Depends(get_server),
 ) -> dict[str, Any]:
     return _promo(server).revoke(voucher_id, actor_id=user.id, note=body.note)
@@ -373,7 +412,7 @@ async def revoke_voucher(
 )
 async def lookup_voucher(
     q: str = Query(min_length=1, max_length=80),
-    _user: User = Depends(require_admin()),
+    _user: User = Depends(require_permission("promo_campaigns")),
     server: Any = Depends(get_server),
 ) -> dict[str, Any]:
     return _promo(server).lookup_voucher(q)

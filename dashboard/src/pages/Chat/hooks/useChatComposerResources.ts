@@ -57,6 +57,10 @@ export function useChatComposerResources(
 ) {
   const user = useCurrentUser();
   const eventAccount = isExternalEventUser(user);
+  const restrictConnectors =
+    eventAccount && !user?.permissions?.includes("connectors");
+  const restrictKnowledge =
+    eventAccount && !user?.permissions?.includes("knowledge_bases");
   const currentUserId = user?.id ?? null;
   const { agents } = useAgent();
   const expert = agents.find((item) => item.agent_id === resolvedAgentId);
@@ -197,7 +201,7 @@ export function useChatComposerResources(
   }, [isNewSession, stickyHitlPolicy, activeThreadId]);
 
   useEffect(() => {
-    if (teamHost || eventAccount) {
+    if (teamHost || restrictConnectors) {
       setSelectedConnectors([]);
       setChatConnectors([]);
       return;
@@ -267,11 +271,11 @@ export function useChatComposerResources(
     expertMcpKey,
     teamHost,
     remoteBridge,
-    eventAccount,
+    restrictConnectors,
   ]);
 
   useEffect(() => {
-    if (teamHost || eventAccount) {
+    if (teamHost || restrictKnowledge) {
       setSelectedKnowledgeBaseIds([]);
       setChatKnowledgeBases(undefined);
       return;
@@ -354,7 +358,7 @@ export function useChatComposerResources(
     expertKbKey,
     teamHost,
     remoteBridge,
-    eventAccount,
+    restrictKnowledge,
   ]);
 
   useEffect(() => {

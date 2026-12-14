@@ -8,5 +8,11 @@ installers=("mosswork-company-windows-amd64-${tag#v}.exe" "mosswork-company-maco
 for installer in "${installers[@]}"; do
   [[ -s "$clients/$installer" ]] || { echo "Missing or empty installer: $installer" >&2; exit 1; }
 done
-tar -C "$clients" --transform='s|^|moss-server/desktop-clients/|' -cf - "${installers[@]}" |
-  gzip -1 > "$output/mosswork-client-updates-$tag.tar.gz"
+stage=$(mktemp -d)
+trap 'rm -rf "$stage"' EXIT
+mkdir -p "$stage/moss-server/desktop-clients"
+for installer in "${installers[@]}"; do
+  ln "$clients/$installer" "$stage/moss-server/desktop-clients/$installer" 2>/dev/null ||
+    cp "$clients/$installer" "$stage/moss-server/desktop-clients/$installer"
+done
+tar -C "$stage" -cf - moss-server/desktop-clients | gzip -1 > "$output/mosswork-client-updates-$tag.tar.gz"

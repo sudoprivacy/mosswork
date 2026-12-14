@@ -20,6 +20,9 @@ vi.mock("../../../api/request", () => ({
   request: vi.fn(),
   requestBlob: vi.fn(),
 }));
+vi.mock("../../../hooks/useCurrentUser", () => ({
+  useCurrentUser: () => ({ role: "admin" }),
+}));
 vi.mock("../../../hooks/useServerTimezone", () => ({
   useServerTimezone: () => "UTC",
 }));
@@ -109,7 +112,17 @@ it("updates cumulative voucher rates every 30 seconds while visible and resumes 
       reads++;
       return {
         as_of: 1000,
-        ledger: [],
+        ledger: [
+          {
+            id: 1,
+            user_id: 39516,
+            user_name: "李华",
+            user_phone: "13800000001",
+            kind: "redeem",
+            delta_cny: "1",
+            created_at: 1000,
+          },
+        ],
         settlement_issues: [],
         issued_count: 4,
         claimed_count: reads === 1 ? 0 : 1,
@@ -128,6 +141,8 @@ it("updates cumulative voucher rates every 30 seconds while visible and resumes 
   const rate = (label: string) =>
     screen.getByText(label).nextElementSibling?.textContent;
   await act(async () => {});
+  expect(screen.getByText("李华 · 13800000001")).toBeInTheDocument();
+  expect(screen.queryByText("39516")).toBeNull();
   expect(rate("promos.kpiRedemptionRate")).toBe("—");
   await act(async () => {
     await vi.advanceTimersByTimeAsync(30_000);
@@ -147,4 +162,39 @@ it("updates cumulative voucher rates every 30 seconds while visible and resumes 
   unmount();
   await vi.advanceTimersByTimeAsync(30_000);
   expect(reads).toBe(3);
+});
+
+it("renders the claimant name and phone in the voucher list", async () => {
+  vi.mocked(request).mockImplementation(async (path) => {
+    if (path === "/admin/promos/campaigns") {
+      return {
+        items: [{ id: 5, name: "春季活动", slug: "spring", status: "active" }],
+      };
+    }
+    if (path.startsWith("/admin/promos/campaigns/5/vouchers?")) {
+      return {
+        total: 1,
+        items: [
+          {
+            id: 1,
+            batch_no: "A",
+            voucher_code: "V001",
+            status: "claimed",
+            claimed_by_user_id: 39516,
+            user_name: "李华",
+            user_phone: "13800000001",
+          },
+        ],
+      };
+    }
+    if (path === "/admin/promos/grant-roles") return [];
+    return { items: [], catalog: [] };
+  });
+  render(
+    <MemoryRouter initialEntries={["/admin/promos"]}>
+      <AdminPromosPage />
+    </MemoryRouter>,
+  );
+  expect(await screen.findByText("李华 · 13800000001")).toBeInTheDocument();
+  expect(screen.queryByText("39516")).toBeNull();
 });

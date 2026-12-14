@@ -509,6 +509,8 @@
     "AVATAR_TOO_LARGE": "头像超过 5 MB 大小限制。",
     "INVITE_INVALID": "邀请码无效。",
     "INVITE_ROLE_MISSING": "邀请对应的角色已删除或改名，无法完成注册。",
+    "PROMO_ROLE_INVALID": "该角色超出活动可授权范围。",
+    "PROMO_ROLE_IN_USE": "该角色被 {members} 个活动账号、{campaigns} 个活动和 {vouchers} 张未领券引用。",
     "USER_ROLE_IN_USE": "仍有用户使用此角色，请先改派后再删除。",
     "USER_ROLE_ID_INVALID": "角色 ID 须为 1-64 位字母或下划线，且不能以下划线开头或结尾。",
     "USER_ROLE_ID_TAKEN": "该角色 ID 已被使用。",

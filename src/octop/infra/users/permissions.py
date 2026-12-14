@@ -80,6 +80,10 @@ PERMISSIONS: dict[str, PermissionDef] = {
     "desktop": _p("desktop", "control", "远程桌面", "Remote Desktop"),
     "mobile": _p("mobile", "control", "远程手机", "Remote Phone"),
     # --- admin: grouped by page, chip = tab title ---
+    "promo_campaigns": _p(
+        "promo_campaigns", "admin", "活动与券码管理", "Campaign and voucher management"
+    ),
+    "promo_roles": _p("promo_roles", "admin", "活动角色维护", "Campaign role management"),
     "users": _p(
         "users",
         "admin",
@@ -246,6 +250,9 @@ PERMISSIONS: dict[str, PermissionDef] = {
 }
 
 ALL_PERMISSION_KEYS: set[str] = set(PERMISSIONS)
+CAMPAIGN_PERMISSION_KEYS = frozenset(
+    key for key, item in PERMISSIONS.items() if item.category != "admin"
+)
 
 # Pre-checked for new users. Stored explicitly — not granted unless written.
 # ``nav`` pages used to be open to everyone, so they stay in the default set.
@@ -263,6 +270,11 @@ def user_has_permission(user: PermissionUser, key: str) -> bool:
         return False
     if user.is_admin:
         return True
+    if key in {"terminal", "browser", "mobile", "desktop"} and (
+        getattr(user, "promo_registered", False)
+        or getattr(user, "role", "") == "external_event_user"
+    ):
+        return False
     return key in (user.permissions or [])
 
 
