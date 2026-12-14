@@ -3,14 +3,18 @@
 from __future__ import annotations
 
 import os
+import uuid
 from typing import Any
 
 from octop.infra.agents.settings.tool_catalog import BUILTIN_TOOL_CATALOG
 from octop.infra.backend.isolation import HOST_TOOLS, host_mcp
 from octop.infra.credits.billing import (
     PLUGIN_PREFIX,
+    credit_billing_enabled,
     lookup_pricing,
+    min_balance_micro,
 )
+from octop.infra.credits.holds import place_hold, quote_model_hold
 from octop.infra.db.pool import DatabasePool
 from octop.infra.db.repos._base import now_ts
 from octop.infra.errors import ErrorCode, MossworkError
@@ -54,8 +58,8 @@ _PLUGIN_TOOLS = {
     "company_web_search": "web_search",
     "company_generate_image": "image",
     "company_generate_video": "video",
-    "company_synthesize_speech": "voice",
-    "company_transcribe_audio": "voice",
+    "company_synthesize_speech": "tts",
+    "company_transcribe_audio": "asr",
 }
 _COMPANY_TOOLS = frozenset(
     {
@@ -250,8 +254,8 @@ def event_runtime_policy(
     plugins = {
         "image_generation": "image",
         "video_generation": "video",
-        "speech_to_text": "voice",
-        "text_to_speech": "voice",
+        "speech_to_text": "asr",
+        "text_to_speech": "tts",
         "web_search": "web_search",
     }
     with db.connect() as conn:
@@ -297,9 +301,45 @@ def assert_runtime_capability(db: DatabasePool, user_id: int, capability: str) -
                 details={"reason": "server_tool_denied", "capability": capability},
             )
         return
-    if capability in {"web_search", "image", "video", "voice"}:
+    if capability in {"web_search", "image", "video", "voice", "asr", "tts"}:
         assert_plugin_allowed(db, user_id, capability)
 
 
 async def guard_company_capability(svc: Any, capability: str) -> None:
     await offload(assert_runtime_capability, svc.services.db, svc.owner, capability)
+
+
+def begin_billed_stream(
+    db: DatabasePool,
+    user_id: int,
+    model_ref: str | None,
+    turn_key: str | None = None,
+    *,
+    prompt_tokens: int = 0,
+    max_output_tokens: int = 0,
+    request_id: str | None = None,
+) -> int | None:
+    """Reserve one model call. Returns the hold id, or None when billing is off."""
+    with db.connect() as conn:
+        enabled = credit_billing_enabled(conn, user_id)
+        pricing = lookup_pricing(conn, model_ref, now_ts()) if model_ref else None
+    if not enabled:
+        return None
+    if pricing is None:
+        raise MossworkError(ErrorCode.MODEL_PRICING_MISSING, "model pricing missing")
+    amount = min_balance_micro()
+    pricing_id = None
+    if pricing is not None:
+        amount = quote_model_hold(pricing, prompt_tokens, max_output_tokens)
+        pricing_id = pricing.id
+    return place_hold(
+        db,
+        user_id=user_id,
+        request_id=request_id or uuid.uuid4().hex,
+        kind="model",
+        model_ref=model_ref or "unknown",
+        amount=amount,
+        turn_key=turn_key,
+        pricing_id=pricing_id,
+        max_slots=max_concurrent_streams(),
+    )

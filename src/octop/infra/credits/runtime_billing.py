@@ -58,23 +58,13 @@ def release_stream(db: DatabasePool, lease: str) -> None:
 def _renew(db: DatabasePool, lease: str) -> bool:
     ts = now_ts()
     with db.transaction() as conn:
-        return (
+        return bool(
             conn.execute(
                 "UPDATE credit_stream_leases SET expires_at=? WHERE lease_id=? AND expires_at>?",
                 (ts + LEASE_SECONDS, lease, ts),
             ).rowcount
             == 1
         )
-
-
-def _admit(db: DatabasePool, user_id: int, ref: str | None) -> str | None:
-    with db.connect() as conn:
-        if not billing.credit_billing_enabled(conn, user_id):
-            return None
-    if not ref:
-        raise MossworkError(ErrorCode.MODEL_PRICING_MISSING, "model pricing missing")
-    billing.assert_credit_precheck(db, user_id, model_ref=ref)
-    return acquire_stream(db, user_id)
 
 
 @asynccontextmanager
@@ -103,22 +93,57 @@ async def _keep_alive(renew: Callable[[], bool]) -> AsyncIterator[None]:
 
 
 @asynccontextmanager
-async def billed_stream(db: DatabasePool, user_id: int, ref: str | None) -> AsyncIterator[bool]:
+async def billed_stream(
+    db: DatabasePool,
+    user_id: int,
+    ref: str | None,
+    *,
+    prompt_tokens: int = 0,
+    max_output_tokens: int = 1024,
+    turn_key: str | None = None,
+) -> AsyncIterator[int | None]:
+    from octop.infra.credits.guards import begin_billed_stream
+    from octop.infra.credits.holds import release_hold
+
     with CancelScope(shield=True):
-        lease = await offload(_admit, db, user_id, ref)
-    if lease is None:
-        yield False
+        hold = await offload(
+            begin_billed_stream,
+            db,
+            user_id,
+            ref,
+            turn_key,
+            prompt_tokens=prompt_tokens,
+            max_output_tokens=max_output_tokens,
+        )
+    if hold is None:
+        yield None
         return
+
+    def renew_hold() -> bool:
+        from octop.infra.credits.policy import hold_ttl_seconds
+
+        ts = now_ts()
+        with db.transaction() as conn:
+            renewed = conn.execute(
+                "UPDATE credit_holds SET expires_at=? WHERE id=? AND status='held' AND expires_at>?",
+                (ts + hold_ttl_seconds(conn), hold, ts),
+            )
+            if renewed.rowcount:
+                return True
+            row = conn.execute("SELECT status FROM credit_holds WHERE id=?", (hold,)).fetchone()
+            return bool(row and row["status"] in ("settled", "settlement_failed"))
+
     try:
-        async with _keep_alive(lambda: _renew(db, lease)):
-            yield True
+        async with _keep_alive(renew_hold):
+            yield hold
     finally:
-        with CancelScope(shield=True):
-            await offload(release_stream, db, lease)
+        if hold is not None:
+            with CancelScope(shield=True):
+                await offload(release_hold, db, hold)
 
 
 def _reserve(
-    db: DatabasePool, user: int, plugin: str, key: str, digest: str
+    db: DatabasePool, user: int, plugin: str, key: str, digest: str, units: int = 1
 ) -> tuple[str | None, dict[str, Any] | None]:
     ts = now_ts()
     with db.transaction() as conn:
@@ -146,7 +171,7 @@ def _reserve(
                     details={"reason": "operation_result_unknown"},
                 )
         price = billing.lookup_pricing(conn, "plugin:" + plugin, ts)
-        if price is None or price.input_micro_cny_per_1m <= 0:
+        if price is None or billing.plugin_unit_micro(price) <= 0:
             if not external:
                 return None, None
             raise MossworkError(
@@ -154,7 +179,15 @@ def _reserve(
                 "plugin disabled",
                 details={"reason": "plugin_disabled", "plugin": plugin},
             )
-        amount = price.input_micro_cny_per_1m
+        amount = billing.plugin_unit_micro(price) * units
+        balance, status, _, _ = billing.spendable_micro(conn, user, ts)
+        if status != "active":
+            raise MossworkError(ErrorCode.CREDIT_ACCOUNT_FROZEN, "credit account frozen")
+        if balance < amount:
+            raise MossworkError(ErrorCode.CREDIT_EXHAUSTED, "insufficient credit")
+        from octop.infra.credits.holds import _check_caps
+
+        _check_caps(conn, user, ts, amount)
         grants = billing.available_grants(conn, user, ts)
         if sum(row["available_micro_cny"] for row in grants) < max(
             amount, billing.min_balance_micro()
@@ -191,7 +224,7 @@ def _reserve(
 def _renew_payment(db: DatabasePool, user: int, key: str, guard: str) -> bool:
     ts = now_ts()
     with db.transaction() as conn:
-        return (
+        return bool(
             conn.execute(
                 """UPDATE credit_plugin_operations SET expires_at=? WHERE
             user_id=? AND operation_key=? AND guard_token=? AND status='reserved' AND expires_at>?""",
@@ -231,12 +264,24 @@ def _finish(
         )
         if result is not None:
             rows = conn.execute(
-                """SELECT a.amount_micro_cny,g.id,g.campaign_id FROM credit_plugin_allocations a JOIN credit_grants g ON g.id=a.grant_id
+                """SELECT a.amount_micro_cny,g.id,g.campaign_id,g.bucket FROM credit_plugin_allocations a JOIN credit_grants g ON g.id=a.grant_id
                                 WHERE a.user_id=? AND a.operation_key=? ORDER BY g.expires_at,g.id""",
                 (user, key),
             ).fetchall()
+            pricing = conn.execute(
+                "SELECT * FROM model_pricing WHERE id=?", (op["pricing_id"],)
+            ).fetchone()
+            unit = billing.plugin_unit_micro(billing.ModelPricingRow.from_row(pricing))
+            actual = (
+                unit * max(0, int(result.get("duration", int(op["amount_micro_cny"]) // unit)))
+                if op["plugin"] == "video"
+                else int(op["amount_micro_cny"])
+            )
             for row in rows:
-                amount = int(row["amount_micro_cny"])
+                amount = min(actual, int(row["amount_micro_cny"]))
+                if not amount:
+                    break
+                actual -= amount
                 conn.execute(
                     "UPDATE credit_grants SET remaining_micro_cny=remaining_micro_cny-? WHERE id=?",
                     (amount, row["id"]),
@@ -250,10 +295,22 @@ def _finish(
                     kind="consume",
                     delta=-amount,
                     balance_after=billing._active_remaining(conn, user),
+                    bucket=row["bucket"],
                     model_ref="plugin:" + op["plugin"],
                     pricing_id=op["pricing_id"],
                     meta={"operation_key": key, "plugin": op["plugin"], "per_call": True},
                     now=ts,
+                )
+            if actual:
+                billing.fefo_debit(
+                    conn,
+                    user_id=user,
+                    amount=actual,
+                    kind="consume",
+                    now=ts,
+                    model_ref="plugin:" + op["plugin"],
+                    pricing_id=op["pricing_id"],
+                    dialect=db.dialect,
                 )
         billing.expire_due_grants(conn, user, ts)
 
@@ -273,7 +330,10 @@ async def paid_company_call(
     # Older desktop versions omitted operation IDs for search and transcription.
     key = f"{task}/{action}/{body.get('operation_id') or digest}"
     with CancelScope(shield=True):
-        guard, cached = await offload(_reserve, db, user, plugin, key, digest)
+        from octop.infra.credits.holds import assert_video_units
+
+        units = assert_video_units(body.get("duration")) if plugin == "video" else 1
+        guard, cached = await offload(_reserve, db, user, plugin, key, digest, units)
     if cached is not None:
         return cached
     if guard is None:

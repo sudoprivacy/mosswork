@@ -1,3 +1,4 @@
+import { isDesktopShell } from "../utils/desktopChrome";
 import { isCompanyDesktop } from "./desktopRuntime";
 
 type NativeSaveResult = { path?: string; error?: string };
@@ -28,7 +29,11 @@ export async function saveBlobWithNativeDialog(
   blob: Blob,
   filename: string,
 ): Promise<string | null | undefined> {
-  if (!isCompanyDesktop()) return undefined;
+  const nativeTitlebar = navigator.userAgent.includes(
+    "MossworkNativeTitlebar/1",
+  );
+  if (!isCompanyDesktop() && !isDesktopShell() && !nativeTitlebar)
+    return undefined;
 
   const bytes = new Uint8Array(await blob.arrayBuffer());
   let binary = "";
@@ -78,4 +83,20 @@ export async function saveBlobWithNativeDialog(
   });
   if (result.error) throw new Error(result.error);
   return result.path || null;
+}
+
+/** Return false when a desktop user dismisses the save dialog. */
+export async function saveDownload(
+  blob: Blob,
+  filename: string,
+): Promise<boolean> {
+  const path = await saveBlobWithNativeDialog(blob, filename);
+  if (path !== undefined) return path !== null;
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = filename;
+  link.click();
+  window.setTimeout(() => URL.revokeObjectURL(url), 30000);
+  return true;
 }
