@@ -45,6 +45,14 @@ docker compose --env-file docker/event.env -f docker/docker-compose.event.yml --
 
 在 Cloudflare Zero Trust 里把主机名指到 `http://mosswork:8088`，或在同时启用 edge 时指到 `http://nginx:80`。公网入口必须是 HTTPS，以便微信内打开落地页。
 
+## 活动短信配置
+
+管理员在「活动额度 → 短信配置」填写腾讯云短信的 SDK AppID、签名名称、模板 ID 和地域。按腾讯云审核通过的模板选择参数：只有 `{1}` 时选「仅验证码」，`{1}` 是验证码、`{2}` 是有效分钟数时选「验证码（{1}）和有效分钟数（{2}）」。升级后，已有配置默认使用单参数。双参数模式会把验证码实际有效期以分钟填入 `{2}`。
+
+活动领券与独立手机号登录共用发码限制。默认同一手机号间隔 60 秒可重发，每个手机号每小时最多 5 条，每个 IP 每小时最多 30 条。验证码默认 5 分钟有效，单条输错 5 次即失效。管理员可在同一页面修改并保存，后续请求即使用新配置，已发验证码保留发送时的到期时间。
+
+使用企业发行包时，这些表单设置保存在数据库中，无需修改 `compose.release.yml`。服务进程中已有的 `MOSSWORK_SMS_COOLDOWN_SECONDS` 和 `MOSSWORK_SMS_HOURLY_LIMIT` 为尚未在后台保存的对应项提供默认值。
+
 ## 计费参数
 
 - 并发流式上限 `MOSSWORK_CREDIT_MAX_CONCURRENT_STREAMS` 会被限制在 2–3，默认 3。同一账号的 Web 和桌面请求在数据库中共用并发名额。流关闭时释放，断线的 worker 停止续租后名额自动回收。

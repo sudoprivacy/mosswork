@@ -7,10 +7,11 @@ import hmac
 import json
 import os
 import time
-from dataclasses import dataclass
-from typing import Any, Protocol
+from dataclasses import dataclass, field
+from typing import Annotated, Any, Literal, Protocol
 
 import httpx
+from pydantic import BaseModel, ConfigDict, Field
 
 from octop.infra.credentials.crypto import decrypt_payload, encrypt_payload
 from octop.infra.errors import ErrorCode, MossworkError
@@ -39,6 +40,36 @@ class MockSmsSender:
         self.sent.append((phone, code))
 
 
+# Both SQL backends support signed 32-bit attempt counters.
+_PositiveCount = Annotated[int, Field(gt=0, le=2**31 - 1)]
+
+
+def _legacy_limit(name: str, default: int) -> int:
+    try:
+        value = int(os.environ.get(name, ""))
+    except ValueError:
+        return default
+    return value if 0 < value <= 2**31 - 1 else default
+
+
+class SmsVerificationSettings(BaseModel):
+    model_config = ConfigDict(frozen=True, strict=True, extra="forbid")
+
+    template_parameters: Literal["code", "code_and_minutes"] = Field(
+        default="code",
+        description="Send the verification code alone or followed by its validity in minutes.",
+    )
+    validity_minutes: _PositiveCount = 5
+    cooldown_seconds: _PositiveCount = Field(
+        default_factory=lambda: _legacy_limit("MOSSWORK_SMS_COOLDOWN_SECONDS", 60)
+    )
+    phone_hourly_limit: _PositiveCount = Field(
+        default_factory=lambda: _legacy_limit("MOSSWORK_SMS_HOURLY_LIMIT", 5)
+    )
+    ip_hourly_limit: _PositiveCount = 30
+    max_attempts: _PositiveCount = 5
+
+
 @dataclass(frozen=True)
 class SmsConfig:
     provider: str
@@ -48,6 +79,7 @@ class SmsConfig:
     region: str
     secret_id: str
     secret_key: str
+    verification: SmsVerificationSettings = field(default_factory=SmsVerificationSettings)
 
     @property
     def configured(self) -> bool:
@@ -63,16 +95,27 @@ class SmsConfig:
         )
 
 
-def load_sms_config(settings_repo: Any, secret_repo: Any) -> SmsConfig:
-    stored: dict[str, Any] = {}
+def _stored_sms_settings(settings_repo: Any) -> dict[str, Any]:
     raw = settings_repo.get(SMS_SETTINGS_KEY) if settings_repo is not None else None
-    if raw:
-        try:
-            parsed = json.loads(raw)
-        except (TypeError, ValueError):
-            parsed = {}
-        if isinstance(parsed, dict):
-            stored = parsed
+    try:
+        parsed = json.loads(raw or "{}")
+    except (TypeError, ValueError):
+        return {}
+    return parsed if isinstance(parsed, dict) else {}
+
+
+def _verification_settings(stored: dict[str, Any]) -> SmsVerificationSettings:
+    return SmsVerificationSettings.model_validate(
+        {key: stored[key] for key in SmsVerificationSettings.model_fields if key in stored}
+    )
+
+
+def load_sms_verification(settings_repo: Any) -> SmsVerificationSettings:
+    return _verification_settings(_stored_sms_settings(settings_repo))
+
+
+def load_sms_config(settings_repo: Any, secret_repo: Any) -> SmsConfig:
+    stored = _stored_sms_settings(settings_repo)
     secret_id = _secret_text(secret_repo, "sms.secret_id")
     secret_key = _secret_text(secret_repo, "sms.secret_key")
     provider = os.environ.get("MOSSWORK_SMS_PROVIDER", "").strip() or str(
@@ -80,6 +123,7 @@ def load_sms_config(settings_repo: Any, secret_repo: Any) -> SmsConfig:
     )
     return SmsConfig(
         provider=provider,
+        verification=_verification_settings(stored),
         sdk_app_id=_prefer("MOSSWORK_SMS_SDK_APP_ID", stored.get("sdk_app_id")),
         sign_name=_prefer("MOSSWORK_SMS_SIGN_NAME", stored.get("sign_name")),
         template_id=_prefer("MOSSWORK_SMS_TEMPLATE_ID", stored.get("template_id")),
@@ -99,6 +143,7 @@ def public_sms_config(config: SmsConfig) -> dict[str, Any]:
         "region": config.region,
         "secret_id_set": bool(config.secret_id),
         "secret_key_set": bool(config.secret_key),
+        "verification": config.verification.model_dump(),
     }
 
 
@@ -113,20 +158,18 @@ def save_sms_config(
     region: str,
     secret_id: str | None,
     secret_key: str | None,
+    verification: SmsVerificationSettings | None = None,
 ) -> SmsConfig:
-    settings_repo.set(
-        SMS_SETTINGS_KEY,
-        json.dumps(
-            {
-                "provider": provider,
-                "sdk_app_id": sdk_app_id,
-                "sign_name": sign_name,
-                "template_id": template_id,
-                "region": region or "ap-guangzhou",
-            },
-            ensure_ascii=False,
-        ),
-    )
+    values: dict[str, Any] = {
+        "provider": provider,
+        "sdk_app_id": sdk_app_id,
+        "sign_name": sign_name,
+        "template_id": template_id,
+        "region": region or "ap-guangzhou",
+    }
+    if verification is not None:
+        values.update(verification.model_dump(exclude_unset=True))
+    settings_repo.update_json_object(SMS_SETTINGS_KEY, values)
     if secret_id:
         _store_secret(secret_repo, "sms.secret_id", secret_id)
     if secret_key:
@@ -169,12 +212,15 @@ class TencentSmsSender:
     def send(self, phone: str, code: str) -> None:
         if not self._config.configured:
             raise MossworkError(ErrorCode.SMS_NOT_CONFIGURED, "sms is not configured")
+        params = [code]
+        if self._config.verification.template_parameters == "code_and_minutes":
+            params.append(str(self._config.verification.validity_minutes))
         payload = {
             "PhoneNumberSet": [f"+86{phone}"],
             "SmsSdkAppId": self._config.sdk_app_id,
             "SignName": self._config.sign_name,
             "TemplateId": self._config.template_id,
-            "TemplateParamSet": [code],
+            "TemplateParamSet": params,
         }
         body = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
         timestamp = int(time.time())
@@ -209,11 +255,13 @@ class TencentSmsSender:
             or item.get("PhoneNumber", f"+86{phone}") != f"+86{phone}"
         ):
             code_source = error if isinstance(error, dict) else item
-            code = code_source.get("Code") if isinstance(code_source, dict) else None
+            provider_code = code_source.get("Code") if isinstance(code_source, dict) else None
             raise MossworkError(
                 ErrorCode.SMS_DELIVERY_FAILED,
                 "sms delivery failed",
-                details={"provider_code": code} if isinstance(code, str) and code != "Ok" else {},
+                details={"provider_code": provider_code}
+                if isinstance(provider_code, str) and provider_code != "Ok"
+                else {},
             )
 
 

@@ -4,11 +4,15 @@ from __future__ import annotations
 
 import hashlib
 import hmac
-import os
 import secrets
 from typing import Any, Literal
 
-from octop.infra.auth.sms_delivery import SmsSender, get_sms_sender, load_sms_config
+from octop.infra.auth.sms_delivery import (
+    SmsSender,
+    SmsVerificationSettings,
+    get_sms_sender,
+    load_sms_config,
+)
 from octop.infra.credits.billing import for_update
 from octop.infra.db.pool import DatabasePool
 from octop.infra.db.repos._base import now_ts
@@ -16,22 +20,9 @@ from octop.infra.errors import ErrorCode, MossworkError
 from octop.infra.identity.phone_auth import normalize_phone
 
 Purpose = Literal["login", "event_claim"]
-_CODE_TTL = 300
-_COOLDOWN = 60
-_HOURLY_LIMIT = 5
-_MAX_ATTEMPTS = 5
-_IP_HOURLY_LIMIT = 30
 
 
-def cooldown_seconds() -> int:
-    return _positive_env("MOSSWORK_SMS_COOLDOWN_SECONDS", _COOLDOWN)
-
-
-def hourly_limit() -> int:
-    return _positive_env("MOSSWORK_SMS_HOURLY_LIMIT", _HOURLY_LIMIT)
-
-
-def remaining_sms_cooldown(conn: Any, phone: str, now: int) -> int:
+def remaining_sms_cooldown(conn: Any, phone: str, now: int, cooldown_seconds: int) -> int:
     latest = conn.execute(
         "SELECT sent_at FROM phone_sms_sends WHERE phone = ? AND status IN ('pending', 'ok') "
         "ORDER BY sent_at DESC LIMIT 1",
@@ -39,18 +30,7 @@ def remaining_sms_cooldown(conn: Any, phone: str, now: int) -> int:
     ).fetchone()
     if latest is None:
         return 0
-    return max(0, int(latest["sent_at"]) + cooldown_seconds() - now)
-
-
-def _positive_env(name: str, default: int) -> int:
-    raw = os.environ.get(name, "").strip()
-    if not raw:
-        return default
-    try:
-        value = int(raw)
-    except ValueError:
-        return default
-    return value if value > 0 else default
+    return max(0, int(latest["sent_at"]) + cooldown_seconds - now)
 
 
 def hash_code(code: str, secret: str) -> str:
@@ -60,16 +40,29 @@ def hash_code(code: str, secret: str) -> str:
 
 
 class PhoneSmsService:
-    def __init__(self, db: DatabasePool, *, secret: str, sender: SmsSender) -> None:
+    def __init__(
+        self,
+        db: DatabasePool,
+        *,
+        secret: str,
+        sender: SmsSender,
+        verification: SmsVerificationSettings | None = None,
+    ) -> None:
         self._db = db
         self._secret = secret
         self._sender = sender
+        self._verification = verification or SmsVerificationSettings()
 
     @classmethod
     def from_services(cls, services: Any) -> PhoneSmsService:
         config = load_sms_config(services.settings_repo, services.secret_repo)
         raw = services.secret_repo.get_or_create("sms.code_hmac", lambda: secrets.token_bytes(32))
-        return cls(services.db, secret=raw.hex(), sender=get_sms_sender(config))
+        return cls(
+            services.db,
+            secret=raw.hex(),
+            sender=get_sms_sender(config),
+            verification=config.verification,
+        )
 
     def send_code(
         self,
@@ -93,7 +86,8 @@ class PhoneSmsService:
             code_factory() if code_factory is not None else f"{secrets.randbelow(1_000_000):06d}"
         )
         digest = hash_code(code, self._secret)
-        expires = ts + _CODE_TTL
+        ttl_seconds = self._verification.validity_minutes * 60
+        expires = ts + ttl_seconds
         with self._db.transaction() as conn:
             send_id = self._reserve(
                 conn, phone, purpose, digest, ts, expires, client_ip or "", campaign_id
@@ -109,7 +103,7 @@ class PhoneSmsService:
             self._rollback_reservation(phone, purpose, digest)
             raise MossworkError(ErrorCode.SMS_DELIVERY_FAILED, "sms delivery failed") from exc
         self._mark_send(send_id, "ok")
-        return {"next_send_in": cooldown_seconds(), "expires_in": _CODE_TTL}
+        return {"next_send_in": self._verification.cooldown_seconds, "expires_in": ttl_seconds}
 
     def verify(
         self, phone_raw: object, purpose: Purpose, code: str, *, now: int | None = None
@@ -134,7 +128,7 @@ class PhoneSmsService:
                     (phone, purpose),
                 )
                 outcome = "missing"
-            elif int(row["attempts"]) >= _MAX_ATTEMPTS:
+            elif int(row["attempts"]) >= self._verification.max_attempts:
                 conn.execute(
                     "DELETE FROM phone_sms_codes WHERE phone = ? AND purpose = ?",
                     (phone, purpose),
@@ -142,7 +136,7 @@ class PhoneSmsService:
                 outcome = "locked"
             elif not hmac.compare_digest(digest, str(row["code_hash"])):
                 attempts = int(row["attempts"]) + 1
-                if attempts >= _MAX_ATTEMPTS:
+                if attempts >= self._verification.max_attempts:
                     conn.execute(
                         "DELETE FROM phone_sms_codes WHERE phone = ? AND purpose = ?",
                         (phone, purpose),
@@ -181,7 +175,7 @@ class PhoneSmsService:
             conn.execute("SELECT pg_advisory_xact_lock(17430, hashtext(?))", (phone,))
             if client_ip:
                 conn.execute("SELECT pg_advisory_xact_lock(17431, hashtext(?))", (client_ip,))
-        remaining = remaining_sms_cooldown(conn, phone, now)
+        remaining = remaining_sms_cooldown(conn, phone, now, self._verification.cooldown_seconds)
         if remaining:
             raise MossworkError(
                 ErrorCode.SMS_RATE_LIMITED,
@@ -196,7 +190,7 @@ class PhoneSmsService:
             """,
             (phone, now - 3600),
         ).fetchone()
-        if int(sends["n"]) >= hourly_limit():
+        if int(sends["n"]) >= self._verification.phone_hourly_limit:
             raise MossworkError(ErrorCode.SMS_RATE_LIMITED, "sms hourly limit", status=429)
         if client_ip:
             ip_sends = conn.execute(
@@ -206,7 +200,7 @@ class PhoneSmsService:
                 """,
                 (client_ip, now - 3600),
             ).fetchone()
-            if int(ip_sends["n"]) >= _IP_HOURLY_LIMIT:
+            if int(ip_sends["n"]) >= self._verification.ip_hourly_limit:
                 raise MossworkError(ErrorCode.SMS_RATE_LIMITED, "sms ip limit", status=429)
         conn.execute(
             """

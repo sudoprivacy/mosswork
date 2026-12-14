@@ -110,6 +110,23 @@ type Voucher = {
 
 type PricingPayload = { items: PricingRow[]; catalog: CatalogItem[] };
 
+type SmsVerificationSettings = {
+  template_parameters: "code" | "code_and_minutes";
+  validity_minutes: number;
+  cooldown_seconds: number;
+  phone_hourly_limit: number;
+  ip_hourly_limit: number;
+  max_attempts: number;
+};
+
+const smsLimitFields = [
+  ["cooldown_seconds", "promos.smsCooldownSeconds"],
+  ["phone_hourly_limit", "promos.smsPhoneHourlyLimit"],
+  ["ip_hourly_limit", "promos.smsIpHourlyLimit"],
+  ["validity_minutes", "promos.smsValidityMinutes"],
+  ["max_attempts", "promos.smsMaxAttempts"],
+] as const;
+
 type SmsConfig = {
   provider: string;
   configured: boolean;
@@ -119,6 +136,15 @@ type SmsConfig = {
   region: string;
   secret_id_set: boolean;
   secret_key_set: boolean;
+  verification: SmsVerificationSettings;
+};
+
+type SmsFormValues = Omit<
+  SmsConfig,
+  "configured" | "secret_id_set" | "secret_key_set"
+> & {
+  secret_id?: string;
+  secret_key?: string;
 };
 
 type LookupHit = {
@@ -1206,8 +1232,9 @@ export default function AdminPromosPage() {
             sign_name: sms.sign_name ?? "",
             template_id: sms.template_id ?? "",
             region: sms.region || "ap-guangzhou",
+            verification: sms.verification,
           }}
-          onFinish={(values: Record<string, string>) => {
+          onFinish={(values: SmsFormValues) => {
             const body = {
               ...values,
               secret_id: values.secret_id || null,
@@ -1245,6 +1272,21 @@ export default function AdminPromosPage() {
           <Form.Item name="template_id" label={t("promos.smsTemplate")}>
             <Input />
           </Form.Item>
+          <Form.Item
+            name={["verification", "template_parameters"]}
+            label={t("promos.smsTemplateParameters")}
+            rules={[{ required: true }]}
+          >
+            <Select
+              options={[
+                { value: "code", label: t("promos.smsCodeOnly") },
+                {
+                  value: "code_and_minutes",
+                  label: t("promos.smsCodeAndMinutes"),
+                },
+              ]}
+            />
+          </Form.Item>
           <Form.Item name="region" label={t("promos.smsRegion")}>
             <Input />
           </Form.Item>
@@ -1269,6 +1311,21 @@ export default function AdminPromosPage() {
           {sms?.secret_key_set ? (
             <p className={styles.secretNote}>{t("promos.smsSecretKept")}</p>
           ) : null}
+          <Typography.Title level={5}>
+            {t("promos.smsVerificationLimits")}
+          </Typography.Title>
+          {smsLimitFields.map(([name, label]) => (
+            <Form.Item
+              key={name}
+              name={["verification", name]}
+              label={t(label)}
+              rules={[
+                { required: true, type: "integer", min: 1, max: 2147483647 },
+              ]}
+            >
+              <InputNumber min={1} max={2147483647} precision={0} />
+            </Form.Item>
+          ))}
           <Button htmlType="submit" type="primary">
             {t("promos.smsSave")}
           </Button>

@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import json
+from typing import Any
+
 from octop.infra.db.pool import DatabasePool
 
 
@@ -22,6 +25,25 @@ class SettingsRepo:
                 "INSERT INTO settings(key, value) VALUES(?, ?)"
                 " ON CONFLICT(key) DO UPDATE SET value = excluded.value",
                 (key, value),
+            )
+
+    def update_json_object(self, key: str, fields: dict[str, Any]) -> None:
+        """Merge top-level fields atomically, including on the first concurrent save."""
+        with self._db.transaction() as conn:
+            conn.execute(
+                "INSERT INTO settings(key, value) VALUES (?, '{}') ON CONFLICT(key) DO NOTHING",
+                (key,),
+            )
+            lock = " FOR UPDATE" if self._db.dialect == "postgresql" else ""
+            row = conn.execute("SELECT value FROM settings WHERE key = ?" + lock, (key,)).fetchone()
+            try:
+                stored = json.loads(row["value"])
+            except (TypeError, ValueError):
+                stored = {}
+            merged = {**stored, **fields} if isinstance(stored, dict) else fields
+            conn.execute(
+                "UPDATE settings SET value = ? WHERE key = ?",
+                (json.dumps(merged, ensure_ascii=False), key),
             )
 
     def delete(self, key: str) -> None:

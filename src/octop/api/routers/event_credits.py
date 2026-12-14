@@ -11,7 +11,12 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 from octop.api.deps import current_user, get_server, require_admin
 from octop.infra.agents.experts.default_agent import try_bootstrap_default_agent
 from octop.infra.auth.phone_sms import PhoneSmsService
-from octop.infra.auth.sms_delivery import load_sms_config, public_sms_config, save_sms_config
+from octop.infra.auth.sms_delivery import (
+    SmsVerificationSettings,
+    load_sms_config,
+    public_sms_config,
+    save_sms_config,
+)
 from octop.infra.credits.billing import (
     cny_to_micro,
     ledger_page,
@@ -75,6 +80,22 @@ class SmsConfigBody(BaseModel):
     region: str = "ap-guangzhou"
     secret_id: str | None = None
     secret_key: str | None = None
+    verification: SmsVerificationSettings | None = Field(
+        default=None,
+        description="Template arguments and limits shared by standalone phone login and event claims. Omitted verification fields keep their current values.",
+    )
+
+
+class SmsConfigResponse(BaseModel):
+    provider: str
+    configured: bool
+    sdk_app_id: str
+    sign_name: str
+    template_id: str
+    region: str
+    secret_id_set: bool
+    secret_key_set: bool
+    verification: SmsVerificationSettings
 
 
 class SmsTestBody(BaseModel):
@@ -202,8 +223,12 @@ async def put_pricing(
     return {"items": list_pricing(server.services.db)}
 
 
-@admin_router.get("/sms-config", summary="Read SMS delivery settings without secrets")
-async def get_sms(
+@admin_router.get(
+    "/sms-config",
+    summary="Read SMS delivery settings without secrets",
+    response_model=SmsConfigResponse,
+)
+def get_sms(
     _user: User = Depends(require_admin()),
     server: Any = Depends(get_server),
 ) -> dict[str, Any]:
@@ -212,8 +237,10 @@ async def get_sms(
     )
 
 
-@admin_router.put("/sms-config", summary="Store SMS delivery settings")
-async def put_sms(
+@admin_router.put(
+    "/sms-config", summary="Store SMS delivery settings", response_model=SmsConfigResponse
+)
+def put_sms(
     body: SmsConfigBody,
     _user: User = Depends(require_admin()),
     server: Any = Depends(get_server),
@@ -230,6 +257,7 @@ async def put_sms(
         region=body.region,
         secret_id=body.secret_id,
         secret_key=body.secret_key,
+        verification=body.verification,
     )
     return public_sms_config(config)
 

@@ -1,4 +1,11 @@
-import { act, cleanup, render, screen } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, expect, it, vi } from "vitest";
@@ -24,6 +31,69 @@ afterEach(() => {
   cleanup();
   vi.useRealTimers();
   vi.restoreAllMocks();
+});
+
+it("loads the saved SMS limits and submits a two-parameter template with an updated validity", async () => {
+  const verification = {
+    template_parameters: "code",
+    validity_minutes: 5,
+    cooldown_seconds: 12,
+    phone_hourly_limit: 2,
+    ip_hourly_limit: 15,
+    max_attempts: 3,
+  };
+  const sms = {
+    provider: "tencent",
+    sdk_app_id: "app",
+    sign_name: "sign",
+    template_id: "template",
+    region: "ap-beijing",
+    secret_key_set: true,
+    secret_id_set: true,
+    verification,
+  };
+  vi.mocked(request).mockImplementation(async (path, init) => {
+    if (path !== "/admin/sms-config") return { items: [], catalog: [] };
+    return init?.method === "PUT"
+      ? { ...sms, ...JSON.parse(String(init.body)) }
+      : sms;
+  });
+  render(
+    <MemoryRouter initialEntries={["/admin/promos?tab=sms"]}>
+      <AdminPromosPage />
+    </MemoryRouter>,
+  );
+  const validity = await screen.findByRole("spinbutton", {
+    name: "promos.smsValidityMinutes",
+  });
+  expect(validity).toHaveValue("5");
+  expect(
+    screen.getByRole("spinbutton", { name: "promos.smsCooldownSeconds" }),
+  ).toHaveValue("12");
+  fireEvent.change(validity, { target: { value: "7" } });
+  fireEvent.mouseDown(
+    screen.getByRole("combobox", { name: "promos.smsTemplateParameters" }),
+  );
+  fireEvent.click(await screen.findByText("promos.smsCodeAndMinutes"));
+  fireEvent.click(screen.getByRole("button", { name: "promos.smsSave" }));
+  await waitFor(() => {
+    const saved = vi
+      .mocked(request)
+      .mock.calls.find(
+        ([path, init]) =>
+          path === "/admin/sms-config" && init?.method === "PUT",
+      );
+    expect(saved).toBeDefined();
+    expect(JSON.parse(String(saved?.[1]?.body))).toMatchObject({
+      verification: {
+        ...verification,
+        template_parameters: "code_and_minutes",
+        validity_minutes: 7,
+      },
+      secret_id: null,
+      secret_key: null,
+    });
+  });
 });
 
 it("updates cumulative voucher rates every 30 seconds while visible and resumes on return", async () => {

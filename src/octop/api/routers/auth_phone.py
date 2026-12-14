@@ -145,7 +145,7 @@ async def phone_login(
 
 
 @router.get("/phone/handoff", summary="Exchange a one-time claim handoff token")
-async def consume_handoff(
+def consume_handoff(
     response: Response,
     handoff_token: str,
     server: Any = Depends(get_server),

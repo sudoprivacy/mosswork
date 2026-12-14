@@ -15,9 +15,11 @@ from urllib.parse import urlencode
 import segno
 
 from octop.infra.auth.phone_sms import remaining_sms_cooldown
+from octop.infra.auth.sms_delivery import load_sms_verification
 from octop.infra.credits.billing import for_update, format_cny, grant_credit, lookup_exact_pricing
 from octop.infra.db.pool import DatabasePool
 from octop.infra.db.repos._base import now_ts
+from octop.infra.db.repos.settings import SettingsRepo
 from octop.infra.db.repos.users import UserRepo
 from octop.infra.errors import ErrorCode, MossworkError
 from octop.infra.identity.phone_auth import normalize_phone
@@ -515,6 +517,7 @@ class PromoService:
     def consume_handoff(self, token: str, *, now: int | None = None) -> dict[str, Any]:
         ts = now if now is not None else now_ts()
         digest = hashlib.sha256(token.encode("utf-8")).hexdigest()
+        cooldown = load_sms_verification(SettingsRepo(self._db)).cooldown_seconds
         with self._db.transaction() as conn:
             row = conn.execute(
                 f"SELECT * FROM promo_handoff_tokens WHERE token_hash = ?{for_update(self._db.dialect)}",
@@ -538,7 +541,7 @@ class PromoService:
                 (row["voucher_code"],),
             ).fetchone()
             phone = str(row["phone"])
-            next_send_in = remaining_sms_cooldown(conn, phone, ts)
+            next_send_in = remaining_sms_cooldown(conn, phone, ts, cooldown)
         return {
             "phone": phone,
             "next_send_in": next_send_in,
