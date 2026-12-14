@@ -216,6 +216,7 @@ function ChatPageInner() {
 
   const {
     activeAgentId,
+    defaultAgentPending,
     agents,
     setActiveAgent,
     refresh: refreshAgents,
@@ -261,6 +262,8 @@ function ChatPageInner() {
     : t("chat.agentProfile.open");
   const ProfileIcon = isTeamChat ? Users : GraduationCap;
   const noAgents = !agentsLoading && agents.length === 0;
+  const preparingAssistant =
+    (noAgents && defaultAgentPending) || activeAgent?.state === "starting";
 
   // Sidebar only lists "enabled" experts (harness running). Stopped / failed
   // experts are hidden so the nav stays focused on agents that can actually
@@ -677,6 +680,7 @@ function ChatPageInner() {
   });
 
   const { resetNavForAgentSwitch, markInitialNavDone } = useChatNavigation({
+    preparingAssistant,
     routeAgentId,
     threadId,
     resolvedAgentId,
@@ -1849,6 +1853,7 @@ function ChatPageInner() {
                 <AgentNotReadyScreen
                   agent={activeAgent}
                   noAgents={noAgents}
+                  preparing={preparingAssistant}
                   loading={agentsLoading}
                 />
               ) : showWelcome && needsModelConfiguration ? (

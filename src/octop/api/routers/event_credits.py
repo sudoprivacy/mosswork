@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from decimal import Decimal, DecimalException, InvalidOperation
 from typing import Any
 
@@ -158,7 +159,9 @@ async def redeem(
         voucher_code=body.voucher_code,
         phone=phone,
     )
-    await try_bootstrap_default_agent(server, user_id=user.id, locale=user.locale)
+    # A manual activation may immediately follow a new user's claim.
+    if not await asyncio.to_thread(server.services.promo_agent_job_repo.pending_agent, user.id):
+        await try_bootstrap_default_agent(server, user_id=user.id, locale=user.locale)
     return result
 
 

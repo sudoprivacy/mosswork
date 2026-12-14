@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import os
 import threading
 import time
@@ -19,7 +20,6 @@ from octop import __version__
 from octop.api.deps import get_server, require_admin
 from octop.api.routers.auth import _client_ip, matching_client_downloads
 from octop.api.routers.auth_phone import _promo
-from octop.infra.agents.experts.default_agent import try_bootstrap_default_agent
 from octop.infra.auth.phone_sms import PhoneSmsService
 from octop.infra.auth.turnstile import public_turnstile
 from octop.infra.credits.billing import cny_to_micro, settle_usage
@@ -33,6 +33,7 @@ from octop.infra.users.identity import User
 
 public_router = APIRouter(dependencies=[])
 admin_router = APIRouter()
+logger = logging.getLogger(__name__)
 
 _hits: dict[str, list[float]] = {}
 _hits_lock = threading.Lock()
@@ -171,25 +172,41 @@ async def claim_voucher(
 ) -> dict[str, Any]:
     _no_referrer(response)
     _burst(_client_ip(request))
+    result = await asyncio.to_thread(_verified_claim, server, body)
+    if result["is_new_user"] or result["auto_redeemed"]:
+        server.promo_assistants.notify()
+    return result
+
+
+def _verified_claim(server: Any, body: ClaimBody) -> dict[str, Any]:
     # Turnstile is single-use. send-code already consumed it; claim only checks the SMS code.
+    started = time.perf_counter()
     sms = PhoneSmsService.from_services(server.services)
     phone = sms.verify(body.phone, "event_claim", body.code)
+    verified = time.perf_counter()
     result = _promo(server).claim(
         qr_token=body.qr_token,
         phone=phone,
         display_name=body.display_name,
     )
+    claimed = time.perf_counter()
     user_id = int(result.pop("user_id"))
-    downloads = await asyncio.to_thread(matching_client_downloads, server)
+    downloads = matching_client_downloads(server)
     result["client_downloads"] = (
         downloads.model_dump(exclude={"configured"})
         if downloads is not None
         else {"version": __version__, "windows_url": None, "macos_url": None}
     )
-    if result.get("is_new_user") or result.get("auto_redeemed"):
-        await try_bootstrap_default_agent(
-            server, user_id=user_id, locale="zh", defer_bootstrap=False
-        )
+    logger.info(
+        "Voucher claim user_id=%d new=%s auto_redeemed=%s verify_ms=%.0f claim_ms=%.0f "
+        "downloads_ms=%.0f",
+        user_id,
+        result["is_new_user"],
+        result["auto_redeemed"],
+        (verified - started) * 1000,
+        (claimed - verified) * 1000,
+        (time.perf_counter() - claimed) * 1000,
+    )
     return result
 
 

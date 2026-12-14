@@ -122,6 +122,28 @@ describe("useChatNavigation hidden tab", () => {
     });
   });
 
+  it("refreshes a preparing assistant until normal chat polling resumes", async () => {
+    vi.useFakeTimers();
+    const params = navigationParams();
+    params.resolvedAgentId = null;
+    const view = renderHook(
+      ({ preparingAssistant }) =>
+        useChatNavigation({ ...params, preparingAssistant }),
+      { initialProps: { preparingAssistant: true }, wrapper },
+    );
+    try {
+      await act(() => vi.advanceTimersByTimeAsync(1000));
+      expect(params.refreshAgents).toHaveBeenCalledTimes(2);
+      view.rerender({ preparingAssistant: false });
+      params.refreshAgents.mockClear();
+      await act(() => vi.advanceTimersByTimeAsync(1000));
+      expect(params.refreshAgents).not.toHaveBeenCalled();
+    } finally {
+      view.unmount();
+      vi.useRealTimers();
+    }
+  });
+
   it("ignores a delayed missing-thread redirect after switching to company", async () => {
     let visible = true;
     const params = navigationParams();

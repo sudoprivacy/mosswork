@@ -73,6 +73,126 @@ def wallet(
         pool.close()
 
 
+def test_claim_assistant_retry_is_fenced_and_user_scoped(
+    wallet: tuple[DatabasePool, int], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from octop.infra.db.repos.promo_agent_jobs import PromoAgentJobRepo
+
+    db, existing = wallet
+    users = UserRepo(db)
+    uid = users.create(username="new", role="external_event_user")
+    assigned = users.create(username="assigned", role="user")
+    repo = PromoAgentJobRepo(db)
+    with db.transaction() as conn:
+        conn.execute("UPDATE users SET expert_access_mode='assigned_only' WHERE id=?", (assigned,))
+        for candidate in (uid, uid, existing, assigned):
+            repo.enqueue(conn, candidate, 100)
+    agent_id = repo.pending_agent(uid)
+    assert agent_id and repo.reserved_agents() == {agent_id}
+    assert repo.pending_agent(existing) is None and repo.pending_agent(assigned) is None
+
+    clock = 100
+    monkeypatch.setattr("octop.infra.db.repos.promo_agent_jobs.now_ts", lambda: clock)
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        simultaneous = list(executor.map(lambda _: repo.take(), range(2)))
+    (first,) = [job for job in simultaneous if job is not None]
+    clock += 100
+    assert repo.renew(first)
+    clock += 21
+    assert repo.take() is None
+    # A crashed worker leaves its reservation. A fresh worker reuses the same assistant ID.
+    clock += 121
+    second = repo.take()
+    assert second and second.agent_id == first.agent_id and second.attempt == 2
+    assert not repo.renew(first)
+    repo.finish(first)
+    repo.finish(second, retry=True)
+    assert repo.take() is None
+    clock += 5
+    third = repo.take()
+    assert third and third.agent_id == agent_id
+    repo.finish(third)
+    assert repo.pending_agent(uid) is None
+
+
+@pytest.mark.parametrize("same_card", [True, False])
+def test_racing_claims_preserve_owner_limit_and_grant(
+    wallet: tuple[DatabasePool, int], same_card: bool
+) -> None:
+    from octop.infra.promos.service import PromoService
+
+    db, admin = wallet
+    promo = PromoService(db)
+    with db.transaction() as conn:
+        campaign = conn.execute(
+            "UPDATE promo_campaigns SET status='active',auto_redeem_on_claim=1 "
+            "WHERE slug='one' RETURNING id"
+        ).fetchone()[0]
+    promo.issue_batch(campaign, count=2, batch_no="race", code_prefix="R", actor_id=admin)
+    with db.connect() as conn:
+        tokens = [r[0] for r in conn.execute("SELECT qr_token FROM promo_vouchers ORDER BY id")]
+    gate = Barrier(2)
+
+    def claim(i: int) -> str:
+        gate.wait(timeout=5)
+        try:
+            promo.claim(
+                qr_token=tokens[0 if same_card else i],
+                phone=f"1381234000{i if same_card else 0}",
+                display_name=None,
+            )
+        except MossworkError as exc:
+            return exc.code.value
+        return "ok"
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        outcomes = list(executor.map(claim, range(2)))
+    expected = (
+        ErrorCode.VOUCHER_ALREADY_CLAIMED if same_card else ErrorCode.CAMPAIGN_CLAIM_LIMIT_REACHED
+    )
+    assert sorted(outcomes) == sorted(["ok", expected.value])
+    with db.connect() as conn:
+        assert conn.execute("SELECT COUNT(*) FROM promo_agent_jobs").fetchone()[0] == 1
+        assert conn.execute("SELECT COUNT(*) FROM credit_grants").fetchone()[0] == 1
+        assert (
+            conn.execute("SELECT COUNT(*) FROM credit_ledger WHERE kind='redeem'").fetchone()[0]
+            == 1
+        )
+
+
+def test_claim_observes_concurrent_pause(wallet: tuple[DatabasePool, int]) -> None:
+    from threading import Event
+
+    from octop.infra.promos.service import PromoService
+
+    db, admin = wallet
+    promo = PromoService(db)
+    with db.transaction() as conn:
+        campaign = conn.execute(
+            "UPDATE promo_campaigns SET status='active' WHERE slug='one' RETURNING id"
+        ).fetchone()[0]
+    promo.issue_batch(campaign, count=1, batch_no="pause", code_prefix="P", actor_id=admin)
+    with db.connect() as conn:
+        token = conn.execute("SELECT qr_token FROM promo_vouchers").fetchone()[0]
+    entered = Event()
+
+    def claim() -> None:
+        entered.set()
+        promo.claim(qr_token=token, phone="13812340000", display_name=None)
+
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        with db.transaction() as conn:
+            conn.execute("UPDATE promo_campaigns SET status='paused' WHERE id=?", (campaign,))
+            future = executor.submit(claim)
+            assert entered.wait(timeout=5)
+        with pytest.raises(MossworkError) as paused:
+            future.result(timeout=5)
+    assert paused.value.code is ErrorCode.CAMPAIGN_INACTIVE
+    with db.connect() as conn:
+        assert conn.execute("SELECT status FROM promo_vouchers").fetchone()[0] == "unclaimed"
+        assert conn.execute("SELECT COUNT(*) FROM promo_agent_jobs").fetchone()[0] == 0
+
+
 def _price(
     pool: DatabasePool,
     uid: int,
@@ -502,7 +622,7 @@ def test_upgrade_039_keeps_users_and_identifies_only_previously_billable_usage(
         migrate.run_migrations(db)
         migrate.run_migrations(db)
         with db.connect() as conn:
-            assert conn.execute("SELECT version FROM _schema_version").fetchone()[0] == 42
+            assert conn.execute("SELECT version FROM _schema_version").fetchone()[0] == 43
             assert (
                 conn.execute("SELECT password_hash FROM users WHERE id=?", (uid,)).fetchone()[0]
                 == "hash"

@@ -395,7 +395,11 @@ def build_app(
             allow_credentials=True,
             allow_methods=["*"],
             allow_headers=["*"],
-            expose_headers=[ACCESS_TOKEN_RESPONSE_HEADER, "X-mosswork-Request-Id"],
+            expose_headers=[
+                ACCESS_TOKEN_RESPONSE_HEADER,
+                "X-mosswork-Request-Id",
+                "X-Mosswork-Preparing-Agent",
+            ],
         )
 
     from octop.api.middleware.bridge_proxy import install as install_bridge_proxy

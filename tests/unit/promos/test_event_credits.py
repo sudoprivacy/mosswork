@@ -96,7 +96,7 @@ def test_schema_defaults_and_user_delete_is_restricted(tmp_path: Path) -> None:
         auto = conn.execute(
             "SELECT auto_redeem_on_claim FROM promo_campaigns WHERE slug = 'default-switch'"
         ).fetchone()[0]
-    assert version == 42
+    assert version == 43
     assert auto == 1
     detail = _campaign(pool, admin)
     batch = PromoService(pool).issue_batch(
@@ -873,58 +873,66 @@ def test_visible_event_tools_keep_desktop_locals_and_drop_host_tools(
     assert denied.value.status == 403
 
 
-async def test_claim_bootstraps_a_reused_account(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("auto_redeem", [True, False])
+async def test_claim_commits_before_waking_assistant_worker(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, auto_redeem: bool
 ) -> None:
     from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    from fastapi import Request, Response
 
     from octop.api.routers import event_promos
+    from octop.config import MossworkConfig
+    from octop.infra.db.services import build_shared_services
+    from octop.infra.utils.paths import PathLayout
 
-    bootstrapped: list[int] = []
-
-    async def bootstrap(
-        server: object, *, user_id: int, locale: str, defer_bootstrap: bool
-    ) -> None:
-        del server, locale
-        assert not defer_bootstrap
-        bootstrapped.append(user_id)
-
-    class Promo:
-        def claim(self, **kwargs: object) -> dict[str, object]:
-            del kwargs
-            return {
-                "is_new_user": False,
-                "auto_redeemed": True,
-                "user_id": 42,
-                "status": "redeemed",
-            }
-
-    class Sms:
-        def verify(self, phone: str, purpose: str, code: str) -> str:
-            del phone, purpose, code
-            return "13800138000"
-
-    monkeypatch.setattr(event_promos, "try_bootstrap_default_agent", bootstrap)
-    monkeypatch.setattr(event_promos, "_promo", lambda _server: Promo())
-    monkeypatch.setattr(event_promos, "_burst", lambda _ip: None)
-    monkeypatch.setattr(event_promos, "_client_ip", lambda _request: "127.0.0.1")
-    monkeypatch.setattr(event_promos.PhoneSmsService, "from_services", lambda _services: Sms())
-    result = await event_promos.claim_voucher(
-        event_promos.ClaimBody(
-            qr_token="qr-token-1",
-            phone="13800138000",
-            code="123456",
-            captcha_token="mock",
-        ),
-        request=SimpleNamespace(),  # type: ignore[arg-type]
-        response=SimpleNamespace(headers={}),  # type: ignore[arg-type]
-        server=SimpleNamespace(
-            services=SimpleNamespace(config=SimpleNamespace(enterprise_release_source="clients")),
-            paths=SimpleNamespace(root=tmp_path),
-        ),
+    monkeypatch.setenv("MOSSWORK_SMS_PROVIDER", "mock")
+    pool, admin = _db(tmp_path)
+    paths = PathLayout(tmp_path)
+    services = build_shared_services(db=pool, paths=paths, config=MossworkConfig())
+    detail = _campaign(pool, admin, auto_redeem_on_claim=auto_redeem)
+    PromoService(pool).issue_batch(
+        int(detail["id"]), count=1, batch_no="A", actor_id=admin, code_prefix="E"
     )
-    assert bootstrapped == [42]
-    assert result["auto_redeemed"] is True
+    phone = "13800138000"
+    # Cover the two triggers: an existing account that redeems, and a new manual claimant.
+    if auto_redeem:
+        services.user_repo.create(username="existing", role="user", phone=phone)
+    sms = PhoneSmsService.from_services(services)
+    sms.send_code(phone, "event_claim", client_ip="test", code_factory=lambda: "123456")
+    main_thread = threading.get_ident()
+    original_verify = PhoneSmsService.verify
+    original_claim = PromoService.claim
+
+    def verify(self, *args, **kwargs):
+        assert threading.get_ident() != main_thread
+        return original_verify(self, *args, **kwargs)
+
+    def claim(self, **kwargs):
+        assert threading.get_ident() != main_thread
+        return original_claim(self, **kwargs)
+
+    monkeypatch.setattr(PhoneSmsService, "verify", verify)
+    monkeypatch.setattr(PromoService, "claim", claim)
+
+    def committed():
+        with pool.connect() as conn:
+            assert conn.execute("SELECT COUNT(*) FROM promo_agent_jobs").fetchone()[0] == 1
+            assert conn.execute("SELECT COUNT(*) FROM credit_grants").fetchone()[0] == int(
+                auto_redeem
+            )
+
+    worker = SimpleNamespace(notify=Mock(side_effect=committed))
+    result = await event_promos.claim_voucher(
+        event_promos.ClaimBody(qr_token=_token(pool), phone=phone, code="123456"),
+        request=Request({"type": "http", "headers": [], "client": ("127.0.0.1", 1234)}),
+        response=Response(),
+        server=SimpleNamespace(services=services, paths=paths, promo_assistants=worker),
+    )
+    worker.notify.assert_called_once_with()
+    assert result["auto_redeemed"] is auto_redeem
+    assert result["is_new_user"] is not auto_redeem
+    assert result["status"] == ("redeemed" if auto_redeem else "claimed")
     assert result["client_downloads"]["windows_url"] is None
-    assert result["client_downloads"]["macos_url"] is None
     assert "user_id" not in result

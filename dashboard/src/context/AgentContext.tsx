@@ -87,6 +87,7 @@ export interface MossworkAgent {
 }
 
 interface AgentContextValue {
+  defaultAgentPending: boolean;
   /** Latest agents fetched from ``GET /api/agents``. */
   agents: MossworkAgent[];
   /** Active agent id, or ``null`` when no agent is selected. */
@@ -231,6 +232,7 @@ export function projectChatAgentOption(agent: MossworkAgent): {
 }
 
 const defaultValue: AgentContextValue = {
+  defaultAgentPending: false,
   agents: [],
   activeAgentId: null,
   activeAgent: null,
@@ -250,6 +252,7 @@ interface ListAgentsResponse {
 }
 
 interface FetchAgentsResult {
+  defaultAgentPending: boolean;
   agents: MossworkAgent[];
   liveConnectionIds: Set<string>;
 }
@@ -263,21 +266,25 @@ async function fetchAgents(): Promise<FetchAgentsResult> {
   const candidate = legacyAgentApi as Partial<ListAgentsResponse> &
     Record<string, unknown>;
   let local: MossworkAgent[] = [];
+  let defaultAgentPending = false;
   if (typeof candidate.list === "function") {
     local = await candidate.list();
   } else {
     // Direct fallback so 14.3 doesn't depend on 14.6's API module rewrite.
     const { request } = await import("../api/request");
-    local = await request<MossworkAgent[]>("/agents");
+    local = await request<MossworkAgent[]>("/agents", {}, (headers) => {
+      defaultAgentPending = headers.has("X-Mosswork-Preparing-Agent");
+    });
   }
   const { remote, liveConnectionIds } = await fetchBridgeShadowAgents();
   if (remote.length === 0) {
-    return { agents: local, liveConnectionIds };
+    return { agents: local, liveConnectionIds, defaultAgentPending };
   }
   const localIds = new Set(local.map((a) => a.agent_id));
   return {
     agents: [...local, ...remote.filter((a) => !localIds.has(a.agent_id))],
     liveConnectionIds,
+    defaultAgentPending,
   };
 }
 
@@ -379,6 +386,7 @@ function mapBridgeAgent(
 }
 
 export function AgentProvider({ children }: { children: ReactNode }) {
+  const [defaultAgentPending, setDefaultAgentPending] = useState(false);
   const [agents, setAgents] = useState<MossworkAgent[]>([]);
   const [activeAgentId, setActiveAgentIdState] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -405,7 +413,12 @@ export function AgentProvider({ children }: { children: ReactNode }) {
       }
       setError(null);
       try {
-        const { agents: list, liveConnectionIds } = await fetchAgents();
+        const {
+          agents: list,
+          liveConnectionIds,
+          defaultAgentPending,
+        } = await fetchAgents();
+        setDefaultAgentPending(defaultAgentPending);
         // Only update state when content actually changed, to prevent
         // unnecessary re-renders of every component subscribed to this context
         // (the chat page polls every 10 s to refresh unread badges).
@@ -470,6 +483,7 @@ export function AgentProvider({ children }: { children: ReactNode }) {
   const value = useMemo<AgentContextValue>(
     () => ({
       agents,
+      defaultAgentPending,
       activeAgentId,
       activeAgent,
       loading,
@@ -479,6 +493,7 @@ export function AgentProvider({ children }: { children: ReactNode }) {
     }),
     [
       agents,
+      defaultAgentPending,
       activeAgentId,
       activeAgent,
       loading,

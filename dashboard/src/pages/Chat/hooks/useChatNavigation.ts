@@ -16,6 +16,7 @@ import { EMPTY_CHAT_SESSION_KEY } from "../constants";
 import { useConversationPageVisible } from "../../../hooks/useConversationPageVisible";
 
 interface UseChatNavigationParams {
+  preparingAssistant?: boolean;
   routeAgentId: string | undefined;
   threadId: string | undefined;
   resolvedAgentId: string | null | undefined;
@@ -31,6 +32,7 @@ interface UseChatNavigationParams {
 }
 
 export function useChatNavigation({
+  preparingAssistant = false,
   routeAgentId,
   threadId,
   resolvedAgentId,
@@ -94,9 +96,21 @@ export function useChatNavigation({
 
   useEffect(() => {
     if (!pageVisible) return;
-    const refreshBadges = () => void refreshAgents({ silent: true });
-    refreshBadges();
-    const intervalId = window.setInterval(refreshBadges, 10_000);
+    let refreshing = false;
+    const refreshBadges = async () => {
+      if (refreshing || document.hidden) return;
+      refreshing = true;
+      try {
+        await refreshAgents({ silent: true });
+      } finally {
+        refreshing = false;
+      }
+    };
+    void refreshBadges();
+    const intervalId = window.setInterval(
+      refreshBadges,
+      preparingAssistant ? 1000 : 10_000,
+    );
     const onVisibility = () => {
       if (document.visibilityState === "visible") refreshBadges();
     };
@@ -105,7 +119,7 @@ export function useChatNavigation({
       window.clearInterval(intervalId);
       document.removeEventListener("visibilitychange", onVisibility);
     };
-  }, [refreshAgents, pageVisible]);
+  }, [refreshAgents, pageVisible, preparingAssistant]);
 
   useEffect(() => {
     return chatStore.onStreamEvent((event) => {

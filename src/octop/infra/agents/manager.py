@@ -625,6 +625,12 @@ class AgentManager:
 
         # Source publication reads workspaces without starting every source expert.
         rows = [] if lazy else self._repos.agent_repo.list_all(include_disabled=False)
+        if rows:
+            # A claim interrupted during template setup must resume through its creation job.
+            reserved = await asyncio.to_thread(self._repos.promo_agent_job_repo.reserved_agents)
+            rows = [
+                row for row in rows if row.agent_id not in reserved or row.last_state == "running"
+            ]
         if self.runtime_shards is not None:
             rows = [
                 row for row in rows if self.runtime_shards.owns_agent(row.user_id, row.agent_id)
@@ -958,11 +964,7 @@ class AgentManager:
                             member_ids=list(spec.member_ids or []),
                         )
                 elif agent is not None and spec.template_name:
-                    if self._spec_is_opensandbox(self._backend_spec_for_row(row)):
-                        await self._seed_expert_template(row, spec.template_name)
-                    reload = getattr(agent, "reload_subagents", None)
-                    if callable(reload):
-                        await asyncio.to_thread(reload)
+                    await self._finish_expert_start(row, agent, spec.template_name)
             self._repos.audit_repo.write(
                 actor=ACTOR_SYSTEM, action="agent.create", target=agent_id, payload=spec.name
             )
@@ -3392,6 +3394,26 @@ class AgentManager:
         except Exception:
             logger.exception("Deferred bootstrap failed for agent %s", row.agent_id)
 
+    async def resume_expert_creation(self, row: AgentRow) -> None:
+        """Finish the reserved expert's workspace and runtime after an interrupted create."""
+        assert row.template_name
+        if not row.last_state:
+            await self._seed_expert_template(row, row.template_name)
+        agent = await self._start_agent(row, init_workspace=True)
+        if agent is not None:
+            await self._finish_expert_start(row, agent, row.template_name)
+        if self._proactive_scheduler is not None:
+            self._proactive_scheduler.ensure_scheduled(row.agent_id)
+
+    async def _finish_expert_start(
+        self, row: AgentRow, agent: HarnessAgent, template_name: str
+    ) -> None:
+        if self._spec_is_opensandbox(self._backend_spec_for_row(row)):
+            await self._seed_expert_template(row, template_name)
+        reload = getattr(agent, "reload_subagents", None)
+        if callable(reload):
+            await asyncio.to_thread(reload)
+
     async def _start_agent(
         self,
         row: AgentRow,
@@ -3431,6 +3453,7 @@ class AgentManager:
                 resources = getattr(self, "employee_resources", None)
                 if resources is not None:
                     await resources.initialize_workspace(row.agent_id)
+                started = time.perf_counter()
                 cfg, metadata, tags, user_display = self._agent_runtime_bundle(row)
                 # Team hosts already have AGENTS/SOUL/MEMORY from seed_team_template.
                 # Never let harness copy builtin skills just to strip them later.
@@ -3444,7 +3467,12 @@ class AgentManager:
                 )
                 await self._post_start_agent(row, entry.agent, cfg, user_display=user_display)
                 self._repos.agent_repo.set_state(row.agent_id, "running", error=None)
-                logger.info("Agent %s (%s) started", row.agent_id, row.name)
+                logger.info(
+                    "Agent %s (%s) started in %.0f ms",
+                    row.agent_id,
+                    row.name,
+                    (time.perf_counter() - started) * 1000,
+                )
                 return entry.agent
             except Exception as exc:
                 recovered = self._mosswork_harness_or_none(row.agent_id)
@@ -3773,7 +3801,13 @@ class AgentManager:
                 )
                 return
         else:
-            workspace = self._backend_workspace_for_row(row)
+            # Opening a fresh Docker workspace creates its volume and starts the container.
+            opening = asyncio.create_task(asyncio.to_thread(self._backend_workspace_for_row, row))
+            try:
+                workspace = await asyncio.shield(opening)
+            except asyncio.CancelledError:
+                await opening
+                raise
         try:
             count = await seed_expert_directory(
                 expert_dir=expert_dir,

@@ -6,8 +6,10 @@ import csv
 import hashlib
 import io
 import json
+import logging
 import os
 import secrets
+import time
 import zipfile
 from typing import Any
 from urllib.parse import urlencode
@@ -19,6 +21,7 @@ from octop.infra.auth.sms_delivery import load_sms_verification
 from octop.infra.credits.billing import for_update, format_cny, grant_credit, lookup_exact_pricing
 from octop.infra.db.pool import DatabasePool
 from octop.infra.db.repos._base import now_ts
+from octop.infra.db.repos.promo_agent_jobs import PromoAgentJobRepo
 from octop.infra.db.repos.settings import SettingsRepo
 from octop.infra.db.repos.users import UserRepo
 from octop.infra.errors import ErrorCode, MossworkError
@@ -28,6 +31,7 @@ from octop.infra.utils.ulid import new_ulid
 _QR_ALPHABET = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
 _CODE_ALPHABET = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"
 EXTERNAL_EVENT_ROLE = "external_event_user"
+logger = logging.getLogger(__name__)
 
 
 def allow_direct_code_redeem() -> bool:
@@ -451,7 +455,9 @@ class PromoService:
             raise MossworkError(ErrorCode.PHONE_AUTH_FAILED, "invalid phone", status=400)
         ts = now if now is not None else now_ts()
         with self._db.transaction() as conn:
-            campaign, voucher = self._lock_card(conn, "qr_token", qr_token)
+            started = time.perf_counter()
+            campaign, voucher = self._lock_card(conn, "qr_token", qr_token, shared_campaign=True)
+            locked = time.perf_counter()
             result = self._claim_locked(
                 conn,
                 voucher=voucher,
@@ -460,6 +466,15 @@ class PromoService:
                 display_name=display_name,
                 now=ts,
             )
+            if result["is_new_user"] or result["auto_redeemed"]:
+                PromoAgentJobRepo.enqueue(conn, result["user_id"], ts)
+        logger.info(
+            "Voucher transaction user_id=%d previous_status=%s lock_lookup_ms=%.0f write_commit_ms=%.0f",
+            result["user_id"],
+            voucher["status"],
+            (locked - started) * 1000,
+            (time.perf_counter() - locked) * 1000,
+        )
         return result
 
     def redeem(
@@ -742,7 +757,9 @@ class PromoService:
                 "campaign claim limit reached",
             )
 
-    def _lock_card(self, conn: Any, column: str, value: str | int) -> tuple[Any, Any]:
+    def _lock_card(
+        self, conn: Any, column: str, value: str | int, *, shared_campaign: bool = False
+    ) -> tuple[Any, Any]:
         if column not in {"qr_token", "voucher_code", "id"}:
             raise MossworkError(ErrorCode.INTERNAL_ERROR, "bad voucher lookup")
         owner = conn.execute(
@@ -750,7 +767,7 @@ class PromoService:
         ).fetchone()
         if owner is None:
             raise MossworkError(ErrorCode.VOUCHER_NOT_FOUND, "voucher not found")
-        campaign = self._lock_campaign(conn, int(owner["campaign_id"]))
+        campaign = self._lock_campaign(conn, int(owner["campaign_id"]), shared=shared_campaign)
         row = conn.execute(
             f"SELECT * FROM promo_vouchers WHERE {column} = ?{for_update(self._db.dialect)}",
             (value,),
@@ -759,9 +776,14 @@ class PromoService:
             raise MossworkError(ErrorCode.VOUCHER_NOT_FOUND, "voucher not found")
         return campaign, row
 
-    def _lock_campaign(self, conn: Any, campaign_id: int) -> Any:
+    def _lock_campaign(self, conn: Any, campaign_id: int, *, shared: bool = False) -> Any:
+        # QR claims serialize by voucher and normalized phone. A shared campaign lock
+        # allows distinct claimants to proceed while still excluding edits and direct redemptions.
+        lock = for_update(self._db.dialect)
+        if shared and self._db.dialect == "postgresql":
+            lock = " FOR SHARE"
         row = conn.execute(
-            f"SELECT * FROM promo_campaigns WHERE id = ?{for_update(self._db.dialect)}",
+            f"SELECT * FROM promo_campaigns WHERE id = ?{lock}",
             (campaign_id,),
         ).fetchone()
         if row is None:

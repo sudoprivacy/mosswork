@@ -317,6 +317,9 @@ class MossworkServer:
         self.execution: Any = None
         self._managed_backend = managed_backend
         self.runtime_shards: Any = None
+        from octop.infra.promos.assistant import PromoAssistantWorker
+
+        self.promo_assistants = PromoAssistantWorker(self)
         self._home = home or PathLayout.from_env().root
         self.paths = PathLayout(self._home)
         self.config: MossworkConfig | None = None
@@ -989,6 +992,7 @@ class MossworkServer:
 
         if self.canonical_configuration is None:
             asyncio.create_task(_resume_bridges(), name="bridge-auto-resume")
+        self.promo_assistants.start()
 
     def _emit_wizard_password(self, *, user_count: int) -> None:
         config = self.config
@@ -1024,6 +1028,7 @@ class MossworkServer:
         if not self._started:
             return
         try:
+            await self.promo_assistants.stop()
             if self.runtime_shards is not None:
                 await self.runtime_shards.close()
             if self.execution is not None:
