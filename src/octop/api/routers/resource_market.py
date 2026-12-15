@@ -13,16 +13,18 @@ from octop.infra.market.packages import MAX_BYTES, MarketManifest, invalid
 from octop.infra.market.service import ResourceMarket, example_package
 from octop.infra.users.identity import User
 from octop.infra.utils.asyncio import offload
+from octop.infra.utils.locale import resolve_request_locale
 
 router = APIRouter(prefix="/market")
 
 
 def market(
+    request: Request,
     user: User = Depends(require_permission("resource_market")),
     server: Any = Depends(get_server),
 ) -> ResourceMarket:
     assert server.services is not None
-    return ResourceMarket(server.services, user)
+    return ResourceMarket(server.services, user, resolve_request_locale(request))
 
 
 class Resource(BaseModel):

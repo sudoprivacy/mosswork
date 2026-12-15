@@ -16,6 +16,7 @@ from octop.infra.agents.experts.catalog import read_text_file_contents
 from octop.infra.backend.isolation import isolation_enabled
 from octop.infra.errors import MossworkError
 from octop.infra.market.expert_installation import LocalExpertMarket
+from octop.infra.market.skill_titles import market_skill_title
 from octop.infra.skills.presentation import apply_skill_presentation
 from octop.infra.skills.skill_package_store import SkillPackageStore
 from octop.infra.users.expert_access import ExpertAccess
@@ -158,7 +159,7 @@ def market_choices(server: Any, user: Any, selected: set[str]) -> list[dict[str,
             item = {
                 "ref": ref,
                 "kind": kind,
-                "name": market_display_name(manifest),
+                "name": market_skill_title(version, market_display_name(manifest), "zh"),
                 "description": manifest["description"][:240],
                 "slug": manifest["slug"],
                 "icon_url": f"/api/resources/icons/{kind}/{version}"

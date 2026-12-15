@@ -16,17 +16,20 @@ from octop.infra.market.packages import (
     parse_package,
     semver_key,
 )
+from octop.infra.market.skill_titles import market_skill_title
 from octop.infra.skills.documents import distribution_source_path
 from octop.infra.users.identity import User
 from octop.infra.users.permissions import user_has_permission
 from octop.infra.utils.immutable_files import read_object, store_object
+from octop.infra.utils.locale import Locale
 from octop.infra.utils.ulid import new_ulid
 
 
 class ResourceMarket:
-    def __init__(self, services: SharedServices, user: User) -> None:
+    def __init__(self, services: SharedServices, user: User, locale: Locale = "zh") -> None:
         if not user_has_permission(user, "resource_market"):
             raise MossworkError.localized(ErrorCode.FORBIDDEN)
+        self.locale = locale
         self.services = services
         self.repo = services.resource_market_repo
         self.user = user
@@ -54,8 +57,7 @@ class ResourceMarket:
         self._resource(draft["resource_id"], manage=True)
         return draft
 
-    @staticmethod
-    def _item(row: dict[str, Any]) -> dict[str, Any]:
+    def _item(self, row: dict[str, Any]) -> dict[str, Any]:
         item = {
             key: value for key, value in row.items() if key != "id" and not key.endswith("_json")
         }
@@ -65,6 +67,8 @@ class ResourceMarket:
         if "inventory_json" in row:
             item["files"] = json.loads(row["inventory_json"])
         recommended_version_id = row.get("recommended_version_id")
+        if recommended_version_id and row.get("kind") == "skill":
+            item["name"] = market_skill_title(recommended_version_id, row["name"], self.locale)
         manifest = item.get("manifest")
         if recommended_version_id and isinstance(manifest, dict) and manifest.get("icon_path"):
             # Dashboard API helpers add the /api prefix. Keep resource URLs
