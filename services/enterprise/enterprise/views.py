@@ -20,6 +20,7 @@ from .expert_keys import bind_model_key
 from .forms import AgentForm, DraftForm
 from .identity import ServiceError, bridge, identity, protected
 from .models import Agent, Audit, Capability, Conversation, Event, Grant, Run, Version
+from .monitor import overview
 
 
 def checked(form):
@@ -142,7 +143,17 @@ def page(request, area):
             if needle.casefold() in r["name"].casefold()
         ]
     elif area == "monitor":
-        window = runs.filter(created_at__gte=timezone.now() - timedelta(days=7))
+        days = {"1": 1, "7": 7, "30": 30}.get(request.GET.get("days"), 1)
+        window = runs.filter(created_at__gte=timezone.now() - timedelta(days=days))
+        ctx.update(overview(window, days, request.GET.get("metric")))
+        ctx["dau"] = (
+            runs.filter(created_at__date=ctx["yesterday"])
+            .values("actor")
+            .distinct()
+            .order_by()
+            .count()
+        )
+        ctx["refresh"] = request.GET.get("refresh") == "1"
         ctx["stats"] = window.aggregate(
             calls=Count("pk"),
             sessions=Count("session_id", distinct=True),

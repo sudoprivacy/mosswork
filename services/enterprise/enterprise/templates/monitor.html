@@ -1,8 +1,32 @@
-<h2>近 7 天运行情况</h2>
-<div class="metrics">
-<div class="metric"><div class="metric-label">会话数</div><div class="metric-value">{{ stats.sessions }}</div></div>
-<div class="metric"><div class="metric-label">运行次数</div><div class="metric-value">{{ stats.calls }}</div></div>
-<div class="metric"><div class="metric-label">运行失败</div><div class="metric-value">{{ stats.failed }}</div></div>
+<div class="monitor">
+<form method="get" class="monitor-tools" onsubmit="this.querySelector('input[name=metric]').disabled=!!event.submitter">
+{% if agent_filter %}<input type="hidden" name="agent" value="{{ agent_filter }}">{% endif %}
+{% for key,label in metrics.items %}<button name="metric" value="{{ key }}" aria-pressed="{% if key == metric %}true{% else %}false{% endif %}">{{ label }}</button>{% endfor %}
+<label>时间 <select name="days" onchange="this.form.requestSubmit()"><option value="1">最近 24 小时</option><option value="7" {% if days == 7 %}selected{% endif %}>最近 7 天</option><option value="30" {% if days == 30 %}selected{% endif %}>最近 30 天</option></select></label>
+<label><input type="checkbox" name="refresh" value="1" {% if refresh %}checked{% endif %} onchange="this.form.requestSubmit()">自动刷新</label>
+<input type="hidden" name="metric" value="{{ metric }}" disabled>
+</form>
+{% if refresh %}<script>setTimeout(()=>location.reload(),60000)</script>{% endif %}
+<div class="monitor-stats">
+<div>会话数<strong>{{ stats.sessions }}</strong></div>
+<div>昨日 DAU<strong>{{ dau }}</strong></div>
+<div>Token 消耗<strong>{{ tokens|default_if_none:"—" }}</strong></div>
+<div>平均运行耗时<strong>{% if duration != None %}{{ duration }} s{% else %}—{% endif %}</strong></div>
+<div>失败 / 总运行次数<strong>{{ stats.failed }} / {{ stats.calls }}</strong></div>
 </div>
-<form method="get" class="toolbar"><label>运行状态 <select name="status" class="field"><option value="">全部</option>{% for key,label in statuses %}<option value="{{ key }}" {% if status == key %}selected{% endif %}>{{ label }}</option>{% endfor %}</select></label><button class="btn">筛选</button></form>
+<h2>{{ section }}</h2>
+<div class="monitor-charts">
+{% for chart in charts %}
+<section><h3>{{ chart.title }}</h3>
+{% if chart.bars %}<div class="monitor-bars">
+{% for label,value,width in chart.bars %}<div title="{{ label }} · {{ value }}"><span>{{ label }}</span><div><i style="width:{{ width }}%"></i></div><b>{{ value }}</b></div>{% endfor %}
+</div>{% else %}<p>暂无数据</p>{% endif %}
+</section>
+{% endfor %}
+</div>
+<form method="get" class="toolbar"><input type="hidden" name="days" value="{{ days }}"><input type="hidden" name="metric" value="{{ metric }}">
+{% if agent_filter %}<input type="hidden" name="agent" value="{{ agent_filter }}">{% endif %}
+{% if refresh %}<input type="hidden" name="refresh" value="1">{% endif %}
+<label>运行状态 <select name="status" class="field"><option value="">全部</option>{% for key,label in statuses %}<option value="{{ key }}" {% if status == key %}selected{% endif %}>{{ label }}</option>{% endfor %}</select></label><button class="btn">筛选</button></form>
 {% include 'runs.html' %}
+</div>

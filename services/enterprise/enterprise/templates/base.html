@@ -1,5 +1,5 @@
 {% load static %}<!doctype html>
-<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{{ title|default:"登录" }} · moss-enterprise</title><link rel="stylesheet" href="{% static 'enterprise.css' %}"><script src="{% static 'console.js' %}" defer></script>{% block head %}{% endblock %}</head>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{{ title|default:"登录" }} · moss-enterprise</title><link rel="stylesheet" href="{% static 'enterprise.css' %}"><script src="{% static 'console.js' %}" defer></script>{% block head %}{% endblock %}<link rel="stylesheet" href="{% static 'console-layout.css' %}"></head>
 <body>{% if actor %}<div class="app"><aside class="rail" id="rail">
 <a class="brand" href="/"><b class="brand-mark">m</b><div><strong>mosswork</strong><span>Enterprise Console</span></div></a>
 <nav aria-label="主导航">{% for group,items in nav %}<div class="nav-group"><div class="nav-label">{{ group }}</div>{% for key,label,icon in items %}<a href="/console/{{ key }}" class="nav-item {% if area == key %}active{% endif %}"><span class="nav-icon">{{ icon }}</span>{{ label }}</a>{% endfor %}</div>{% endfor %}</nav>
