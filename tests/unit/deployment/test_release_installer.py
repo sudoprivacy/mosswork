@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import sys
 import tarfile
+import zipfile
 from pathlib import Path
 
 import pytest
@@ -122,8 +123,17 @@ elif name == 'curl':
     return downloads, script, run
 
 
-@pytest.mark.parametrize("mode", ["whole", "split", "missing-client"])
-def test_branch_artifact_runs_with_the_offline_installer(tmp_path, installer, mode):
+@pytest.mark.parametrize(
+    ("mode", "cos_zip"),
+    [
+        ("whole", False),
+        ("split", False),
+        ("missing-client", False),
+        ("whole", True),
+        ("split", True),
+    ],
+)
+def test_branch_artifact_runs_with_the_offline_installer(tmp_path, installer, mode, cos_zip):
     downloads, script, install = installer
     runner = tmp_path / "runner"
     images, clients, assets = (runner / name for name in ("images", "clients", "assets"))
@@ -196,6 +206,18 @@ def test_branch_artifact_runs_with_the_offline_installer(tmp_path, installer, mo
                 files.add(path.name)
         delivered[group] = files
     assert delivered == expected_groups
+    if cos_zip:
+        artifacts = downloads.rename(tmp_path / "artifacts")
+        output = tmp_path / "installer.zip"
+        subprocess.run(
+            [sys.executable, root / "tools/package_dev_installer.py", artifacts, TAG, output],
+            check=True,
+        )
+        with zipfile.ZipFile(output) as bundle:
+            assert sorted(bundle.namelist()) == sorted(
+                ["install-moss-server.sh", DEPLOY, app, postgres, CLIENT_UPDATES, "SHA256SUMS.txt"]
+            )
+            bundle.extractall(downloads)
     sums = (downloads / "SHA256SUMS.txt").read_text().splitlines()
     assert {line.split("  ")[1] for line in sums} == {p.name for p in downloads.iterdir()} - {
         "SHA256SUMS.txt"
