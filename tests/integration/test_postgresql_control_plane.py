@@ -49,16 +49,22 @@ def _pg_payload_from_url(url: str) -> dict[str, object]:
 
 @requires_postgresql
 @pytest.mark.postgresql
-def test_pg_migrate_and_user_roundtrip() -> None:
-    from octop.infra.db.migrate import run_migrations
+def test_pg_migrate_and_user_roundtrip(monkeypatch: pytest.MonkeyPatch) -> None:
+    from octop.infra.db import migrate
     from octop.infra.db.pool import PostgresPool
     from octop.infra.db.repos.agents import AgentRepo
+    from octop.infra.db.repos.threads import ThreadRepo
     from octop.infra.db.repos.users import UserRepo
 
     pool = PostgresPool(_conninfo())
     try:
         _reset_public_schema(pool)
-        run_migrations(pool)
+        previous = [
+            (version, path) for version, path in migrate._discover("postgresql") if version <= 45
+        ]
+        with monkeypatch.context() as old_schema:
+            old_schema.setattr(migrate, "_discover", lambda dialect: previous)
+            migrate.run_migrations(pool)
         repo = UserRepo(pool)
         username = f"pg_tester_{uuid.uuid4().hex[:8]}"
         uid = repo.create(username=username, password_hash="x", role="user")
@@ -68,9 +74,35 @@ def test_pg_migrate_and_user_roundtrip() -> None:
 
         agents = AgentRepo(pool)
         agents.create(agent_id="local", name="Local", user_id=uid)
-        agents.create(agent_id="managed", name="Managed", user_id=uid, execution_backend="managed")
-        run_migrations(pool)
-        assert agents.managed_agent_ids() == {"managed"}
+        agents.create(agent_id="existing", name="Existing managed", user_id=uid)
+        ThreadRepo(pool).insert(
+            thread_id="existing-thread",
+            agent_id="existing",
+            user_id=uid,
+            channel_type="dashboard",
+            session_key="existing-session",
+        )
+        with pool.transaction() as conn:
+            assert conn.execute("SELECT version FROM _schema_version").fetchone()[0] == 45
+            conn.execute(
+                """INSERT INTO retained_session_projections
+                (thread_id,agent_id,authority_id,organization_id,owner_id,application_session_id,
+                 native_agent_id,durable_session_id,repository_path,created_at)
+                VALUES ('existing-thread','existing','authority','org','owner','app-session',
+                        'native-agent','original-native-session','/workspace',1)"""
+            )
+
+        migrate.run_migrations(pool)
+        assert agents.managed_agent_ids() == {"existing"}
+        agents.create(agent_id="new", name="New managed", user_id=uid, execution_backend="managed")
+        migrate.run_migrations(pool)
+        assert agents.managed_agent_ids() == {"existing", "new"}
+        with pool.connect() as conn:
+            original = conn.execute(
+                "SELECT durable_session_id FROM retained_session_projections WHERE thread_id = ?",
+                ("existing-thread",),
+            ).fetchone()
+            assert original["durable_session_id"] == "original-native-session"
     finally:
         pool.close()
 
