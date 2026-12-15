@@ -10,6 +10,7 @@ from typing import Any
 
 import httpx
 
+from octop.config import FuiouConfig
 from octop.infra.credits.billing import for_update
 from octop.infra.credits.recharge import RechargeService
 from octop.infra.db.pool import DatabasePool
@@ -24,6 +25,7 @@ from octop.infra.payments import (
     provider_for,
     with_checkout,
 )
+from octop.infra.payments.fuiou import METHODS as FUIOU_METHODS
 
 logger = logging.getLogger(__name__)
 
@@ -36,10 +38,13 @@ def apply_webhook(
     *,
     secret: bytes | None = None,
     secret_repo: Any | None = None,
+    fuiou_config: FuiouConfig | None = None,
     now: int | None = None,
 ) -> dict[str, str]:
     ts = now if now is not None else now_ts()
-    provider: PaymentProvider = provider_for(provider_code, db, secret_repo)
+    provider: PaymentProvider = provider_for(
+        provider_code, db, secret_repo, fuiou_config=fuiou_config
+    )
     signing_secret = (
         secret
         if secret is not None
@@ -56,6 +61,31 @@ def apply_webhook(
     except MossworkError:
         _record_webhook(db, provider_code, "unsigned", "", 0, "rejected", ts, alert=True)
         raise
+    if provider_code in FUIOU_METHODS and event.paid:
+        # The notification is encrypted to our public key. Confirm payment independently
+        # over the merchant HTTPS connection before posting or reversing any money.
+        with db.connect() as conn:
+            stored = conn.execute(
+                "SELECT * FROM recharge_orders WHERE order_no=? AND method=? AND channel='online'",
+                (event.order_no, provider_code),
+            ).fetchone()
+            duplicate = conn.execute(
+                "SELECT result FROM payment_webhook_events WHERE provider=? AND event_id=?",
+                (provider_code, event.event_id),
+            ).fetchone()
+        if stored is None:
+            raise MossworkError(ErrorCode.NOT_FOUND, "Unknown recharge order")
+        if duplicate and duplicate["result"] in {"processed", "paid_after_close"}:
+            return {"result": "duplicate"}
+        if event.amount_micro_cny != stored["principal_micro_cny"]:
+            raise MossworkError(
+                ErrorCode.PAYMENT_AMOUNT_MISMATCH, "Payment amount mismatch", status=409
+            )
+        verified = provider.query(stored)
+        if not verified.paid or verified.amount_micro_cny != event.amount_micro_cny:
+            raise MossworkError(
+                ErrorCode.RECHARGE_STATE_INVALID, "Payment is not confirmed by Fuiou", status=503
+            )
     service = RechargeService(db)
     with db.transaction() as conn:
         order = conn.execute(
@@ -249,7 +279,11 @@ def _recorded_status(db: DatabasePool, order_id: int) -> PaymentStatus:
 
 
 def sweep_pending(
-    db: DatabasePool, *, now: int | None = None, secret_repo: Any | None = None
+    db: DatabasePool,
+    *,
+    now: int | None = None,
+    secret_repo: Any | None = None,
+    fuiou_config: FuiouConfig | None = None,
 ) -> int:
     """Close unpaid online orders after their expiry. Paid orders are never closed."""
     ts = now if now is not None else now_ts()
@@ -264,14 +298,18 @@ def sweep_pending(
     closed = 0
     for row in rows:
         try:
-            provider = provider_for(str(row["method"]), db, secret_repo)
+            provider = provider_for(str(row["method"]), db, secret_repo, fuiou_config=fuiou_config)
         except MossworkError:
             continue
         with db.connect() as conn:
             remote = with_checkout(conn, row)
-        if not remote["checkout_id"] and row["method"] not in MOCK_CHANNELS:
+        if not remote["checkout_id"] and row["method"] not in (*MOCK_CHANNELS, *FUIOU_METHODS):
             continue
-        status = provider.query(remote)
+        try:
+            status = provider.query(remote)
+        except (MossworkError, httpx.HTTPError):
+            logger.warning("Payment query deferred for order %s", row["order_no"])
+            continue
         if status.paid:
             if status.amount_micro_cny != row["principal_micro_cny"]:
                 _record_webhook(
@@ -292,7 +330,7 @@ def sweep_pending(
                 now=ts,
             )
             continue
-        if ts < row["expire_at"]:
+        if ts < row["expire_at"] and not (row["method"] in FUIOU_METHODS and status.closed):
             continue
         with db.transaction() as conn:
             updated = conn.execute(
@@ -310,7 +348,12 @@ def sweep_pending(
 
 
 def cancel_online(
-    db: DatabasePool, user_id: int, order_no: str, *, secret_repo: Any | None = None
+    db: DatabasePool,
+    user_id: int,
+    order_no: str,
+    *,
+    secret_repo: Any | None = None,
+    fuiou_config: FuiouConfig | None = None,
 ) -> dict[str, Any]:
     ts = now_ts()
     with db.transaction() as conn:
@@ -330,11 +373,11 @@ def cancel_online(
                 + for_update(db.dialect),
                 (order["id"],),
             ).fetchone()
-            if payment["channel_status"] == "paid":
+            if payment and payment["channel_status"] == "paid":
                 raise MossworkError(
                     ErrorCode.RECHARGE_STATE_INVALID, "payment already received", status=409
                 )
-            gateway = provider_for(order["method"], db, secret_repo)
+            gateway = provider_for(order["method"], db, secret_repo, fuiou_config=fuiou_config)
             remote = with_checkout(conn, order)
             if order["method"] not in MOCK_CHANNELS and gateway.query(remote).paid:
                 raise MossworkError(
@@ -353,7 +396,12 @@ def cancel_online(
 
 
 def pay_original_refund(
-    db: DatabasePool, refund_id: int, actor_id: int, *, secret_repo: Any | None = None
+    db: DatabasePool,
+    refund_id: int,
+    actor_id: int,
+    *,
+    secret_repo: Any | None = None,
+    fuiou_config: FuiouConfig | None = None,
 ) -> dict[str, Any]:
     ts = now_ts()
     with db.transaction() as conn:
@@ -375,7 +423,12 @@ def pay_original_refund(
             raise MossworkError(
                 ErrorCode.RECHARGE_STATE_INVALID, "original payout unavailable", status=409
             )
-        provider = provider_for(order["method"], db, secret_repo)
+        order = {
+            **dict(order),
+            "refund_created_at": refund["created_at"],
+            "refund_amount_micro_cny": refund["amount_micro_cny"],
+        }
+        provider = provider_for(order["method"], db, secret_repo, fuiou_config=fuiou_config)
         receipt = refund["payout_ref"]
         if receipt and refund["status"] == "processing":
             state = provider.query_refund(order, str(refund["refund_no"]), str(receipt))
@@ -452,7 +505,9 @@ def channel_reconciliation(db: DatabasePool, day: str, code: str) -> dict[str, A
         }
 
 
-def sweep_refunds(db: DatabasePool, secret_repo: Any | None = None) -> int:
+def sweep_refunds(
+    db: DatabasePool, secret_repo: Any | None = None, *, fuiou_config: FuiouConfig | None = None
+) -> int:
     with db.connect() as conn:
         pending = conn.execute("""SELECT r.id,r.approved_by,r.requested_by FROM credit_refunds r JOIN recharge_orders o ON o.id=r.order_id
                 WHERE o.channel='online' AND r.payout_method='original' AND r.status IN ('approved','processing') ORDER BY r.id LIMIT 100""").fetchall()
@@ -460,7 +515,11 @@ def sweep_refunds(db: DatabasePool, secret_repo: Any | None = None) -> int:
     for row in pending:
         try:
             result = pay_original_refund(
-                db, row["id"], row["approved_by"] or row["requested_by"], secret_repo=secret_repo
+                db,
+                row["id"],
+                row["approved_by"] or row["requested_by"],
+                secret_repo=secret_repo,
+                fuiou_config=fuiou_config,
             )
         except (MossworkError, httpx.HTTPError):
             logger.exception("Refund confirmation deferred for id=%s", row["id"])

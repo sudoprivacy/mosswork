@@ -1,17 +1,12 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
-import {
-  Alert,
-  Button,
-  Card,
-  Form,
-  Input,
-  Select,
-  Table,
-  Typography,
-} from "antd";
-import { QRCodeSVG } from "qrcode.react";
+import { Alert, Button, Modal, Form, Input, Select, Table, Tabs } from "antd";
+import { Bell, CreditCard, ShieldCheck, Wallet } from "lucide-react";
+import RechargePanel from "./RechargePanel";
+import styles from "./index.module.less";
 import PageShell from "../../layouts/PageShell";
+import { useServerTimezone } from "../../hooks/useServerTimezone";
+import { formatServerDateTime } from "../../utils/formatMessageTime";
 import { request } from "../../api/request";
 import { apiErrorMessage } from "../../utils/apiError";
 import { message } from "../../utils/antdMessage";
@@ -34,26 +29,104 @@ type LedgerItem = {
   kind: string;
   delta_cny: string;
   created_at: number;
+  meta?: { order_no?: string; channel?: string };
 };
-type OrderItem = { order_no: string; status: string; principal_cny: string };
+type OrderItem = {
+  order_no: string;
+  status: string;
+  principal_cny: string;
+  channel: string;
+  method: string;
+};
 type CaptchaConfig = { provider: string; site_key?: string; mock?: boolean };
 
 export default function WalletPage() {
   const { t } = useTranslation();
+  const timeZone = useServerTimezone();
+  const [cardForm] = Form.useForm();
+  const [showReminder, setShowReminder] = useState(false);
+  const [orders, setOrders] = useState<OrderItem[]>([]);
+  const ordersByNumber = useMemo(
+    () => new Map(orders.map((order) => [order.order_no, order])),
+    [orders],
+  );
+
+  function rechargeSource(channel?: string, method = "") {
+    if (channel === "card") return t("walletUi.card");
+    if (channel === "corporate_batch") return t("billingOps.batch");
+    if (channel === "offline") {
+      return t("walletUi.source." + method, {
+        defaultValue: t("walletUi.source.offline"),
+      });
+    }
+    if (channel !== "online") return "";
+    const simulated = method.startsWith("mock:");
+    const provider = simulated ? method.slice(5) : method;
+    let label = "";
+    switch (provider) {
+      case "fuiou_wechat":
+      case "wechat_native":
+      case "wechat_h5":
+        label = t("merchantPayment.fuiou_wechat");
+        break;
+      case "fuiou_alipay":
+      case "alipay_page":
+      case "alipay_wap":
+        label = t("merchantPayment.fuiou_alipay");
+        break;
+      default:
+        return simulated || provider === "mock"
+          ? t("walletUi.source.mock")
+          : t("walletPayment.online");
+    }
+    return simulated ? t("walletUi.source.simulated", { label }) : label;
+  }
+
+  const amountRules = [
+    { required: true, message: t("walletPayment.enterAmount") },
+    { pattern: /^\d+(\.\d{1,2})?$/, message: t("walletUi.amount") },
+  ];
+  const positiveRules = [
+    ...amountRules,
+    { pattern: /[1-9]/, message: t("walletUi.positive") },
+  ];
+  const ledgerColumns = [
+    {
+      title: t("walletUi.time"),
+      dataIndex: "created_at",
+      render: (value: number) => formatServerDateTime(value, timeZone),
+    },
+    {
+      title: t("walletUi.type"),
+      dataIndex: "kind",
+      render: (kind: string, row: LedgerItem) => {
+        if (kind !== "topup")
+          return t("walletUi.kind." + kind, { defaultValue: kind });
+        const order = row.meta?.order_no
+          ? ordersByNumber.get(row.meta.order_no)
+          : undefined;
+        return (
+          rechargeSource(order?.channel ?? row.meta?.channel, order?.method) ||
+          t("walletUi.source.recharge")
+        );
+      },
+    },
+    {
+      title: t("walletUi.amountLabel"),
+      dataIndex: "delta_cny",
+      align: "right" as const,
+      render: (value: string) => "¥" + value,
+    },
+  ];
   const [summary, setSummary] = useState<Summary | null>(null);
   const [ledger, setLedger] = useState<LedgerItem[]>([]);
-  const [methods, setMethods] = useState<string[]>([]);
-  const [orders, setOrders] = useState<OrderItem[]>([]);
   const [statement, setStatement] = useState<LedgerItem[]>([]);
-  const [pendingOrder, setPendingOrder] = useState<string | null>(null);
-  const [pendingMethod, setPendingMethod] = useState("");
-  const [payUrl, setPayUrl] = useState("");
   const [captcha, setCaptcha] = useState<CaptchaConfig>({
     provider: "unconfigured",
   });
   const [captchaToken, setCaptchaToken] = useState("");
 
-  async function reload() {
+  const reload = useCallback(async () => {
     const [wallet, page, recharge] = await Promise.all([
       request<Summary>("/credits/summary"),
       request<{ items: LedgerItem[] }>("/credits/ledger?page=1&page_size=20"),
@@ -62,17 +135,14 @@ export default function WalletPage() {
     setSummary(wallet);
     setLedger(page.items);
     setOrders(recharge.items);
-  }
+  }, []);
 
   useEffect(() => {
-    void request<{ providers: string[] }>("/credits/recharge-options")
-      .then((data) => setMethods(data.providers))
-      .catch(() => setMethods([]));
     void reload().catch(() => setSummary(null));
     void request<CaptchaConfig>("/auth/phone/captcha")
       .then(setCaptcha)
       .catch(() => setCaptcha({ provider: "unconfigured" }));
-  }, []);
+  }, [reload]);
 
   useEffect(() => {
     if (captcha.provider !== "turnstile" || !captcha.site_key) return;
@@ -102,347 +172,383 @@ export default function WalletPage() {
     document.body.appendChild(script);
   }, [captcha]);
 
-  useEffect(() => {
-    if (!pendingOrder) return;
-    let ticks = 0;
-    const timer = window.setInterval(() => {
-      ticks += 1;
-      void request<{ status: string }>(
-        `/credits/recharge-orders/${pendingOrder}`,
-      )
-        .then(async (order) => {
-          if (order.status === "credited" || order.status === "paid") {
-            window.clearInterval(timer);
-            message.success("充值已到账");
-            setPendingOrder(null);
-            setPayUrl("");
-            await reload();
-          } else if (ticks >= 20) {
-            window.clearInterval(timer);
-            message.warning("支付结果尚未确认，请稍后在充值记录中查看");
-          }
-        })
-        .catch(() => undefined);
-    }, 3000);
-    return () => window.clearInterval(timer);
-  }, [pendingOrder]);
-
   return (
     <PageShell
       title={t("pageShell.wallet.title")}
       subtitle={t("pageShell.wallet.subtitle")}
+      actions={
+        <Button icon={<Bell size={16} />} onClick={() => setShowReminder(true)}>
+          {t("walletUi.reminder")}
+        </Button>
+      }
     >
-      <div style={{ maxWidth: 960 }}>
-        {summary?.account_status === "frozen" ? (
-          <Alert
-            type="warning"
-            showIcon
-            message="钱包已冻结"
-            style={{ marginBottom: 16 }}
-          />
-        ) : null}
-        <Card>
-          <Typography.Title level={2}>
-            ¥{summary?.display_cny ?? summary?.available_cny ?? "--"}
-          </Typography.Title>
-          <div>
-            {t("billingOps.available")} ¥{summary?.available_cny ?? "--"} ·{" "}
-            {t("billingOps.reserved")} ¥
-            {((summary?.reserved_micro_cny ?? 0) / 1000000).toFixed(2)} ·{" "}
-            {t("billingOps.debt")} ¥
-            {((summary?.debt_micro_cny ?? 0) / 1000000).toFixed(2)}
-          </div>
-          <div>
-            {(summary?.buckets ?? []).map((bucket) => (
-              <span key={bucket.bucket} style={{ marginRight: 16 }}>
-                {t("walletBuckets." + bucket.bucket, {
-                  defaultValue: bucket.bucket,
-                })}{" "}
-                ¥{bucket.remaining_cny}
-                {bucket.expires_label ? `（${bucket.expires_label}）` : ""}
+      <div className={styles.wallet}>
+        {summary?.account_status === "frozen" && (
+          <Alert type="warning" showIcon message={t("walletUi.frozen")} />
+        )}
+        <section className={styles.summary}>
+          <div className={styles.figures}>
+            <div className={styles.balance}>
+              <span>
+                <Wallet size={17} />
+                {t("walletUi.balance")}
               </span>
-            ))}
+              <strong>
+                ¥{summary?.display_cny ?? summary?.available_cny ?? "--"}
+              </strong>
+            </div>
+            <div>
+              {t("billingOps.available")}
+              <strong>¥{summary?.available_cny ?? "--"}</strong>
+            </div>
+            <div>
+              {t("billingOps.reserved")}
+              <strong>
+                ¥{((summary?.reserved_micro_cny ?? 0) / 1_000_000).toFixed(2)}
+              </strong>
+            </div>
+            <div>
+              {t("billingOps.debt")}
+              <strong>
+                ¥{((summary?.debt_micro_cny ?? 0) / 1_000_000).toFixed(2)}
+              </strong>
+            </div>
           </div>
-        </Card>
-        <Card title="在线充值" style={{ marginTop: 16 }}>
-          <Form
-            layout="inline"
-            initialValues={{ provider: "mock" }}
-            onFinish={async (values: {
-              amount_cny: string;
-              provider: string;
-            }) => {
-              try {
-                const created = await request<{
-                  order_no: string;
-                  payment?: { code_url?: string };
-                }>("/credits/recharge-orders", {
-                  method: "POST",
-                  headers: { "Idempotency-Key": `wallet-${Date.now()}` },
-                  body: JSON.stringify({
-                    amount_cny: values.amount_cny,
-                    provider: values.provider,
-                  }),
-                });
-                setPendingMethod(values.provider);
-                setPendingOrder(created.order_no);
-                setPayUrl(
-                  created.payment?.code_url || `mock://pay/${created.order_no}`,
-                );
-                message.success(t("billingOps.created"));
-                await reload();
-              } catch (exc) {
-                message.error(apiErrorMessage(exc, "充值失败"));
-              }
-            }}
-          >
-            <Form.Item name="provider" label={t("walletPayment.channel")}>
-              <Select
-                style={{ minWidth: 140 }}
-                options={methods.map((value) => ({
-                  value,
-                  label: value.startsWith("mock")
-                    ? t("walletPayment." + value.replace("mock:", ""))
-                    : t("merchantPayment." + value),
-                }))}
-              />
-            </Form.Item>
-            <Form.Item name="amount_cny" rules={[{ required: true }]}>
-              <Input placeholder="金额，例如 10.00" />
-            </Form.Item>
-            <Button htmlType="submit" type="primary" disabled={!methods.length}>
-              下单
-            </Button>
-          </Form>
-          {pendingOrder ? (
-            <div style={{ marginTop: 12 }}>
-              <QRCodeSVG value={payUrl || pendingOrder} size={160} />
-              <div>
-                <Typography.Text>收银台：{payUrl}</Typography.Text>
-              </div>
-              <div style={{ marginTop: 8 }}>
-                {pendingMethod.startsWith("mock") ? (
-                  <Button
-                    style={{ marginTop: 12 }}
-                    onClick={() => {
-                      void request(
-                        `/credits/recharge-orders/${pendingOrder}/mock-pay`,
-                        { method: "POST" },
-                      )
-                        .then(async () => {
-                          message.success("模拟支付已到账");
-                          setPendingOrder(null);
-                          await reload();
-                        })
-                        .catch((exc: unknown) =>
-                          message.error(apiErrorMessage(exc, "支付失败")),
+          {!!summary?.buckets?.length && (
+            <div className={styles.buckets}>
+              {summary.buckets.map((bucket) => (
+                <div key={bucket.bucket}>
+                  {t("walletBuckets." + bucket.bucket, {
+                    defaultValue: bucket.bucket,
+                  })}
+                  <b>¥{bucket.remaining_cny}</b>
+                  {bucket.expires_label && <span>{bucket.expires_label}</span>}
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+        <div className={styles.funding}>
+          <RechargePanel reload={reload} />
+          <section className={styles.panel}>
+            <h2>
+              <CreditCard size={19} />
+              {t("walletUi.card")}
+            </h2>
+            <Form
+              form={cardForm}
+              className={styles.redeem}
+              layout="vertical"
+              requiredMark={false}
+              size="large"
+              onFinish={async (values: {
+                card_no: string;
+                pin: string;
+                captcha_token?: string;
+              }) => {
+                const token =
+                  captcha.provider === "turnstile" || captcha.mock
+                    ? captchaToken
+                    : values.captcha_token || captchaToken;
+                if (!token) {
+                  message.error(t("walletUi.needCaptcha"));
+                  return;
+                }
+                try {
+                  await request("/credits/cards/redeem", {
+                    method: "POST",
+                    body: JSON.stringify({ ...values, captcha_token: token }),
+                  });
+                  message.success(t("walletUi.redeemed"));
+                  cardForm.resetFields();
+                  if (captcha.mock || captcha.provider === "mock")
+                    setCaptchaToken("");
+                  await reload();
+                } catch (exc) {
+                  message.error(
+                    apiErrorMessage(exc, t("walletUi.redeemFailed")),
+                  );
+                }
+              }}
+            >
+              <Form.Item
+                name="card_no"
+                label={t("walletUi.number")}
+                rules={[
+                  {
+                    required: true,
+                    pattern: /^[0-9]{16}$/,
+                    message: t("walletUi.cardNo"),
+                  },
+                ]}
+              >
+                <Input inputMode="numeric" placeholder={t("walletUi.cardNo")} />
+              </Form.Item>
+              <Form.Item
+                name="pin"
+                label={t("walletUi.password")}
+                rules={[
+                  { required: true, len: 16, message: t("walletUi.pin") },
+                ]}
+              >
+                <Input.Password
+                  autoComplete="off"
+                  placeholder={t("walletUi.pin")}
+                />
+              </Form.Item>
+              {captcha.provider === "turnstile" && captcha.site_key ? (
+                <div id="wallet-turnstile" className={styles.challenge} />
+              ) : captcha.mock || captcha.provider === "mock" ? (
+                <Button
+                  block
+                  icon={<ShieldCheck size={17} />}
+                  disabled={!!captchaToken}
+                  onClick={() => setCaptchaToken("mock-ok")}
+                >
+                  {captchaToken ? t("walletUi.verified") : t("walletUi.verify")}
+                </Button>
+              ) : (
+                <Form.Item name="captcha_token" rules={[{ required: true }]}>
+                  <Input placeholder={t("walletUi.captcha")} />
+                </Form.Item>
+              )}
+              <Button className={styles.redeemSubmit} block htmlType="submit">
+                {t("walletUi.redeem")}
+              </Button>
+            </Form>
+          </section>
+        </div>
+        <Tabs
+          className={styles.records}
+          items={[
+            {
+              key: "ledger",
+              label: t("walletUi.ledger"),
+              children: (
+                <Table
+                  className={styles.ledger}
+                  rowKey="id"
+                  dataSource={ledger}
+                  pagination={{ pageSize: 10, hideOnSinglePage: true }}
+                  columns={ledgerColumns}
+                />
+              ),
+            },
+            {
+              key: "orders",
+              label: t("walletUi.orders"),
+              children: (
+                <Table
+                  rowKey="order_no"
+                  dataSource={orders}
+                  scroll={{ x: 540 }}
+                  pagination={{ pageSize: 10, hideOnSinglePage: true }}
+                  columns={[
+                    { title: t("walletUi.orderNo"), dataIndex: "order_no" },
+                    {
+                      title: t("walletUi.source.title"),
+                      dataIndex: "channel",
+                      render: (channel: string, order: OrderItem) =>
+                        rechargeSource(channel, order.method) || "—",
+                    },
+                    {
+                      title: t("billingOps.status"),
+                      dataIndex: "status",
+                      render: (status: string) =>
+                        t("walletUi.status." + status, {
+                          defaultValue: status,
+                        }),
+                    },
+                    {
+                      title: t("walletUi.principal"),
+                      dataIndex: "principal_cny",
+                      align: "right",
+                      render: (value: string) => "¥" + value,
+                    },
+                  ]}
+                />
+              ),
+            },
+            {
+              key: "statement",
+              label: t("walletUi.statement"),
+              children: (
+                <>
+                  {" "}
+                  <Form
+                    layout="inline"
+                    className={styles.query}
+                    onFinish={async (values: { month: string }) => {
+                      try {
+                        const payload = await request<{ items: LedgerItem[] }>(
+                          `/credits/statements?month=${encodeURIComponent(
+                            values.month,
+                          )}`,
                         );
+                        setStatement(payload.items);
+                      } catch (exc) {
+                        message.error(
+                          apiErrorMessage(exc, t("walletUi.statementFailed")),
+                        );
+                      }
                     }}
                   >
-                    确认模拟支付 {pendingOrder}
-                  </Button>
-                ) : payUrl.startsWith("https://") ? (
-                  <Button
-                    href={payUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
+                    <Form.Item
+                      name="month"
+                      rules={[{ required: true, message: t("walletUi.month") }]}
+                    >
+                      <Input type="month" aria-label={t("billingOps.month")} />
+                    </Form.Item>
+                    <Button htmlType="submit">{t("billingOps.preview")}</Button>
+                  </Form>
+                  <Table
+                    style={{ marginTop: 16 }}
+                    rowKey="id"
+                    className={styles.ledger}
+                    dataSource={statement}
+                    pagination={{ pageSize: 10, hideOnSinglePage: true }}
+                    columns={ledgerColumns}
+                  />
+                </>
+              ),
+            },
+            {
+              key: "invoice",
+              label: t("walletUi.invoice"),
+              children: (
+                <Form
+                  className={styles.invoice}
+                  layout="vertical"
+                  onFinish={async (values: {
+                    title: string;
+                    amount_cny: string;
+                    order_no?: string;
+                  }) => {
+                    try {
+                      await request("/credits/invoices", {
+                        method: "POST",
+                        body: JSON.stringify(values),
+                      });
+                      message.success(t("walletUi.submitted"));
+                    } catch (exc) {
+                      message.error(
+                        apiErrorMessage(exc, t("billingOps.error")),
+                      );
+                    }
+                  }}
+                >
+                  <Form.Item
+                    name="title"
+                    label={t("walletUi.invoiceTitle")}
+                    rules={[
+                      {
+                        required: true,
+                        whitespace: true,
+                        message: t("walletUi.title"),
+                      },
+                    ]}
                   >
-                    {t("billingOps.checkout")}
+                    <Input placeholder={t("walletUi.title")} />
+                  </Form.Item>
+                  <Form.Item
+                    name="mode"
+                    initialValue="A"
+                    label={t("billingOps.invoiceMode")}
+                  >
+                    <Select
+                      options={[
+                        { value: "A", label: t("billingOps.byRecharge") },
+                        { value: "B", label: t("billingOps.byConsumption") },
+                      ]}
+                    />
+                  </Form.Item>
+                  <Form.Item
+                    noStyle
+                    shouldUpdate={(prev, next) => prev.mode !== next.mode}
+                  >
+                    {({ getFieldValue }) =>
+                      getFieldValue("mode") === "B" && (
+                        <Form.Item
+                          name="month"
+                          preserve={false}
+                          label={t("billingOps.month")}
+                          rules={[{ required: true }]}
+                        >
+                          <Input type="month" />
+                        </Form.Item>
+                      )
+                    }
+                  </Form.Item>
+                  <Form.Item name="tax_id" label={t("billingOps.taxId")}>
+                    <Input />
+                  </Form.Item>
+                  <Form.Item
+                    name="amount_cny"
+                    label={t("walletUi.amountLabel")}
+                    rules={positiveRules}
+                  >
+                    <Input inputMode="decimal" prefix="¥" />
+                  </Form.Item>
+                  <Form.Item
+                    name="order_no"
+                    label={t("walletUi.orderNo")}
+                    rules={[
+                      {
+                        required: true,
+                        whitespace: true,
+                        message: t("walletUi.order"),
+                      },
+                    ]}
+                  >
+                    <Input placeholder={t("walletUi.order")} />
+                  </Form.Item>
+                  <Button htmlType="submit" type="primary">
+                    {t("walletUi.apply")}
                   </Button>
-                ) : null}
-              </div>
-            </div>
-          ) : null}
-        </Card>
-        <Card title="充值卡兑换" style={{ marginTop: 16 }}>
+                </Form>
+              ),
+            },
+          ]}
+        />
+        <Modal
+          open={showReminder}
+          onCancel={() => setShowReminder(false)}
+          footer={null}
+          width={400}
+          title={t("walletUi.reminder")}
+        >
           <Form
-            layout="inline"
-            onFinish={async (values: {
-              card_no: string;
-              pin: string;
-              captcha_token?: string;
-            }) => {
-              const token =
-                captcha.provider === "turnstile" || captcha.mock
-                  ? captchaToken
-                  : values.captcha_token || captchaToken;
-              if (!token) {
-                message.error("请先完成验证码");
-                return;
-              }
-              try {
-                await request("/credits/cards/redeem", {
-                  method: "POST",
-                  body: JSON.stringify({ ...values, captcha_token: token }),
-                });
-                message.success("兑换成功");
-                await reload();
-              } catch (exc) {
-                message.error(apiErrorMessage(exc, "兑换失败"));
-              }
-            }}
-          >
-            <Form.Item name="card_no" rules={[{ required: true }]}>
-              <Input placeholder="卡号" />
-            </Form.Item>
-            <Form.Item name="pin" rules={[{ required: true }]}>
-              <Input.Password placeholder="卡密" />
-            </Form.Item>
-            {captcha.provider === "turnstile" && captcha.site_key ? (
-              <div id="wallet-turnstile" style={{ marginRight: 8 }} />
-            ) : captcha.mock || captcha.provider === "mock" ? (
-              <Button
-                style={{ marginRight: 8 }}
-                onClick={() => setCaptchaToken("mock-ok")}
-              >
-                {captchaToken ? "本地验证已完成" : "完成本地验证"}
-              </Button>
-            ) : (
-              <Form.Item name="captcha_token" rules={[{ required: true }]}>
-                <Input placeholder="验证码令牌" />
-              </Form.Item>
-            )}
-            <Button htmlType="submit">兑换</Button>
-          </Form>
-        </Card>
-        <Card title="月账单" style={{ marginTop: 16 }}>
-          <Form
-            layout="inline"
-            onFinish={async (values: { month: string }) => {
-              try {
-                const payload = await request<{ items: LedgerItem[] }>(
-                  `/credits/statements?month=${encodeURIComponent(
-                    values.month,
-                  )}`,
-                );
-                setStatement(payload.items);
-              } catch (exc) {
-                message.error(apiErrorMessage(exc, "账单加载失败"));
-              }
-            }}
-          >
-            <Form.Item name="month" rules={[{ required: true }]}>
-              <Input placeholder="YYYY-MM" />
-            </Form.Item>
-            <Button htmlType="submit">查看</Button>
-          </Form>
-          <Table
-            style={{ marginTop: 16 }}
-            rowKey="id"
-            dataSource={statement}
-            pagination={false}
-            columns={[
-              { title: "类型", dataIndex: "kind" },
-              { title: "金额", dataIndex: "delta_cny" },
-            ]}
-          />
-        </Card>
-        <Card title="低余额提醒" style={{ marginTop: 16 }}>
-          <Form
-            layout="inline"
+            layout="vertical"
+            requiredMark={false}
             onFinish={async (values: { low_balance_cny: string }) => {
               try {
                 await request("/credits/preferences", {
                   method: "PUT",
                   body: JSON.stringify(values),
                 });
-                message.success("已保存阈值");
+                message.success(t("walletUi.saved"));
+                setShowReminder(false);
               } catch (exc) {
-                message.error(apiErrorMessage(exc, "保存失败"));
+                message.error(apiErrorMessage(exc, t("billingOps.error")));
               }
             }}
           >
-            <Form.Item name="low_balance_cny" rules={[{ required: true }]}>
-              <Input placeholder="阈值，例如 5.00" />
-            </Form.Item>
-            <Button htmlType="submit">保存</Button>
-          </Form>
-        </Card>
-        <Card title="发票申请" style={{ marginTop: 16 }}>
-          <Form
-            layout="inline"
-            onFinish={async (values: {
-              title: string;
-              amount_cny: string;
-              order_no?: string;
-            }) => {
-              try {
-                await request("/credits/invoices", {
-                  method: "POST",
-                  body: JSON.stringify(values),
-                });
-                message.success("已提交发票申请");
-              } catch (exc) {
-                message.error(apiErrorMessage(exc, "申请失败"));
-              }
-            }}
-          >
-            <Form.Item name="title" rules={[{ required: true }]}>
-              <Input placeholder="抬头" />
-            </Form.Item>
             <Form.Item
-              name="mode"
-              initialValue="A"
-              label={t("billingOps.invoiceMode")}
+              name="low_balance_cny"
+              label={t("walletUi.threshold")}
+              rules={amountRules}
             >
-              <Select
-                options={[
-                  { value: "A", label: t("billingOps.byRecharge") },
-                  { value: "B", label: t("billingOps.byConsumption") },
-                ]}
+              <Input
+                inputMode="decimal"
+                prefix="¥"
+                suffix={t("walletPayment.yuan")}
               />
             </Form.Item>
-            <Form.Item
-              noStyle
-              shouldUpdate={(prev, next) => prev.mode !== next.mode}
-            >
-              {({ getFieldValue }) =>
-                getFieldValue("mode") === "B" && (
-                  <Form.Item
-                    name="month"
-                    label={t("billingOps.month")}
-                    rules={[{ required: true }]}
-                  >
-                    <Input type="month" />
-                  </Form.Item>
-                )
-              }
-            </Form.Item>
-            <Form.Item name="tax_id" label={t("billingOps.taxId")}>
-              <Input />
-            </Form.Item>
-            <Form.Item name="amount_cny" rules={[{ required: true }]}>
-              <Input placeholder="金额" />
-            </Form.Item>
-            <Form.Item name="order_no" rules={[{ required: true }]}>
-              <Input placeholder="订单号（可选）" />
-            </Form.Item>
-            <Button htmlType="submit">申请</Button>
+            <Button htmlType="submit" type="primary">
+              {t("walletUi.save")}
+            </Button>
           </Form>
-        </Card>
-        <Card title="充值记录" style={{ marginTop: 16 }}>
-          <Table
-            rowKey="order_no"
-            dataSource={orders}
-            pagination={false}
-            columns={[
-              { title: "单号", dataIndex: "order_no" },
-              { title: "状态", dataIndex: "status" },
-              { title: "本金", dataIndex: "principal_cny" },
-            ]}
-          />
-        </Card>
-        <Card title="流水" style={{ marginTop: 16 }}>
-          <Table
-            rowKey="id"
-            dataSource={ledger}
-            pagination={false}
-            columns={[
-              { title: "类型", dataIndex: "kind" },
-              { title: "金额", dataIndex: "delta_cny" },
-            ]}
-          />
-        </Card>
+        </Modal>
       </div>
     </PageShell>
   );

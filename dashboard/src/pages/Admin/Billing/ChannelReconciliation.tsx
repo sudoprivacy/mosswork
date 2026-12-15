@@ -56,14 +56,7 @@ export function ChannelReconciliation() {
       setBusy(false);
     }
   }
-  const sources = [
-    "wechat_native",
-    "wechat_h5",
-    "alipay_page",
-    "alipay_wap",
-    "airwallex",
-    "stripe",
-  ];
+  const sources = ["fuiou_wechat", "fuiou_alipay"];
   const money = (amount: number | null | undefined) =>
     amount == null ? "—" : `¥${(amount / 1_000_000).toFixed(2)}`;
   return (
@@ -71,7 +64,7 @@ export function ChannelReconciliation() {
       <Form
         form={form}
         layout="vertical"
-        initialValues={{ provider: "mock" }}
+        initialValues={{ provider: "fuiou_wechat" }}
         onValuesChange={() => setReport(undefined)}
       >
         <Space wrap>
@@ -89,16 +82,10 @@ export function ChannelReconciliation() {
           >
             <Select
               style={{ minWidth: 180 }}
-              options={[
-                { value: "mock", label: t("walletPayment.mock") },
-                ...sources.flatMap((value) => [
-                  {
-                    value: "mock:" + value,
-                    label: t("walletPayment." + value),
-                  },
-                  { value, label: t("merchantPayment." + value) },
-                ]),
-              ]}
+              options={sources.map((value) => ({
+                value,
+                label: t("merchantPayment." + value),
+              }))}
             />
           </Form.Item>
         </Space>

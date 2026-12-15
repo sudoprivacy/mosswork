@@ -9,8 +9,10 @@ from datetime import UTC, datetime
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from octop.config import MossworkConfig, RechargeConfig
 from octop.infra.credits.billing import (
     _insert_ledger,
+    cny_to_micro,
     fefo_debit,
     for_update,
     format_cny,
@@ -35,16 +37,8 @@ from octop.infra.db.pool import DatabasePool
 from octop.infra.db.repos._base import now_ts
 from octop.infra.errors import ErrorCode, MossworkError
 from octop.infra.payments import MOCK_CHANNELS, provider_for, with_checkout
+from octop.infra.payments.fuiou import METHODS as FUIOU_METHODS
 
-_ONLINE_METHODS = {
-    "wechat_native",
-    "wechat_h5",
-    "alipay_page",
-    "alipay_wap",
-    "airwallex",
-    "stripe",
-    "mock",
-}
 _OFFLINE_METHODS = {
     "bank_transfer",
     "wechat_offline",
@@ -112,9 +106,17 @@ def _order_dict(row: Any) -> dict[str, Any]:
 
 
 class RechargeService:
-    def __init__(self, db: DatabasePool, secret_repo: Any | None = None) -> None:
+    def __init__(
+        self,
+        db: DatabasePool,
+        secret_repo: Any | None = None,
+        *,
+        config: MossworkConfig | None = None,
+    ) -> None:
         self._db = db
         self._secret_repo = secret_repo
+        self._fuiou = config.fuiou if config else None
+        self._recharge = config.recharge if config else RechargeConfig()
 
     def _load_key(self, conn: Any, key: str) -> Any:
         return conn.execute(
@@ -141,8 +143,12 @@ class RechargeService:
         now: int | None = None,
         client_ip: str = "",
     ) -> dict[str, Any]:
-        gateway = provider_for(provider, self._db, self._secret_repo)
-        if provider not in MOCK_CHANNELS and (amount_micro <= 0 or amount_micro % 10000):
+        if provider not in FUIOU_METHODS:
+            raise MossworkError(
+                ErrorCode.RECHARGE_STATE_INVALID, "Unsupported recharge method", status=422
+            )
+        gateway = provider_for(provider, self._db, self._secret_repo, fuiou_config=self._fuiou)
+        if amount_micro <= 0 or amount_micro % 10000:
             raise MossworkError(
                 ErrorCode.RECHARGE_STATE_INVALID, "amount must be in cents", status=422
             )
@@ -156,25 +162,26 @@ class RechargeService:
         payload = _order_dict(row)
         if row["status"] != "pending":
             return payload
-        with self._db.connect() as conn:
-            saved = conn.execute(
-                "SELECT raw_json FROM payment_transactions WHERE order_id=? AND kind='payment'",
-                (row["id"],),
-            ).fetchone()
-        if saved is None:
+        # A callback or recovery query can arrive before the checkout response.
+        # The merchant order number is also the payment reference for this protocol.
+        ts = now_ts()
+        with self._db.transaction() as conn:
+            conn.execute(
+                """INSERT INTO payment_transactions(order_id,provider,provider_txn_id,kind,amount_minor,
+                       currency,status,created_at,updated_at) VALUES(?,?,?,'payment',?,'CNY','pending',?,?)
+                       ON CONFLICT(provider,provider_txn_id,kind) DO NOTHING""",
+                (row["id"], provider, row["order_no"], amount_micro, ts, ts),
+            )
+            payment = with_checkout(conn, row)
+        if not payment["code_url"]:
             intent = gateway.create_payment(row, return_url="", client_ip=client_ip)
-            raw = json.dumps({"checkout_id": intent.provider_txn_id, "code_url": intent.code_url})
-            ts = now_ts()
+            payment = {"checkout_id": intent.provider_txn_id, "code_url": intent.code_url}
             with self._db.transaction() as conn:
                 conn.execute(
-                    """INSERT INTO payment_transactions(order_id,provider,provider_txn_id,kind,amount_minor,currency,
-                             status,raw_json,created_at,updated_at) VALUES(?,?,?,'payment',?,'CNY','pending',?,?,?)
-                             ON CONFLICT DO NOTHING""",
-                    (row["id"], provider, intent.provider_txn_id, amount_micro, raw, ts, ts),
+                    """UPDATE payment_transactions SET raw_json=?,updated_at=?
+                             WHERE order_id=? AND kind='payment'""",
+                    (json.dumps(payment), now_ts(), row["id"]),
                 )
-        else:
-            raw = str(saved["raw_json"])
-        payment = json.loads(raw)
         payload["payment"] = {
             "provider": provider,
             "order_no": row["order_no"],
@@ -201,6 +208,8 @@ class RechargeService:
                     )
                 return dict(prior)
             low, high = online_amount_bounds(conn)
+            if self._recharge.min_amount_cny is not None:
+                low = cny_to_micro(self._recharge.min_amount_cny)
             if amount_micro < low or amount_micro > high:
                 raise MossworkError(
                     ErrorCode.RECHARGE_LIMIT_EXCEEDED, "recharge amount out of range", status=429
@@ -245,7 +254,7 @@ class RechargeService:
                     bonus_days,
                     idempotency_key,
                     user_id,
-                    ts + 15 * 60,
+                    ts + self._recharge.order_expire_minutes * 60,
                     ts,
                     ts,
                 ),
@@ -927,17 +936,23 @@ class RechargeService:
     def list_orders(self, *, limit: int = 50) -> list[dict[str, Any]]:
         with self._db.connect() as conn:
             rows = conn.execute(
-                "SELECT * FROM recharge_orders ORDER BY created_at DESC, id DESC LIMIT ?",
+                """SELECT o.*, u.username FROM recharge_orders o
+                   LEFT JOIN users u ON u.id = o.user_id
+                   ORDER BY o.created_at DESC, o.id DESC LIMIT ?""",
                 (limit,),
             ).fetchall()
-        return [_order_dict(row) for row in rows]
+        return [{**_order_dict(row), "username": row["username"]} for row in rows]
 
     def list_refunds(self, *, limit: int = 50) -> list[dict[str, Any]]:
         with self._db.connect() as conn:
             rows = conn.execute(
                 """
-                SELECT * FROM credit_refunds
-                ORDER BY created_at DESC, id DESC
+                SELECT r.*, u.username AS requester_name, owner.username
+                FROM credit_refunds r
+                LEFT JOIN users u ON u.id = r.requested_by
+                LEFT JOIN recharge_orders o ON o.id = r.order_id
+                LEFT JOIN users owner ON owner.id = o.user_id
+                ORDER BY r.created_at DESC, r.id DESC
                 LIMIT ?
                 """,
                 (limit,),
@@ -947,6 +962,8 @@ class RechargeService:
                 "id": int(row["id"]),
                 "order_id": int(row["order_id"]),
                 "refund_no": str(row["refund_no"]),
+                "username": row["username"],
+                "requester_name": row["requester_name"],
                 "status": str(row["status"]),
                 "amount_micro_cny": int(row["amount_micro_cny"]),
                 "amount_cny": format_cny(int(row["amount_micro_cny"])),
@@ -961,9 +978,14 @@ class RechargeService:
         with self._db.connect() as conn:
             rows = conn.execute(
                 """
-                SELECT * FROM credit_approval_requests
-                WHERE status = ?
-                ORDER BY created_at DESC, id DESC
+                SELECT a.*, u.username AS requester_name, owner.username, o.order_no
+                FROM credit_approval_requests a
+                LEFT JOIN users u ON u.id = a.requested_by
+                LEFT JOIN recharge_orders o ON a.target_type = 'recharge_order' AND o.id = a.target_id
+                LEFT JOIN users owner ON owner.id = CASE WHEN a.target_type = 'wallet'
+                    THEN a.target_id ELSE o.user_id END
+                WHERE a.status = ?
+                ORDER BY a.created_at DESC, a.id DESC
                 LIMIT ?
                 """,
                 (status, limit),
@@ -973,6 +995,9 @@ class RechargeService:
                 "id": int(row["id"]),
                 "kind": str(row["kind"]),
                 "target_type": str(row["target_type"]),
+                "username": row["username"],
+                "requester_name": row["requester_name"],
+                "order_no": row["order_no"],
                 "target_id": int(row["target_id"]),
                 "status": str(row["status"]),
                 "requested_by": int(row["requested_by"]),
@@ -1157,28 +1182,40 @@ class RechargeService:
             if row is None:
                 raise MossworkError(ErrorCode.NOT_FOUND, "recharge order not found")
             payload = _order_dict(row)
-            channel_paid = False
-            provider_txn = ""
-            if query and row["channel"] == "online" and str(row["status"]) == "pending":
-                provider = provider_for(str(row["method"]), self._db, self._secret_repo)
-                channel_order = with_checkout(conn, row)
-                if not channel_order.get("checkout_id") and row["method"] not in MOCK_CHANNELS:
-                    return payload
-                channel = provider.query(channel_order)
-                payload["provider_status"] = "paid" if channel.paid else "unpaid"
-                payload["queried"] = True
-                payload["code_url"] = channel_order.get("code_url", "")
-                if channel.paid and channel.amount_micro_cny != row["principal_micro_cny"]:
-                    raise MossworkError(
-                        ErrorCode.PAYMENT_AMOUNT_MISMATCH, "channel amount mismatch", status=409
-                    )
-                channel_paid = channel.paid
-                provider_txn = channel.provider_txn_id or f"query-{row['order_no']}"
-        if channel_paid:
+            if not query or row["channel"] != "online" or row["status"] != "pending":
+                return payload
+            remote = with_checkout(conn, row)
+        if not remote["checkout_id"] and row["method"] not in (*MOCK_CHANNELS, *FUIOU_METHODS):
+            return payload
+        gateway = provider_for(row["method"], self._db, self._secret_repo, fuiou_config=self._fuiou)
+        status = gateway.query(remote)
+        if status.paid:
+            if status.amount_micro_cny != row["principal_micro_cny"]:
+                raise MossworkError(
+                    ErrorCode.PAYMENT_AMOUNT_MISMATCH, "channel amount mismatch", status=409
+                )
             return self.credit_if_channel_paid(
-                int(row["id"]), provider_txn_id=provider_txn, actor="query"
+                int(row["id"]),
+                provider_txn_id=status.provider_txn_id or f"query-{row['order_no']}",
+                actor="query",
             )
-        return payload
+        if status.closed and row["method"] in FUIOU_METHODS:
+            ts = now_ts()
+            with self._db.transaction() as conn:
+                conn.execute(
+                    "UPDATE recharge_orders SET status='closed',closed_at=?,updated_at=? WHERE id=? AND status='pending'",
+                    (ts, ts, row["id"]),
+                )
+                current = conn.execute(
+                    "SELECT * FROM recharge_orders WHERE id=?", (row["id"],)
+                ).fetchone()
+            return _order_dict(current)
+        return {
+            **payload,
+            "provider_status": "unpaid",
+            "queried": True,
+            "code_url": remote["code_url"],
+        }
 
 
 def _package_bonus(conn: Any, amount_micro: int) -> tuple[int, int | None]:

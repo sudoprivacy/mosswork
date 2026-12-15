@@ -1,0 +1,99 @@
+import { render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { request } from "../../api/request";
+import RechargePanel from "./RechargePanel";
+
+vi.mock("../../api/request", () => ({ request: vi.fn() }));
+
+const options = {
+  configured: true,
+  providers: ["fuiou_wechat", "fuiou_alipay"],
+};
+
+beforeEach(() => {
+  vi.mocked(request)
+    .mockReset()
+    .mockResolvedValueOnce(options)
+    .mockResolvedValue({
+      order_no: "test-order",
+      payment: { code_url: "https://example.invalid/checkout" },
+    });
+});
+
+describe("wallet recharge", () => {
+  it.each(["10", "50", "100", "200", "500"])(
+    "submits %s yuan through WeChat",
+    async (amount) => {
+      const user = userEvent.setup();
+      render(<RechargePanel reload={vi.fn()} />);
+      await screen.findByText("merchantPayment.fuiou_wechat");
+      expect(screen.getByRole("radio", { name: /100/ })).toBeChecked();
+      await user.click(
+        screen.getByRole("radio", {
+          name: new RegExp("¥\\s*" + amount + "(?![0-9])"),
+        }),
+      );
+      await user.click(
+        screen.getByRole("button", { name: "walletPayment.pay" }),
+      );
+      expect(request).toHaveBeenCalledWith(
+        "/credits/recharge-orders",
+        expect.objectContaining({
+          method: "POST",
+          body: JSON.stringify({
+            amount_cny: amount + ".00",
+            provider: "fuiou_wechat",
+          }),
+        }),
+      );
+      expect(await screen.findByRole("dialog")).toHaveTextContent(
+        "¥" + amount + ".00",
+      );
+    },
+  );
+
+  it("keeps the custom value across plan changes and charges Alipay in whole cents", async () => {
+    const user = userEvent.setup();
+    render(<RechargePanel reload={vi.fn()} />);
+    await user.click(await screen.findByText("merchantPayment.fuiou_alipay"));
+    const custom = screen.getByText("walletPayment.custom");
+    const submit = screen.getByRole("button", { name: "walletPayment.pay" });
+    await user.click(custom);
+    const field = screen.getByRole("textbox");
+    expect(submit).toBeDisabled();
+    for (const input of ["0", "-1", "1.001", "1e2"]) {
+      await user.clear(field);
+      await user.type(field, input);
+      expect(submit).toBeDisabled();
+    }
+    await user.clear(field);
+    await user.type(field, "66.6");
+    await user.click(screen.getByRole("radio", { name: /200/ }));
+    expect(screen.getByText("¥200.00")).toBeVisible();
+    await user.click(custom);
+    expect(screen.getByRole("textbox")).toHaveValue("66.6");
+    await user.click(submit);
+    expect(request).toHaveBeenCalledWith(
+      "/credits/recharge-orders",
+      expect.objectContaining({
+        body: JSON.stringify({ amount_cny: "66.60", provider: "fuiou_alipay" }),
+      }),
+    );
+  });
+
+  it("allows selecting a plan without submitting when the merchant is unavailable", async () => {
+    vi.mocked(request)
+      .mockReset()
+      .mockResolvedValue({ ...options, configured: false });
+    const user = userEvent.setup();
+    render(<RechargePanel reload={vi.fn()} />);
+    await screen.findByText("walletPayment.unconfigured");
+    await user.click(screen.getByRole("radio", { name: /500/ }));
+    expect(screen.getByText("¥500.00")).toBeVisible();
+    expect(
+      screen.getByRole("button", { name: "walletPayment.pay" }),
+    ).toBeDisabled();
+    expect(request).toHaveBeenCalledTimes(1);
+  });
+});
