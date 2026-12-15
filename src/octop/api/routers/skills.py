@@ -161,7 +161,7 @@ def _summary_dict(
     enabled: bool,
     kind: str,
     locale: Locale | None = None,
-    market_display_name: str | None = None,
+    market_display_name: str | dict[str, str] | None = None,
 ) -> dict[str, Any]:
     from octop.infra.credentials.requirements import parse_credential_requirements
 

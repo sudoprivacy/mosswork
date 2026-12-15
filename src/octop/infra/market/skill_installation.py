@@ -19,12 +19,13 @@ from octop.infra.skills.skill_package_store import (
     raise_skill_package_name_taken,
 )
 from octop.infra.users.identity import User
+from octop.infra.utils.locale import Locale
 from octop.infra.utils.ulid import new_short_id
 
 
 class LocalSkillMarket:
-    def __init__(self, services: SharedServices) -> None:
-        self.releases = LocalExpertMarket(services)
+    def __init__(self, services: SharedServices, locale: Locale = "zh") -> None:
+        self.releases = LocalExpertMarket(services, locale)
         self.store = SkillPackageStore(
             repo=services.skill_package_repo, root=services.paths.skill_packages_dir
         )

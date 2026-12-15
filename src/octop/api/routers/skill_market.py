@@ -6,7 +6,7 @@ import logging
 import mimetypes
 from typing import Any
 
-from fastapi import APIRouter, Depends, Query, Response
+from fastapi import APIRouter, Depends, Query, Request, Response
 from pydantic import BaseModel, Field, model_validator
 
 from octop.api.deps import get_server, require_permission
@@ -15,6 +15,7 @@ from octop.infra.market.skill_package_installation import PackageSkillInstaller
 from octop.infra.server import MossworkServer
 from octop.infra.users.identity import User
 from octop.infra.utils.asyncio import offload
+from octop.infra.utils.locale import resolve_request_locale
 
 logger = logging.getLogger(__name__)
 
@@ -147,9 +148,9 @@ class SkillInstallationResult(BaseModel):
     refresh_failed: bool = False
 
 
-def service(server: MossworkServer = Depends(get_server)) -> LocalSkillMarket:
+def service(request: Request, server: MossworkServer = Depends(get_server)) -> LocalSkillMarket:
     assert server.services is not None
-    return LocalSkillMarket(server.services)
+    return LocalSkillMarket(server.services, resolve_request_locale(request))
 
 
 @router.get("", response_model=SkillCatalog, summary="Browse published local skills")

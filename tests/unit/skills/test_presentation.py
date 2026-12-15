@@ -71,3 +71,18 @@ def test_legacy_display_name_and_compatible_emoji_remain_supported() -> None:
 
     assert localized["name"] == "Friendly Name"
     assert localized["emoji"] == "📦"
+
+
+def test_market_translation_keeps_custom_labels_and_original_skill_identity() -> None:
+    summary = {"slug": "farui", "name": "Farui"}
+    market = {"zh": "合同审查助手", "en": "Original release title"}
+    raw = apply_skill_presentation(summary, market_name=market)
+    assert raw["name"] == "Farui"
+    assert localize_skill_summary(raw, "zh")["name"] == "合同审查助手"
+    assert localize_skill_summary(raw, "en")["name"] == "Farui"
+    for metadata in (
+        {"display_name": "自定义名称"},
+        {"metadata": {"mosswork": {"label": {"zh": "自定义名称"}}}},
+    ):
+        result = apply_skill_presentation(summary, metadata, market_name=market, locale="zh")
+        assert result["name"] == "自定义名称"

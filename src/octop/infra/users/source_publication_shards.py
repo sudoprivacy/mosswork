@@ -13,7 +13,11 @@ from octop.infra.agents.experts.catalog import (
     read_workspace_manifest_data,
 )
 from octop.infra.db.repos.source_publication import SourceConflict
-from octop.infra.skills.presentation import apply_skill_presentation, skill_display_fields
+from octop.infra.skills.presentation import (
+    SKILL_DISPLAY_METADATA_VERSION,
+    apply_skill_presentation,
+    skill_display_fields,
+)
 from octop.infra.skills.skill_package_store import SkillPackageStore
 from octop.infra.users.capabilities import capability_records
 from octop.infra.users.employee_resources import MANAGEMENT_SKILLS
@@ -233,7 +237,11 @@ class NodeCapture:
             for agent_id, info in plan["experts"].items()
             if info["node"] == node
         }
-        return {"packages": packages, "experts": experts, "skill_display_metadata": True}
+        return {
+            "packages": packages,
+            "experts": experts,
+            "skill_display_metadata": SKILL_DISPLAY_METADATA_VERSION,
+        }
 
 
 def merge(
@@ -296,8 +304,9 @@ def merge(
         raise denied("expert_skills_too_large")
     return {
         "format": "mosswork.source-resources.v3",
-        "skill_display_metadata": all(
-            part.get("skill_display_metadata") for part in parts.values()
+        "skill_display_metadata": min(
+            (part.get("skill_display_metadata", 0) for part in parts.values()),
+            default=SKILL_DISPLAY_METADATA_VERSION,
         ),
         "source_user_id": plan["user"],
         "catalog": {

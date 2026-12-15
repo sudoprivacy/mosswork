@@ -18,6 +18,7 @@ from octop.infra.credentials.script_services import SERVICE_FILE
 from octop.infra.db.repos.resource_market import ResourceMarketRepo
 from octop.infra.db.repos.skill_packages import SkillPackageRepo, SkillPackageRow
 from octop.infra.errors import ErrorCode, MossworkError
+from octop.infra.market.skill_titles import chinese_skill_title
 from octop.infra.skills.documents import distribution_source_path, document_fields
 from octop.infra.skills.package_lock import package_lock
 from octop.infra.skills.presentation import apply_skill_presentation
@@ -118,7 +119,7 @@ class SkillPackageStore:
         value = json.loads(path.read_text(encoding="utf-8"))
         return value if isinstance(value, dict) else None
 
-    def market_skill_names(self, pack_id: str) -> dict[str, str]:
+    def market_skill_names(self, pack_id: str) -> dict[str, str | dict[str, str]]:
         """Resolve each installed skill from its own receipt, including older package locks."""
         if self.market_repo is None:
             return {}
@@ -141,7 +142,7 @@ class SkillPackageStore:
 
         versions = self.market_repo.skill_names_for_versions(list(installed))
         return {
-            slug: name
+            slug: {"zh": zh, "en": name} if (zh := chinese_skill_title(version)) else name
             for version, (slug, name) in versions.items()
             if slug not in deleted and installed[version] in (None, slug)
         }

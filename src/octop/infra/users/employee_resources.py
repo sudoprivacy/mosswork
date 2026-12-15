@@ -472,7 +472,7 @@ class EmployeeResources:
             original.decode("utf-8") if original else None,
             services=services.decode("utf-8") if services is not None else None,
         )
-        if name := selected[0].get("display_name"):
+        if name := selected[0].get("label") or selected[0].get("display_name"):
             document["market_display_name"] = name
         return document
 
