@@ -16,27 +16,29 @@ from octop.infra.db.services import SharedServices
 from octop.infra.errors import ErrorCode, MossworkError
 from octop.infra.history.trajectory.settings import apply_enable_trajectory
 from octop.infra.market.packages import MAX_BYTES, MAX_FILES, Package, invalid, parse_package
+from octop.infra.market.skill_titles import market_skill_title
 from octop.infra.users.expert_access import ExpertAccess
 from octop.infra.users.identity import User
 from octop.infra.utils.asyncio import offload
 from octop.infra.utils.immutable_files import read_object
+from octop.infra.utils.locale import Locale
 
 
 class LocalExpertMarket:
-    def __init__(self, services: SharedServices) -> None:
+    def __init__(self, services: SharedServices, locale: Locale = "zh") -> None:
+        self.locale = locale
         self.services = services
         self.repo = services.resource_market_repo
         self.objects = services.paths.root / "resource-market" / "objects"
 
-    @staticmethod
-    def card(row: dict[str, Any], *, kind: str = "expert") -> dict[str, Any]:
+    def card(self, row: dict[str, Any], *, kind: str = "expert") -> dict[str, Any]:
         manifest = json.loads(row["manifest_json"])
         return {
             "resource_id": row["resource_id"],
             "version_id": row["version_id"],
             "version": row["version"],
             "object_sha256": row["object_sha256"],
-            "name": manifest["name"],
+            "name": market_skill_title(row["version_id"], manifest["name"], self.locale),
             "description": manifest["description"],
             "dependencies": manifest["dependencies"],
             "icon_url": (

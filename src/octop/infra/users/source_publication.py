@@ -20,6 +20,7 @@ from typing import Any
 from octop.infra.db.repos.source_objects import SourceObjectRepo
 from octop.infra.db.repos.source_publication import SourceConflict
 from octop.infra.db.repos.source_shards import SourceShardRepo
+from octop.infra.skills.presentation import SKILL_DISPLAY_METADATA_VERSION
 from octop.infra.users.capabilities import capability_records
 from octop.infra.users.expert_access import denied
 from octop.infra.users.source_publication_objects import SourceObjects
@@ -153,7 +154,7 @@ class SourcePublication:
         catalog["defaults"] = []
         return {
             "format": _FORMAT,
-            "skill_display_metadata": True,
+            "skill_display_metadata": SKILL_DISPLAY_METADATA_VERSION,
             "source_user_id": user,
             "catalog": catalog,
             "definitions": definitions,
@@ -373,7 +374,10 @@ class SourcePublication:
                 and digest != self._checked_skill_names_head
             ):
                 current = await self.current()
-                if current and not current[1].get("skill_display_metadata"):
+                if (
+                    current
+                    and current[1].get("skill_display_metadata") != SKILL_DISPLAY_METADATA_VERSION
+                ):
                     await self.resources._read(self.repo.refresh_if_clean, user, digest)
                 self._checked_skill_names_head = digest
             if self.executor and (not head or head["published_revision"] != head["dirty_revision"]):
@@ -387,7 +391,8 @@ class SourcePublication:
             or (
                 current is not None
                 and (
-                    current[1]["format"] != _FORMAT or not current[1].get("skill_display_metadata")
+                    current[1]["format"] != _FORMAT
+                    or current[1].get("skill_display_metadata") != SKILL_DISPLAY_METADATA_VERSION
                 )
             )
         ):

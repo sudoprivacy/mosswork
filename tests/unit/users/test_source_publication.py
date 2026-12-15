@@ -91,7 +91,10 @@ async def test_previous_publication_upgrades_display_data_without_a_manual_save(
     async def legacy(user):
         value = await capture(user)
         value["format"] = old_format
-        value.pop("skill_display_metadata")
+        if old_format.endswith(".v3"):
+            value["skill_display_metadata"] = True  # previous release
+        else:
+            value.pop("skill_display_metadata")
         for definition in value["definitions"].values():
             definition.pop("presentation")
             definition.pop("avatar")
@@ -103,7 +106,7 @@ async def test_previous_publication_upgrades_display_data_without_a_manual_save(
     monkeypatch.setattr(publication, "capture", capture)
     await publication.refresh()
     assert (await publication.current())[1]["format"] == "mosswork.source-resources.v3"
-    assert (await publication.current())[1]["skill_display_metadata"]
+    assert (await publication.current())[1]["skill_display_metadata"] == 2
     assert "presentation" in (await e.service.definition("source"))
 
 
