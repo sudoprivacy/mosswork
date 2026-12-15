@@ -6,12 +6,13 @@ import asyncio
 import hashlib
 import hmac
 import json
-from decimal import Decimal, DecimalException, InvalidOperation
+from decimal import Decimal, DecimalException
 from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, Header, Query, Request
 from pydantic import BaseModel, Field, field_validator, model_validator
 
+from octop.api.common.billing_inputs import BillingMonth, CnyAmount, non_negative_cny
 from octop.api.deps import current_user, get_server, require_admin, require_permission
 from octop.infra.agents.experts.default_agent import try_bootstrap_default_agent
 from octop.infra.auth.phone_sms import PhoneSmsService
@@ -45,16 +46,6 @@ admin_router = APIRouter()
 
 class RedeemBody(BaseModel):
     voucher_code: str = Field(min_length=4, max_length=64)
-
-
-def _non_negative_cny(value: str) -> str:
-    try:
-        amount = Decimal(value)
-    except InvalidOperation as exc:
-        raise ValueError("invalid amount") from exc
-    if not amount.is_finite() or amount < 0:
-        raise ValueError("amount must be non-negative")
-    return value
 
 
 class PricingBody(BaseModel):
@@ -91,7 +82,7 @@ class PricingBody(BaseModel):
     def _prices_are_non_negative(cls, value: str | None) -> str | None:
         if value is None:
             return None
-        return _non_negative_cny(value)
+        return non_negative_cny(value)
 
 
 class SmsConfigBody(BaseModel):
@@ -389,10 +380,19 @@ async def adjust(
 
 
 class OnlineRechargeBody(BaseModel):
-    _amount = field_validator("amount_cny")(_non_negative_cny)
     amount_cny: str
-    provider: str = "mock"
+    provider: Literal["fuiou_wechat", "fuiou_alipay"]
     idempotency_key: str | None = None
+
+    @field_validator("amount_cny")
+    @classmethod
+    def _whole_cents(cls, value: str) -> str:
+        amount = Decimal(non_negative_cny(value))
+        if not 0 < amount <= Decimal("9223372036854.77") or amount != amount.quantize(
+            Decimal("0.01")
+        ):
+            raise ValueError("Enter a positive CNY amount in whole cents")
+        return value
 
 
 class CardRedeemBody(BaseModel):
@@ -402,7 +402,7 @@ class CardRedeemBody(BaseModel):
 
 
 class PreferenceBody(BaseModel):
-    low_balance_cny: str | None = None
+    low_balance_cny: CnyAmount | None = None
 
 
 @router.get("/recharge-options", summary="Enabled payment methods and recharge packages")
@@ -410,14 +410,13 @@ def recharge_options(
     _user: User = Depends(current_user), server: Any = Depends(get_server)
 ) -> dict[str, Any]:
     from octop.infra.credits.policy import recharge_packages
+    from octop.infra.payments.fuiou import METHODS, configured
 
+    ready = configured(server.services.secret_repo, server.services.config.fuiou)
     with server.services.db.connect() as conn:
-        from octop.infra.payments.merchant import METHODS
-
-        enabled = [m for m in METHODS if server.services.secret_repo.get("payment.channel." + m)]
         return {
-            "providers": (list(MOCK_CHANNELS) if mock_enabled() else []) + enabled,
-            "mock": mock_enabled(),
+            "providers": list(METHODS),
+            "configured": ready,
             "packages": recharge_packages(conn),
         }
 
@@ -432,14 +431,14 @@ def create_recharge(
 ) -> dict[str, Any]:
     from octop.infra.credits.recharge import RechargeService
 
-    if body.provider in MOCK_CHANNELS and not mock_enabled():
-        raise MossworkError(ErrorCode.RECHARGE_STATE_INVALID, "payment method disabled", status=400)
     key = idempotency_key or body.idempotency_key
     if not key:
         raise MossworkError(
             ErrorCode.IDEMPOTENCY_CONFLICT, "idempotency key is required", status=400
         )
-    return RechargeService(server.services.db, server.services.secret_repo).create_online(
+    return RechargeService(
+        server.services.db, server.services.secret_repo, config=server.services.config
+    ).create_online(
         user_id=user.id,
         amount_micro=cny_to_micro(body.amount_cny),
         provider=body.provider,
@@ -470,9 +469,9 @@ def my_recharge_order(
 ) -> dict[str, Any]:
     from octop.infra.credits.recharge import RechargeService
 
-    return RechargeService(server.services.db, server.services.secret_repo).get_user_order(
-        user.id, order_no, query=True
-    )
+    return RechargeService(
+        server.services.db, server.services.secret_repo, config=server.services.config
+    ).get_user_order(user.id, order_no, query=True)
 
 
 @router.post("/recharge-orders/{order_no}/mock-pay", summary="Confirm a mock-channel payment")
@@ -546,7 +545,7 @@ async def redeem_card(
 
 @router.get("/statements", summary="Monthly wallet statement")
 async def statements(
-    month: str = Query(pattern=r"^\d{4}-\d{2}$"),
+    month: BillingMonth,
     user: User = Depends(current_user),
     server: Any = Depends(get_server),
 ) -> dict[str, Any]:
@@ -582,9 +581,9 @@ async def preferences(
 class InvoiceBody(BaseModel):
     mode: Literal["A", "B"] = "A"
     tax_id: str = Field(default="", max_length=40)
-    month: str | None = Field(default=None, pattern=r"^[0-9]{4}-(0[1-9]|1[0-2])$")
+    month: BillingMonth | None = None
     title: str = Field(min_length=1, max_length=120)
-    amount_cny: str
+    amount_cny: CnyAmount
     order_no: str = Field(min_length=1, max_length=80)
 
 
@@ -639,5 +638,9 @@ def cancel_order(
     from octop.infra.payments.webhook import cancel_online
 
     return cancel_online(
-        server.services.db, user.id, order_no, secret_repo=server.services.secret_repo
+        server.services.db,
+        user.id,
+        order_no,
+        secret_repo=server.services.secret_repo,
+        fuiou_config=server.services.config.fuiou,
     )

@@ -62,9 +62,17 @@ def install_credit_expiry_job(cron_manager: Any, *, server: Any) -> None:
         from octop.infra.credits.operations import scan_alerts
 
         await offload(scan_alerts, server.services.db)
-        await offload(sweep_refunds, server.services.db, server.services.secret_repo)
+        await offload(
+            sweep_refunds,
+            server.services.db,
+            server.services.secret_repo,
+            fuiou_config=server.services.config.fuiou,
+        )
         count = await offload(
-            sweep_pending, server.services.db, secret_repo=server.services.secret_repo
+            sweep_pending,
+            server.services.db,
+            secret_repo=server.services.secret_repo,
+            fuiou_config=server.services.config.fuiou,
         )
         if count:
             logger.info("closed %s expired recharge orders", count)

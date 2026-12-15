@@ -1,4 +1,4 @@
-"""Hosted checkout integrations. Credentials are supplied by the system secret store."""
+"""Service existing orders created with former direct payment integrations."""
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ from collections.abc import Mapping
 from datetime import datetime
 from decimal import Decimal
 from typing import Any
-from urllib.parse import parse_qsl, quote, urlencode, urlsplit
+from urllib.parse import parse_qsl, quote, urlencode
 from uuid import NAMESPACE_URL, uuid5
 from zoneinfo import ZoneInfo
 
@@ -575,43 +575,6 @@ METHODS: dict[str, type[Stripe] | type[WeChat] | type[Alipay] | type[Airwallex]]
     "wechat_native": WeChat,
     "wechat_h5": WeChat,
 }
-FIELDS = {
-    Stripe: {"api_key", "webhook_secret"},
-    Airwallex: {"client_id", "api_key", "account_id", "webhook_secret"},
-    Alipay: {"app_id", "seller_id", "private_key", "public_key"},
-    WeChat: {
-        "app_id",
-        "mchid",
-        "private_key",
-        "public_key",
-        "platform_serial",
-        "merchant_serial",
-        "api_v3_key",
-    },
-}
-
-
-def configure(repo: Any, method: str, settings: dict[str, str]) -> None:
-    cls = METHODS.get(method)
-    if cls is None or not all(settings.get(key) for key in FIELDS[cls] | {"public_base"}):
-        raise MossworkError(
-            ErrorCode.RECHARGE_STATE_INVALID, "payment configuration is incomplete", status=422
-        )
-    base = urlsplit(settings["public_base"])
-    if (
-        base.scheme != "https"
-        or not base.hostname
-        or base.username
-        or base.password
-        or base.query
-        or base.fragment
-    ):
-        raise MossworkError(ErrorCode.RECHARGE_STATE_INVALID, "invalid callback URL", status=422)
-    if settings.get("environment", "sandbox") not in {"sandbox", "production"}:
-        raise MossworkError(
-            ErrorCode.RECHARGE_STATE_INVALID, "invalid channel environment", status=422
-        )
-    repo.put("payment.channel." + method, json.dumps(settings).encode())
 
 
 def merchant_for(method: str, repo: Any) -> Stripe | WeChat | Alipay | Airwallex:

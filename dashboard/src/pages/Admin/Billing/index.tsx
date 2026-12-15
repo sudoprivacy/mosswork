@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   Alert,
@@ -58,6 +58,62 @@ type WalletHit = {
   username: string;
   phone_masked: string | null;
 };
+
+async function findWallets(query: string) {
+  const q = query.trim();
+  if (!q) return [];
+  const result = await request<{ items: WalletHit[] }>(
+    `/admin/wallets?q=${encodeURIComponent(q)}`,
+  );
+  return result.items;
+}
+
+function WalletSelect({
+  value,
+  onChange,
+  id,
+}: {
+  value?: number;
+  onChange?: (id?: number) => void;
+  id?: string;
+}) {
+  const { t } = useTranslation();
+  const [matches, setMatches] = useState<WalletHit[]>([]);
+  const [loading, setLoading] = useState(false);
+  const latest = useRef(0);
+  async function search(query: string) {
+    const seq = ++latest.current;
+    if (value !== undefined) onChange?.();
+    setMatches([]);
+    setLoading(true);
+    try {
+      const items = await findWallets(query);
+      if (seq === latest.current) setMatches(items);
+    } catch (exc) {
+      if (seq === latest.current)
+        message.error(apiErrorMessage(exc, t("billingOps.error"), t));
+    } finally {
+      if (seq === latest.current) setLoading(false);
+    }
+  }
+  return (
+    <Select
+      id={id}
+      value={value}
+      allowClear
+      showSearch
+      filterOption={false}
+      loading={loading}
+      placeholder={t("billingOps.chooseWallet")}
+      onSearch={search}
+      onChange={onChange}
+      options={matches.map((item) => ({
+        value: item.user_id,
+        label: [item.username, item.phone_masked].filter(Boolean).join(" · "),
+      }))}
+    />
+  );
+}
 
 type WalletDetail = {
   summary?: {
@@ -120,14 +176,12 @@ type ReconcileReport = {
   card_revenue?: CardRevenue;
 };
 
-/** Same 2-decimal yuan shape as the server `format_cny` (1 CNY = 1_000_000 micro). */
 function formatMicroCny(value: number | null | undefined): string {
   if (value == null || !Number.isFinite(value)) return "—";
-  const sign = value < 0 ? "-" : "";
-  const whole = Math.abs(Math.trunc(value));
-  const yuan = Math.trunc(whole / 1_000_000);
-  const cents = Math.trunc((whole % 1_000_000) / 10_000);
-  return `¥${sign}${yuan}.${String(cents).padStart(2, "0")}`;
+  return `¥${(value / 1_000_000).toLocaleString("en-US", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 6,
+  })}`;
 }
 
 function accountStatusLabel(status: string | undefined): string {
@@ -144,6 +198,7 @@ export default function AdminBillingPage() {
   const { t } = useTranslation();
   const [tab, setTab] = useState<BillingTab>("wallets");
   const [wallets, setWallets] = useState<WalletHit[]>([]);
+  const walletRequest = useRef(0);
   const [selectedUser, setSelectedUser] = useState<number | null>(null);
   const [walletDetail, setWalletDetail] = useState<WalletDetail | null>(null);
   const [orders, setOrders] = useState<Record<string, unknown>[]>([]);
@@ -180,6 +235,19 @@ export default function AdminBillingPage() {
   const [returnCard, setReturnCard] = useState<string | null>(null);
   const [writeoffOpen, setWriteoffOpen] = useState(false);
   const timeZone = useServerTimezone();
+
+  function loadWallet(id: number) {
+    const seq = ++walletRequest.current;
+    void request<WalletDetail>(`/admin/wallets/${id}`)
+      .then((detail) => {
+        if (seq !== walletRequest.current) return;
+        setWalletDetail(detail);
+        setSelectedUser(id);
+      })
+      .catch((exc: unknown) =>
+        message.error(apiErrorMessage(exc, t("billingOps.error"), t)),
+      );
+  }
 
   function loadOrders() {
     void Promise.all([
@@ -230,6 +298,22 @@ export default function AdminBillingPage() {
     if (key === "reconcile") loadReconcile();
   }
 
+  const statusColumn = {
+    title: t("billingOps.status"),
+    dataIndex: "status",
+    render: (status: string) =>
+      t("walletUi.status." + status, { defaultValue: status }),
+  };
+  const usernameColumn = {
+    title: t("walletUi.walletUser"),
+    dataIndex: "username",
+    render: (name?: string) => name || "—",
+  };
+  const requesterColumn = {
+    title: t("billingOps.requester"),
+    dataIndex: "requester_name",
+    render: (name?: string) => name || "—",
+  };
   const bucketColumn = {
     title: "分桶",
     dataIndex: "bucket",
@@ -251,14 +335,34 @@ export default function AdminBillingPage() {
           <Form
             layout="inline"
             onFinish={async (values: { q: string }) => {
-              const payload = await request<{ items: WalletHit[] }>(
-                `/admin/wallets?q=${encodeURIComponent(values.q)}`,
-              );
-              setWallets(payload.items);
+              const seq = ++walletRequest.current;
+              setSelectedUser(null);
+              setWalletDetail(null);
+              setWallets([]);
+              try {
+                const items = await findWallets(values.q);
+                if (seq === walletRequest.current) setWallets(items);
+              } catch (exc) {
+                if (seq === walletRequest.current)
+                  message.error(apiErrorMessage(exc, t("billingOps.error"), t));
+              }
             }}
           >
-            <Form.Item name="q" rules={[{ required: true }]}>
-              <Input placeholder="手机号 / 用户 ID / 流水号" />
+            <Form.Item
+              name="q"
+              rules={[
+                {
+                  required: true,
+                  whitespace: true,
+                  message: t("billingOps.searchWallet"),
+                },
+              ]}
+            >
+              <Input
+                allowClear
+                placeholder={t("billingOps.searchWallet")}
+                style={{ width: "min(300px, 68vw)" }}
+              />
             </Form.Item>
             <Button htmlType="submit" type="primary">
               查询
@@ -270,30 +374,23 @@ export default function AdminBillingPage() {
             dataSource={wallets}
             pagination={false}
             columns={[
-              { title: "用户", dataIndex: "user_id" },
-              { title: "账号", dataIndex: "username" },
+              usernameColumn,
               { title: "手机", dataIndex: "phone_masked" },
               {
                 title: "操作",
                 render: (_value, row) => (
-                  <Button
-                    onClick={() => {
-                      void request<WalletDetail>(
-                        `/admin/wallets/${row.user_id}`,
-                      ).then((detail) => {
-                        setWalletDetail(detail);
-                        setSelectedUser(row.user_id);
-                      });
-                    }}
-                  >
-                    详情
-                  </Button>
+                  <Button onClick={() => loadWallet(row.user_id)}>详情</Button>
                 ),
               },
             ]}
           />
           {selectedUser ? (
-            <Card title={`用户 ${selectedUser}`} style={{ marginTop: 16 }}>
+            <Card
+              title={
+                wallets.find((item) => item.user_id === selectedUser)?.username
+              }
+              style={{ marginTop: 16 }}
+            >
               <Descriptions size="small" column={2}>
                 <Descriptions.Item label="可用余额">
                   ¥{walletDetail?.summary?.available_cny ?? "--"}
@@ -302,10 +399,10 @@ export default function AdminBillingPage() {
                   {accountStatusLabel(walletDetail?.summary?.account_status)}
                 </Descriptions.Item>
                 <Descriptions.Item label="预占">
-                  {walletDetail?.summary?.reserved_micro_cny ?? 0}
+                  {formatMicroCny(walletDetail?.summary?.reserved_micro_cny)}
                 </Descriptions.Item>
                 <Descriptions.Item label="欠款">
-                  {walletDetail?.summary?.debt_micro_cny ?? 0}
+                  {formatMicroCny(walletDetail?.summary?.debt_micro_cny)}
                 </Descriptions.Item>
               </Descriptions>
               <Table
@@ -327,7 +424,7 @@ export default function AdminBillingPage() {
                 dataSource={walletDetail?.recharge_orders ?? []}
                 columns={[
                   { title: "充值单", dataIndex: "order_no" },
-                  { title: "状态", dataIndex: "status" },
+                  statusColumn,
                   { title: "本金", dataIndex: "principal_cny" },
                 ]}
               />
@@ -384,7 +481,9 @@ export default function AdminBillingPage() {
             pagination={false}
             columns={[
               { title: "单号", dataIndex: "order_no" },
-              { title: "状态", dataIndex: "status" },
+              usernameColumn,
+              { title: "本金", dataIndex: "principal_cny" },
+              statusColumn,
               { title: "ID", dataIndex: "id" },
               {
                 title: "操作",
@@ -443,9 +542,10 @@ export default function AdminBillingPage() {
             pagination={false}
             columns={[
               { title: "退款", dataIndex: "refund_no" },
-              { title: "状态", dataIndex: "status" },
+              statusColumn,
               { title: "金额", dataIndex: "amount_cny" },
-              { title: "申请人", dataIndex: "requested_by" },
+              usernameColumn,
+              requesterColumn,
               {
                 title: "操作",
                 render: (_value, row) => (
@@ -518,9 +618,23 @@ export default function AdminBillingPage() {
             pagination={false}
             columns={[
               { title: "复核", dataIndex: "id" },
-              { title: "类型", dataIndex: "kind" },
-              { title: "目标", dataIndex: "target_id" },
-              { title: "状态", dataIndex: "status" },
+              {
+                title: "类型",
+                dataIndex: "kind",
+                render: (kind: string) =>
+                  t("walletUi.kind." + kind, { defaultValue: kind }),
+              },
+              usernameColumn,
+              requesterColumn,
+              {
+                title: t("billingOps.orderOrBatch"),
+                render: (_, row) =>
+                  String(
+                    row.order_no ||
+                      (row.kind === "batch_recharge" ? row.target_id : "—"),
+                  ),
+              },
+              statusColumn,
               {
                 title: "操作",
                 render: (_value, row) => (
@@ -532,7 +646,10 @@ export default function AdminBillingPage() {
                           `/admin/approvals/${String(row.id)}/approve`,
                           { method: "POST" },
                         )
-                          .then(() => message.success("已批准复核"))
+                          .then(() => {
+                            message.success("已批准复核");
+                            loadOrders();
+                          })
                           .catch((exc: unknown) =>
                             message.error(apiErrorMessage(exc, "批准失败")),
                           );
@@ -605,8 +722,13 @@ export default function AdminBillingPage() {
             pagination={false}
             columns={[
               { title: "卡号", dataIndex: "card_no" },
-              { title: "状态", dataIndex: "status" },
+              statusColumn,
               { title: "批次", dataIndex: "batch_id" },
+              {
+                title: t("billingOps.redeemer"),
+                dataIndex: "redeemed_by_username",
+                render: (name?: string) => name || "—",
+              },
               {
                 title: "操作",
                 render: (_value, row) => (
@@ -691,6 +813,7 @@ export default function AdminBillingPage() {
             pagination={false}
             columns={[
               { title: "Hold", dataIndex: "id" },
+              usernameColumn,
               { title: "模型", dataIndex: "model_ref" },
               { title: "错误", dataIndex: "last_error" },
             ]}
@@ -946,22 +1069,22 @@ export default function AdminBillingPage() {
                 : "加载中"}
             </Descriptions.Item>
             <Descriptions.Item label="全局账本">
-              {reconcile?.ledger_delta_micro_cny ?? "—"}
+              {formatMicroCny(reconcile?.ledger_delta_micro_cny)}
             </Descriptions.Item>
             <Descriptions.Item label="全局余额">
-              {reconcile?.active_remaining_micro_cny ?? "—"}
+              {formatMicroCny(reconcile?.active_remaining_micro_cny)}
             </Descriptions.Item>
             <Descriptions.Item label="全局误差">
-              {reconcile?.global_conservation_error_micro_cny ?? "—"}
+              {formatMicroCny(reconcile?.global_conservation_error_micro_cny)}
             </Descriptions.Item>
             <Descriptions.Item label="欠款侧流水">
-              {reconcile?.debt_side_delta_micro_cny ?? "—"}
+              {formatMicroCny(reconcile?.debt_side_delta_micro_cny)}
             </Descriptions.Item>
             <Descriptions.Item label="欠款账户">
-              {reconcile?.debt_accounts_micro_cny ?? "—"}
+              {formatMicroCny(reconcile?.debt_accounts_micro_cny)}
             </Descriptions.Item>
             <Descriptions.Item label="欠款侧误差">
-              {reconcile?.debt_side_error_micro_cny ?? "—"}
+              {formatMicroCny(reconcile?.debt_side_error_micro_cny)}
             </Descriptions.Item>
           </Descriptions>
           <Table
@@ -974,9 +1097,24 @@ export default function AdminBillingPage() {
             )}
             columns={[
               bucketColumn,
-              { title: "账本汇总", dataIndex: "ledger_micro_cny" },
-              { title: "余额", dataIndex: "remaining_micro_cny" },
-              { title: "误差", dataIndex: "error_micro_cny" },
+              {
+                title: "账本汇总",
+                dataIndex: "ledger_micro_cny",
+                align: "right",
+                render: formatMicroCny,
+              },
+              {
+                title: "余额",
+                dataIndex: "remaining_micro_cny",
+                align: "right",
+                render: formatMicroCny,
+              },
+              {
+                title: "误差",
+                dataIndex: "error_micro_cny",
+                align: "right",
+                render: formatMicroCny,
+              },
             ]}
           />
           <Typography.Title level={5} style={{ marginTop: 24 }}>
@@ -1033,21 +1171,18 @@ export default function AdminBillingPage() {
           initialValues={{ method: "bank_transfer" }}
           onFinish={async (values: Record<string, string>) => {
             try {
-              const created = await request<Record<string, unknown>>(
-                "/admin/recharge-orders",
-                {
-                  method: "POST",
-                  body: JSON.stringify({
-                    ...values,
-                    proof_file_ids: String(values.proof_ids || "")
-                      .split(/[,，\s]+/)
-                      .map((item) => item.trim())
-                      .filter(Boolean),
-                    idempotency_key: `ops-${Date.now()}`,
-                  }),
-                },
-              );
-              setOrders((current) => [created, ...current]);
+              await request<Record<string, unknown>>("/admin/recharge-orders", {
+                method: "POST",
+                body: JSON.stringify({
+                  ...values,
+                  proof_file_ids: String(values.proof_ids || "")
+                    .split(/[,，\s]+/)
+                    .map((item) => item.trim())
+                    .filter(Boolean),
+                  idempotency_key: `ops-${Date.now()}`,
+                }),
+              });
+              loadOrders();
               message.success("已建单");
               setOrderOpen(false);
             } catch (exc) {
@@ -1057,10 +1192,10 @@ export default function AdminBillingPage() {
         >
           <Form.Item
             name="user_id"
-            label="用户 ID"
-            rules={[{ required: true, message: "请填写用户 ID" }]}
+            label={t("walletUi.walletUser")}
+            rules={[{ required: true, message: t("billingOps.chooseWallet") }]}
           >
-            <Input />
+            <WalletSelect />
           </Form.Item>
           <Form.Item
             name="principal_cny"
@@ -1523,6 +1658,7 @@ export default function AdminBillingPage() {
               message.success(action === "freeze" ? "已冻结" : "已解冻");
               setFreezeOpen(null);
               setFreezeReason("");
+              loadWallet(selectedUser);
             })
             .catch((exc: unknown) =>
               message.error(apiErrorMessage(exc, "操作失败")),
@@ -1576,6 +1712,7 @@ export default function AdminBillingPage() {
                     message.info(t("apiErrors.APPROVAL_REQUIRED"));
                   else message.success("已调账");
                   setAdjustOpen(false);
+                  if (selectedUser) loadWallet(selectedUser);
                 }),
             });
           }}
