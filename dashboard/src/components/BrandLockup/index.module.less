@@ -8,9 +8,17 @@
 
 .mark {
   width: var(--mosswork-brand-mark-width, 24px);
-  height: var(--mosswork-brand-mark-height, 28px);
+  height: auto;
+  border-radius: 2px;
   flex: 0 0 auto;
   object-fit: contain;
+}
+
+.loginMark {
+  width: var(--login-logo-width, 92px);
+  height: auto;
+  border-radius: 4px;
+  flex: 0 0 auto;
 }
 
 .wordmark {
@@ -32,8 +40,7 @@ html[data-theme="dark"] .wordmark {
 
   .mark {
     width: 32px;
-    height: 32px;
-    border-radius: 8px;
+    height: auto;
   }
 }
 
@@ -44,7 +51,6 @@ html[data-theme="dark"] .wordmark {
 
   .mark {
     width: var(--mosswork-brand-mark-width, 22px);
-    height: var(--mosswork-brand-mark-height, 26px);
   }
 
   .wordmark {

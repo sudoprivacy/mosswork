@@ -6,7 +6,7 @@ export default function LoginIntro() {
   const { t } = useTranslation();
   return (
     <aside className={styles.signInIntro}>
-      <BrandLockup className={styles.signInBrand} />
+      <BrandLockup login className={styles.signInBrand} />
       <h1>{t("workbenchUi.signInHeading")}</h1>
       <p>{t("workbenchUi.description")}</p>
     </aside>

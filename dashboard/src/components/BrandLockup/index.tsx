@@ -1,3 +1,5 @@
+import { useTranslation } from "react-i18next";
+import shubaoMark from "../../assets/shubao-mark.png";
 import { PRODUCT_NAME } from "../../utils/branding";
 import AppVersionBadge from "../AppVersionBadge";
 import EnterpriseBadge from "../EnterpriseBadge";
@@ -5,6 +7,7 @@ import styles from "./index.module.less";
 
 interface BrandLockupProps {
   compact?: boolean;
+  login?: boolean;
   showEnterprise?: boolean;
   showVersion?: boolean;
   className?: string;
@@ -13,10 +16,12 @@ interface BrandLockupProps {
 /** Split brand mark and wordmark so their proportions can be tuned independently. */
 export default function BrandLockup({
   compact = false,
+  login = false,
   showEnterprise = false,
   showVersion = false,
   className,
 }: BrandLockupProps) {
+  const { t } = useTranslation();
   return (
     <div
       className={`${styles.lockup} ${compact ? styles.compact : ""} ${
@@ -24,11 +29,9 @@ export default function BrandLockup({
       }`}
     >
       <img
-        className={styles.mark}
-        // Preserve the original orange mark in both light and dark modes.
-        src={compact ? "/pwa-192.png" : "/logo_vertical_dark.svg"}
-        alt=""
-        aria-hidden="true"
+        className={login ? styles.loginMark : styles.mark}
+        src={login ? "/shubao-logo.jpg" : shubaoMark}
+        alt={login ? t("eventClaim.shubao.brand") : ""}
       />
       {!compact && <span className={styles.wordmark}>{PRODUCT_NAME}</span>}
       {showEnterprise && <EnterpriseBadge />}

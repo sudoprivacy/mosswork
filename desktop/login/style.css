@@ -23,10 +23,10 @@
 .login-overview h2 { font-size: clamp(28px, 3vw, 34px); font-weight: 600; line-height: 1.25; letter-spacing: -.04em; margin: 32px 0 14px; }
 .login-overview p { font-size: 14px; line-height: 1.8; color: var(--fn-text-secondary); margin: 0; }
 .login-brand { display: flex; align-items: center; gap: 10px; min-width: 0; }
-.login-brand-mark { width: 28px; height: 32px; object-fit: contain; flex-shrink: 0; }
+.login-brand-mark { width: clamp(64px, 18vw, 92px); height: auto; border-radius: 4px; object-fit: contain; flex-shrink: 0; }
 .login-brand-name { font-size: 24px; font-weight: 700; letter-spacing: -.035em; line-height: 1; color: var(--fn-text-primary); white-space: nowrap; }
 .login-brand-large { gap: 14px; }
-.login-brand-large .login-brand-mark { width: 42px; height: 48px; }
+.login-brand-large .login-brand-mark { width: 132px; }
 .login-brand-large .login-brand-name { font-size: 40px; }
 .login-brand-form { justify-content: center; margin: 12px 0 8px; }
 .login-card { width: 100%; border-radius: 6px; box-shadow: none; }

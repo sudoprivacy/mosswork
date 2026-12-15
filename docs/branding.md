@@ -23,7 +23,7 @@ Python 模块为 `moss_harness`，命令为 `moss-harness`。通过 uv workspace
 `moss-gateway`、`moss-memory`、`moss-browser` 仍是第三方依赖。
 原始版权、来源声明和历史更新记录保留在 LICENSE、NOTICE 和 CHANGELOG 中。
 
-图标使用 sudowork 的几何标志；源文件为 `docs/assets/brand-mark.svg`。
+登录页和领券页使用 `dashboard/public/shubao-logo.jpg` 中的数豹智汇标志。小尺寸图标取原图上方的蓝色图形。
 执行 `uv run tools/generate_brand_assets.py` 可重新生成网页、PWA、桌面及
 托盘资源。桌面构建再从 PNG 生成各平台的 ICNS 和 ICO。
 

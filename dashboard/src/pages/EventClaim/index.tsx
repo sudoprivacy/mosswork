@@ -20,7 +20,6 @@ import {
   smsCooldownSeconds,
 } from "../../utils/apiError";
 import styles from "./index.module.less";
-import shubaoLogo from "./shubao-logo.jpg";
 
 type VoucherView = {
   campaign: {
@@ -346,7 +345,7 @@ function VoucherPage({ qrToken }: { qrToken: string }) {
       <section className={styles.card}>
         <img
           className={styles.logo}
-          src={shubaoLogo}
+          src="/shubao-logo.jpg"
           alt={t("eventClaim.shubao.brand")}
         />
         <h1 className={styles.title}>{t("eventClaim.shubao.title")}</h1>

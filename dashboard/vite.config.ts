@@ -177,6 +177,8 @@ export default defineConfig(({ mode }) => {
           // Include the offline fallback in the SW precache.
           includeAssets: [
             "offline.html",
+            "shubao-logo.jpg",
+            "shubao-favicon.ico",
             "logo_vertical_dark.svg",
             "logo_vertical_white.svg",
             "logo_horizontal_dark.png",
@@ -195,6 +197,7 @@ export default defineConfig(({ mode }) => {
             // Cache-First on the shell pins a stale HTML that points at deleted
             // hashes after deploy (white screen until a hard refresh).
             globPatterns: [
+              "assets/shubao-mark.*.png",
               "assets/index.*.js",
               "assets/vendor-*.js",
               "assets/*.{css,woff2}",
