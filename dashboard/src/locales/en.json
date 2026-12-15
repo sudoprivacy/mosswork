@@ -7551,7 +7551,7 @@
     "reject": "Reject draft",
     "createDraft": "Import as draft",
     "cancel": "Cancel",
-    "packageHint": "ZIP must contain market.json. Skills require SKILL.md or skill/SKILL.md; experts require manifest.json and SOUL.md. Maximum 64 MiB. Exclude personal data and credentials.",
+    "packageHint": "ZIP must contain market.json. Skills require SKILL.md or skill/SKILL.md; experts require manifest.json and SOUL.md. Maximum 64 MiB. Exclude personal data and credentials. The README.md in each template explains the fields, dependencies, and credential setup.",
     "chooseFile": "Choose ZIP package",
     "skillTemplate": "Download skill template",
     "expertTemplate": "Download expert template",

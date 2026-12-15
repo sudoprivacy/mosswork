@@ -54,7 +54,7 @@ from octop.infra.agents.manager import (
 )
 from octop.infra.errors import ErrorCode, MossworkError
 from octop.infra.skills.documents import agent_skill_document
-from octop.infra.skills.presentation import apply_skill_presentation
+from octop.infra.skills.presentation import apply_skill_presentation, localize_skill_summary
 from octop.infra.skills.skill_package_store import SkillPackageStore, normalize_copy_policy
 from octop.infra.skills.skill_packages import (
     SkillPackageError,
@@ -161,6 +161,7 @@ def _summary_dict(
     enabled: bool,
     kind: str,
     locale: Locale | None = None,
+    market_display_name: str | None = None,
 ) -> dict[str, Any]:
     from octop.infra.credentials.requirements import parse_credential_requirements
 
@@ -188,6 +189,7 @@ def _summary_dict(
         },
         meta,
         locale=locale,
+        market_name=market_display_name,
     )
     return out
 
@@ -540,7 +542,11 @@ async def list_skills(
     resources = getattr(server, "employee_resources", None)
     row = require_agent_row(agent_id, user=user, as_user=as_user, server=server)
     if resources is not None and resources.access.repo.instance(agent_id) is not None:
-        return cast(list[dict[str, Any]], await resources.skill_summaries(row.user_id, agent_id))
+        locale = resolve_request_locale(request)
+        return [
+            localize_skill_summary(skill, locale)
+            for skill in await resources.skill_summaries(row.user_id, agent_id)
+        ]
     await _ctx(agent_id, user=user, as_user=as_user, server=server, owner_only=False)
     if resources is not None:
         await resources.prepare(agent_id)
@@ -597,6 +603,7 @@ async def list_skill_package_mounts(
     assert server.services is not None
     store = SkillPackageStore(
         repo=server.services.skill_package_repo,
+        market_repo=server.services.resource_market_repo,
         root=server.paths.skill_packages_dir,
     )
     locale = resolve_request_locale(request)
@@ -642,6 +649,7 @@ def _skill_package_store(server: Any) -> SkillPackageStore:
         raise MossworkError(ErrorCode.INTERNAL_ERROR, "skill package store not initialized")
     return SkillPackageStore(
         repo=server.services.skill_package_repo,
+        market_repo=server.services.resource_market_repo,
         root=server.paths.skill_packages_dir,
     )
 
@@ -779,6 +787,7 @@ async def get_skill(
             document.pop("service_metadata", document["frontmatter"]),
             enabled=document["enabled"],
             kind=document["kind"],
+            market_display_name=document.pop("market_display_name", None),
             locale=resolve_request_locale(request),
         ),
         **document,

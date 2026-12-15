@@ -1,0 +1,14 @@
+{
+  "id": "inspection-assistant",
+  "label": {
+    "zh": "巡检助手",
+    "en": "Inspection Assistant"
+  },
+  "description": {
+    "zh": "整理设备巡检计划和检查步骤。",
+    "en": "Prepare inspection plans from supplied equipment data."
+  },
+  "prompt_files": [
+    "SOUL.md"
+  ]
+}

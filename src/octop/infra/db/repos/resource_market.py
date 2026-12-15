@@ -68,6 +68,24 @@ class ResourceMarketRepo:
             ).fetchall()
         return [dict(row) for row in rows]
 
+    def skill_names_for_versions(self, version_ids: list[str]) -> dict[str, tuple[str, str]]:
+        """Return the slug and title from each installed, immutable skill release."""
+        names = {}
+        with self.db.connect() as conn:
+            for offset in range(0, len(version_ids), 500):
+                batch = version_ids[offset : offset + 500]
+                placeholders = ",".join("?" for _ in batch)
+                rows = conn.execute(
+                    "SELECT version_id, manifest_json FROM market_versions "
+                    f"WHERE version_id IN ({placeholders})",
+                    tuple(batch),
+                ).fetchall()
+                for row in rows:
+                    manifest = json.loads(row["manifest_json"])
+                    if manifest["kind"] == "skill":
+                        names[row["version_id"]] = (manifest["slug"], manifest["name"])
+        return names
+
     def installation(self, agent_id: str) -> dict[str, Any] | None:
         with self.db.connect() as conn:
             row = conn.execute(

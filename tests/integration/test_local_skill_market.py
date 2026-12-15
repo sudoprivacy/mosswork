@@ -49,7 +49,11 @@ async def test_consumer_can_inspect_and_install_exact_release_without_publishing
         v1["version_id"],
         leaf_v1["version_id"],
     }
-    assert len(detail.json()["file_contents"]) == 2
+    assert {item["name"] for item in detail.json()["file_contents"]} == {
+        f"skills/{slug}/{file}"
+        for slug in ("root-skill", "leaf-skill")
+        for file in ("SKILL.md", "README.md")
+    }
     _, v2 = release(
         market, rewrite(named_skill("root-skill"), version="2.0.0"), root["resource_id"]
     )
@@ -94,6 +98,48 @@ async def test_installed_market_package_mounts_on_agent(env_with_agent):
     assert mounted.status_code == 200, mounted.text
     skills = (await client.get(f"/api/agents/{agent_id}/skills", headers=auth)).json()
     assert {v["slug"] for v in skills if v["kind"] == "package"} == {"root-skill", "leaf-skill"}
+
+
+@pytest.mark.parametrize("existing_package", [False, True])
+async def test_chat_uses_installed_market_name_for_legacy_skill(env_with_agent, existing_package):
+    client, server, auth, agent_id = env_with_agent
+    from octop.infra.market import packaged_skills
+
+    archives = Path(packaged_skills.__file__).with_name("bundled_skills")
+    payload = (archives / "chinese-writing-1.0.2.zip").read_bytes()
+    admin = server.services.user_repo.get_by_username("admin")
+    market = ResourceMarket(server.services, User(admin.id, "admin", "admin", None))
+    resource, release_v1 = release(market, payload)
+    _, latest = release(
+        market,
+        rewrite(payload, version="1.0.3", updates={"name": "新版名称"}),
+        resource["resource_id"],
+    )
+    market.recommend(resource["resource_id"], latest["version_id"], release_v1["version_id"])
+    route = f"/api/skill-packages/market/{release_v1['version_id']}"
+    body = {"name": "运营技能合集"}
+    if existing_package:
+        target = await client.post("/api/skill-packages", headers=auth, json=body)
+        target.raise_for_status()
+        body = {"package_id": target.json()["id"]}
+        preview = await client.post(route + "/preview", headers=auth, json=body)
+        preview.raise_for_status()
+        body["token"] = preview.json()["token"]
+    installed = await client.post(route + "/install", headers=auth, json=body)
+    installed.raise_for_status()
+    package_id = installed.json()["package"]["id"]
+    mounted = await client.put(
+        f"/api/agents/{agent_id}/skill-packages", headers=auth, json={"package_ids": [package_id]}
+    )
+    mounted.raise_for_status()
+    headers = {**auth, "Accept-Language": "zh"}
+    skill_api = f"/api/agents/{agent_id}/skills"
+    rows = (await client.get(skill_api, headers=headers)).json()
+    chosen = next(item for item in rows if item["slug"] == "chinese-writing")
+    assert chosen["name"] == "中文写作润色" and chosen["enabled"]
+    detail = (await client.get(skill_api + "/chinese-writing", headers=headers)).json()
+    assert detail["name"] == chosen["name"]
+    assert detail["frontmatter"]["name"] == "chinese-writing"
 
 
 async def test_permission_drafts_experts_corruption_and_unsupported_runtime_are_rejected(env):

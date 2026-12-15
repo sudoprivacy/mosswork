@@ -7551,7 +7551,7 @@
     "reject": "退回草稿",
     "createDraft": "导入为草稿",
     "cancel": "取消",
-    "packageHint": "ZIP 包需包含 market.json。技能入口为 SKILL.md 或 skill/SKILL.md；专家还需 manifest.json 和 SOUL.md。最大 64 MiB，不包含个人数据及凭据。",
+    "packageHint": "ZIP 包需包含 market.json。技能入口为 SKILL.md 或 skill/SKILL.md；专家还需 manifest.json 和 SOUL.md。最大 64 MiB，不包含个人数据及凭据。模板 ZIP 内的 README.md 说明字段、依赖和凭据如何配置。",
     "chooseFile": "选择 ZIP 资源包",
     "skillTemplate": "下载技能模板",
     "expertTemplate": "下载专家模板",

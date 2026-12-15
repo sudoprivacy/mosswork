@@ -15,6 +15,7 @@ except ImportError:  # pragma: no cover - optional PostgreSQL driver
     pg_errors = None  # type: ignore[assignment]
 
 from octop.infra.credentials.script_services import SERVICE_FILE
+from octop.infra.db.repos.resource_market import ResourceMarketRepo
 from octop.infra.db.repos.skill_packages import SkillPackageRepo, SkillPackageRow
 from octop.infra.errors import ErrorCode, MossworkError
 from octop.infra.skills.documents import distribution_source_path, document_fields
@@ -27,6 +28,7 @@ from octop.infra.skills.skill_packages import (
 )
 from octop.infra.users.identity import User
 from octop.infra.utils.frontmatter import parse_frontmatter
+from octop.infra.utils.json_file import JsonFileCorruptError, read_json_object
 from octop.infra.utils.locale import Locale
 from octop.infra.utils.ulid import new_short_id
 
@@ -73,8 +75,14 @@ class SkillPackageStore:
     """Persist skill package contents below a host-local root."""
 
     def __init__(
-        self, *, repo: SkillPackageRepo, root: Path, lock_root: Path | None = None
+        self,
+        *,
+        repo: SkillPackageRepo,
+        root: Path,
+        lock_root: Path | None = None,
+        market_repo: ResourceMarketRepo | None = None,
     ) -> None:
+        self.market_repo = market_repo
         self.repo = repo
         self.root = root
         self.lock_root = lock_root or root
@@ -110,6 +118,34 @@ class SkillPackageStore:
         value = json.loads(path.read_text(encoding="utf-8"))
         return value if isinstance(value, dict) else None
 
+    def market_skill_names(self, pack_id: str) -> dict[str, str]:
+        """Resolve each installed skill from its own receipt, including older package locks."""
+        if self.market_repo is None:
+            return {}
+        directory = self.root / pack_id
+        try:
+            receipt = read_json_object(directory / "market-installations.json")
+            if receipt is not None:
+                entries = list(receipt["resources"].values())
+                deleted = set()
+            else:
+                legacy = read_json_object(directory / "market-source.json")
+                if legacy is None:
+                    return {}
+                entries = legacy["lock"]
+                deleted = set(legacy.get("deleted_slugs", []))
+            installed = {entry["version_id"]: entry.get("slug") for entry in entries}
+        except (OSError, JsonFileCorruptError, KeyError, TypeError, AttributeError):
+            logger.warning("unable to read market skill names for package %s", pack_id)
+            return {}
+
+        versions = self.market_repo.skill_names_for_versions(list(installed))
+        return {
+            slug: name
+            for version, (slug, name) in versions.items()
+            if slug not in deleted and installed[version] in (None, slug)
+        }
+
     def skill_document(self, pack_id: str, slug: str) -> dict[str, Any]:
         root = self.package_skills_dir(pack_id) / validate_skill_slug(slug)
 
@@ -135,6 +171,7 @@ class SkillPackageStore:
         if not skills_dir.is_dir():
             return []
 
+        market_names = self.market_skill_names(pack_id)
         summaries: list[dict[str, Any]] = []
         for skill_dir in sorted(skills_dir.iterdir()):
             if not skill_dir.is_dir() or skill_dir.is_symlink():
@@ -185,7 +222,11 @@ class SkillPackageStore:
                 "kind": "package",
                 "package_id": pack_id,
             }
-            summaries.append(apply_skill_presentation(summary, metadata, locale=locale))
+            summaries.append(
+                apply_skill_presentation(
+                    summary, metadata, locale=locale, market_name=market_names.get(skill_dir.name)
+                )
+            )
         return summaries
 
     def write_skill(
