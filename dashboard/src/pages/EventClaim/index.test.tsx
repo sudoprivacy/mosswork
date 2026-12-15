@@ -1,4 +1,6 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { createInstance } from "i18next";
+import zh from "../../locales/zh.json";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { beforeEach, expect, it, vi } from "vitest";
 import { request, setAuthToken } from "../../api/request";
@@ -9,7 +11,9 @@ vi.mock("../../api/request", () => ({
   setAuthToken: vi.fn(),
 }));
 vi.mock("react-i18next", () => ({ useTranslation: () => ({ t: translate }) }));
-const translate = (key: string) => key;
+const translate = vi.fn(
+  (key: string, _values?: Record<string, unknown>) => key,
+);
 
 function showCampaign(status: string, voucherStatus: string, recover = false) {
   vi.mocked(request).mockResolvedValueOnce({
@@ -51,6 +55,52 @@ it.each([
     screen.queryByRole("button", { name: "eventClaim.sendCode" }),
   ).not.toBeInTheDocument();
 });
+
+it.each(["spring", "winter-campaign"])(
+  "shows the reference copy with the configured amount and validity for any campaign (%j)",
+  async (slug) => {
+    const i18n = createInstance();
+    await i18n.init({ lng: "zh", resources: { zh: { translation: zh } } });
+    translate.mockImplementation((key, values) => i18n.t(key, values));
+    vi.mocked(request).mockResolvedValueOnce({
+      campaign: {
+        slug,
+        name: "Campaign name",
+        amount_cny: "86.25",
+        valid_days: 17,
+        status: "active",
+      },
+      voucher: { status: "unclaimed", can_claim: true, can_recover: false },
+      captcha: { provider: "mock", mock: true },
+    });
+    render(
+      <MemoryRouter initialEntries={["/e/card"]}>
+        <Routes>
+          <Route path="/e/:qrToken" element={<EventClaimPage />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+    expect(
+      await screen.findByRole("heading", {
+        name: "国内外前沿模型 · 高质量持续调用",
+      }),
+    ).toBeVisible();
+    expect(screen.getByRole("img", { name: "数豹智汇" })).toBeVisible();
+    expect(screen.getByText("86.25")).toBeVisible();
+    expect(screen.getByText("元人民币 · TOKEN 权益")).toBeVisible();
+    expect(screen.getByText("注册即可领取 · 有效期 17 天")).toBeVisible();
+    expect(
+      screen.getByRole("button", { name: "立即领取 86.25 Token" }),
+    ).toBeVisible();
+    expect(screen.getByText("权益到账", { selector: "li" })).toBeVisible();
+    expect(
+      screen.getByText(
+        "手机号仅用于身份核验与权益到账通知，不会用于其他用途。",
+      ),
+    ).toBeVisible();
+    expect(screen.getByText("领取即表示同意服务条款").closest("a")).toBeNull();
+  },
+);
 
 it.each([false, true])(
   "lets the owner recover after the campaign closes with installers available = %s",
@@ -94,13 +144,17 @@ it.each([false, true])(
           : null,
       },
     });
-    fireEvent.click(screen.getByRole("button", { name: "eventClaim.recover" }));
-    expect(await screen.findByText("eventClaim.redeemed")).toBeInTheDocument();
+    fireEvent.click(
+      screen.getByRole("button", { name: "eventClaim.shubao.recover" }),
+    );
     expect(
-      screen.queryByText("eventClaim.manualRedeem"),
+      await screen.findByText("eventClaim.shubao.credited"),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByText("eventClaim.shubao.pending"),
     ).not.toBeInTheDocument();
     expect(
-      screen.getByRole("link", { name: "eventClaim.openWeb" }),
+      screen.getByRole("link", { name: "eventClaim.shubao.openWeb" }),
     ).toHaveAttribute("href", "/login?handoff_token=one");
     if (available) {
       expect(
@@ -166,7 +220,12 @@ it.each(["claimed", "redeemed"])(
       </MemoryRouter>,
     );
     fireEvent.click(
-      await screen.findByRole("link", { name: "eventClaim.openWeb" }),
+      await screen.findByRole("link", {
+        name:
+          status === "claimed"
+            ? "eventClaim.shubao.redeemWeb"
+            : "eventClaim.shubao.openWeb",
+      }),
     );
     expect(
       await screen.findByText(status === "claimed" ? "chat EVENT-A" : "chat"),

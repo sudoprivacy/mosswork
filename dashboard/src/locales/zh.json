@@ -7971,6 +7971,24 @@
     "emptyLedger": "还没有流水"
   },
   "eventClaim": {
+    "shubao": {
+      "title": "国内外前沿模型 · 高质量持续调用",
+      "brand": "数豹智汇",
+      "creditUnit": "元人民币 · TOKEN 权益",
+      "duration": "注册即可领取 · 有效期 {{days}} 天",
+      "progress": "领取进度",
+      "stepsPhone": "填写手机号",
+      "stepsVerify": "验证身份",
+      "stepsResult": "权益到账",
+      "claim": "立即领取 {{amount}} Token",
+      "privacy": "手机号仅用于身份核验与权益到账通知，不会用于其他用途。",
+      "terms": "领取即表示同意服务条款",
+      "credited": "{{amount}} 元额度已到账",
+      "pending": "领取成功，待兑换",
+      "redeemWeb": "打开网页版去兑换",
+      "openWeb": "打开网页版",
+      "recover": "查看领取结果"
+    },
     "loading": "正在打开礼卡…",
     "fallbackTitle": "活动礼卡",
     "amount": "¥{{amount}}",

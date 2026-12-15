@@ -7971,6 +7971,24 @@
     "emptyLedger": "No ledger entries yet"
   },
   "eventClaim": {
+    "shubao": {
+      "title": "Frontier models from China and abroad · Consistent, high-quality access",
+      "brand": "Shubao Zhihui",
+      "creditUnit": "CNY · TOKEN benefits",
+      "duration": "Claim upon registration · Valid for {{days}} days",
+      "progress": "Claim progress",
+      "stepsPhone": "Phone number",
+      "stepsVerify": "Verify identity",
+      "stepsResult": "Credit received",
+      "claim": "Claim {{amount}} Token",
+      "privacy": "Your phone number is used only for identity verification and notifications when your credit arrives. It will not be used for other purposes.",
+      "terms": "By claiming, you agree to the terms of service.",
+      "credited": "CNY {{amount}} in credits added",
+      "pending": "Voucher claimed and ready to redeem",
+      "redeemWeb": "Open the web app to redeem",
+      "openWeb": "Open the web app",
+      "recover": "View claim result"
+    },
     "loading": "Opening this gift card…",
     "fallbackTitle": "Gift card",
     "amount": "¥{{amount}}",

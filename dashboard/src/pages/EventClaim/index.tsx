@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { useTranslation } from "react-i18next";
-import { Alert, Button, Input, Spin, Tag } from "antd";
+import { Alert, Button, Input, Spin } from "antd";
 import {
   Ban,
   CalendarX,
@@ -11,7 +11,6 @@ import {
   Pause,
   UserX,
 } from "lucide-react";
-import BrandLockup from "../../components/BrandLockup";
 import { request, setAuthToken } from "../../api/request";
 import { message } from "../../utils/antdMessage";
 import {
@@ -20,13 +19,11 @@ import {
   parseApiError,
   smsCooldownSeconds,
 } from "../../utils/apiError";
-import loginStyles from "../Login/Login.module.less";
 import styles from "./index.module.less";
+import shubaoLogo from "./shubao-logo.jpg";
 
 type VoucherView = {
   campaign: {
-    name: string;
-    subtitle?: string | null;
     amount_cny: string;
     valid_days: number;
     status: string;
@@ -38,7 +35,6 @@ type VoucherView = {
 type ClaimResult = {
   voucher_code: string;
   status: string;
-  auto_redeemed: boolean;
   amount_cny: string;
   web_login_url: string;
   client_downloads: {
@@ -103,7 +99,9 @@ function VoucherPage({ qrToken }: { qrToken: string }) {
     }
   });
   const exchanging = useRef(false);
-  const [busy, setBusy] = useState(false);
+  const [action, setAction] = useState<"send" | "claim" | "open" | null>(null);
+  const busy = action !== null;
+  const [sentTo, setSentTo] = useState("");
   const [cooldown, setCooldown] = useState(0);
   const [copied, setCopied] = useState(false);
   const [missing, setMissing] = useState(false);
@@ -168,7 +166,7 @@ function VoucherPage({ qrToken }: { qrToken: string }) {
   }
 
   async function sendCode() {
-    setBusy(true);
+    setAction("send");
     setError("");
     try {
       const res = await request<{ next_send_in: number }>(
@@ -183,6 +181,7 @@ function VoucherPage({ qrToken }: { qrToken: string }) {
           }),
         },
       );
+      setSentTo(phone);
       setCooldown(res.next_send_in);
       resetCaptcha();
     } catch (exc: unknown) {
@@ -190,12 +189,12 @@ function VoucherPage({ qrToken }: { qrToken: string }) {
       setError(apiErrorMessage(exc, t("eventClaim.sendFailed"), t));
       resetCaptcha();
     } finally {
-      setBusy(false);
+      setAction(null);
     }
   }
 
   async function claim() {
-    setBusy(true);
+    setAction("claim");
     setError("");
     try {
       const payload = await request<ClaimResult>("/public/events/claim", {
@@ -219,14 +218,14 @@ function VoucherPage({ qrToken }: { qrToken: string }) {
     } catch (exc: unknown) {
       setError(apiErrorMessage(exc, t("eventClaim.claimFailed"), t));
     } finally {
-      setBusy(false);
+      setAction(null);
     }
   }
 
   async function openWeb(claim: ClaimResult) {
     if (exchanging.current) return;
     exchanging.current = true;
-    setBusy(true);
+    setAction("open");
     try {
       const link = new URL(claim.web_login_url, window.location.href);
       const handoff = link.searchParams.get("handoff_token");
@@ -270,7 +269,7 @@ function VoucherPage({ qrToken }: { qrToken: string }) {
       }
     } finally {
       exchanging.current = false;
-      setBusy(false);
+      setAction(null);
     }
   }
 
@@ -336,27 +335,53 @@ function VoucherPage({ qrToken }: { qrToken: string }) {
   const state = exception ? exceptionCopy[exception] : null;
   const StateIcon = state?.icon;
 
+  const currentStep = result ? 2 : sentTo && sentTo === phone ? 1 : 0;
+  const amount = (
+    result?.amount_cny ??
+    view?.campaign.amount_cny ??
+    ""
+  ).replace(/\.0+$/, "");
   return (
     <main className={styles.page}>
       <section className={styles.card}>
-        <BrandLockup className={styles.brand} />
-        {!view && !error && !missing ? <Spin /> : null}
-        <h1 className={styles.title}>
-          {view?.campaign.name ?? t("eventClaim.fallbackTitle")}
-        </h1>
-        {view?.campaign.subtitle ? (
-          <p className={styles.subtitle}>{view.campaign.subtitle}</p>
-        ) : null}
-        {view ? (
-          <div className={styles.chips}>
-            <span className={`${styles.chip} ${styles.chipAccent}`}>
-              {t("eventClaim.amount", { amount: view.campaign.amount_cny })}
-            </span>
-            <span className={styles.chip}>
-              {t("eventClaim.validDays", { days: view.campaign.valid_days })}
-            </span>
+        <img
+          className={styles.logo}
+          src={shubaoLogo}
+          alt={t("eventClaim.shubao.brand")}
+        />
+        <h1 className={styles.title}>{t("eventClaim.shubao.title")}</h1>
+        {view && (
+          <div className={styles.benefit}>
+            <strong>{amount}</strong>
+            <span>{t("eventClaim.shubao.creditUnit")}</span>
+            <small>
+              {t("eventClaim.shubao.duration", {
+                days: view.campaign.valid_days,
+              })}
+            </small>
           </div>
-        ) : null}
+        )}
+        {!view && !result && !error && !missing && (
+          <Spin className={styles.loading} />
+        )}
+        {(showForm || result) && (
+          <ol
+            className={styles.steps}
+            aria-label={t("eventClaim.shubao.progress")}
+          >
+            {(["stepsPhone", "stepsVerify", "stepsResult"] as const).map(
+              (step, i) => (
+                <li
+                  key={step}
+                  aria-current={currentStep === i ? "step" : undefined}
+                >
+                  <span aria-hidden="true">{["①", "②", "③"][i]}</span>{" "}
+                  {t(`eventClaim.shubao.${step}`)}
+                </li>
+              ),
+            )}
+          </ol>
+        )}
         {state && StateIcon ? (
           <div className={styles.state} role="status">
             <span className={styles.stateIcon}>
@@ -368,6 +393,11 @@ function VoucherPage({ qrToken }: { qrToken: string }) {
         ) : null}
         {result ? (
           <div className={styles.form}>
+            <h2 className={styles.resultTitle}>
+              {result.status === "redeemed"
+                ? t("eventClaim.shubao.credited", { amount })
+                : t("eventClaim.shubao.pending")}
+            </h2>
             <p className={styles.code}>{result.voucher_code}</p>
             {error ? <Alert type="error" showIcon message={error} /> : null}
             <Button
@@ -383,30 +413,24 @@ function VoucherPage({ qrToken }: { qrToken: string }) {
             >
               {copied ? t("eventClaim.copied") : t("eventClaim.copy")}
             </Button>
-            <Tag color={result.status === "redeemed" ? "success" : "default"}>
-              {result.status === "redeemed"
-                ? t(
-                    result.auto_redeemed
-                      ? "eventClaim.autoRedeemed"
-                      : "eventClaim.redeemed",
-                  )
-                : t("eventClaim.manualRedeem")}
-            </Tag>
             <div className={styles.actions}>
               <Button
-                className={loginStyles.submitButton}
+                className={styles.primary}
                 type="primary"
                 size="large"
                 block
                 href={result.web_login_url}
-                loading={busy}
+                loading={action === "open"}
                 onClick={(event) => {
                   event.preventDefault();
                   void openWeb(result);
                 }}
-                style={{ borderRadius: 8, height: 40, fontWeight: 500 }}
               >
-                {t("eventClaim.openWeb")}
+                {t(
+                  result.status === "redeemed"
+                    ? "eventClaim.shubao.openWeb"
+                    : "eventClaim.shubao.redeemWeb",
+                )}
               </Button>
               {result.client_downloads.macos_url &&
               result.client_downloads.windows_url ? (
@@ -444,14 +468,12 @@ function VoucherPage({ qrToken }: { qrToken: string }) {
               void claim();
             }}
           >
-            <p className={styles.lead}>
-              {view?.voucher.can_recover
-                ? t("eventClaim.recoverHint")
-                : takenByOther
-                ? t("eventClaim.takenHint")
-                : t("eventClaim.claimHint")}
-            </p>
+            {view?.voucher.can_recover && (
+              <p className={styles.lead}>{t("eventClaim.recoverHint")}</p>
+            )}
             <Input
+              aria-label={t("eventClaim.name")}
+              autoComplete="name"
               placeholder={t("eventClaim.name")}
               size="large"
               value={name}
@@ -459,6 +481,8 @@ function VoucherPage({ qrToken }: { qrToken: string }) {
               style={{ borderRadius: 8 }}
             />
             <Input
+              aria-label={t("eventClaim.phone")}
+              autoComplete="tel"
               placeholder={t("eventClaim.phone")}
               inputMode="tel"
               size="large"
@@ -469,40 +493,45 @@ function VoucherPage({ qrToken }: { qrToken: string }) {
             {view?.captcha.provider === "turnstile" ? (
               <div id="turnstile-host" className={styles.captcha} />
             ) : null}
-            <Button
-              htmlType="button"
-              size="large"
-              block
-              disabled={busy || cooldown > 0}
-              onClick={() => void sendCode()}
-              style={{ borderRadius: 8, height: 40 }}
-            >
-              {cooldown > 0
-                ? t("eventClaim.resend", { seconds: cooldown })
-                : t("eventClaim.sendCode")}
-            </Button>
-            <Input
-              placeholder={t("eventClaim.smsCode")}
-              inputMode="numeric"
-              size="large"
-              value={code}
-              onChange={(event) => setCode(event.target.value)}
-              style={{ borderRadius: 8 }}
-            />
+            <div className={styles.smsRow}>
+              <Input
+                aria-label={t("eventClaim.smsCode")}
+                placeholder={t("eventClaim.smsCode")}
+                autoComplete="one-time-code"
+                inputMode="numeric"
+                size="large"
+                value={code}
+                onChange={(event) => setCode(event.target.value)}
+              />
+              <Button
+                htmlType="button"
+                size="large"
+                block
+                disabled={busy || cooldown > 0}
+                loading={action === "send"}
+                onClick={() => void sendCode()}
+              >
+                {cooldown > 0
+                  ? t("eventClaim.resend", { seconds: cooldown })
+                  : t("eventClaim.sendCode")}
+              </Button>
+            </div>
+            <p className={styles.privacy}>{t("eventClaim.shubao.privacy")}</p>
             {error ? <Alert type="error" showIcon message={error} /> : null}
             <Button
-              className={loginStyles.submitButton}
+              className={styles.primary}
               htmlType="submit"
               type="primary"
               size="large"
               block
-              loading={busy}
-              style={{ borderRadius: 8, height: 40, fontWeight: 500 }}
+              disabled={busy}
+              loading={action === "claim"}
             >
               {view?.voucher.can_recover
-                ? t("eventClaim.recover")
-                : t("eventClaim.claim")}
+                ? t("eventClaim.shubao.recover")
+                : t("eventClaim.shubao.claim", { amount })}
             </Button>
+            <p className={styles.terms}>{t("eventClaim.shubao.terms")}</p>
           </form>
         ) : null}
         {error && !result && !showForm && !exception ? (
