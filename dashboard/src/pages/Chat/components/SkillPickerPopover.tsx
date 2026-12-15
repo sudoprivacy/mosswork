@@ -7,10 +7,7 @@ import SearchablePickerPanel, {
 } from "../../../components/ChatPicker/SearchablePickerPanel";
 import { message } from "@/utils/antdMessage";
 import type { SkillSpec } from "../../Agent/Skills/useSkills";
-import {
-  resolveSkillDisplayName,
-  useSkillDisplayName,
-} from "../../Agent/Skills/skillDisplayNames";
+import { useSkillDisplayName } from "../../Agent/Skills/skillDisplayNames";
 import styles from "../index.module.less";
 
 interface SkillPickerPopoverProps {
@@ -23,23 +20,17 @@ interface SkillPickerPopoverProps {
   remoteManaged?: boolean;
 }
 
-function SkillAvatar({ skill }: { skill: SkillSpec }) {
+function SkillAvatar({ skill, label }: { skill: SkillSpec; label: string }) {
   const iconUrl = skill.iconUrl?.trim();
   return (
     <span className={styles.skillPickerAvatar}>
       {iconUrl ? (
         <img src={iconUrl} alt="" className={styles.skillPickerAvatarImg} />
       ) : (
-        skillAvatarFallback(skill)
+        skill.emoji || label.charAt(0).toUpperCase()
       )}
     </span>
   );
-}
-
-function skillAvatarFallback(skill: SkillSpec): string {
-  if (skill.emoji) return skill.emoji;
-  const name = resolveSkillDisplayName(skill);
-  return name.charAt(0).toUpperCase();
 }
 
 export default function SkillPickerPopover({
@@ -124,7 +115,7 @@ export default function SkillPickerPopover({
               onNavigateAway?.();
             }}
           >
-            <SkillAvatar skill={skill} />
+            <SkillAvatar skill={skill} label={label} />
             <span className={pickerStyles.itemText}>
               <span className={pickerStyles.itemName}>{label}</span>
               {skill.description ? (

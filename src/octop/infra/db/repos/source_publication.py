@@ -106,6 +106,16 @@ class SourcePublicationRepo:
                 (user,),
             )
 
+    def refresh_if_clean(self, user: int, digest: str) -> None:
+        """Request a fresh capture once for an outdated committed manifest."""
+        with self.db.transaction() as conn:
+            conn.execute(
+                "UPDATE resource_source_heads SET dirty_revision=dirty_revision+1 "
+                "WHERE user_id=? AND manifest_sha256=? AND published_revision=dirty_revision "
+                "AND editing=0 AND failed=0",
+                (user, digest),
+            )
+
     def dirty(self) -> None:
         with self.db.transaction() as conn:
             conn.execute("UPDATE resource_source_heads SET dirty_revision=dirty_revision+1")

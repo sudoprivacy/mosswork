@@ -74,6 +74,36 @@ def test_templates_roundtrip_without_network_or_execution(kind):
     assert package.archive() == payload
 
 
+def test_skill_template_documents_both_supported_credential_contracts():
+    import re
+
+    from octop.infra.credentials.requirements import parse_credential_requirements
+    from octop.infra.credentials.script_services import SERVICE_FILE, service_metadata
+    from octop.infra.skills.presentation import apply_skill_presentation
+    from octop.infra.utils.frontmatter import parse_frontmatter
+
+    payload = example_package("skill")
+    files = parse_package(payload).files
+    readme = files["README.md"].decode()
+    instructions = files["SKILL.md"].decode()
+    frontmatter, _ = parse_frontmatter(instructions)
+    assert apply_skill_presentation({}, frontmatter, locale="zh")["name"] == "设备巡检清单"
+    assert not parse_credential_requirements(frontmatter)
+
+    (requirement,) = re.findall(r"```yaml\n(.*?)\n```", readme, re.S)
+    raw = instructions.replace("\n---\n", f"\n{requirement}\n---\n", 1)
+    metadata, _ = parse_frontmatter(raw)
+    (req,) = parse_credential_requirements(metadata)
+    assert (req.id, req.template_ref, req.required) == ("equipment-read", "equipment-api", True)
+
+    (network,) = re.findall(r"```json\n(.*?)\n```", readme, re.S)
+    original = parse_package(rewrite(payload, updates=json.loads(network)))
+    services = original.skill_files()[SERVICE_FILE].decode()
+    (req,) = parse_credential_requirements(service_metadata(frontmatter, services))
+    assert req.id == "EQUIPMENT_BASE_URL" and req.template_ref == "equipment-api"
+    assert req.service and req.service.token_env == "EQUIPMENT_API_KEY"
+
+
 @pytest.mark.parametrize(
     "path",
     [

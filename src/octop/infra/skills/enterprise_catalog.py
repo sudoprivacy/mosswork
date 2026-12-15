@@ -99,7 +99,9 @@ def skill_choices(server: Any, user: Any, selected: set[str]) -> list[dict[str, 
 
     if user_has_permission(user, "skill_packages"):
         store = SkillPackageStore(
-            repo=server.services.skill_package_repo, root=server.paths.skill_packages_dir
+            repo=server.services.skill_package_repo,
+            market_repo=server.services.resource_market_repo,
+            root=server.paths.skill_packages_dir,
         )
         for package in store.repo.list_all():
             if not store.can_copy(package, user):

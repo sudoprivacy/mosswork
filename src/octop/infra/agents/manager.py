@@ -3222,13 +3222,14 @@ class AgentManager:
         disabled = skills_disabled_set(cfg)
         store = SkillPackageStore(
             repo=self._repos.skill_package_repo,
+            market_repo=self._repos.resource_market_repo,
             root=self._paths.skill_packages_dir,
         )
         package_by_slug: dict[str, dict[str, Any]] = {}
         for package_id in package_ids:
             if self._repos.skill_package_repo.get(package_id) is None:
                 continue
-            for summary in store.list_skill_summaries(package_id):
+            for summary in await offload(store.list_skill_summaries, package_id):
                 slug = str(summary.get("slug") or "").strip()
                 if not slug:
                     continue
