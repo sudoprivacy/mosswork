@@ -47,6 +47,7 @@ class WebSocketHub:
         self._thread_subscribers: dict[str, set[str]] = {}
         self._conn_thread: dict[str, str] = {}
         self._user_conns: dict[int, set[str]] = {}
+        self._dashboard_notifications: set[str] = set()
         self._conn_user: dict[str, int] = {}
         self._active_turns: set[str] = set()
         self._cloud_turns: dict[str, CloudTurn] = {}
@@ -76,12 +77,15 @@ class WebSocketHub:
         send_fn: SendFn,
         *,
         user_id: int | None = None,
+        dashboard_notifications: bool = False,
     ) -> None:
         self._unbind_user(connection_id)
         self._connections[connection_id] = send_fn
         if user_id is None:
             return
         self._conn_user[connection_id] = user_id
+        if dashboard_notifications:
+            self._dashboard_notifications.add(connection_id)
         self._user_conns.setdefault(user_id, set()).add(connection_id)
 
     def unregister(self, connection_id: str) -> None:
@@ -90,6 +94,7 @@ class WebSocketHub:
         self._connections.pop(connection_id, None)
 
     def _unbind_user(self, connection_id: str) -> None:
+        self._dashboard_notifications.discard(connection_id)
         user_id = self._conn_user.pop(connection_id, None)
         if user_id is None:
             return
@@ -148,15 +153,17 @@ class WebSocketHub:
         tid = thread_id.strip()
         return bool(tid and self._thread_subscribers.get(tid))
 
-    async def push(self, connection_id: str, frame: dict[str, Any]) -> None:
+    async def push(self, connection_id: str, frame: dict[str, Any]) -> bool:
         send_fn = self._connections.get(connection_id)
         if send_fn is None:
             logger.debug("ws hub: connection %s not found", connection_id)
-            return
+            return False
         try:
             await send_fn(frame)
+            return True
         except Exception:
             logger.exception("ws hub: push failed for %s", connection_id)
+            return False
 
     async def push_to_thread(self, thread_id: str, frame: dict[str, Any]) -> None:
         tid = thread_id.strip()
@@ -182,16 +189,17 @@ class WebSocketHub:
             return
         await asyncio.gather(*(self.push(conn_id, outbound) for conn_id in targets))
 
-    async def push_to_user(self, user_id: int, frame: dict[str, Any]) -> None:
-        conns = self._user_conns.get(user_id)
-        if not conns:
-            logger.debug("ws hub: no subscriber for user %s", user_id)
-            return
-        targets = list(conns)
+    async def push_to_user(
+        self, user_id: int, frame: dict[str, Any], *, dashboard_only: bool = False
+    ) -> int:
+        targets = self._user_conns.get(user_id, set()).copy()
+        if dashboard_only:
+            targets.intersection_update(self._dashboard_notifications)
+        if not targets:
+            return 0
         if len(targets) == 1:
-            await self.push(targets[0], frame)
-            return
-        await asyncio.gather(*(self.push(conn_id, frame) for conn_id in targets))
+            return int(await self.push(targets.pop(), frame))
+        return sum(await asyncio.gather(*(self.push(conn_id, frame) for conn_id in targets)))
 
     async def push_json(self, connection_id: str, payload: str) -> None:
         try:

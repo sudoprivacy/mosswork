@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Button, Modal, Popconfirm, Select, Table, Tag } from "antd";
+import { Alert, Button, Modal, Popconfirm, Select, Table, Tag } from "antd";
 import { useTranslation } from "react-i18next";
 import {
   KeyRound,
@@ -13,6 +13,7 @@ import { message } from "@/utils/antdMessage";
 import PageShell from "../../../layouts/PageShell";
 import { MossworkEmptyMascot } from "../../../components/EmptyState/MossworkEmptyMascot";
 import { useCurrentUser } from "../../../hooks/useCurrentUser";
+import { CREDENTIAL_REMINDER_EVENT } from "../../../utils/dashboardPushToast";
 import { userCan } from "../../../utils/permissions";
 import {
   credentialAdminApi,
@@ -43,12 +44,6 @@ function statusOf(row: CredentialRow): { key: string; color: string } {
     return { key: "expiring", color: "orange" };
   return { key: "active", color: "green" };
 }
-
-const SCOPE_TAG_COLOR: Record<OwnerType, string> = {
-  company: "purple",
-  department: "blue",
-  user: "default",
-};
 
 export default function CredentialsPage() {
   const { t } = useTranslation();
@@ -92,6 +87,9 @@ export default function CredentialsPage() {
 
   useEffect(() => {
     void reload();
+    const refresh = () => void reload();
+    window.addEventListener(CREDENTIAL_REMINDER_EVENT, refresh);
+    return () => window.removeEventListener(CREDENTIAL_REMINDER_EVENT, refresh);
   }, [reload]);
 
   const templatesFor = useCallback(
@@ -114,6 +112,11 @@ export default function CredentialsPage() {
     () => mine.filter((c) => c.scope_type === "user"),
     [mine],
   );
+
+  const needsRotation = (row: CredentialRow) =>
+    row.owner_user_id === user?.id && row.rotation_due;
+  const dueCount = userRows.filter(needsRotation).length +
+    (manageOrg ? companyRows.filter(needsRotation).length + departmentRows.filter(needsRotation).length : 0);
 
   const openCreate = (scope: OwnerType) => {
     const tplId =
@@ -211,7 +214,6 @@ export default function CredentialsPage() {
   const renderSection = (
     scope: OwnerType,
     rows: CredentialRow[],
-    showTag: boolean,
   ) => {
     const scopeTemplates = templatesFor(scope);
     const titleKey: Record<OwnerType, string> = {
@@ -319,16 +321,6 @@ export default function CredentialsPage() {
               title: t("credentials.colName", "名称"),
               dataIndex: "display_name",
               ellipsis: true,
-              render: (v: string, row) => (
-                <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                  <span>{v}</span>
-                  {showTag ? (
-                    <Tag color={SCOPE_TAG_COLOR[row.scope_type]}>
-                      {t(`credentials.scope_${row.scope_type}`)}
-                    </Tag>
-                  ) : null}
-                </div>
-              ),
             },
             {
               title: t("credentials.colTemplate", "凭证类型"),
@@ -338,20 +330,13 @@ export default function CredentialsPage() {
             },
             {
               title: t("credentials.colStatus", "状态"),
-              width: 130,
+              width: 160,
               render: (_: unknown, row: CredentialRow) => {
                 const s = statusOf(row);
                 return (
-                  <span
-                    style={{
-                      display: "inline-flex",
-                      gap: 4,
-                      alignItems: "center",
-                    }}
-                  >
-                    <Tag color={s.color}>
-                      {t(`credentials.status_${s.key}`)}
-                    </Tag>
+                  <span style={{ display: "inline-flex", flexWrap: "wrap", gap: 4, alignItems: "center" }}>
+                    <Tag color={s.color}>{t(`credentials.status_${s.key}`)}</Tag>
+                    {needsRotation(row) && <Tag color="orange">{t("credentials.rotationDue")}</Tag>}
                     {row.kind === "oauth2" ? (
                       <Tag color={row.oauth2_authorized ? "green" : "orange"}>
                         {row.oauth2_authorized
@@ -392,7 +377,7 @@ export default function CredentialsPage() {
                 const mayOperate = row.status === "active" && mayManage;
                 return (
                   <div style={{ display: "flex", gap: 4 }}>
-                    {row.status === "active" ? (
+                    {row.status === "active" && row.testable ? (
                       <Button
                         type="text"
                         size="small"
@@ -482,13 +467,16 @@ export default function CredentialsPage() {
         "安全保存账号、密码和访问密钥，并授权给指定的技能与自动化任务使用。",
       )}
     >
+      {dueCount > 0 && (
+        <Alert type="warning" showIcon message={t("credentials.rotationBanner", { count: dueCount })} />
+      )}
       {manageOrg ? (
         <>
-          {renderSection("company", companyRows, true)}
-          {renderSection("department", departmentRows, true)}
+          {renderSection("company", companyRows)}
+          {renderSection("department", departmentRows)}
         </>
       ) : null}
-      {renderSection("user", userRows, manageOrg)}
+      {renderSection("user", userRows)}
       <NewCredentialDrawer
         mode={drawer}
         onClose={() => setDrawer(null)}

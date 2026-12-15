@@ -19,7 +19,8 @@ import httpx
 from pydantic import BaseModel
 
 from octop.infra.credentials.dialog import CredentialDialog, credential_scope, valid_scope
-from octop.infra.credentials.models import TargetPolicy, TemplateField
+from octop.infra.credentials.fields import path_allowed, validate_test_operation
+from octop.infra.credentials.models import TargetPolicy, TemplateField, TestOperation
 from octop.infra.credentials.oauth2 import (
     OAuth2Flow,
     OAuth2StateStore,
@@ -82,10 +83,11 @@ class ServiceReply(BaseModel):
 class BrokerDenied(Exception):
     """Internal deny marker; carries the public reason only."""
 
-    def __init__(self, code: ErrorCode, reason: str) -> None:
+    def __init__(self, code: ErrorCode, reason: str, *, issue: str | None = None) -> None:
         super().__init__(reason)
         self.code = code
         self.reason = reason
+        self.issue = issue
 
 
 class CredentialBroker:
@@ -120,6 +122,7 @@ class CredentialBroker:
         code: ErrorCode,
         reason: str,
         *,
+        issue: str | None = None,
         binding: CredentialBindingRow | None = None,
         method: str | None = None,
         path: str | None = None,
@@ -136,7 +139,7 @@ class CredentialBroker:
             target=binding.binding_id if binding else None,
             payload=json.dumps(payload, ensure_ascii=False),
         )
-        return BrokerDenied(code, reason)
+        return BrokerDenied(code, reason, issue=issue)
 
     def _allow(
         self,
@@ -396,10 +399,7 @@ class CredentialBroker:
                 method=method,
                 path=path,
             )
-        if not any(
-            path == prefix or path.startswith(prefix.rstrip("/") + "/")
-            for prefix in policy.allowed_path_prefixes
-        ):
+        if not path_allowed(path, policy):
             raise self._deny(
                 ErrorCode.CREDENTIAL_TARGET_DENIED,
                 "path outside allowed prefixes",
@@ -600,12 +600,14 @@ class CredentialBroker:
             raise self._deny(
                 ErrorCode.CREDENTIAL_BROKER_DENIED,
                 f"凭证模板缺少 {role} 认证用途字段，无法生成认证信息",
+                issue="missing_auth_role",
             )
         value = payload.get(key)
         if value is None or not str(value).strip():
             raise self._deny(
                 ErrorCode.CREDENTIAL_BROKER_DENIED,
                 f"凭证字段 {key} 未配置值，无法生成认证信息",
+                issue="missing_auth_value",
             )
         return str(value)
 
@@ -639,6 +641,19 @@ class CredentialBroker:
             f"unsupported kind {kind}",
         )
 
+    def _token_failure(self, exc: httpx.HTTPError | ValueError) -> BrokerDenied:
+        if isinstance(exc, httpx.RequestError):
+            return self._deny(
+                ErrorCode.CREDENTIAL_BROKER_DENIED, "token request failed", issue="token_network"
+            )
+        if isinstance(exc, httpx.HTTPStatusError):
+            return self._deny(
+                ErrorCode.CREDENTIAL_BROKER_DENIED, "token request rejected", issue="token_rejected"
+            )
+        return self._deny(
+            ErrorCode.CREDENTIAL_BROKER_DENIED, "invalid token response", issue="token_response"
+        )
+
     async def _oauth2_access(
         self,
         template: CredentialTemplateRow,
@@ -653,6 +668,7 @@ class CredentialBroker:
             raise self._deny(
                 ErrorCode.CREDENTIAL_BROKER_DENIED,
                 "oauth2 credential is not authorized yet",
+                issue="oauth2_unauthorized",
             )
         still_valid = True
         if isinstance(expires_at, (int, float)):
@@ -674,11 +690,8 @@ class CredentialBroker:
         flow = self._oauth2_flow(template, policy, payload)
         try:
             tokens = await oauth2_refresh(flow, str(refresh_token))
-        except Exception as exc:
-            raise self._deny(
-                ErrorCode.CREDENTIAL_BROKER_DENIED,
-                f"oauth2 refresh failed: {type(exc).__name__}",
-            ) from None
+        except (httpx.HTTPError, ValueError) as exc:
+            raise self._token_failure(exc) from None
         merged = dict(payload)
         merged.update(tokens)
         merged["acquired_at"] = time.time()
@@ -723,17 +736,11 @@ class CredentialBroker:
                 response = await client.post(policy.token_url or "", data=flow_data)
                 response.raise_for_status()
                 tokens = response.json()
-        except Exception as exc:
-            raise self._deny(
-                ErrorCode.CREDENTIAL_BROKER_DENIED,
-                f"client_credentials token fetch failed: {type(exc).__name__}",
-            ) from None
-        access = tokens.get("access_token")
-        if not access:
-            raise self._deny(
-                ErrorCode.CREDENTIAL_BROKER_DENIED,
-                "token endpoint returned no access_token",
-            )
+                if not isinstance(tokens, dict) or not tokens.get("access_token"):
+                    raise ValueError("token endpoint returned no access_token")
+        except (httpx.HTTPError, ValueError) as exc:
+            raise self._token_failure(exc) from None
+        access = tokens["access_token"]
         expires_in = tokens.get("expires_in")
         ttl = (
             max(0.0, float(expires_in) - CC_TOKEN_SKEW_SECONDS)
@@ -752,7 +759,7 @@ class CredentialBroker:
         field_values: dict[str, str] | None = None,
     ) -> tuple[int, str]:
         """Run the template's test_operation through the same guarded path."""
-        template = self._load_template(credential.template_id)
+        template = await offload(self._load_template, credential.template_id)
         policy = self._policy(template)
         if not template.test_operation_json:
             raise MossworkError(
@@ -760,29 +767,42 @@ class CredentialBroker:
                 "template defines no test operation",
                 details={"issue": "test_operation_missing"},
             )
-        test_op = json.loads(template.test_operation_json)
-        if field_values:
-            payload: dict[str, Any] = dict(field_values)
-        else:
-            payload = self._resolve_payload(credential)
+        operation = TestOperation.model_validate_json(template.test_operation_json)
+        validate_test_operation(policy, operation)
         try:
-            headers = await self._auth_headers(template, policy, credential, payload)
-        except BrokerDenied as exc:
-            return 0, f"Error: {exc.reason}"
-        try:
-            url = validate_brokered_url(
+            self._check_alive(credential)
+            url = await offload(
+                validate_brokered_url,
                 policy.base_url,
-                test_op.get("path", "/"),
+                operation.path,
                 network_scope=policy.network_scope,
             )
-        except UnsafeBrokerUrlError as exc:
-            return 0, f"Error: {exc}"
-        self._check_alive(credential)
-        async with httpx.AsyncClient(
-            trust_env=False, follow_redirects=False, timeout=HTTP_TIMEOUT
-        ) as client:
-            response = await client.request(test_op.get("method", "GET"), url, headers=headers)
-        self._audit.user_event(
+            payload: dict[str, Any] = (
+                dict(field_values)
+                if field_values
+                else await offload(self._resolve_payload, credential)
+            )
+            headers = await self._auth_headers(template, policy, credential, payload)
+            async with httpx.AsyncClient(
+                trust_env=False, follow_redirects=False, timeout=HTTP_TIMEOUT
+            ) as client:
+                response = await client.request(operation.method, url, headers=headers)
+        except BrokerDenied as exc:
+            if exc.issue == "token_network":
+                raise MossworkError.localized(ErrorCode.CREDENTIAL_TEST_REQUEST_FAILED) from None
+            if exc.code == ErrorCode.CREDENTIAL_BROKER_DENIED:
+                raise MossworkError(
+                    exc.code,
+                    exc.reason,
+                    details={"issue": exc.issue or "test_auth", "reason": "authentication failed"},
+                ) from None
+            raise MossworkError.localized(exc.code) from None
+        except UnsafeBrokerUrlError:
+            raise MossworkError.localized(ErrorCode.CREDENTIAL_TARGET_DENIED) from None
+        except httpx.HTTPError:
+            raise MossworkError.localized(ErrorCode.CREDENTIAL_TEST_REQUEST_FAILED) from None
+        await offload(
+            self._audit.user_event,
             username,
             "credential.test",
             target=credential.credential_id,

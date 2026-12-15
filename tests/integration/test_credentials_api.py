@@ -7,8 +7,11 @@ department-source fail-closed branch (SQLite env has no IM bridge).
 
 from __future__ import annotations
 
+import json
+import re
 from typing import Any
 
+import httpx
 import pytest
 
 
@@ -79,6 +82,148 @@ async def _create_user_credential(
 
 
 # --- templates ----------------------------------------------------------------
+
+
+async def test_template_round_trip_and_test_policy(
+    env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    c, srv, alice, _, _ = env
+    admin = await _admin_auth(c)
+    url = "/api/admin/credential-templates"
+    op = {"method": "GET", "path": "/api/me"}
+    body = _template_body(
+        "generated", "user", test_operation=op, description={"zh": "旧", "en": "old"}
+    )
+    del body["template_id"]
+    ids = set()
+    for _ in range(2):
+        res = await c.post(url, headers=admin, json=body)
+        assert res.status_code == 201, res.text
+        tid = res.json()["template_id"]
+        assert re.fullmatch(r"ctpl_[0-9a-z]{26}", tid)
+        ids.add(tid)
+    assert len(ids) == 2
+    url += "/" + tid
+    result = await c.patch(
+        url, headers=admin, json={"name": {"zh": "新"}, "description": {"en": ""}}
+    )
+    assert result.json()["test_operation"] == op
+    row = srv.services.credential_template_repo.get(tid)
+    assert json.loads(row.name_json) == {"zh": "新", "en": "generated"}
+    assert json.loads(row.description_json) == {"zh": "旧", "en": ""}
+    for invalid in [
+        {"test_operation": {**op, "path": "/api2/me"}},
+        {"test_operation": {**op, "method": "POST"}},
+        {"target_policy": {**body["target_policy"], "allowed_path_prefixes": ["/else"]}},
+    ]:
+        assert (await c.patch(url, headers=admin, json=invalid)).status_code == 422
+    cred = await _create_user_credential(c, alice, tid, "check")
+    assert cred["testable"] and not cred["rotation_due"]
+    test_url = f"/api/credentials/{cred['credential_id']}/test"
+
+    async def fail(*args: Any, **kwargs: Any) -> None:
+        raise httpx.ConnectError("private network detail")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            "octop.infra.credentials.broker.validate_brokered_url",
+            lambda *a, **kw: "https://example.com/api/me",
+        )
+        patch.setattr(httpx.AsyncClient, "send", fail)
+        # Use the broker directly so the patched transport does not intercept the ASGI client.
+        from octop.infra.errors import MossworkError
+
+        with pytest.raises(MossworkError) as exc:
+            await srv.credential_broker.execute_test(
+                credential=srv.services.credential_repo.get(cred["credential_id"]), username="alice"
+            )
+        assert exc.value.status == 502 and "private" not in exc.value.localized_message("en")
+
+    cleared = await c.patch(url, headers=admin, json={"test_operation": None})
+    assert cleared.json()["test_operation"] is None
+    assert not (await c.get("/api/credentials", headers=alice)).json()[0]["testable"]
+    for locale in ("zh", "en"):
+        result = await c.post(test_url, headers={**alice, "Accept-Language": locale}, json={})
+        assert result.status_code == 422
+        assert "{reason}" not in result.json()["error"]["message"]
+
+
+async def test_rotation_delivery_and_manual_cycle(
+    env: Any, tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from octop.infra.credentials.rotation_reminder import due_basis
+    from octop.infra.db.migrate import run_migrations
+    from octop.infra.db.pool import SqlitePool
+    from octop.infra.db.repos._base import now_ts
+    from octop.infra.db.services import build_shared_services
+
+    c, srv, alice, _, _ = env
+    admin = await _admin_auth(c)
+    body = _template_body("rotation", "user", rotation_policy={"remind_after_days": 1})
+    await c.post("/api/admin/credential-templates", headers=admin, json=body)
+    cred = await _create_user_credential(c, alice, "rotation", "Rotate me")
+    cid, uid = cred["credential_id"], cred["owner_user_id"]
+    repos = srv.services.repos
+    template = repos.credential_template_repo.get("rotation")
+    row = repos.credential_repo.get(cid)
+    assert due_basis(row, template, row.created_at + 86399) is None
+    assert due_basis(row, template, row.created_at + 86400) == row.created_at
+    with srv.services.db.transaction() as conn:
+        conn.execute(
+            "UPDATE credentials SET created_at = ? WHERE id = ?", (now_ts() - 3 * 86400, row.id)
+        )
+    assert (await c.get("/api/credentials", headers=alice)).json()[0]["rotation_due"]
+    gateway = srv.app_runtime.gateway
+    hub = gateway.ws_hub
+    job = srv.app_runtime.cron_manager._scheduler.get_job("credential_rotation_reminder")
+    assert job is not None
+    frames = []
+
+    async def capture(frame: dict[str, Any]) -> None:
+        frames.append(frame)
+
+    async def disconnected(frame: dict[str, Any]) -> None:
+        raise ConnectionError()
+
+    hub.register("bridge", capture, user_id=uid)
+    hub.register("other", capture, user_id=uid + 1, dashboard_notifications=True)
+    hub.register("closed", disconnected, user_id=uid, dashboard_notifications=True)
+    await job.func()
+    assert not frames and not repos.rotation_reminder_repo.list_reminders()
+    hub.unregister("closed")
+    hub.register("owner", capture, user_id=uid, dashboard_notifications=True)
+    empty_db = SqlitePool(tmp_path / "replacement.db")
+    try:
+        run_migrations(empty_db)
+        with monkeypatch.context() as patch:
+            replacement = build_shared_services(db=empty_db, paths=srv.paths, config=srv.config)
+            patch.setattr(srv, "services", replacement)
+            await job.func()
+            assert not frames
+    finally:
+        empty_db.close()
+    await job.func()
+    await job.func()
+    assert frames == [
+        {"type": "credential_rotation_reminder", "credential_id": cid, "display_name": "Rotate me"}
+    ]
+    rotated = await c.post(
+        f"/api/credentials/{cid}/rotate",
+        headers=alice,
+        json={"field_values": {"username": "x", "password": "y"}},
+    )
+    assert not rotated.json()["rotation_due"]
+    with srv.services.db.transaction() as conn:
+        conn.execute(
+            "UPDATE credentials SET manual_rotated_at = ? WHERE id = ?",
+            (now_ts() - 2 * 86400, row.id),
+        )
+    repos.credential_repo.set_current_version(row.id, 3)
+    await job.func()
+    await job.func()
+    assert len(frames) == 2
+    await c.delete(f"/api/credentials/{cid}", headers=alice)
+    assert not repos.rotation_reminder_repo.list_reminders()
 
 
 async def test_template_listing_scoped_by_permission(env: Any) -> None:

@@ -24,6 +24,7 @@ __all__ = [
     "CredentialRepo",
     "CredentialRow",
     "CredentialTemplateRepo",
+    "RotationReminderRepo",
     "CredentialTemplateRow",
     "CredentialVersionRow",
 ]
@@ -93,6 +94,7 @@ class CredentialRow:
     created_at: int
     updated_at: int
     rotated_at: int | None
+    manual_rotated_at: int | None = None
 
     @classmethod
     def from_row(cls, r: DbRow) -> CredentialRow:
@@ -109,6 +111,7 @@ class CredentialRow:
             created_at=r["created_at"],
             updated_at=r["updated_at"],
             rotated_at=_optional(r, "rotated_at"),
+            manual_rotated_at=_optional(r, "manual_rotated_at"),
         )
 
 
@@ -365,18 +368,20 @@ class CredentialRepo:
             ).fetchall()
         return map_rows(rows, CredentialRow)
 
-    def set_current_version(self, db_id: int, version: int) -> None:
+    def set_current_version(self, db_id: int, version: int, *, manual: bool = False) -> None:
         """Advance current_version monotonically after a version row exists.
 
         The vault inserts the version row first (its own transaction); a failure
         here would leave an orphan version row that nothing references — the old
         current_version keeps serving, so this cannot break readers.
         """
+        now = now_ts()
         with self._db.transaction() as conn:
             conn.execute(
                 "UPDATE credentials SET current_version = ?, rotated_at = ?,"
+                " manual_rotated_at = CASE WHEN ? THEN ? ELSE manual_rotated_at END,"
                 " updated_at = ? WHERE id = ? AND current_version < ?",
-                (version, now_ts(), now_ts(), db_id, version),
+                (version, now, manual, now, now, db_id, version),
             )
 
     def get_current_version(self, db_id: int) -> CredentialVersionRow | None:
@@ -429,6 +434,28 @@ class CredentialRepo:
             )
             conn.execute("DELETE FROM credential_versions WHERE credential_id = ?", (db_id,))
             conn.execute("DELETE FROM credentials WHERE id = ?", (db_id,))
+
+
+class RotationReminderRepo:
+    def __init__(self, db: DatabasePool) -> None:
+        self._db = db
+
+    def list_reminders(self) -> dict[str, int]:
+        with self._db.connect() as conn:
+            rows = conn.execute(
+                "SELECT credential_id, basis_at FROM credential_rotation_reminders"
+            ).fetchall()
+        return {r["credential_id"]: r["basis_at"] for r in rows}
+
+    def upsert(self, credential_id: str, basis_at: int) -> None:
+        with self._db.transaction() as conn:
+            conn.execute(
+                "INSERT INTO credential_rotation_reminders (credential_id, basis_at, reminded_at)"
+                " SELECT credential_id, ?, ? FROM credentials WHERE credential_id = ?"
+                " ON CONFLICT (credential_id) DO UPDATE SET"
+                " basis_at = excluded.basis_at, reminded_at = excluded.reminded_at",
+                (basis_at, now_ts(), credential_id),
+            )
 
 
 class CredentialBindingRepo:

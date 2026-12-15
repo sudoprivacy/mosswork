@@ -12,6 +12,8 @@ import {
   invalidateHistory,
 } from "../pages/Chat/hooks/chatStore";
 import {
+  CREDENTIAL_REMINDER_EVENT,
+  parseCredentialReminderFrame,
   parseDashboardPushFrame,
   truncatePushText,
 } from "../utils/dashboardPushToast";
@@ -125,6 +127,24 @@ export function useDashboardPushToast(): void {
           typeof raw === "object" &&
           (raw as { type?: string }).type === "pong"
         ) {
+          return;
+        }
+        const reminder = parseCredentialReminderFrame(raw);
+        if (reminder) {
+          window.dispatchEvent(new Event(CREDENTIAL_REMINDER_EVENT));
+          const key = `rotation-${reminder.credential_id}`;
+          notificationRef.current.open({
+            key,
+            placement: "bottomRight",
+            icon: <PushToastIcon />,
+            message: tRef.current("credentials.rotationToastTitle"),
+            description: tRef.current("credentials.rotationToastBody", { name: reminder.display_name }),
+            duration: null,
+            onClick: () => {
+              notificationRef.current.destroy(key);
+              navigateRef.current("/credentials");
+            },
+          });
           return;
         }
         const parsed = parseDashboardPushFrame(raw);

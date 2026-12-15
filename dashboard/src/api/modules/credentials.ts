@@ -83,6 +83,10 @@ export interface CredentialTemplate {
   updated_at: number;
 }
 
+export function defaultTestMethod(methods: string[]): string | undefined {
+  return methods.includes("GET") ? "GET" : methods[0];
+}
+
 export interface CredentialRow {
   credential_id: string;
   template_id: string;
@@ -95,6 +99,8 @@ export interface CredentialRow {
   created_at: number;
   updated_at: number;
   rotated_at: number | null;
+  rotation_due?: boolean;
+  testable?: boolean;
   binding_count: number;
   kind?: CredentialKind;
   template_name?: string;

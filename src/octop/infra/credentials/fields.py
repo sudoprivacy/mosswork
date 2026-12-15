@@ -22,7 +22,9 @@ from octop.infra.credentials.models import (
     RotationPolicy,
     TargetPolicy,
     TemplateField,
+    TestOperation,
 )
+from octop.infra.credentials.ssrf_guard import UnsafeBrokerUrlError, normalize_path
 from octop.infra.errors import ErrorCode, MossworkError
 
 FIELD_KEY_RE = re.compile(r"^[a-z][a-z0-9_]{1,31}$")
@@ -194,6 +196,26 @@ def _url_ok(url: str, *, loopback_test: bool) -> bool:
     return loopback_test and url.startswith(
         ("http://127.0.0.1", "http://localhost", "http://[::1]")
     )
+
+
+def path_allowed(path: str, policy: TargetPolicy) -> bool:
+    return any(
+        path == prefix or path.startswith(prefix.rstrip("/") + "/")
+        for prefix in policy.allowed_path_prefixes
+    )
+
+
+def validate_test_operation(policy: TargetPolicy, operation: TestOperation | None) -> None:
+    if operation is None:
+        return
+    if operation.method not in policy.allowed_methods:
+        raise _invalid("test method not allowed", issue="test_method_denied")
+    try:
+        path = normalize_path(operation.path)
+    except UnsafeBrokerUrlError:
+        raise _invalid("invalid test path", issue="test_path_denied") from None
+    if not path_allowed(path, policy):
+        raise _invalid("test path not allowed", issue="test_path_denied")
 
 
 def validate_target_policy(kind: str, policy: TargetPolicy) -> TargetPolicy:
