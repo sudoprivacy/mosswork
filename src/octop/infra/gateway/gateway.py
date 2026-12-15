@@ -514,6 +514,19 @@ class Gateway:
             metadata=metadata,
         )
 
+    async def notify_credential_reminder(
+        self, user_id: int, credential_id: str, display_name: str
+    ) -> int:
+        return await self._ws_hub.push_to_user(
+            user_id,
+            {
+                "type": "credential_rotation_reminder",
+                "credential_id": credential_id,
+                "display_name": display_name,
+            },
+            dashboard_only=True,
+        )
+
     async def notify_dashboard_push(
         self,
         session: SessionRow,

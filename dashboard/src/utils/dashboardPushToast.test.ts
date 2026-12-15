@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  parseCredentialReminderFrame,
   parseDashboardPushFrame,
   truncatePushText,
 } from "./dashboardPushToast";
@@ -49,4 +50,13 @@ describe("truncatePushText", () => {
     expect(out.length).toBe(81);
     expect(out.endsWith("…")).toBe(true);
   });
+});
+
+it("accepts a credential reminder only with a public ID and display name", () => {
+  const data = { credential_id: "cred_1", display_name: "Orders" };
+  const frame = { ...data, type: "credential_rotation_reminder" };
+  expect(parseCredentialReminderFrame(frame)).toEqual(data);
+  expect(parseCredentialReminderFrame({ ...frame, credential_id: 1 })).toBeNull();
+  expect(parseCredentialReminderFrame({ ...frame, display_name: null })).toBeNull();
+  expect(parseCredentialReminderFrame(data)).toBeNull();
 });

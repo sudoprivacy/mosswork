@@ -10,6 +10,7 @@ import json
 from pathlib import Path
 from typing import Any
 
+import httpx
 import pytest
 
 from octop.infra.credentials.broker import CredentialBroker
@@ -24,6 +25,7 @@ from octop.infra.db.repos.credentials import (
 )
 from octop.infra.db.repos.secrets import SecretRepo
 from octop.infra.db.repos.users import UserRepo
+from octop.infra.errors import ErrorCode, MossworkError
 
 AGENT = "AG_POLICY"
 
@@ -119,6 +121,97 @@ def _execute(env: dict, **kw: Any) -> str:
     import asyncio
 
     return asyncio.run(env["broker"].execute(**params))
+
+
+@pytest.mark.parametrize("kind", ["oauth2", "client_credentials"])
+@pytest.mark.parametrize(
+    ("failure", "expected"),
+    [("timeout", None), ("rejected", "token_rejected"), ("invalid", "token_response")],
+)
+async def test_token_failures_are_distinct(
+    env: dict, monkeypatch: pytest.MonkeyPatch, kind: str, failure: str, expected: str | None
+):
+    _mk_template(env, "token", policy_extra={"token_url": "https://id.example.com/token"})
+    env["templates"].update(
+        "token",
+        version=2,
+        kind=kind,
+        fields_json='[{"key":"client_id"},{"key":"client_secret"}]',
+        test_operation_json='{"path":"/api/v1/orders/1"}',
+    )
+    row = _mk_credential_and_binding(env, "token")
+    monkeypatch.setattr(
+        "octop.infra.credentials.broker.validate_brokered_url",
+        lambda *a, **kw: "https://orders.example.com/api/v1/orders/1",
+    )
+
+    async def token_post(self, url, **kwargs):
+        assert url == "https://id.example.com/token"
+        if failure == "timeout":
+            raise httpx.ReadTimeout("private timeout detail")
+        return httpx.Response(
+            401 if failure == "rejected" else 200,
+            request=httpx.Request("POST", url),
+            json={"error": "private detail"},
+        )
+
+    monkeypatch.setattr(httpx.AsyncClient, "post", token_post)
+    with pytest.raises(MossworkError) as caught:
+        await env["broker"].execute_test(
+            credential=row,
+            username="alice",
+            field_values={
+                "client_id": "client",
+                "client_secret": "private-secret",
+                "access_token": "old",
+                "refresh_token": "refresh",
+                "expires_at": 1,
+            },
+        )
+    err = caught.value
+    if expected:
+        assert err.code == ErrorCode.CREDENTIAL_BROKER_DENIED
+        assert err.details["issue"] == expected
+    else:
+        assert err.code == ErrorCode.CREDENTIAL_TEST_REQUEST_FAILED and err.status == 502
+    for locale in ("zh", "en"):
+        message = err.localized_message(locale)
+        assert "private" not in message and "{reason}" not in message
+        if expected:
+            assert ("令牌" if locale == "zh" else "token") in message
+
+
+@pytest.mark.parametrize(
+    ("kind", "fields", "issue", "text"),
+    [
+        ("http_basic", "[]", "missing_auth_role", "认证用途"),
+        ("http_basic", '[{"key":"username"}]', "missing_auth_value", "未填写"),
+        ("oauth2", "[]", "oauth2_unauthorized", "OAuth2"),
+    ],
+)
+async def test_auth_configuration_errors(
+    env: dict, monkeypatch: pytest.MonkeyPatch, kind: str, fields: str, issue: str, text: str
+):
+    _mk_template(env, "auth")
+    env["templates"].update(
+        "auth",
+        version=2,
+        kind=kind,
+        fields_json=fields,
+        test_operation_json='{"path":"/api/v1/orders/1"}',
+    )
+    row = _mk_credential_and_binding(env, "auth")
+    monkeypatch.setattr(
+        "octop.infra.credentials.broker.validate_brokered_url",
+        lambda *a, **kw: "https://orders.example.com/api/v1/orders/1",
+    )
+    with pytest.raises(MossworkError) as caught:
+        await env["broker"].execute_test(
+            credential=row, username="alice", field_values={"username": ""}
+        )
+    assert caught.value.details["issue"] == issue
+    assert text in caught.value.localized_message("zh")
+    assert "authentication failed" not in caught.value.localized_message("en")
 
 
 def test_no_binding_denies_before_network(env: dict, monkeypatch: pytest.MonkeyPatch):

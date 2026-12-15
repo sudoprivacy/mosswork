@@ -19,6 +19,7 @@ from octop.infra.db.repos.credentials import (
     CredentialBindingRepo,
     CredentialRepo,
     CredentialTemplateRepo,
+    RotationReminderRepo,
 )
 from octop.infra.db.repos.cron import CronJobRepo
 from octop.infra.db.repos.devices import DeviceRepo
@@ -107,6 +108,7 @@ class RepoBundle:
     proactive_care_config_repo: ProactiveCareConfigRepo
     sso_repo: SsoRepo
     credential_template_repo: CredentialTemplateRepo
+    rotation_reminder_repo: RotationReminderRepo
     credential_repo: CredentialRepo
     credential_binding_repo: CredentialBindingRepo
 
@@ -140,6 +142,7 @@ class RepoBundle:
             proactive_care_config_repo=ProactiveCareConfigRepo(db),
             sso_repo=SsoRepo(db),
             credential_template_repo=CredentialTemplateRepo(db),
+            rotation_reminder_repo=RotationReminderRepo(db),
             credential_repo=CredentialRepo(db),
             credential_binding_repo=CredentialBindingRepo(db),
         )

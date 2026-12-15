@@ -685,7 +685,7 @@ def test_upgrade_039_keeps_users_and_identifies_only_previously_billable_usage(
         migrate.run_migrations(db)
         migrate.run_migrations(db)
         with db.connect() as conn:
-            assert conn.execute("SELECT version FROM _schema_version").fetchone()[0] == 44
+            assert conn.execute("SELECT version FROM _schema_version").fetchone()[0] == 45
             member = conn.execute(
                 "SELECT promo_registered, permissions FROM users WHERE id=?", (old_member,)
             ).fetchone()

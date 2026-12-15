@@ -803,7 +803,12 @@ class MossworkServer:
         from octop.infra.setup.tls.renewal import install_auto_renewal_job
 
         if local_maintenance:
+            from octop.infra.credentials.rotation_reminder import RotationReminderService
+
             install_auto_renewal_job(cron_mgr, paths=self.paths)
+            RotationReminderService(
+                lambda: self.services.repos if self.services is not None else None, gateway
+            ).install(cron_mgr)
 
         from octop.infra.backup.auto import install_auto_backup_job
 

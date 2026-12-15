@@ -19,16 +19,20 @@ from octop.infra.credentials.fields import (
     validate_owner_type,
     validate_target_policy,
     validate_template_fields,
+    validate_test_operation,
 )
 from octop.infra.credentials.models import (
     CredentialCreateBody,
+    LocalizedText,
     RotationPolicy,
     TargetPolicy,
     TemplateCreateBody,
     TemplateField,
     TemplatePatchBody,
+    TestOperation,
 )
 from octop.infra.credentials.policy_digest import policy_digest
+from octop.infra.credentials.rotation_reminder import due_basis
 from octop.infra.credentials.vault import CredentialVault
 from octop.infra.db.repos._base import now_ts
 from octop.infra.db.repos.audit import AuditRepo
@@ -41,6 +45,7 @@ from octop.infra.db.repos.credentials import (
     CredentialTemplateRow,
 )
 from octop.infra.errors import ErrorCode, MossworkError
+from octop.infra.utils.ulid import new_ulid
 
 logger = logging.getLogger(__name__)
 
@@ -53,6 +58,11 @@ def _localized(raw: str, locale: str) -> str:
     if not isinstance(value, dict):
         return ""
     return str(value.get(locale) or value.get("zh") or value.get("en") or "")
+
+
+def _patch_text(raw: str, patch: LocalizedText) -> str:
+    previous = LocalizedText.model_validate_json(raw or "{}")
+    return previous.model_copy(update=patch.model_dump(exclude_unset=True)).model_dump_json()
 
 
 def _parse_fields(fields_json: str | None) -> list[TemplateField]:
@@ -127,22 +137,24 @@ class CredentialService:
         return row
 
     def create_template(self, body: TemplateCreateBody, actor: str) -> dict[str, Any]:
+        template_id = body.template_id or f"ctpl_{new_ulid().lower()}"
         validate_kind(body.kind)
         validate_owner_type(body.owner_type)
         fields = validate_template_fields(body.kind, body.fields)
         validate_target_policy(body.kind, body.target_policy)
+        validate_test_operation(body.target_policy, body.test_operation)
         consumers = validate_consumer_types(list(body.consumer_types))
-        if self._templates.get(body.template_id) is not None:
+        if self._templates.get(template_id) is not None:
             raise MossworkError(
                 ErrorCode.CREDENTIAL_TEMPLATE_INVALID,
-                f"template_id already exists: {body.template_id}",
+                f"template_id already exists: {template_id}",
                 details={
                     "reason": "template_id already exists",
                     "issue": "template_id_exists",
                 },
             )
         row = self._templates.create(
-            template_id=body.template_id,
+            template_id=template_id,
             owner_type=body.owner_type,
             name_json=body.name.model_dump_json(),
             description_json=body.description.model_dump_json(),
@@ -174,9 +186,9 @@ class CredentialService:
         old_digest = policy_digest(row.kind, old_policy)
         updates: dict[str, Any] = {}
         if body.name is not None:
-            updates["name_json"] = body.name.model_dump_json()
+            updates["name_json"] = _patch_text(row.name_json, body.name)
         if body.description is not None:
-            updates["description_json"] = body.description.model_dump_json()
+            updates["description_json"] = _patch_text(row.description_json, body.description)
         if body.fields is not None:
             validate_template_fields(row.kind, body.fields)
             updates["fields_json"] = json.dumps(
@@ -192,6 +204,11 @@ class CredentialService:
         if "test_operation" in body.model_fields_set:
             updates["test_operation_json"] = (
                 body.test_operation.model_dump_json() if body.test_operation else None
+            )
+        test_json = updates.get("test_operation_json", row.test_operation_json)
+        if test_json:
+            validate_test_operation(
+                body.target_policy or old_policy, TestOperation.model_validate_json(test_json)
             )
         if body.rotation_policy is not None:
             updates["rotation_policy_json"] = body.rotation_policy.model_dump_json()
@@ -421,7 +438,7 @@ class CredentialService:
         values = validate_field_values(parsed_fields, field_values)
         new_version = row.current_version + 1
         self._vault.put_version(row.id, new_version, dict(values))
-        self._creds.set_current_version(row.id, new_version)
+        self._creds.set_current_version(row.id, new_version, manual=True)
         self._audit.user_event(
             username,
             "credential.rotate",
@@ -523,6 +540,7 @@ class CredentialService:
             "created_at": row.created_at,
             "updated_at": row.updated_at,
             "rotated_at": row.rotated_at,
+            "rotation_due": due_basis(row, template, now_ts()) is not None,
             "binding_count": len(
                 [b for b in self._bindings.list_by_credential(row.id) if b.status == "active"]
             ),
@@ -530,6 +548,10 @@ class CredentialService:
         if department_ids is not None:
             out["department_ids"] = department_ids
         if template is not None:
+            out["testable"] = bool(
+                template.test_operation_json
+                and TestOperation.model_validate_json(template.test_operation_json).path.strip()
+            )
             out["kind"] = template.kind
             out["template_name"] = _localized(template.name_json, locale)
             out["template_status"] = template.status

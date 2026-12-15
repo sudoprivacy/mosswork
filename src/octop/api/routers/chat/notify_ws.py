@@ -46,13 +46,11 @@ async def dashboard_notifications_ws(
     await websocket.accept()
 
     async def send_frame(frame: dict[str, Any]) -> None:
-        if websocket.application_state != WebSocketState.CONNECTED:
-            return
         await websocket.send_text(
             json.dumps(frame, ensure_ascii=False, default=json_chunk_default),
         )
 
-    hub.register(connection_id, send_frame, user_id=user.id)
+    hub.register(connection_id, send_frame, user_id=user.id, dashboard_notifications=True)
 
     try:
         while websocket.application_state == WebSocketState.CONNECTED:
