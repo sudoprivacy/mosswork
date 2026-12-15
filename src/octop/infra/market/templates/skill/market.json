@@ -1,0 +1,20 @@
+{
+  "format": "mosswork.market.v1",
+  "kind": "skill",
+  "slug": "inspection-checklist",
+  "name": "设备巡检清单",
+  "description": "根据已有设备资料生成巡检清单，标出缺少的信息。",
+  "version": "1.0.0",
+  "changelog": "首次发布。",
+  "license": "MIT",
+  "dependencies": [],
+  "runtime": {
+    "execution_targets": [
+      "server",
+      "desktop"
+    ],
+    "platforms": [
+      "any"
+    ]
+  }
+}

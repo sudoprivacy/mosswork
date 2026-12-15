@@ -16,6 +16,7 @@ import { createDetailRequestGate } from "../../../../utils/detailRequestGate";
 import { supportsHostSkillPackagesFromConfig } from "../../../Experts/components/agentBackendForm";
 import Markdown from "../../../../components/Markdown/LazyMarkdown";
 import { SkillCredentialBindings } from "./SkillCredentialBindings";
+import { useSkillDisplayName } from "../skillDisplayNames";
 import type { SkillDetail, SkillSpec } from "../useSkills";
 import styles from "../index.module.less";
 
@@ -62,6 +63,7 @@ export default function SkillPackagesTab({
   getDetail,
 }: SkillPackagesTabProps) {
   const { t } = useTranslation();
+  const skillDisplayName = useSkillDisplayName();
   const { agents } = useAgent();
   const agent = useMemo(
     () => agents.find((row) => row.agent_id === agentId) ?? null,
@@ -83,6 +85,7 @@ export default function SkillPackagesTab({
     pkg: string;
     slug: string;
     mounted: boolean;
+    displayName: string;
   }>();
   const [document, setDocument] = useState<SkillDetail | null>(null);
   useEffect(() => {
@@ -435,7 +438,7 @@ export default function SkillPackagesTab({
                     packageSkill,
                     activeSkill,
                   );
-                  const displayName = packageSkill.name || packageSkill.slug;
+                  const displayName = skillDisplayName(packageSkill);
                   const displayDesc =
                     packageSkill.description || t("skills.noDescription");
 
@@ -461,6 +464,7 @@ export default function SkillPackagesTab({
                                   pkg: detailPackage.id,
                                   slug: packageSkill.slug,
                                   mounted: Boolean(activeSkill),
+                                  displayName,
                                 })
                               }
                             >
@@ -502,7 +506,7 @@ export default function SkillPackagesTab({
       </Drawer>
 
       <Drawer
-        title={document?.name ?? preview?.slug}
+        title={preview?.displayName}
         open={Boolean(preview)}
         onClose={() => setPreview(undefined)}
         width={700}
@@ -559,7 +563,7 @@ export default function SkillPackagesTab({
             {copyPackage.skills.map((skill) => (
               <Checkbox key={skill.slug} value={skill.slug}>
                 <span className={styles.skillTransferSkillName}>
-                  {skill.name || skill.slug}
+                  {skillDisplayName(skill)}
                 </span>
                 <span className={styles.skillTransferSkillSlug}>
                   {skill.slug}

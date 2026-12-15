@@ -76,7 +76,7 @@ async def test_published_expert_is_visible_and_installs_exact_dependencies(env):
     agent_id = created.json()["agent_id"]
     registry = server.app_runtime.agent_registry
     workspace = registry._backend_workspace_for_row(registry.get_row(agent_id))
-    assert "inspection plans" in await workspace.aread_text("SOUL.md")
+    assert "巡检计划" in await workspace.aread_text("SOUL.md")
     assert "name: inspection-checklist" in await workspace.aread_text(
         "skills/inspection-checklist/SKILL.md"
     )

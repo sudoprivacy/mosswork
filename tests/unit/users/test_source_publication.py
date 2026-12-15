@@ -77,8 +77,11 @@ async def test_first_publication_still_reports_preparing(resources):
         await publication.current()
 
 
+@pytest.mark.parametrize(
+    "old_format", ["mosswork.source-resources.v1", "mosswork.source-resources.v3"]
+)
 async def test_previous_publication_upgrades_display_data_without_a_manual_save(
-    resources, monkeypatch
+    resources, monkeypatch, old_format
 ):
     e = resources
     await managed(e)
@@ -87,7 +90,8 @@ async def test_previous_publication_upgrades_display_data_without_a_manual_save(
 
     async def legacy(user):
         value = await capture(user)
-        value["format"] = "mosswork.source-resources.v1"
+        value["format"] = old_format
+        value.pop("skill_display_metadata")
         for definition in value["definitions"].values():
             definition.pop("presentation")
             definition.pop("avatar")
@@ -95,10 +99,11 @@ async def test_previous_publication_upgrades_display_data_without_a_manual_save(
 
     monkeypatch.setattr(publication, "capture", legacy)
     await publication.refresh()
-    assert (await publication.current())[1]["format"] == "mosswork.source-resources.v1"
+    assert (await publication.current())[1]["format"] == old_format
     monkeypatch.setattr(publication, "capture", capture)
     await publication.refresh()
     assert (await publication.current())[1]["format"] == "mosswork.source-resources.v3"
+    assert (await publication.current())[1]["skill_display_metadata"]
     assert "presentation" in (await e.service.definition("source"))
 
 

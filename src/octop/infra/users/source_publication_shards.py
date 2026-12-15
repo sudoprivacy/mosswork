@@ -13,7 +13,7 @@ from octop.infra.agents.experts.catalog import (
     read_workspace_manifest_data,
 )
 from octop.infra.db.repos.source_publication import SourceConflict
-from octop.infra.skills.presentation import apply_skill_presentation
+from octop.infra.skills.presentation import apply_skill_presentation, skill_display_fields
 from octop.infra.skills.skill_package_store import SkillPackageStore
 from octop.infra.users.capabilities import capability_records
 from octop.infra.users.employee_resources import MANAGEMENT_SKILLS
@@ -154,6 +154,7 @@ class NodeCapture:
                         "id": identity,
                         "slug": slug,
                         "name": summary.get("display_name") or summary["name"],
+                        **skill_display_fields(summary),
                         "description": metadata.get("description") or "",
                         "category": metadata.get("category") or "other",
                         "kind": kind,
@@ -184,7 +185,9 @@ class NodeCapture:
     async def capture(self, plan: dict[str, Any], node: str) -> dict[str, Any]:
         services = self.resources.services
         store = SkillPackageStore(
-            repo=services.skill_package_repo, root=services.paths.skill_packages_dir
+            repo=services.skill_package_repo,
+            market_repo=services.resource_market_repo,
+            root=services.paths.skill_packages_dir,
         )
         packages = {}
         for package, info in plan["packages"].items():
@@ -209,6 +212,7 @@ class NodeCapture:
                     "id": f"package:{package}:{slug}",
                     "slug": slug,
                     "name": item.get("display_name") or item["name"],
+                    **skill_display_fields(item),
                     "description": item.get("description") or "",
                     "category": item.get("category") or "other",
                     "kind": "package",
@@ -229,7 +233,7 @@ class NodeCapture:
             for agent_id, info in plan["experts"].items()
             if info["node"] == node
         }
-        return {"packages": packages, "experts": experts}
+        return {"packages": packages, "experts": experts, "skill_display_metadata": True}
 
 
 def merge(
@@ -292,6 +296,9 @@ def merge(
         raise denied("expert_skills_too_large")
     return {
         "format": "mosswork.source-resources.v3",
+        "skill_display_metadata": all(
+            part.get("skill_display_metadata") for part in parts.values()
+        ),
         "source_user_id": plan["user"],
         "catalog": {
             "experts": catalog_experts,

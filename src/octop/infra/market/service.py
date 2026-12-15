@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 from typing import Any, Literal
 
 from octop.infra.db.repos.resource_market import MarketConflict, MarketDependencyConflict
@@ -251,38 +252,13 @@ class ResourceMarket:
 
 
 def example_package(kind: Literal["skill", "expert"]) -> bytes:
-    """Small self-contained template; no model, tools, network or private data."""
-    slug = "inspection-checklist" if kind == "skill" else "inspection-assistant"
-    manifest: dict[str, Any] = {
-        "format": "mosswork.market.v1",
-        "kind": kind,
-        "slug": slug,
-        "name": slug,
-        "description": "Offline inspection checklist template",
-        "version": "1.0.0",
-        "changelog": "Initial release",
-        "license": "MIT",
-        "runtime": {"execution_targets": ["server", "desktop"], "platforms": ["any"]},
+    """Bundle the editable example and its offline authoring guide."""
+    root = Path(__file__).with_name("templates")
+    entries = ("SKILL.md",) if kind == "skill" else ("manifest.json", "SOUL.md")
+    files = {
+        name: (root / kind / name).read_bytes() for name in ("market.json", "README.md", *entries)
     }
-    files = {"market.json": json.dumps(manifest).encode()}
-    if kind == "skill":
-        files["SKILL.md"] = (
-            f"---\nname: {slug}\ndescription: Create an inspection checklist from user-provided data.\n---\n\n"
-            "Ask for the equipment and inspection scope. Produce a checklist. "
-            "Mark missing data as unknown. Do not claim to have queried a live system.\n"
-        ).encode()
-    else:
-        files["manifest.json"] = json.dumps(
-            {
-                "id": slug,
-                "label": {"zh": "巡检助手", "en": "Inspection Assistant"},
-                "prompt_files": ["SOUL.md"],
-            },
-            ensure_ascii=False,
-        ).encode()
-        files["SOUL.md"] = (
-            b"Create inspection plans from user-provided data. Ask for missing facts. Do not claim live system access.\n"
-        )
+    files["README.md"] += b"\n" + (root / "package-rules.md").read_bytes()
     return parse_package(_example_archive(files)).archive()
 
 

@@ -32,6 +32,11 @@ SKILL.md 示例：
 ---
 name: equipment-query
 description: 根据设备编号查询设备状态，在用户询问设备运行或巡检信息时使用。
+metadata:
+  mosswork:
+    label:
+      zh: 设备状态查询
+      en: Equipment Status Lookup
 ---
 
 # 设备状态查询
@@ -45,6 +50,10 @@ description: 根据设备编号查询设备状态，在用户询问设备运行�
 ```
 
 根目录布局要求 name 与 market.json 的 slug 一致，description 和正文非空。说明应交代触发场景、输入输出、脚本参数、附件位置、异常处理以及业务写入边界。
+
+资源市场的两份模板 ZIP 均带有中文 README.md，可直接导入为草稿。市场卡片使用 market.json 的 name，对话选择器优先使用技能自己的本地化 label 或展示名，调用使用目录 slug。已有市场安装缺少展示名且技能名称与标识相同时，按该技能安装版本的市场名称显示。
+
+需要通过 credential_http 访问业务系统时，在 SKILL.md 文件头的顶层 mosswork.credential_requirements 声明需求。每项填写技能内唯一的 id、现场凭据模板的 template_ref，以及布尔值 required。此处的 mosswork 与 metadata 同级。安装并挂载后，在专家的技能详情中绑定凭据。原版脚本访问 HTTPS 服务的声明见下方示例。
 
 ## 3. 专家目录与内容
 

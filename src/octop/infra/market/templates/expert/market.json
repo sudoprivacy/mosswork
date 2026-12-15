@@ -1,0 +1,20 @@
+{
+  "format": "mosswork.market.v1",
+  "kind": "expert",
+  "slug": "inspection-assistant",
+  "name": "巡检助手",
+  "description": "协助整理巡检范围、检查步骤和待补充信息。",
+  "version": "1.0.0",
+  "changelog": "首次发布。",
+  "license": "MIT",
+  "dependencies": [],
+  "runtime": {
+    "execution_targets": [
+      "server",
+      "desktop"
+    ],
+    "platforms": [
+      "any"
+    ]
+  }
+}
