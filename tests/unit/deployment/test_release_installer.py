@@ -66,9 +66,7 @@ if name == 'uname':
 elif name == 'id':
     print('0')
 elif name == 'docker':
-    if args[:2] == ['image', 'inspect']:
-        print('sha256:test')
-    elif args[:2] == ['image', 'load']:
+    if args[:2] == ['image', 'load']:
         if os.environ.get('INSTALLER_TEST_FAIL_LOAD') == '1':
             raise SystemExit('Image import failed')
         payload = pathlib.Path(args[args.index('--input') + 1])
@@ -144,21 +142,6 @@ def test_branch_artifact_runs_with_the_offline_installer(tmp_path, installer, mo
         (images / f"{app}.parts").write_text("2\n")
         (images / f"{app}.part000").write_bytes(b"docker image ")
         (images / f"{app}.part001").write_bytes(b"archive")
-    (images / "moss-server-linux-amd64-images.json").write_text(
-        json.dumps(
-            [
-                {
-                    "RepoTags": [
-                        f"moss-server:{TAG[1:]}",
-                        f"moss-enterprise:{TAG[1:]}",
-                        f"moss-server-im:{TAG[1:]}",
-                        "postgres:17.11-bookworm",
-                    ],
-                    "Id": "sha256:test",
-                }
-            ]
-        )
-    )
     exe = f"mosswork-company-windows-amd64-{TAG[1:]}.exe"
     dmg = f"mosswork-company-macos-arm64-{TAG[1:]}.dmg"
     (clients / exe).write_bytes(b"windows")
@@ -177,10 +160,7 @@ def test_branch_artifact_runs_with_the_offline_installer(tmp_path, installer, mo
             **os.environ,
             "RUNNER_TEMP": str(runner),
             "RELEASE_TAG": TAG,
-            "RELEASE_VERSION": TAG[1:],
             "IMAGE_ARCH": "amd64",
-            "GITHUB_SHA": "abcdef",
-            "GITHUB_RUN_ID": "123",
         },
         capture_output=True,
         text=True,
@@ -190,8 +170,31 @@ def test_branch_artifact_runs_with_the_offline_installer(tmp_path, installer, mo
         assert result.returncode and dmg in result.stderr
         return
     assert result.returncode == 0, result.stderr
-    for asset in (runner / "installer").iterdir():
-        asset.replace(downloads / asset.name)
+    expected_groups = {
+        "scripts": {"install-moss-server.sh", "SHA256SUMS.txt"},
+        "deploy": {DEPLOY},
+        "images": {f"{app}.part000", f"{app}.part001", f"{app}.parts"}
+        if mode == "split"
+        else {app},
+        "postgres": {postgres},
+        "clients": {CLIENT_UPDATES},
+    }
+    delivered = {}
+    for step in jobs["image"]["steps"]:
+        if step.get("uses") != "actions/upload-artifact@v4" or step.get("if") != assemble["if"]:
+            continue
+        artifact = step["with"]
+        group = artifact["name"].split("-")[2]
+        assert group not in delivered
+        files = set()
+        for pattern in artifact["path"].splitlines():
+            matches = list(runner.glob(pattern.removeprefix("${{ runner.temp }}/")))
+            assert matches, pattern
+            for path in matches:
+                shutil.copy2(path, downloads / path.name)
+                files.add(path.name)
+        delivered[group] = files
+    assert delivered == expected_groups
     sums = (downloads / "SHA256SUMS.txt").read_text().splitlines()
     assert {line.split("  ")[1] for line in sums} == {p.name for p in downloads.iterdir()} - {
         "SHA256SUMS.txt"
@@ -204,6 +207,17 @@ def test_branch_artifact_runs_with_the_offline_installer(tmp_path, installer, mo
     result = install("--offline")
     assert result.returncode == 0, result.stderr
     assert (tmp_path / "deployed.args").read_text().splitlines() == ["--version", TAG]
+
+    (downloads / postgres).unlink()
+    result = install("--offline", "--upgrade", "--install-dir", "/data/moss-server")
+    assert result.returncode == 0, result.stderr
+    assert (tmp_path / "deployed.args").read_text().splitlines() == [
+        "--version",
+        TAG,
+        "--upgrade",
+        "--install-dir",
+        "/data/moss-server",
+    ]
 
 
 @pytest.mark.parametrize("mode", ["online", "offline", "missing", "tampered"])
@@ -403,25 +417,3 @@ def test_offline_invalid_directory_does_not_fall_back_to_network(installer, argu
     result = run(*arguments)
     assert result.returncode != 0
     assert "directory" in result.stderr.lower()
-
-
-def test_selective_installer_ignores_unselected_components(installer, tmp_path):
-    downloads, _, run = installer
-    archive = downloads / CLIENT_UPDATES
-    with tarfile.open(archive, "w:gz") as bundle:
-        member = tarfile.TarInfo("moss-server/desktop-clients/update.exe")
-        member.size = 6
-        bundle.addfile(member, io.BytesIO(b"client"))
-    with (downloads / "SHA256SUMS.txt").open("a") as sums:
-        sums.write(f"{hashlib.sha256(archive.read_bytes()).hexdigest()}  {archive.name}\n")
-    image = next(downloads.glob("moss-server-images*"))
-    image.write_bytes(b"unused")
-    clients = run("--offline", "--clients-only")
-    assert clients.returncode == 0, clients.stderr
-    assert not (tmp_path / "loaded.txt").exists()
-    assert (tmp_path / "deployed.update").read_text().strip() == "client"
-    archive.unlink()
-    image.write_bytes(b"docker image archive")
-    services = run("--offline", "--service-only")
-    assert services.returncode == 0, services.stderr
-    assert (tmp_path / "loaded.txt").is_file()

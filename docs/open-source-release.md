@@ -24,9 +24,9 @@ Web、Control 和多台 Worker 的发行操作见[多机部署包的 GitHub 发�
 
 推送与 `pyproject.toml` 版本完全一致的 `v<version>` tag 后，`mosswork-release.yml` 自动构建并发布。当前版本对应 `v0.0.18`。手工运行正式发布流程时选择对应 tag。
 
-要从分支生成单机离线部署包，在 GitHub Actions 的 **mosswork release → Run workflow** 选择该分支，所有选项保持默认。在本次运行的 **Artifacts** 按需下载 `moss-server-{scripts,images,postgres,clients}-<tag>-linux-amd64-run-<运行编号>`，将所需 ZIP 解压到同一个目录。首次完整离线安装取齐四项，运行 `sudo bash install-moss-server.sh --offline`。
+要从分支生成单机离线部署包，在 GitHub Actions 的 **mosswork release → Run workflow** 选择该分支，所有选项保持默认。在本次运行的 **Artifacts** 按需下载 `moss-server-{scripts,deploy,images,postgres,clients}-<tag>-linux-amd64-run-<运行编号>`，将所需 ZIP 解压到同一个目录。首次完整离线安装取齐五项，运行 `sudo bash install-moss-server.sh --offline`。
 
-组件保留 7 天，脚本包提供该次构建的文件校验和及镜像 ID。每次 CI 构建 DMG 时，macOS 应用和 DMG 都使用 Developer ID 签名并经过 Apple 公证。通过 Gatekeeper 校验后才上传安装包。
+组件保留 7 天，scripts 包提供安装入口和该次构建的 SHA256SUMS.txt。每次 CI 构建 DMG 时，macOS 应用和 DMG 都使用 Developer ID 签名并经过 Apple 公证。通过 Gatekeeper 校验后才上传安装包。
 
 单独验证两个原生客户端时勾选 `qualify_clients_only`。构建使用 `deploy.sh` 的离线 Compose 包时勾选 `offline_bundle_only`。这些分支构建只上传 Actions 产物。
 

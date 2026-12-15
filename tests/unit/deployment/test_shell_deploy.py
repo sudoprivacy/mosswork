@@ -68,8 +68,6 @@ elif 'init' in args:
         *,
         failure="",
         upgrade=False,
-        mode=None,
-        client_manifest=None,
         directory=install,
         script=None,
         source=bundle,
@@ -86,23 +84,13 @@ elif 'init' in args:
                 "--install-dir",
                 str(directory),
             ]
-            if mode:
-                command.append(mode)
             if upgrade:
                 command.append("--upgrade")
             if bind is not None:
                 command.extend(["--bind", bind])
         return subprocess.run(
             command,
-            env={
-                **env,
-                "DEPLOY_TEST_FAILURE": failure,
-                **(
-                    {"MOSSWORK_INSTALL_CLIENT_CHECKSUMS": str(client_manifest)}
-                    if client_manifest
-                    else {}
-                ),
-            },
+            env={**env, "DEPLOY_TEST_FAILURE": failure},
             capture_output=True,
             text=True,
             timeout=30,
@@ -215,6 +203,35 @@ def test_upgrade_checks_database_and_only_commits_after_health(shell_deployment)
     assert sum("init" in call for call in calls()) == 1
 
 
+def test_upgrade_from_published_client_directory(shell_deployment, tmp_path):
+    install, run, calls = shell_deployment
+    assert run().returncode == 0
+    config = install / ".env"
+    with config.open("a") as stream:
+        stream.write("MOSSWORK_PACKAGED_CLIENT_SOURCE=desktop-clients/published-v0.0.3\n")
+    credentials = (install / "initial-admin.json").read_bytes()
+    clients = install / "data/desktop-clients"
+    previous = clients / "bundle-old"
+    previous.mkdir()
+    (clients / "published-v0.0.3").symlink_to(previous.name, target_is_directory=True)
+    for path in clients.glob("mosswork-company-*"):
+        path.rename(previous / path.name)
+        (tmp_path / "deployment/desktop-clients" / path.name).write_bytes(
+            b"rebuilt " + path.name.encode()
+        )
+
+    result = run(upgrade=True)
+    assert result.returncode == 0, result.stderr
+    assert (
+        "MOSSWORK_PACKAGED_CLIENT_SOURCE"
+        not in (install / "current/compose.release.yml").read_text()
+    )
+    for old in previous.iterdir():
+        assert (clients / old.name).read_bytes() == b"rebuilt " + old.read_bytes()
+    assert (install / "initial-admin.json").read_bytes() == credentials
+    assert sum("init" in call for call in calls()) == 1
+
+
 def test_missing_installer_stops_upgrade_before_service_shutdown(shell_deployment, tmp_path):
     install, run, calls = shell_deployment
     assert run().returncode == 0
@@ -310,58 +327,3 @@ def test_invalid_version_cannot_write_installation(shell_deployment, tag):
     install, run, _ = shell_deployment
     assert run(tag).returncode != 0
     assert not install.exists()
-
-
-def test_install_service_then_publish_clients_without_docker(shell_deployment, tmp_path):
-    install, run, calls = shell_deployment
-    source = tmp_path / "deployment/desktop-clients"
-    files = source.rename(source.with_name("saved-clients"))
-    fresh = run(mode="--service-only")
-    assert fresh.returncode == 0, fresh.stderr
-    target = install / "data/desktop-clients"
-    assert not list(target.iterdir())
-    config = (install / ".env").read_bytes()
-    deployed_calls = calls()
-    files.rename(source)
-    updated = run(mode="--clients-only")
-    assert updated.returncode == 0, updated.stderr
-    assert calls() == deployed_calls
-    assert (install / ".env").read_bytes() == config
-    assert len(list(target.glob("*.exe"))) == len(list(target.glob("*.dmg"))) == 1
-    mismatch = run("v0.0.4", mode="--clients-only")
-    assert mismatch.returncode != 0
-    assert calls() == deployed_calls
-
-
-def test_manifest_clients_select_complete_matching_build(shell_deployment, tmp_path):
-    import hashlib
-
-    install, run, calls = shell_deployment
-    source = tmp_path / "deployment/desktop-clients"
-    names = sorted(p.name for p in source.glob("*0.0.3.*"))
-    manifest = tmp_path / "CLIENT-SHA256.txt"
-
-    def manifest_for_source():
-        manifest.write_text(
-            "".join(
-                f"{hashlib.sha256((source / n).read_bytes()).hexdigest()}  {n}\n" for n in names
-            )
-        )
-
-    manifest_for_source()
-    assert run(mode="--service-only", client_manifest=manifest).returncode == 0
-    root = install / "data/desktop-clients/published-v0.0.3"
-    assert root.is_dir() and list(root.iterdir()) == []
-    deployed = calls()
-    result = run(mode="--clients-only", client_manifest=manifest)
-    assert result.returncode == 0, result.stderr
-    previous = root.readlink()
-    assert all((root / n).read_bytes() == (source / n).read_bytes() for n in names)
-    (source / names[0]).write_bytes(b"new signed bytes")
-    manifest_for_source()
-    (source / names[0]).write_bytes(b"wrong build")
-    assert run(mode="--clients-only", client_manifest=manifest).returncode != 0
-    assert root.readlink() == previous
-    assert calls() == deployed
-    assert run(mode="--service-only", upgrade=True, client_manifest=manifest).returncode == 0
-    assert list(root.iterdir()) == []

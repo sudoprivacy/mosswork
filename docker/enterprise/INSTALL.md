@@ -135,16 +135,12 @@ sudo bash /srv/moss-server-release/install-moss-server.sh \
   --offline-dir /srv/moss-server-release --version v0.0.7
 ```
 
-分支构建的脚本、业务镜像、PostgreSQL 镜像和客户端分别下载。将同一次运行所需的 ZIP 解压到同一目录后执行安装脚本。
+分支构建在同一次 Actions 运行中提供五个下载项。将所需 ZIP 解压到同一目录。scripts 含安装入口和 `SHA256SUMS.txt`，deploy 含部署配置，images 含三个业务镜像，postgres 含 PostgreSQL 镜像，clients 含 Windows 和 macOS 安装器。
 
-| 操作 | 所需组件 | 安装参数 |
+| 操作 | 所需下载项 | 安装参数 |
 | --- | --- | --- |
-| 完整首装 | scripts、images、postgres、clients | `--offline` |
-| 仅部署服务 | scripts、images、postgres | `--offline --service-only` |
-| 升级服务 | scripts、images；本机缺少清单指定的 PostgreSQL 镜像时另取 postgres | `--offline --service-only --upgrade` |
-| 补发同版本客户端 | scripts、clients | `--offline --clients-only` |
-
-已有安装请加 `--install-dir /实际安装目录`。仅更新客户端会校验两个原生安装器，在运行中的服务上发布，无需重启容器。仅部署服务时仍可通过网页使用。
+| 全新离线安装 | scripts、deploy、images、postgres、clients | `--offline` |
+| 升级现有安装 | scripts、deploy、images、clients。现场 Docker 缺少 Linux amd64 的 `postgres:17.11-bookworm` 镜像时还需下载 postgres | `--offline --upgrade --install-dir /实际安装目录` |
 
 `--offline` 表示使用当前工作目录，`--local-dir PATH` 与 `--offline-dir PATH` 等价。安装器直接读取本地文件，校验后导入镜像，不下载附件、不查询 GitHub 最新版本，也不会将大镜像包复制到临时目录。源文件会保留，缺文件或校验失败直接报错，不转为在线下载。源码脚本未指定版本时，只在目录内有唯一部署包时推断版本；有多个版本时必须传 `--version`。
 
