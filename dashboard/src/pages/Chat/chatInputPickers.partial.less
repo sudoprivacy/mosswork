@@ -903,24 +903,39 @@
 
 .plusMenuPopover {
   :global(.ant-popover-content),
+  :global(.mosswork-popover-content),
   :global(.ant-popover-inner),
-  :global(.ant-popover-inner-content) {
+  :global(.mosswork-popover-inner),
+  :global(.ant-popover-inner-content),
+  :global(.mosswork-popover-inner-content) {
     overflow: visible;
     height: auto;
   }
 
-  :global(.ant-popover-inner) {
+  :global(.ant-popover-inner),
+  :global(.mosswork-popover-inner) {
     padding: 0;
     background: transparent;
     box-shadow: none;
   }
+
+  /* The shared dark-theme rule fills popovers; only the two menus paint here. */
+  :global(html[data-theme]) & {
+    :global(.ant-popover-inner),
+    :global(.mosswork-popover-inner) {
+      background-color: transparent !important;
+    }
+  }
 }
 
 .plusFlyout {
+  display: flex;
+  align-items: flex-end;
+  gap: 6px;
   position: relative;
   width: max-content;
   min-width: 260px;
-  max-width: min(440px, calc(100vw - 32px));
+  max-width: calc(100vw - 32px);
 }
 
 .plusFlyoutMenu,
@@ -933,6 +948,8 @@
 }
 
 .plusFlyoutMenu {
+  align-self: flex-end;
+  flex: 0 0 auto;
   width: max-content;
   min-width: 260px;
   max-width: min(320px, calc(100vw - 32px));
@@ -941,6 +958,7 @@
 
 .plusFlyoutPanel,
 .plusFlyoutPanelInPlace {
+  align-self: flex-end;
   display: flex;
   flex-direction: column;
   width: max-content;
@@ -1018,10 +1036,8 @@
 }
 
 .plusFlyoutPanel {
-  position: absolute;
-  top: 0;
-  left: calc(100% + 16px);
-  max-width: calc(100vw - 48px);
+  max-width: calc(100vw - 308px);
+  max-height: min(60vh, 480px);
 }
 
 .plusFlyoutPanelInPlace {
@@ -1030,14 +1046,25 @@
 }
 
 .plusFlyoutPanelBody {
-  flex: 1 1 auto;
+  .shortcutPickerPanel {
+    width: min(420px, calc(100vw - 32px));
+    max-width: 100%;
+  }
+
+  .shortcutPickerPanel .skillPickerList {
+    min-height: 0;
+    max-height: none;
+    overflow-y: auto;
+  }
+
+  flex: 0 1 auto;
   min-height: 0;
   overflow: hidden;
   display: flex;
   flex-direction: column;
 
   > * {
-    flex: 1 1 auto;
+    flex: 0 1 auto;
     min-height: 0;
   }
 }

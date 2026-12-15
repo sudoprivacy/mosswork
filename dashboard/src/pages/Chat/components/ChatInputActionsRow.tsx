@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useNavigate } from "react-router-dom";
 import {
@@ -208,8 +208,6 @@ export default function ChatInputActionsRow({
   const remoteManaged = Boolean(agentId?.startsWith("bridge:"));
   const skillDisplayName = useSkillDisplayName();
   const actionsRowRef = useRef<HTMLDivElement | null>(null);
-  const [plusMenuEl, setPlusMenuEl] = useState<HTMLDivElement | null>(null);
-  const [plusMenuHeight, setPlusMenuHeight] = useState<number | null>(null);
   const [isCompact, setIsCompact] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState<"mode" | "model">("mode");
@@ -224,22 +222,6 @@ export default function ChatInputActionsRow({
   );
 
   const useCompactControls = isMobile || isCompact;
-
-  useLayoutEffect(() => {
-    if (!plusMenuEl || isMobile) {
-      setPlusMenuHeight(null);
-      return;
-    }
-    const sync = () => {
-      const next = Math.round(plusMenuEl.getBoundingClientRect().height);
-      if (next <= 0) return;
-      setPlusMenuHeight((prev) => (prev === next ? prev : next));
-    };
-    sync();
-    const observer = new ResizeObserver(sync);
-    observer.observe(plusMenuEl);
-    return () => observer.disconnect();
-  }, [plusMenuEl, isMobile]);
 
   useEffect(() => {
     if (isMobile) {
@@ -959,9 +941,7 @@ export default function ChatInputActionsRow({
           content={
             <div className={styles.plusFlyout}>
               {!isMobile || !compactPicker ? (
-                <div ref={setPlusMenuEl} className={styles.plusFlyoutMenu}>
-                  {renderPlusMenu()}
-                </div>
+                <div className={styles.plusFlyoutMenu}>{renderPlusMenu()}</div>
               ) : null}
               {compactPicker ? (
                 <div
@@ -969,11 +949,6 @@ export default function ChatInputActionsRow({
                     isMobile
                       ? styles.plusFlyoutPanelInPlace
                       : styles.plusFlyoutPanel
-                  }
-                  style={
-                    !isMobile && plusMenuHeight
-                      ? { maxHeight: plusMenuHeight }
-                      : undefined
                   }
                   data-testid="composer-plus-panel"
                 >
