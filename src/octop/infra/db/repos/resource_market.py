@@ -37,14 +37,28 @@ class ResourceMarketRepo:
     def expert_catalog(self) -> list[dict[str, Any]]:
         return self.catalog("expert")
 
-    def catalog(self, kind: str, *, offset: int = 0, limit: int = 60) -> list[dict[str, Any]]:
+    def catalog(
+        self, kind: str, *, offset: int = 0, limit: int = 60, query: str = ""
+    ) -> list[dict[str, Any]]:
+        search = ""
+        params: list[Any] = [kind]
+        if query.strip():
+            term = query.strip().replace("!", "!!").replace("%", "!%").replace("_", "!_")
+            search = (
+                "AND (LOWER(r.name) LIKE LOWER(?) ESCAPE '!' "
+                "OR LOWER(r.description) LIKE LOWER(?) ESCAPE '!' "
+                "OR LOWER(r.slug) LIKE LOWER(?) ESCAPE '!') "
+            )
+            params.extend([f"%{term}%"] * 3)
         with self.db.connect() as conn:
             rows = conn.execute(
                 "SELECT v.* FROM market_versions v JOIN market_resources r "
                 "ON r.resource_id=v.resource_id WHERE r.kind=? AND r.listed=1 "
-                "AND r.recommended_version_id=v.version_id ORDER BY v.published_at DESC, v.version_id "
+                "AND r.recommended_version_id=v.version_id "
+                + search
+                + "ORDER BY v.published_at DESC, v.version_id "
                 "LIMIT ? OFFSET ?",
-                (kind, limit, offset),
+                (*params, limit, offset),
             ).fetchall()
         return [dict(row) for row in rows]
 

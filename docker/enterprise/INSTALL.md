@@ -49,7 +49,18 @@ curl -fsSL https://github.com/sudoprivacy/mosswork/releases/latest/download/inst
 sudo cat /opt/moss-server/initial-admin.json
 ```
 
-Enterprise 随部署默认启动，端口为 8780。内网 HTTP 首装可传入 `--bind 192.168.1.10`，将示例 IP 换成浏览器可达的服务器私网 IPv4 地址。安装器用这个地址生成 moss-server 登录地址和 Enterprise 回调地址。在 `0.0.0.0` 上监听时，需在部署包的 `.env` 设置 `MOSSWORK_ENTERPRISE_LAN_HOST` 为服务器的内网 IP。通过 HTTPS 访问时，在 `.env` 设置 `MOSSWORK_ENTERPRISE_ORIGIN` 和 `MOSSWORK_COMPANY_URL` 为浏览器可达的控制台及 moss-server 地址。已有实例修改安装目录的 `.env` 后执行 `start.sh`。备份时保留 `.env`、共享 PostgreSQL 数据和 Compose 的 `enterprise_workspaces` 卷。
+### Enterprise 统一登录
+
+Enterprise 默认端口为 8780。浏览器从 Enterprise 跳到 moss-server 授权，再返回 Enterprise 的 `/auth/callback`。两个地址都需要浏览器可达。安装器生成密钥，回调由两个服务按同一规则生成。
+
+| 访问方式 | 最少配置 |
+| --- | --- |
+| 内网 HTTP 首装 | 传入 `--bind 192.168.1.10`，替换为本机私网 IPv4 地址。监听 `0.0.0.0` 时在 `.env` 设置 `MOSSWORK_ENTERPRISE_LAN_HOST=192.168.1.10`。 |
+| 同一主机 HTTPS | 设置 `MOSSWORK_COMPANY_URL=https://ai.example.com`，控制台默认使用 `https://ai.example.com:8780`。 |
+| 反向代理对外端口与映射端口不同 | 在同主机配置上增加 `MOSSWORK_ENTERPRISE_PORT=18780` 和 `MOSSWORK_ENTERPRISE_PUBLIC_PORT=8780`，代理将 HTTPS 8780 转到 HTTP 18780。 |
+| 独立域名 | 设置 `MOSSWORK_COMPANY_URL` 和 `MOSSWORK_ENTERPRISE_ORIGIN=https://console.example.com`。后者覆盖自动推导的地址。 |
+
+HTTPS 需要自行配置证书和反向代理。代理与服务同机、两个入口都经代理时可设置 `MOSSWORK_BIND_ADDRESS=127.0.0.1`。换域名或 IP 后更新安装目录的 `.env` 和代理，清除失效的 `MOSSWORK_ENTERPRISE_CALLBACK`、`MOSSWORK_ENTERPRISE_ORIGIN` 和 `MOSSWORK_ENTERPRISE_LAN_HOST` 覆盖项，执行 `start.sh`。升级保留这些设置。备份时保留 `.env`、共享 PostgreSQL 数据和 Compose 的 `enterprise_workspaces` 卷。
 
 打开 `http://服务器IP:8088` 登录，修改初始密码、配置模型并给员工授权。外网访问应配置受信任的 HTTPS 入口；使用反向代理时可绑定 `127.0.0.1`。数据库和通信端口不对宿主开放。应用会挂载本机 Docker socket，以创建隔离工作区。
 

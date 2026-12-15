@@ -5,10 +5,15 @@ from hashlib import sha256
 from .identity import ServiceError, bridge
 
 
-def catalog(actor, refs=(), *, include_tool_schemas=False):
+def catalog(actor, refs=(), *, include_tool_schemas=False, category="all"):
     result = bridge(
         "resource-choices",
-        {"user_id": actor.id, "refs": list(refs), "include_tool_schemas": include_tool_schemas},
+        {
+            "user_id": actor.id,
+            "refs": list(refs),
+            "include_tool_schemas": include_tool_schemas,
+            "category": category,
+        },
     )
     result["items"] = sorted(
         result["items"],
@@ -53,7 +58,7 @@ def fill_tool_definitions(caps, items):
 def resolve_choices(actor, refs, *, for_runtime=False, legacy_tools=()):
     if not refs and not legacy_tools:
         return []
-    response = catalog(actor, refs, include_tool_schemas=for_runtime)
+    response = catalog(actor, refs, include_tool_schemas=for_runtime, category="resolve")
     if legacy_tools:
         fill_tool_definitions(legacy_tools, response["items"])
     available = {c["ref"]: c for c in response["items"]}

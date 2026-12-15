@@ -185,6 +185,24 @@ def test_first_install_persists_lan_host(shell_deployment, bind, configured, exp
     )
 
 
+def test_https_proxy_upgrade_retains_public_port(shell_deployment):
+    install, run, _ = shell_deployment
+    install.mkdir(parents=True)
+    env = install / ".env"
+    env.write_text(
+        "MOSSWORK_COMPANY_URL=https://login.example.test/\n"
+        "MOSSWORK_ENTERPRISE_PORT=18780\n"
+        "MOSSWORK_ENTERPRISE_PUBLIC_PORT=8780\n"
+    )
+    assert run(bind="10.0.0.4").returncode == 0
+    assert run("v0.0.4", upgrade=True).returncode == 0
+    config = env.read_text()
+    assert "MOSSWORK_COMPANY_URL=https://login.example.test/\n" in config
+    assert "MOSSWORK_ENTERPRISE_PUBLIC_PORT=8780\n" in config
+    assert "MOSSWORK_ENTERPRISE_PORT=18780\n" in config
+    assert "MOSSWORK_ENTERPRISE_LAN_HOST=" not in config
+
+
 def test_upgrade_checks_database_and_only_commits_after_health(shell_deployment):
     install, run, calls = shell_deployment
     assert run().returncode == 0

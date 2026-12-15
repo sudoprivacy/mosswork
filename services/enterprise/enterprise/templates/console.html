@@ -1,4 +1,8 @@
-{% extends 'base.html' %}{% load static %}{% block head %}{% if area == 'resources' %}<link rel="stylesheet" href="{% static 'skill-catalog.css' %}">{% if category == 'skill' %}<script type="module" src="{% static 'run-chat/skills.js' %}"></script>{% else %}<script type="module" src="{% static 'run-chat/resources.js' %}"></script>{% endif %}{% endif %}{% if area == 'create' %}<link rel="stylesheet" href="{% static 'skill-catalog.css' %}"><script type="module" src="{% static 'run-chat/bindings.js' %}"></script>{% endif %}{% endblock %}{% block page %}
+{% extends 'base.html' %}{% load static %}{% block head %}
+{% if area == 'resources' or area == 'create' %}
+<link rel="stylesheet" href="{% static 'skill-catalog.css' %}">
+<script type="module" src="{% static 'catalog-loader.js' %}"></script>
+{% endif %}{% endblock %}{% block page %}
 <header class="page-head"><div><h1>{{ title }}</h1></div>{% if area == 'agents' or area == 'overview' %}{% if actor.admin or actor.manager %}<div class="head-actions"><a class="btn" href="/console/native">从 moss-server 导入</a><a class="btn primary" href="/console/create">＋ 创建 Agent</a></div>{% endif %}{% endif %}</header>
 {% if area == 'overview' %}
 <div class="metrics"><div class="metric"><div class="metric-label">可见 Agent</div><div class="metric-value">{{ count }}</div></div><div class="metric"><div class="metric-label">已发布</div><div class="metric-value">{{ published }}</div></div><div class="metric"><div class="metric-label">会话总数</div><div class="metric-value">{{ run_count }}</div></div></div>
@@ -9,6 +13,7 @@
 {% elif area == 'runs' %}{% include 'runs.html' %}
 {% elif area == 'resources' %}
 <nav class="tabs" aria-label="资源类型"><a class="tab {% if category == 'skill' %}active{% endif %}" href="?category=skill">技能</a><a class="tab {% if category == 'expert' %}active{% endif %}" href="?category=expert">专家</a><a class="tab {% if category == 'connector' %}active{% endif %}" href="?category=connector">连接器</a></nav>
+<p id="catalog-status" role="status">正在加载资源…</p>
 {% if category == 'skill' %}{% include 'skills_page.html' %}{% else %}{% include 'source_catalog.html' %}{% endif %}
 {% elif area == 'credentials' %}{% include 'connector_keys.html' %}
 {% elif area == 'models' %}{% if actor.admin %}<a class="btn" href="{{ server_url }}/admin/models" target="_blank" rel="noopener">配置模型和 API Key</a>{% endif %}<section class="card"><h2>可用模型</h2>{% for ref in catalog.models %}<div class="row"><code>{{ ref }}</code></div>{% empty %}<p class="blank">当前账号尚未分配模型</p>{% endfor %}<p>Token 额度 · {{ catalog.quota|default_if_none:"未设置" }}</p></section>

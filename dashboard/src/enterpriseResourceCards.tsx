@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { createRoot } from "react-dom/client";
-import { ResourceIcon } from "./enterpriseSkillCatalog";
+import { ResourceIcon, useMarketPage } from "./enterpriseSkillCatalog";
 import { Bot, Cable } from "lucide-react";
 import { getConnectorLogo } from "./assets/connectors";
 import zh from "./locales/zh.json";
@@ -31,7 +31,8 @@ type Catalog = {
 
 function ResourceCards({ data }: { data: Catalog }) {
   const connector = data.category === "connector";
-  const [section, setSection] = useState(connector ? "内置连接器" : "全部专家");
+  const [section, setSection] = useState(connector ? "内置连接器" : "本地专家");
+  const [page, setPage] = useState(1);
   const [query, setQuery] = useState("");
   const [group, setGroup] = useState("");
   const [limit, setLimit] = useState(18);
@@ -46,17 +47,21 @@ function ResourceCards({ data }: { data: Catalog }) {
   const groups = Array.from(new Set(data.items.map((i) => i.group)));
   const tabs = connector
     ? ["内置连接器", "已配置实例"]
-    : ["全部专家", ...groups];
+    : ["本地专家", ...groups, "资源市场"];
+  const remote = section === "资源市场";
+  const market = useMarketPage(remote, page, query, "expert");
   const source = section === "内置连接器" ? catalog : data.items;
-  const rows = source.filter(
-    (i) =>
-      (!connector && section !== "全部专家" ? i.group === section : true) &&
-      (!group || i.group === group) &&
-      [i.name, i.group, i.description, ...(i.tools || [])]
-        .join(" ")
-        .toLowerCase()
-        .includes(query.trim().toLowerCase()),
-  );
+  const rows: Item[] = remote
+    ? market?.items ?? []
+    : source.filter(
+        (i) =>
+          (!connector && section !== "本地专家" ? i.group === section : true) &&
+          (!group || i.group === group) &&
+          [i.name, i.group, i.description, ...(i.tools || [])]
+            .join(" ")
+            .toLowerCase()
+            .includes(query.trim().toLowerCase()),
+      );
   return (
     <>
       <div
@@ -70,6 +75,7 @@ function ResourceCards({ data }: { data: Catalog }) {
             aria-pressed={tab === section}
             onClick={() => {
               setSection(tab);
+              setPage(1);
               setGroup("");
               setQuery("");
               setLimit(18);
@@ -86,7 +92,9 @@ function ResourceCards({ data }: { data: Catalog }) {
           aria-label={connector ? "搜索连接器" : "搜索专家"}
           placeholder={connector ? "搜索连接器或工具" : "搜索专家名称或说明"}
           value={query}
+          maxLength={200}
           onChange={(e) => {
+            setPage(1);
             setQuery(e.target.value);
             setLimit(18);
           }}
@@ -107,7 +115,9 @@ function ResourceCards({ data }: { data: Catalog }) {
             ))}
           </select>
         )}
-        <span className="skill-count">共 {rows.length} 项</span>
+        <span className="skill-count">
+          {remote ? "本页" : "共"} {rows.length} 项
+        </span>
       </div>
       <div className="skill-grid">
         {rows.slice(0, limit).map((i) => {
@@ -156,8 +166,31 @@ function ResourceCards({ data }: { data: Catalog }) {
           );
         })}
       </div>
-      {!rows.length && (
-        <p className="blank">{query ? "暂无匹配资源" : "暂无资源"}</p>
+      {remote && (!market || market.error) ? (
+        <p role="status">{market?.error || "正在加载资源市场…"}</p>
+      ) : (
+        !rows.length && (
+          <p className="blank">{query ? "暂无匹配资源" : "暂无资源"}</p>
+        )
+      )}
+      {remote && (page > 1 || market?.more) && (
+        <nav className="resource-pages" aria-label="专家分页">
+          <button
+            className="btn small"
+            disabled={page === 1}
+            onClick={() => setPage(page - 1)}
+          >
+            上一页
+          </button>
+          <span>第 {page} 页</span>
+          <button
+            className="btn small"
+            disabled={!market?.more}
+            onClick={() => setPage(page + 1)}
+          >
+            下一页
+          </button>
+        </nav>
       )}
       {limit < rows.length && (
         <button

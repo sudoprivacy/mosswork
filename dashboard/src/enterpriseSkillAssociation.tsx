@@ -2,6 +2,7 @@ import { useState } from "react";
 import {
   Categories,
   matchesCategory,
+  useMarketPage,
   SkillSourceBadge,
   sourceLabel,
   type Skill,
@@ -15,21 +16,26 @@ export function SkillAssociation({
 }: {
   items: Skill[];
   selected: string[];
-  onApply: (refs: string[]) => void;
+  onApply: (refs: string[], added?: Skill) => void;
 }) {
   const [tab, setTab] = useState<SkillTab>("installed");
   const [query, setQuery] = useState("");
   const [limit, setLimit] = useState(24);
+  const [page, setPage] = useState(1);
+  const market = useMarketPage(tab === "market", page, query);
   const chosen = new Set(selected);
-  const rows = items.filter(
-    (s) =>
-      (matchesCategory(s, tab, chosen) ||
-        (tab === "installed" &&
-          /^(workspace-skill|expert-skill)\//.test(s.ref))) &&
-      (s.name + " " + sourceLabel(s))
-        .toLowerCase()
-        .includes(query.trim().toLowerCase()),
-  );
+  const rows =
+    tab === "market"
+      ? market?.items ?? []
+      : items.filter(
+          (s) =>
+            (matchesCategory(s, tab, chosen) ||
+              (tab === "installed" &&
+                /^(workspace-skill|expert-skill)\//.test(s.ref))) &&
+            (s.name + " " + sourceLabel(s))
+              .toLowerCase()
+              .includes(query.trim().toLowerCase()),
+        );
   return (
     <section className="skill-picker" aria-label="关联技能">
       <div className="skill-header">
@@ -40,6 +46,7 @@ export function SkillAssociation({
         tab={tab}
         change={(t) => {
           setTab(t);
+          setPage(1);
           setQuery("");
           setLimit(24);
         }}
@@ -49,9 +56,11 @@ export function SkillAssociation({
         className="field"
         aria-label="搜索关联技能"
         placeholder="搜索技能或来源"
+        maxLength={200}
         value={query}
         onChange={(e) => {
           setQuery(e.target.value);
+          setPage(1);
           setLimit(24);
         }}
         onKeyDown={(e) => {
@@ -69,6 +78,7 @@ export function SkillAssociation({
                   e.target.checked
                     ? [...selected, s.ref]
                     : selected.filter((ref) => ref !== s.ref),
+                  e.target.checked ? s : undefined,
                 )
               }
             />
@@ -76,14 +86,18 @@ export function SkillAssociation({
             <SkillSourceBadge skill={s} />
           </label>
         ))}
-        {!rows.length && (
-          <p className="blank">
-            {query
-              ? "暂无匹配技能"
-              : tab === "installed"
-              ? "暂无已选或专家工作区技能"
-              : "此分类暂无技能"}
-          </p>
+        {tab === "market" && (!market || market.error) ? (
+          <p role="status">{market?.error || "正在加载资源市场…"}</p>
+        ) : (
+          !rows.length && (
+            <p className="blank">
+              {query
+                ? "暂无匹配技能"
+                : tab === "installed"
+                ? "暂无已选或专家工作区技能"
+                : "此分类暂无技能"}
+            </p>
+          )
         )}
         {rows.length > limit && (
           <button
@@ -95,6 +109,27 @@ export function SkillAssociation({
           </button>
         )}
       </div>
+      {tab === "market" && (page > 1 || market?.more) && (
+        <nav className="resource-pages" aria-label="关联技能分页">
+          <button
+            type="button"
+            className="btn small"
+            disabled={page === 1}
+            onClick={() => setPage(page - 1)}
+          >
+            上一页
+          </button>
+          <span>第 {page} 页</span>
+          <button
+            type="button"
+            className="btn small"
+            disabled={!market?.more}
+            onClick={() => setPage(page + 1)}
+          >
+            下一页
+          </button>
+        </nav>
+      )}
     </section>
   );
 }

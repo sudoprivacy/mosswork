@@ -17,6 +17,7 @@ from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from pydantic import BaseModel
 
 from octop.api.deps import _decode, current_user, get_server
+from octop.config import enterprise_origin
 from octop.infra.auth.tokens import session_id
 from octop.infra.users.identity import User
 from octop.infra.utils.asyncio import offload
@@ -30,6 +31,17 @@ NOSTORE = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"}
 
 def callback_url() -> str:
     uri = os.getenv("MOSSWORK_ENTERPRISE_CALLBACK", "")
+    if not uri and os.getenv("MOSSWORK_ENTERPRISE_PUBLIC_PORT"):
+        try:
+            origin = enterprise_origin(
+                os.getenv("MOSSWORK_ENTERPRISE_ORIGIN", ""),
+                os.getenv("MOSSWORK_COMPANY_URL") or "http://localhost",
+                os.environ["MOSSWORK_ENTERPRISE_PUBLIC_PORT"],
+                os.getenv("MOSSWORK_ENTERPRISE_LAN_HOST", ""),
+            )
+        except ValueError as exc:
+            raise HTTPException(503, "Enterprise callback is not configured") from exc
+        uri = origin + "/auth/callback"
     parsed = urlsplit(uri)
     if (
         not parsed.hostname

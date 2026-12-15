@@ -5,6 +5,9 @@ import {
   Categories,
   ResourceIcon,
   matchesCategory,
+  pageSize,
+  useMarketPage,
+  useExtraResources,
   skillTabs,
   SkillSourceBadge,
   sourceLabel,
@@ -28,7 +31,6 @@ const data: {
 const api = data.agent ? "/api/agents/" + data.agent + "/" : "/api/resources/";
 const selected = new Set(data.selected);
 const params = new URLSearchParams(location.search);
-const pageSize = 18;
 async function post<T>(
   path: string,
   fields: Record<string, string>,
@@ -177,6 +179,16 @@ function InstallSkill({
   );
 }
 function Skills() {
+  const workspace = useExtraResources<Skill>("workspace");
+  const local = Array.from(
+    new Map(
+      [
+        ...data.items,
+        ...workspace.items.filter((i) => i.ref.startsWith("workspace-skill/")),
+      ].map((i) => [i.ref, i]),
+    ).values(),
+  );
+  if (!data.agent) workspace.items.forEach((i) => selected.add(i.ref));
   const [tab, setTab] = useState<SkillTab>(
     skillTabs.find((t) => t.key === params.get("section"))?.key || "installed",
   );
@@ -241,18 +253,26 @@ function Skills() {
       setBusy(false);
     }
   }
-  const rows = data.items.filter(
-    (s) =>
-      (editor === "import"
-        ? !s.missing &&
-          !selected.has(s.ref) &&
-          /^(workspace-skill|expert-skill|package)\//.test(s.ref)
-        : matchesCategory(s, tab, selected)) &&
-      [s.name, s.description, s.slug, sourceLabel(s)]
-        .join(" ")
-        .toLowerCase()
-        .includes(query.trim().toLowerCase()),
-  );
+  const market = useMarketPage(tab === "market", page, query);
+  const rows =
+    tab === "market"
+      ? market?.items ?? []
+      : local.filter(
+          (s) =>
+            (editor === "import"
+              ? !s.missing &&
+                !selected.has(s.ref) &&
+                /^(workspace-skill|expert-skill|package)\//.test(s.ref)
+              : matchesCategory(s, tab, selected)) &&
+            [s.name, s.description, s.slug, sourceLabel(s)]
+              .join(" ")
+              .toLowerCase()
+              .includes(query.trim().toLowerCase()),
+        );
+  const visible =
+    tab === "market"
+      ? rows
+      : rows.slice((page - 1) * pageSize, page * pageSize);
   function actions(s: Skill) {
     return (
       <div className="skill-actions">
@@ -288,6 +308,7 @@ function Skills() {
   return (
     <>
       <Categories tab={tab} change={navigate} />
+      {tab === "installed" && workspace.button}
       {notice && (
         <p role="status" className="skill-notice">
           {notice}
@@ -376,6 +397,7 @@ function Skills() {
           aria-label="搜索技能"
           value={query}
           placeholder="搜索技能或来源"
+          maxLength={200}
           onChange={(e) => {
             setQuery(e.target.value);
             setPage(1);
@@ -427,9 +449,12 @@ function Skills() {
         </div>
       </div>
       <p className="skill-count">
-        {editor === "import" ? "可关联" : "共"} {rows.length} 个技能
+        {tab === "market" ? "本页" : editor === "import" ? "可关联" : "共"}{" "}
+        {rows.length} 个技能
       </p>
-      {!rows.length ? (
+      {tab === "market" && (!market || market.error) ? (
+        <p role="status">{market?.error || "正在加载资源市场…"}</p>
+      ) : !rows.length ? (
         <p className="blank">{query ? "暂无匹配技能" : "暂无技能"}</p>
       ) : view === "table" ? (
         <table className="skill-record">
@@ -441,7 +466,7 @@ function Skills() {
             </tr>
           </thead>
           <tbody>
-            {rows.slice((page - 1) * pageSize, page * pageSize).map((s) => (
+            {visible.map((s) => (
               <tr key={s.ref}>
                 <td>
                   {s.name}{" "}
@@ -459,7 +484,7 @@ function Skills() {
         </table>
       ) : (
         <div className="skill-grid">
-          {rows.slice((page - 1) * pageSize, page * pageSize).map((s) => (
+          {visible.map((s) => (
             <article className="skill-card" key={s.ref}>
               <div className="resource-head">
                 <ResourceIcon src={s.icon_url}>
@@ -485,7 +510,9 @@ function Skills() {
           ))}
         </div>
       )}
-      {rows.length > pageSize && (
+      {(tab === "market"
+        ? page > 1 || market?.more
+        : rows.length > pageSize) && (
         <nav className="resource-pages" aria-label="技能列表分页">
           <button
             className="btn small"
@@ -498,11 +525,15 @@ function Skills() {
             上一页
           </button>
           <span>
-            {page} / {Math.ceil(rows.length / pageSize)}
+            {tab === "market"
+              ? `第 ${page} 页`
+              : `${page} / ${Math.ceil(rows.length / pageSize)}`}
           </span>
           <button
             className="btn small"
-            disabled={page * pageSize >= rows.length}
+            disabled={
+              tab === "market" ? !market?.more : page * pageSize >= rows.length
+            }
             onClick={() => {
               setPage(page + 1);
               root.scrollIntoView();

@@ -1,5 +1,6 @@
 import uuid
 from unittest.mock import patch
+from urllib.parse import parse_qs, urlsplit
 
 from django.test import Client, TestCase
 
@@ -44,6 +45,43 @@ class ConsoleFlow(TestCase):
         session = self.client.session
         session["moss_id"] = actor.id
         session.save()
+
+    def test_switch_accounts_preserves_authorization_request(self):
+        with self.settings(
+            MOSS_LOGIN_URL="https://login.example.test",
+            MOSS_OAUTH_SECRET="s" * 48,
+            ORIGIN="https://console.example.test",
+        ):
+            self.assertEqual(
+                urlsplit(self.client.get("/auth/login").url).path, "/enterprise-oauth/authorize"
+            )
+            self.assertEqual(self.client.get("/auth/login?prompt=login").status_code, 302)
+            self.client.post("/auth/logout")
+            self.assertNotIn("moss_id", self.client.session)
+            url = urlsplit(self.client.get("/auth/login").url)
+            self.assertEqual((url.netloc, url.path), ("login.example.test", "/login"))
+            target = urlsplit(parse_qs(url.query)["return_to"][0])
+            self.assertEqual(target.path, "/enterprise-oauth/authorize")
+            params = parse_qs(target.query)
+            self.assertEqual(params["redirect_uri"], ["https://console.example.test/auth/callback"])
+            self.assertIn("code_challenge", params)
+            self.assertIn("state", params)
+
+    def test_catalog_loads_after_form_and_requires_management(self):
+        with patch("enterprise.catalog.bridge", return_value={"items": []}) as choices:
+            for path in ["/console/create", "/console/resources", f"/agents/{self.agent.pk}"]:
+                self.assertContains(self.client.get(path), "catalog-loader.js")
+            choices.assert_not_called()
+            self.assertEqual(self.client.get("/console/create?catalog=1").json()["items"], [])
+            self.assertEqual(choices.call_args.args[1]["category"], "picker")
+            self.assertEqual(self.client.get("/console/resources?catalog=1").json()["items"], [])
+            self.assertEqual(choices.call_args.args[1]["category"], "skill")
+        path = "/api/resources/market?offset=18&q=demo"
+        with patch("enterprise.views.bridge", return_value={"items": [], "more": False}) as bridge:
+            self.assertFalse(self.client.get(path).json()["more"])
+            self.assertEqual(bridge.call_args.args[1]["offset"], 18)
+            self.login(EMPLOYEE)
+            self.assertEqual(self.client.get(path).status_code, 403)
 
     def change(self, action, **data):
         self.agent.refresh_from_db()

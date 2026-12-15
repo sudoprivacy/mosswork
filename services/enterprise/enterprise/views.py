@@ -64,7 +64,7 @@ def ready(request):
 @require_GET
 def home(request):
     if not request.session.get("moss_id"):
-        return render(request, "login.html")
+        return render(request, "login.html", {"moss_login": settings.MOSS_LOGIN_URL})
     return page(request, "overview")
 
 
@@ -155,10 +155,14 @@ def page(request, area):
             window = window.filter(status=status)
         ctx["runs"] = window[:100]
     elif area in {"resources", "create"}:
-        ctx["source_catalog"] = catalog.catalog(actor)
+        section = request.GET.get("category", "skill")
+        ctx["category"] = section if section in {"skill", "expert", "connector"} else "skill"
+        if request.GET.get("catalog") != "1":
+            return render(request, "console.html", ctx)
+        if area == "create":
+            return picker_data(actor)
+        ctx["source_catalog"] = catalog.catalog(actor, category=ctx["category"])
         if area == "resources":
-            section = request.GET.get("category", "skill")
-            ctx["category"] = section if section in {"skill", "expert", "connector"} else "skill"
             items = ctx["source_catalog"]["items"]
             if ctx["category"] == "skill":
                 skills = [c for c in items if c["kind"] == "skill"]
@@ -170,6 +174,7 @@ def page(request, area):
                         if c["ref"].startswith(("package/", "workspace-skill/"))
                     ],
                 }
+                return JsonResponse(ctx["skill_catalog"], json_dumps_params={"ensure_ascii": False})
             else:
                 entries = [c for c in items if c["kind"] == ctx["category"]]
                 source = {"category": ctx["category"], "items": entries}
@@ -180,7 +185,7 @@ def page(request, area):
                     for entry in entries:
                         entry["tools"] = [tools[r] for r in entry.get("members", []) if r in tools]
                     source["unavailable"] = ctx["source_catalog"].get("unavailable", [])
-                ctx["source_cards"] = source
+                return JsonResponse(source, json_dumps_params={"ensure_ascii": False})
     elif area == "credentials":
         ctx["credential_catalog"] = bridge("credentials", {"user_id": actor.id})
     elif area == "models":
@@ -188,6 +193,56 @@ def page(request, area):
     elif area == "audit":
         ctx["audits"] = Audit.objects.order_by("-id")[:150]
     return render(request, "console.html", ctx)
+
+
+def picker_data(actor, refs=()):
+    source = catalog.catalog(
+        actor,
+        [r for r in refs if r.startswith(("market-", "connector/", "tool/"))],
+        category="picker",
+    )
+    return JsonResponse(
+        {key: source.get(key, []) for key in ("items", "unavailable", "unavailable_experts")},
+        json_dumps_params={"ensure_ascii": False},
+    )
+
+
+@protected
+@require_GET
+def extra_resources(request, category):
+    management(request.actor)
+    result = catalog.catalog(request.actor, category=category)
+    return JsonResponse(
+        {key: result.get(key, []) for key in ("items", "unavailable", "unavailable_experts")},
+        json_dumps_params={"ensure_ascii": False},
+    )
+
+
+@protected
+@require_GET
+def market_page(request):
+    management(request.actor)
+    offset = request.GET.get("offset", "0")
+    query = request.GET.get("q", "")
+    kind = request.GET.get("kind", "skill")
+    if (
+        kind not in {"skill", "expert"}
+        or not offset.isdecimal()
+        or len(offset) > 8
+        or len(query) > 200
+    ):
+        raise ServiceError("分页参数或搜索词无效。", 400)
+    result = bridge(
+        "resource-choices",
+        {
+            "user_id": request.actor.id,
+            "category": "market",
+            "kind": kind,
+            "offset": int(offset),
+            "query": query,
+        },
+    )
+    return JsonResponse(result, json_dumps_params={"ensure_ascii": False})
 
 
 @protected
@@ -217,15 +272,18 @@ def detail(request, pk):
     except ServiceError:
         pass
     if manager:
-        if tab in {"config", "capabilities"} and not agent.archived:
-            ctx["source_catalog"] = catalog.catalog(actor)
+        if tab == "config" and not agent.archived and request.GET.get("catalog") == "1":
+            return picker_data(actor, agent.draft.get("resource_refs", []))
+        if tab == "capabilities" and not agent.archived:
+            refs = agent.draft.get("resource_refs", [])
+            ctx["source_catalog"] = catalog.catalog(
+                actor, [r for r in refs if r.startswith("market-skill/")], category="skill"
+            )
             available = {c["ref"] for c in ctx["source_catalog"]["items"]}
             ctx["missing_refs"] = [
                 r for r in agent.draft.get("resource_refs", []) if r not in available
             ]
-        if tab == "capabilities" and not agent.archived:
             choices = ctx["source_catalog"]["items"]
-            refs = agent.draft.get("resource_refs", [])
             skills = [c for c in choices if c["kind"] == "skill"]
             labels = dict(zip(refs, agent.draft.get("resource_labels", [])))
             skills.extend(

@@ -38,6 +38,10 @@ def desktop_company_url() -> str:
     raw = os.environ.get("MOSSWORK_COMPANY_URL", "").strip()
     if not raw:
         return ""
+    return _http_origin(raw, "MOSSWORK_COMPANY_URL")
+
+
+def _http_origin(raw: str, name: str) -> str:
     if re.fullmatch(r"https?://(?:[A-Za-z0-9._-]+|\[[A-Fa-f0-9:.]+\])(?::[0-9]+)?/?", raw):
         try:
             origin = urlparse(raw)
@@ -45,7 +49,27 @@ def desktop_company_url() -> str:
                 return raw.removesuffix("/")
         except ValueError:
             pass
-    raise ValueError("MOSSWORK_COMPANY_URL requires an HTTP(S) origin without credentials or path")
+    raise ValueError(f"{name} requires an HTTP(S) origin without credentials or path")
+
+
+def enterprise_origin(origin: str, login_url: str, port: str, lan_host: str) -> str:
+    """Resolve the console origin from deployment settings shared by both OAuth endpoints."""
+    if origin:
+        return _http_origin(origin, "MOSSWORK_ENTERPRISE_ORIGIN")
+    if lan_host:
+        base = f"http://{lan_host}"
+    else:
+        login = urlparse(_http_origin(login_url, "MOSSWORK_COMPANY_URL"))
+        host = login.hostname or ""
+        if ":" in host:
+            host = f"[{host}]"
+        base = f"{login.scheme}://{host}"
+    if not port.isascii() or not port.isdigit() or not 1 <= int(port) <= 65535:
+        raise ValueError("Invalid Enterprise public port")
+    default = 443 if base.startswith("https://") else 80
+    return _http_origin(
+        base if int(port) == default else f"{base}:{int(port)}", "MOSSWORK_ENTERPRISE_ORIGIN"
+    )
 
 
 def database_env_configured() -> bool:

@@ -21,8 +21,9 @@ Enterprise 与 moss-server 连接同一 PostgreSQL 数据库。容器启动时�
 | 变量 | 值或用途 |
 | --- | --- |
 | `MOSSWORK_COMPANY_URL` | 员工浏览器访问 moss-server 的地址 |
-| `MOSSWORK_ENTERPRISE_ORIGIN` | 浏览器访问 Enterprise 的地址 |
-| `MOSSWORK_ENTERPRISE_CALLBACK` | 在 Enterprise 地址后加 `/auth/callback` |
+| `MOSSWORK_ENTERPRISE_ORIGIN` | 可选。独立域名填写完整控制台根地址，同主机 HTTPS 默认沿用员工登录地址的主机名 |
+| `MOSSWORK_ENTERPRISE_PUBLIC_PORT` | 可选。浏览器端口不同于宿主机映射端口时填写 |
+| `MOSSWORK_ENTERPRISE_CALLBACK` | 通常留空，自动使用控制台根地址加 `/auth/callback`。已有配置须与此地址一致 |
 | `MOSSWORK_ENTERPRISE_URL` | `http://enterprise:8000`，供 moss-server 转发员工请求 |
 | `MOSSWORK_ENTERPRISE_PORT` | Enterprise 宿主机端口，默认 `8780` |
 | `MOSSWORK_ENTERPRISE_LAN_HOST` | 通过 HTTP 测试时设为明确的内网主机名或 IP。HTTPS 可留空 |

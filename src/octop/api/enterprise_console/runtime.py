@@ -43,9 +43,8 @@ from octop.infra.connectors.service import ConnectorService
 from octop.infra.market.expert_installation import LocalExpertMarket
 from octop.infra.market.skill_installation import LocalSkillMarket
 from octop.infra.skills.enterprise_catalog import (
-    market_choices,
-    owned_expert_choices,
-    skill_choices,
+    catalog_choices,
+    market_page,
 )
 from octop.infra.users.model_access import ModelAccess
 from octop.infra.users.permissions import user_has_permission
@@ -315,6 +314,12 @@ async def save_connector_key(
 
 
 class ResourceSelection(Principal):
+    kind: Literal["skill", "expert"] = "skill"
+    category: Literal[
+        "all", "picker", "skill", "expert", "connector", "market", "resolve", "workspace"
+    ] = "all"
+    offset: int = Field(default=0, ge=0)
+    query: str = Field(default="", max_length=200)
     include_tool_schemas: bool = False
     refs: list[str] = Field(default_factory=list)
 
@@ -330,10 +335,13 @@ async def resource_choices(
     user = await offload(server.user_manager.get_by_id, body.user_id)
     if user is None:
         raise HTTPException(403)
-    items = await offload(skill_choices, server, user, set(body.refs))
-    items.extend(await offload(market_choices, server, user, set(body.refs)))
-    owned, unavailable_experts = await owned_expert_choices(server, user, set(body.refs))
-    items.extend(owned)
+    if body.category == "market":
+        return await offload(market_page, server, user, body.kind, body.offset, body.query)
+    items, unavailable_experts, need_connectors = await catalog_choices(
+        server, user, set(body.refs), body.category, body.include_tool_schemas
+    )
+    if not need_connectors:
+        return {"items": items, "unavailable_experts": unavailable_experts}
     connector = broker(server, body.user_id)
     instances = await offload(connector.service.list_instances_for_api, body.user_id)
     instances_by_name = {i["mcp_server_name"]: i for i in instances}

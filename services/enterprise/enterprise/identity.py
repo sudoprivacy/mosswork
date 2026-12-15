@@ -2,7 +2,7 @@ import logging
 import time
 from dataclasses import dataclass
 from functools import wraps
-from urllib.parse import urlsplit
+from urllib.parse import urlencode, urlsplit
 
 import requests
 from authlib.integrations.base_client.errors import OAuthError
@@ -135,7 +135,16 @@ def login(request):
             and client.load_server_metadata()["issuer"] != settings.OIDC_ISSUER
         ):
             raise ServiceError("统一登录签发方不匹配。")
-        return client.authorize_redirect(request, settings.ORIGIN + "/auth/callback")
+        response = client.authorize_redirect(request, settings.ORIGIN + "/auth/callback")
+        if settings.MOSS_LOGIN_URL and (
+            request.GET.get("prompt") == "login" or request.session.get("signed_out")
+        ):
+            target = urlsplit(response["Location"])
+            return_to = target.path + "?" + target.query
+            return redirect(
+                settings.MOSS_LOGIN_URL + "/login?" + urlencode({"return_to": return_to})
+            )
+        return response
     except (ServiceError, OAuthError, requests.RequestException, ValueError, KeyError):
         return render(
             request,
@@ -209,4 +218,6 @@ def callback(request):
 @require_POST
 def logout(request):
     request.session.flush()
+    if settings.MOSS_LOGIN_URL:
+        request.session["signed_out"] = True
     return redirect("/")

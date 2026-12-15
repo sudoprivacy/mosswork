@@ -128,7 +128,38 @@ def skill_choices(server: Any, user: Any, selected: set[str]) -> list[dict[str, 
     return items
 
 
-def market_choices(server: Any, user: Any, selected: set[str]) -> list[dict[str, Any]]:
+def _market_item(kind: str, row: dict[str, Any]) -> dict[str, Any]:
+    manifest = json.loads(row["manifest_json"])
+    version = row["version_id"]
+    return {
+        "ref": f"market-{kind}/{version}",
+        "kind": kind,
+        "name": market_display_name(manifest),
+        "description": manifest["description"][:240],
+        "slug": manifest["slug"],
+        "icon_url": f"/api/resources/icons/{kind}/{version}" if manifest.get("icon_path") else "",
+        "group": "资源市场",
+        "version": row["version"],
+    }
+
+
+def market_page(server: Any, user: Any, kind: str, offset: int, query: str) -> dict[str, Any]:
+    if not user_has_permission(user, "skill_packages" if kind == "skill" else "experts"):
+        return {"items": [], "more": False}
+    repo = server.services.resource_market_repo
+    size = 18
+    rows = repo.catalog(kind, offset=offset, limit=size + 1, query=query)
+    return {"items": [_market_item(kind, row) for row in rows[:size]], "more": len(rows) > size}
+
+
+def market_choices(
+    server: Any,
+    user: Any,
+    selected: set[str],
+    *,
+    include_market: bool = True,
+    resolve: bool = False,
+) -> list[dict[str, Any]]:
     """Use deployment-local recommended releases and keep selected older releases resolvable."""
     market = LocalExpertMarket(server.services)
     result = []
@@ -138,7 +169,7 @@ def market_choices(server: Any, user: Any, selected: set[str]) -> list[dict[str,
         prefix = f"market-{kind}/"
         offset = 0
         versions: dict[str, dict[str, Any]] = {}
-        while True:
+        while include_market:
             rows = market.repo.catalog(kind, offset=offset, limit=250)
             versions.update((row["version_id"], row) for row in rows)
             if len(rows) < 250:
@@ -152,20 +183,8 @@ def market_choices(server: Any, user: Any, selected: set[str]) -> list[dict[str,
                     versions[row["version_id"]] = row
         for version, row in versions.items():
             ref = prefix + version
-            manifest = json.loads(row["manifest_json"])
-            item = {
-                "ref": ref,
-                "kind": kind,
-                "name": market_display_name(manifest),
-                "description": manifest["description"][:240],
-                "slug": manifest["slug"],
-                "icon_url": f"/api/resources/icons/{kind}/{version}"
-                if manifest.get("icon_path")
-                else "",
-                "group": "资源市场",
-                "version": row["version"],
-            }
-            if ref in selected:
+            item = _market_item(kind, row)
+            if ref in selected and (include_market or resolve):
                 _, fileset = market.installation_content(version, kind=kind)
                 fragments = [fileset[p].decode() for p in DEFINITION_FILES if p in fileset]
                 fragments.extend(
@@ -197,8 +216,51 @@ def market_choices(server: Any, user: Any, selected: set[str]) -> list[dict[str,
     return result
 
 
+async def catalog_choices(
+    server: Any, user: Any, refs: set[str], category: str, include_tool_schemas: bool
+) -> tuple[list[dict[str, Any]], list[str], bool]:
+    """Load only the sources required by the current tab or binding selection."""
+    if category == "connector":
+        return [], [], True
+    if category == "workspace":
+        workspace, unavailable = await owned_expert_choices(server, user, set())
+        return workspace, unavailable, False
+    resolve = category == "resolve"
+    sources = {ref.partition("/")[0] for ref in refs}
+    items: list[dict[str, Any]] = []
+    unavailable: list[str] = []
+    if not resolve or sources & {"builtin", "expert", "expert-skill", "package"}:
+        items = await offload(skill_choices, server, user, refs)
+    if not resolve or sources & {"market-skill", "market-expert", "published-expert"}:
+        items.extend(
+            await offload(
+                market_choices,
+                server,
+                user,
+                refs,
+                include_market=category == "all",
+                resolve=resolve,
+            )
+        )
+    if category == "all" or sources & {"owned-expert", "workspace-skill"}:
+        owned, unavailable = await owned_expert_choices(server, user, refs)
+        items.extend(owned)
+    elif category in {"picker", "expert"}:
+        owned, unavailable = await owned_expert_choices(server, user, refs, summaries_only=True)
+        items.extend(owned)
+    if category in {"skill", "expert"}:
+        return [i for i in items if i["kind"] == category], unavailable, False
+    if resolve:
+        items = [i for i in items if i["ref"] in refs]
+    return (
+        items,
+        unavailable,
+        category == "all" or include_tool_schemas or bool(sources & {"connector", "tool"}),
+    )
+
+
 async def owned_expert_choices(
-    server: Any, user: Any, selected: set[str]
+    server: Any, user: Any, selected: set[str], *, summaries_only: bool = False
 ) -> tuple[list[dict[str, Any]], list[str]]:
     """Read owned expert definitions and installed workspace skills through their normal workspace."""
     items: list[dict[str, Any]] = []
@@ -219,6 +281,15 @@ async def owned_expert_choices(
             "group": "我的专家",
             "kind": "expert",
         }
+        if summaries_only:
+            items.append(expert)
+            continue
+        if (
+            selected
+            and ref not in selected
+            and not any(r.startswith(f"workspace-skill/{row.agent_id}/") for r in selected)
+        ):
+            continue
         try:
             async with AsyncExitStack() as stack:
                 if isolation_enabled():

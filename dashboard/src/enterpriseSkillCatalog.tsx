@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { Blocks, Package, Sparkles, Store } from "lucide-react";
 export type SkillTab = "installed" | "builtin" | "market" | "packages";
 export const skillTabs = [
@@ -84,6 +84,108 @@ export type Skill = SkillSource & {
   slug?: string;
   description?: string;
 };
+
+export const pageSize = 18;
+
+export function useExtraResources<T extends Skill>(
+  category: "workspace" | "connectors",
+) {
+  const [items, setItems] = useState<T[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [message, setMessage] = useState("");
+  async function load() {
+    setLoading(true);
+    try {
+      const response = await fetch("/api/resources/" + category);
+      if (!response.ok) throw new Error();
+      const data = await response.json();
+      setItems(data.items);
+      const unavailable = [...data.unavailable, ...data.unavailable_experts];
+      setMessage(
+        unavailable.length
+          ? "暂不可用 · " + unavailable.join("、")
+          : data.items.length
+          ? ""
+          : "暂无可用资源",
+      );
+    } catch {
+      setMessage("资源加载失败，请重试。");
+    } finally {
+      setLoading(false);
+    }
+  }
+  return {
+    items,
+    button: (
+      <>
+        <button
+          type="button"
+          className="btn small"
+          disabled={loading}
+          onClick={load}
+        >
+          {loading
+            ? "加载中…"
+            : category === "workspace"
+            ? "读取工作区技能"
+            : "读取连接器和工具"}
+        </button>
+        {message && <p role="status">{message}</p>}
+      </>
+    ),
+  };
+}
+
+export function useMarketPage(
+  enabled: boolean,
+  page: number,
+  query: string,
+  kind: "skill" | "expert" = "skill",
+) {
+  const [result, setResult] = useState<{
+    url: string;
+    items: Skill[];
+    more: boolean;
+    error?: string;
+  }>();
+  const url = enabled
+    ? "/api/resources/market?" +
+      new URLSearchParams({
+        kind,
+        offset: String((page - 1) * pageSize),
+        q: query.trim(),
+      })
+    : "";
+  useEffect(() => {
+    if (!url) return;
+    const controller = new AbortController();
+    const timer = window.setTimeout(async () => {
+      try {
+        const response = await fetch(url, { signal: controller.signal });
+        if (response.status === 401) {
+          location.assign("/auth/login");
+          return;
+        }
+        if (!response.ok) throw new Error();
+        const { items, more } = await response.json();
+        if (!controller.signal.aborted) setResult({ url, items, more });
+      } catch {
+        if (!controller.signal.aborted)
+          setResult({
+            url,
+            items: [],
+            more: false,
+            error: "资源市场加载失败，请刷新重试。",
+          });
+      }
+    }, 200);
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [url]);
+  return result?.url === url ? result : undefined;
+}
 export function matchesCategory(
   skill: Skill,
   tab: SkillTab,

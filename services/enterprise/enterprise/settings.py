@@ -3,11 +3,18 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 BASE_DIR = Path(__file__).resolve().parent.parent
-ORIGIN = os.environ["ENTERPRISE_ORIGIN"].rstrip("/")
+MOSS_LOGIN_URL = os.getenv("MOSS_LOGIN_URL", "").rstrip("/")
+LAN_HOST = os.getenv("ENTERPRISE_LAN_HOST", "")
+ORIGIN = os.getenv("ENTERPRISE_ORIGIN", "").removesuffix("/")
+if not ORIGIN:
+    from octop.config import enterprise_origin
+
+    ORIGIN = enterprise_origin(
+        "", MOSS_LOGIN_URL, os.getenv("MOSSWORK_ENTERPRISE_PUBLIC_PORT", "8780"), LAN_HOST
+    )
 origin = urlsplit(ORIGIN)
 if origin.scheme != "https" and not (
-    origin.scheme == "http"
-    and origin.hostname in {"localhost", "127.0.0.1", os.getenv("ENTERPRISE_LAN_HOST")}
+    origin.scheme == "http" and origin.hostname in {"localhost", "127.0.0.1", LAN_HOST}
 ):
     raise ValueError("ENTERPRISE_ORIGIN requires HTTPS or loopback")
 SECRET_KEY = os.environ["ENTERPRISE_SECRET"]
@@ -55,7 +62,6 @@ OIDC_CLIENT_ID = os.getenv("OIDC_CLIENT_ID", "")
 OIDC_CLIENT_SECRET = os.getenv("OIDC_CLIENT_SECRET", "")
 MOSS_RUNTIME_URL = os.getenv("MOSS_RUNTIME_URL", "").rstrip("/")
 MOSS_RUNTIME_SECRET = os.getenv("MOSS_RUNTIME_SECRET", "")
-MOSS_LOGIN_URL = os.getenv("MOSS_LOGIN_URL", "").rstrip("/")
 MOSS_OAUTH_SECRET = os.getenv("MOSS_OAUTH_SECRET", "")
 
 LOGGING = {
@@ -65,6 +71,5 @@ LOGGING = {
 }
 
 MOSS_BACKCHANNEL_URL = os.getenv("MOSS_BACKCHANNEL_URL", MOSS_LOGIN_URL).rstrip("/")
-LAN_HOST = os.getenv("ENTERPRISE_LAN_HOST", "")
 
 ENTERPRISE_WORKSPACE_ROOT = os.getenv("ENTERPRISE_WORKSPACE_ROOT", str(BASE_DIR / ".workspaces"))
