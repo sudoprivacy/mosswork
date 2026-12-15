@@ -102,12 +102,7 @@ describe("ChatInputActionsRow plus menu", () => {
 
     const panel = await screen.findByTestId("composer-plus-panel");
     expect(panel.querySelector("img")).not.toBeNull();
-    const menu = document.querySelector("[class*='plusFlyoutMenu']");
-    if (menu && menu.getBoundingClientRect().height > 0) {
-      expect(Number.parseFloat(getComputedStyle(panel).maxHeight)).toBe(
-        Math.round(menu.getBoundingClientRect().height),
-      );
-    }
+    expect(panel.style.maxHeight).toBe("");
     expect(document.querySelector(".ant-drawer-content")).toBeNull();
     expect(document.querySelector(".ant-popover")).toBeInTheDocument();
     expect(screen.getByText("Model")).toBeInTheDocument();
