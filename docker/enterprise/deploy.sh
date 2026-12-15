@@ -204,6 +204,15 @@ if [ "$fresh" -eq 0 ]; then
     fi
   done
 else
+  # A private listen IP is usable as the browser host for both services.
+  # Wildcard and public binds need an explicitly configured browser origin.
+  if [ -z "${MOSSWORK_ENTERPRISE_LAN_HOST:-}" ]; then
+    case "$((10#$ip1)).$((10#$ip2))" in
+      10.*|172.1[6-9]|172.2[0-9]|172.3[01]|192.168)
+        MOSSWORK_ENTERPRISE_LAN_HOST=$bind
+        ;;
+    esac
+  fi
   # Retain the operator's public origins and port from the release template.
   for key in MOSSWORK_ENTERPRISE_ORIGIN MOSSWORK_ENTERPRISE_PORT MOSSWORK_ENTERPRISE_CALLBACK MOSSWORK_ENTERPRISE_LAN_HOST; do
     if [ -n "${!key:-}" ]; then

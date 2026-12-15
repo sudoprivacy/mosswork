@@ -374,7 +374,7 @@ async def test_event_role_edits_only_module_permissions(env):
     employee = await create_user(client, admin, username="employee", permissions=[])
     roles = (await client.get("/api/users/roles", headers=ops)).json()
     assert role_id in {role["user_role_id"] for role in roles}
-    for forbidden in ("users", "terminal", "browser", "desktop", "mobile"):
+    for forbidden in ("users", "monitoring_view", "terminal", "browser", "desktop", "mobile"):
         assert (
             await client.patch(path, headers=admin, json={"permissions": [forbidden]})
         ).status_code == 400

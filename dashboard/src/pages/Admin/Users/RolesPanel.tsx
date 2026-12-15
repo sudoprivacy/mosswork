@@ -121,6 +121,7 @@ export default function RolesPanel() {
             ? items.filter(
                 (item) =>
                   item.category !== "admin" &&
+                  item.key !== "monitoring_view" &&
                   actor?.permissions?.includes(item.key),
               )
             : items,

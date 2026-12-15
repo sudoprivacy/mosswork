@@ -30,7 +30,7 @@ def proxy(settings, role_root):
         port = url.port or (443 if tls else 80)
         lines = [
             "server {",
-            f"listen {settings['EDGE_IP']}:{port}" + (" ssl;" if tls else ";"),
+            f"listen {port}" + (" ssl;" if tls else ";"),
             f"server_name {url.hostname};",
         ]
         if tls:
@@ -152,8 +152,7 @@ def render(settings, targets, root, bundle, images, gid, *, check_only=False):
                 MOSSWORK_COMPANY_RUNTIME_ENABLED="true",
                 MOSSWORK_COMPANY_URL=settings["PUBLIC_URL"],
             )
-            address = settings.get(role.upper() + "_ENDPOINT")
-            bind, port = "0.0.0.0", "8088"
+            port = "8088"
             service.update(
                 user="1000:1000",
                 init=True,
@@ -164,7 +163,7 @@ def render(settings, targets, root, bundle, images, gid, *, check_only=False):
                 entry = value["worker"]
                 service["container_name"] = f"moss-{settings['SITE_ID']}-{target}"
                 env["MOSSWORK_CONTAINER_ID"] = service["container_name"]
-                bind, port = entry["ip"], str(entry["port"])
+                port = str(entry["port"])
                 url = value["control"]
                 env["MOSSWORK_CONTROL_URL"] = url
                 if url.startswith("http:"):
@@ -206,7 +205,8 @@ def render(settings, targets, root, bundle, images, gid, *, check_only=False):
                     },
                 )
             else:
-                service["ports"] = [address + ":8088"]
+                published = settings[role.upper() + "_ENDPOINT"].rsplit(":", 1)[1]
+                service["ports"] = [published + ":8088"]
                 if role == "web":
                     first = next(iter(settings["WORKERS"].values()))
                     clients = "/data/.mosswork/desktop-clients"
@@ -226,8 +226,17 @@ def render(settings, targets, root, bundle, images, gid, *, check_only=False):
                     registry.chmod(0o711)
                     volumes.append(f"{registry}:/run/registry:ro")
                     env["MOSSWORK_NODE_REGISTRY_FILE"] = "/run/registry/nodes.json"
-            service["command"] = ["mosswork", "run", "--role", role, "--host", bind, "--port", port]
-            service["healthcheck"] = health(f"http://{bind if worker else '127.0.0.1'}:{port}")
+            service["command"] = [
+                "mosswork",
+                "run",
+                "--role",
+                role,
+                "--host",
+                "0.0.0.0",
+                "--port",
+                port,
+            ]
+            service["healthcheck"] = health(f"http://127.0.0.1:{port}")
             if role == "control":
                 init_env = {
                     **env,
@@ -287,7 +296,7 @@ def render(settings, targets, root, bundle, images, gid, *, check_only=False):
             pgdata = folder / "data"
             pgdata.mkdir(exist_ok=True)
             service.update(
-                ports=[settings["PG_ENDPOINT"] + ":5432"],
+                ports=[settings["PG_ENDPOINT"].rsplit(":", 1)[1] + ":5432"],
                 healthcheck={
                     "test": [
                         "CMD-SHELL",
@@ -325,7 +334,7 @@ def render(settings, targets, root, bundle, images, gid, *, check_only=False):
             service["healthcheck"] = health_command(
                 ["CMD", "/usr/local/bin/im-server", "--healthcheck"]
             )
-            service["ports"] = [settings["IM_ENDPOINT"] + ":8090"]
+            service["ports"] = [settings["IM_ENDPOINT"].rsplit(":", 1)[1] + ":8090"]
         else:
             proxy(settings, folder)
             address = settings["PUBLIC_URL"].rstrip("/")
@@ -337,7 +346,7 @@ def render(settings, targets, root, bundle, images, gid, *, check_only=False):
                     "CMD-SHELL",
                     "nginx -t && curl --noproxy '*' --fail --silent --show-error --max-time 3 "
                     + ca
-                    + f"--resolve {public.hostname}:{port}:{settings['EDGE_IP']} "
+                    + f"--resolve {public.hostname}:{port}:127.0.0.1 "
                     + f"{address}/api/health/ready"
                     + """ | grep -Fq '"web":true'""",
                 ]

@@ -17,6 +17,13 @@ repairs until replacement acceptance. Its `start_session_v1` without `spawn_spec
 is a reference path, not the selected replacement launch. The consumer names
 below do not establish an installed or qualified cluster provider.
 
+For a node-managed subprocess, the trusted provider can resolve the original
+binding with `resolve_trusted_host(..., preparing_load=True)`. A native
+`prepared_resume_session_id` on the original warming-up channel authorizes only
+the exact pending load, after the existing owner, placement and admission
+assertions. Once the engine replies, the ordinary ready check requires the
+established `durable_session_id` before admitting subsequent work.
+
 ## Implemented consumers
 
 `infra/native_host/context.py` and `cohost.py` reuse the context and snapshot
@@ -67,6 +74,55 @@ and is not retried. Writing a Stop notification does not prove execution has
 stopped. Closing this consumer withdraws its context and closes RPC tasks;
 the original runtime owner must reconcile native cleanup. The unconnected native
 permission UI currently refuses permission requests.
+
+### Durable interaction controls
+
+The optional SudoCode `interactions` v1 consumer uses the same authenticated ACP
+attachment. After attachment, `enable_interactions()` checks the advertised
+version and current `session_interaction_configure` grant. It first establishes
+observation of the existing input state stream, then configures engine-owned
+delivery. No input control is sent beforehand, since that could activate saved
+completion delivery before the interaction journal is configured. This
+ordering lets a saved answer request its original execution context even before
+the configuration or reply RPC returns. Select this mode before the first
+chat input. Repeated selection reads the current snapshot.
+
+`interaction_snapshot()` reads engine state; `reply_interaction(id, revision,
+reply)` sends an explicit answer; `interaction_result(id)` reads the saved result
+of an original direct operation. Reads require `session_interaction_read` and
+replies require `session_interaction_reply`, against the attachment's registered
+execution resource. Configure and reply also require snapshot read access since
+their results include other open requests. Queued notifications recheck this
+grant before publishing to the UI. The actual authority provider must implement
+those grants.
+Replies do not take the chat lock. Ordinary composer text still uses
+`submit_input`; it is never interpreted as an answer or approval.
+
+The consumer projects `_sudocode/session/interactions_update` snapshots in wire
+order and preserves native plan text and captured arguments. Older RPC receipts
+cannot replace newer notifications. A stale reply remains an engine rejection
+without closing unrelated chat. A lost or cancelled reply retains its original
+decision and RPC identity in the private failure receipt and is not retried.
+There is no additional request journal, executor or approval authority.
+
+The original input/context provider must accept `NativeInteractionSource` with
+the engine-issued interaction ID and resolved revision. The corresponding
+`interaction:<id>:<revision>` client ID is verified and retained; it must not be
+relabelled as human input or associated with a later chat submission. The native
+owner remains responsible for pending-input association, current writer custody,
+context recording and terminal receipts. Unsupported or inconsistent structured
+sources refuse context delivery.
+
+To exercise questions, plan reviews, and tool permissions across a real engine restart, set
+`MOSSWORK_ACP_RUNTIME_E2E=1`, `SCODE_BIN` to the SudoCode executable with
+interaction support, and `SCODE_MOCK_MODEL_BIN` to its `mock-anthropic-service`
+executable. Run `uv run --locked pytest tests/integration/test_native_interaction_resume.py`.
+The test starts the model fixture on loopback, uses an isolated home, and verifies
+that chat completes while the original review is pending. It also checks the
+saved plan bytes, verifies that approval executes the held edit once, and
+verifies that denial leaves its target untouched. Production use
+requires the managed authority provider, dashboard reply routing, and
+authenticated browser acceptance.
 
 ## Required composition
 

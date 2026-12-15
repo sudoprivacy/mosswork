@@ -178,7 +178,7 @@ export default function SkillPackagesTab({
   };
 
   const handleToggleMount = (pack: SkillPackage, enabled: boolean) => {
-    if (enabled && !packagesSupported) return;
+    if (mountingId !== null || (enabled && !packagesSupported)) return;
     const next = enabled
       ? [...mountedIds, pack.id]
       : mountedIds.filter((id) => id !== pack.id);
@@ -334,7 +334,9 @@ export default function SkillPackagesTab({
                   >
                     <Switch
                       checked={mounted}
-                      disabled={!packagesSupported && !mounted}
+                      disabled={
+                        mountingId !== null || (!packagesSupported && !mounted)
+                      }
                       loading={mountingId === pack.id}
                       onChange={(checked) => handleToggleMount(pack, checked)}
                       aria-label={
@@ -421,19 +423,21 @@ export default function SkillPackagesTab({
               <div className={styles.packageSkillRowList}>
                 {detailPackage.skills.map((packageSkill) => {
                   const installed = skillsBySlug.get(packageSkill.slug);
+                  const shadows = workspaceSlugs.has(packageSkill.slug);
+                  const activeSkill =
+                    detailMounted &&
+                    installed?.kind === "package" &&
+                    installed.package_id === detailPackage.id &&
+                    !shadows
+                      ? installed
+                      : undefined;
                   const { iconUrl, emoji } = resolvePackageSkillIcon(
                     packageSkill,
-                    installed,
+                    activeSkill,
                   );
                   const displayName = packageSkill.name || packageSkill.slug;
                   const displayDesc =
                     packageSkill.description || t("skills.noDescription");
-                  const shadows = workspaceSlugs.has(packageSkill.slug);
-                  const canToggle =
-                    detailMounted &&
-                    installed?.kind === "package" &&
-                    installed.package_id === detailPackage.id &&
-                    !shadows;
 
                   return (
                     <div key={packageSkill.slug}>
@@ -456,11 +460,7 @@ export default function SkillPackagesTab({
                                 setPreview({
                                   pkg: detailPackage.id,
                                   slug: packageSkill.slug,
-                                  mounted: Boolean(
-                                    detailMounted &&
-                                      installed?.kind === "package" &&
-                                      installed.package_id === detailPackage.id,
-                                  ),
+                                  mounted: Boolean(activeSkill),
                                 })
                               }
                             >
@@ -477,12 +477,10 @@ export default function SkillPackagesTab({
                         <div className={styles.packageSkillRowAction}>
                           <Switch
                             size="small"
-                            checked={installed?.enabled ?? true}
-                            disabled={!canToggle}
+                            checked={activeSkill?.enabled ?? false}
+                            disabled={!activeSkill}
                             onChange={() => {
-                              if (canToggle && installed) {
-                                void toggleEnabled(installed);
-                              }
+                              if (activeSkill) void toggleEnabled(activeSkill);
                             }}
                           />
                         </div>

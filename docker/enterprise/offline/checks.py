@@ -1,78 +1,96 @@
 """Local install checks. Role probes also run on stdin inside the Compose service."""
 
+import errno
 import hashlib
 import json
 import os
 import socket
 import ssl
+import struct
 import sys
 from pathlib import Path
 from urllib.parse import urlsplit
+
+# Bridge services have fixed container ports. Edge and Workers use host networking.
+CONTAINER_PORTS = {"web": 8088, "control": 8088, "communication": 8090, "pg": 5432}
 
 
 def listeners(settings, targets):
     for target in targets:
         if target in settings["WORKERS"]:
-            entry = settings["WORKERS"][target]
-            yield target, entry["ip"], int(entry["port"])
+            yield target, int(settings["WORKERS"][target]["port"])
         elif target == "edge":
             for key in ("PUBLIC_URL", "CONTROL_URL"):
                 url = urlsplit(settings[key])
-                yield (
-                    target,
-                    settings["EDGE_IP"],
-                    url.port or (443 if url.scheme == "https" else 80),
-                )
+                yield target, url.port or (443 if url.scheme == "https" else 80)
         else:
-            key = {"communication": "IM_ENDPOINT"}.get(target, target.upper() + "_ENDPOINT")
-            host, port = settings[key].split(":")
-            yield target, host, int(port)
+            key = "IM_ENDPOINT" if target == "communication" else target.upper() + "_ENDPOINT"
+            yield target, int(settings[key].rsplit(":", 1)[1])
 
 
-def check_ports(bindings, project, containers, owned_sockets, kernel_tcp):
-    # Docker can publish via NAT without a listening docker-proxy process.
-    for target, host, port in bindings:
-        published = False
-        host_mode_sockets = set()
+def check_bind(target, port, family, published_hosts, owned_sockets, kernel_rows):
+    wildcard = "0.0.0.0" if family == socket.AF_INET else "::"
+    published = set()
+    for host in published_hosts:
+        host = host or "0.0.0.0"
+        if (":" in host) == (family == socket.AF_INET6):
+            packed = socket.inet_pton(family, host)
+            published.add("".join(f"{word:08X}" for (word,) in struct.iter_unpack("=I", packed)))
+
+    # Check other interfaces even when the old container owns a specific IP.
+    # Docker can also publish via NAT without a listening docker-proxy.
+    in_use = bool(published)
+    for row in kernel_rows:
+        address, hex_port = row[1].split(":")
+        if row[3] != "0A" or int(hex_port, 16) != port:
+            continue
+        if address not in published and row[9] not in owned_sockets:
+            raise ValueError(f"{target} cannot bind port {port}: another interface is listening")
+        in_use = True
+    if in_use:
+        return
+    try:
+        with socket.socket(family) as probe:
+            probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            if family == socket.AF_INET6:
+                probe.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+            probe.bind((wildcard, port))
+            probe.listen(1)
+    except OSError as exc:
+        if family == socket.AF_INET6 and exc.errno in {errno.EAFNOSUPPORT, errno.EADDRNOTAVAIL}:
+            return
+        raise ValueError(f"{target} cannot bind {wildcard}:{port}: {exc}") from exc
+
+
+def check_ports(bindings, project, containers, owned_sockets, kernel_tcp, kernel_tcp6=None):
+    for target, port in bindings:
+        published_hosts = set()
+        host_sockets = set()
+        container_port = CONTAINER_PORTS.get(target)
         for cid, owner, service, oneoff, network, ports in containers:
             own = (owner, service, oneoff) == (project, target, "False")
-            if own and network == "host":
-                host_mode_sockets.update(owned_sockets.get(cid, ()))
+            if own and network == "host" and container_port is None:
+                host_sockets.update(owned_sockets.get(cid, ()))
             for destination, entries in (json.loads(ports) or {}).items():
                 if not destination.endswith("/tcp"):
                     continue
                 for entry in entries or ():
-                    if int(entry["HostPort"]) == port and entry["HostIp"] in {
-                        host,
-                        "",
-                        "0.0.0.0",
-                        "::",
-                    }:
-                        if not own or entry["HostIp"] != host:
-                            raise ValueError(
-                                f"{target} {host}:{port} is published by container {cid}"
-                            )
-                        published = True
-        if published:
-            continue
-        with socket.socket() as probe:
-            try:
-                # A recently stopped service may still have connections in TIME_WAIT.
-                probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-                probe.bind((host, port))
-                probe.listen(1)
-            except OSError as exc:
-                address = socket.inet_aton(host)[::-1].hex().upper()
-                listening = {
-                    row[9]
-                    for row in kernel_tcp
-                    if row[3] == "0A" and row[1] == f"{address}:{port:04X}"
-                }
-                if not listening or not listening <= host_mode_sockets:
-                    raise ValueError(f"{target} cannot bind {host}:{port}: {exc}") from exc
+                    if int(entry["HostPort"]) != port:
+                        continue
+                    if not own or destination != f"{container_port}/tcp":
+                        raise ValueError(f"{target} port {port} is published by container {cid}")
+                    published_hosts.add(entry["HostIp"])
+        check_bind(target, port, socket.AF_INET, published_hosts, host_sockets, kernel_tcp)
+        if container_port is not None and kernel_tcp6 is not None:
+            check_bind(target, port, socket.AF_INET6, published_hosts, host_sockets, kernel_tcp6)
 
 
-def host_ports(settings, targets):
+def host_ports(settings, targets, local_roles):
+    assigned = {}
+    for target, port in listeners(settings, local_roles):
+        if port in assigned:
+            raise ValueError(f"{target} and {assigned[port]} both publish port {port} on this host")
+        assigned[port] = target
     containers = []
     owned_sockets = {}
     for line in sys.stdin:
@@ -82,8 +100,15 @@ def host_ports(settings, targets):
         else:
             containers.append(fields)
     rows = [line.split() for line in Path("/proc/net/tcp").read_text().splitlines()[1:]]
+    tcp6 = Path("/proc/net/tcp6")
+    rows6 = [line.split() for line in tcp6.read_text().splitlines()[1:]] if tcp6.exists() else None
     check_ports(
-        listeners(settings, targets), "moss-" + settings["SITE_ID"], containers, owned_sockets, rows
+        listeners(settings, targets),
+        "moss-" + settings["SITE_ID"],
+        containers,
+        owned_sockets,
+        rows,
+        rows6,
     )
 
 

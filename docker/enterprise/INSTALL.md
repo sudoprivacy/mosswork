@@ -49,7 +49,7 @@ curl -fsSL https://github.com/sudoprivacy/mosswork/releases/latest/download/inst
 sudo cat /opt/moss-server/initial-admin.json
 ```
 
-Enterprise 随部署默认启动，端口为 8780。外部访问时在部署目录的 `.env` 设置 `MOSSWORK_ENTERPRISE_ORIGIN` 和 `MOSSWORK_COMPANY_URL` 为浏览器可达的控制台及 moss-server 地址。内网 HTTP 联调还需设置 `MOSSWORK_ENTERPRISE_LAN_HOST` 为服务器的内网 IP，执行 `start.sh` 应用配置。备份时保留 `.env`、共享 PostgreSQL 数据和 Compose 的 `enterprise_workspaces` 卷。
+Enterprise 随部署默认启动，端口为 8780。内网 HTTP 首装可传入 `--bind 192.168.1.10`，将示例 IP 换成浏览器可达的服务器私网 IPv4 地址。安装器用这个地址生成 moss-server 登录地址和 Enterprise 回调地址。在 `0.0.0.0` 上监听时，需在部署包的 `.env` 设置 `MOSSWORK_ENTERPRISE_LAN_HOST` 为服务器的内网 IP。通过 HTTPS 访问时，在 `.env` 设置 `MOSSWORK_ENTERPRISE_ORIGIN` 和 `MOSSWORK_COMPANY_URL` 为浏览器可达的控制台及 moss-server 地址。已有实例修改安装目录的 `.env` 后执行 `start.sh`。备份时保留 `.env`、共享 PostgreSQL 数据和 Compose 的 `enterprise_workspaces` 卷。
 
 打开 `http://服务器IP:8088` 登录，修改初始密码、配置模型并给员工授权。外网访问应配置受信任的 HTTPS 入口；使用反向代理时可绑定 `127.0.0.1`。数据库和通信端口不对宿主开放。应用会挂载本机 Docker socket，以创建隔离工作区。
 

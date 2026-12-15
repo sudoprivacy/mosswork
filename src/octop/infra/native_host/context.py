@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
-from typing import Protocol, TypedDict
+from typing import Protocol, TypedDict, runtime_checkable
 
 
 class HostUnavailable(RuntimeError):
@@ -89,6 +89,15 @@ class NativeHostPort(Protocol):
         ...
 
 
+@runtime_checkable
+class PreparedSessionLoadPort(Protocol):
+    """Optional native proof for the one pending load on a prepared child."""
+
+    async def check_prepared_session_load(
+        self, binding: HostBinding, *, admit: bool = False
+    ) -> None: ...
+
+
 @dataclass(frozen=True, slots=True)
 class ResolvedHost:
     binding: HostBinding = field(repr=False)
@@ -152,12 +161,15 @@ class TrustedHostContext:
         if self._is_closed:
             raise HostUnavailable("Host context has been withdrawn")
 
-    async def check_current(self) -> None:
+    async def check_current(self, *, preparing_load: bool = False) -> None:
         self._check_open()
         try:
             await _require_completion(self._authority.check_current(self._principal, self._binding))
             self._check_open()
-            await _require_completion(self._runtime.check_current(self._binding))
+            if preparing_load and isinstance(self._runtime, PreparedSessionLoadPort):
+                await _require_completion(self._runtime.check_prepared_session_load(self._binding))
+            else:
+                await _require_completion(self._runtime.check_current(self._binding))
             self._check_open()
             # Native I/O can yield while membership or the product binding changes.
             await _require_completion(self._authority.check_current(self._principal, self._binding))
@@ -167,9 +179,13 @@ class TrustedHostContext:
         except Exception:
             raise HostUnavailable("Current host binding is unavailable") from None
 
-    async def authorize(self, operation: str, resource_ref: str) -> None:
+    async def authorize(
+        self, operation: str, resource_ref: str, *, preparing_load: bool = False
+    ) -> None:
         _required_strings(operation, resource_ref)
-        await self.check_current()
+        if preparing_load and operation != "session_load":
+            raise PermissionError("Prepared native custody permits session load only")
+        await self.check_current(preparing_load=preparing_load)
         try:
             await _require_completion(
                 self._authority.authorize(self._principal, self._binding, operation, resource_ref)
@@ -178,22 +194,29 @@ class TrustedHostContext:
             raise PermissionError("Current host operation denied") from None
         except Exception:
             raise HostUnavailable("Current host authorization is unavailable") from None
-        await self.check_current()
+        await self.check_current(preparing_load=preparing_load)
 
-    async def check_ready(self, operation: str, resource_ref: str) -> None:
+    async def check_ready(
+        self, operation: str, resource_ref: str, *, preparing_load: bool = False
+    ) -> None:
         """Require current grants and this allocation's native/DLP admission.
 
         Ready is a check, not a durable flag or permission to replay an uncertain
         effect. The native dispatch/cleanup outcome remains authoritative.
         """
-        await self.authorize(operation, resource_ref)
+        await self.authorize(operation, resource_ref, preparing_load=preparing_load)
         try:
-            await _require_completion(self._runtime.check_admission(self._binding))
+            if preparing_load and isinstance(self._runtime, PreparedSessionLoadPort):
+                await _require_completion(
+                    self._runtime.check_prepared_session_load(self._binding, admit=True)
+                )
+            else:
+                await _require_completion(self._runtime.check_admission(self._binding))
         except PermissionError:
             raise PermissionError("Native host admission denied") from None
         except Exception:
             raise HostUnavailable("Native host admission is unavailable") from None
-        await self.authorize(operation, resource_ref)
+        await self.authorize(operation, resource_ref, preparing_load=preparing_load)
 
     def host_context_resolver(
         self, resource_ref: str, read_context: Callable[[], Awaitable[str]]
@@ -231,7 +254,11 @@ class TrustedHostContext:
 
 
 async def resolve_trusted_host(
-    principal: object, selection: HostSelection, authority: HostAuthority
+    principal: object,
+    selection: HostSelection,
+    authority: HostAuthority,
+    *,
+    preparing_load: bool = False,
 ) -> TrustedHostContext:
     """Resolve one current binding without guessing canonical IDs or credentials."""
     try:
@@ -245,5 +272,5 @@ async def resolve_trusted_host(
     if resolved.binding.selection != selection:
         raise PermissionError("Host selection does not match its trusted binding")
     context = TrustedHostContext(principal, authority, resolved)
-    await context.check_current()
+    await context.check_current(preparing_load=preparing_load)
     return context

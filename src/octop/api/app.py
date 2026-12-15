@@ -629,6 +629,11 @@ def build_app(
 
             app.include_router(terminal_router)
 
+    if canonical_identity is None and os.environ.get("MOSSWORK_MONITORING_PROMETHEUS_URL"):
+        from octop.api.routers.monitoring import router as monitoring_router
+
+        app.include_router(monitoring_router)
+
     install_dashboard(app, cfg)
     return app
 

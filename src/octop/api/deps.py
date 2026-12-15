@@ -368,11 +368,15 @@ def resolve_user_from_token(server: MossworkServer, token: str) -> User:
             status=503,
         )
     payload = _decode(server, token)
+    return resolve_active_local_session(server, session_id(token, payload), int(payload["sub"]))
+
+
+def resolve_active_local_session(server: MossworkServer, sid: str, user_id: int) -> User:
     assert server.services is not None
-    if server.services.communication_identity_repo.session_revoked(session_id(token, payload)):
+    if server.services.communication_identity_repo.session_revoked(sid):
         raise MossworkError(ErrorCode.AUTH_FAILED, "session revoked")
     assert server.user_manager is not None
-    user = server.user_manager.get_by_id(int(payload["sub"]))
+    user = server.user_manager.get_by_id(user_id)
     if user is None:
         raise MossworkError(ErrorCode.USER_DISABLED, "user not active")
     return user

@@ -1,6 +1,6 @@
 """Read the original ordered inputDelivery projection; never schedule native input.
 
-Vocabulary is pinned to SudoCode f5e2f3f engine-events/session_inputs/input_control.
+Vocabulary follows SudoCode inputDelivery v1 and negotiated interactions v1.
 Numeric input IDs and state revisions belong only to the original live execution.
 This is no durable input ledger, native incarnation proof or caller authorization.
 """
@@ -9,10 +9,11 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from typing import Literal, NoReturn, SupportsIndex
+from uuid import UUID
 
 from .context import HostBinding, HostUnavailable
 
-_SOURCES = frozenset({"human", "peer", "subagent", "background"})
+_SOURCES = frozenset({"human", "peer", "subagent", "background", "scheduled"})
 _DELIVERY = frozenset({"steer", "queue"})
 
 
@@ -24,10 +25,31 @@ def _number(value: object, *, zero: bool = False) -> int:
 
 
 @dataclass(frozen=True, slots=True, repr=False)
+class NativeInteractionSource:
+    interaction_id: str
+    revision: int
+
+    @classmethod
+    def parse(cls, value: object) -> NativeInteractionSource:
+        if not isinstance(value, dict) or set(value) != {"interaction"}:
+            raise HostUnavailable("Original interaction input source is unavailable")
+        receipt = value["interaction"]
+        if not isinstance(receipt, dict) or set(receipt) != {"id", "revision"}:
+            raise HostUnavailable("Original interaction input receipt is unavailable")
+        identity = receipt["id"]
+        try:
+            if not isinstance(identity, str) or str(UUID(identity)) != identity:
+                raise ValueError("Noncanonical interaction identity")
+        except ValueError:
+            raise HostUnavailable("Original interaction identity is unavailable") from None
+        return cls(identity, _number(receipt["revision"]))
+
+
+@dataclass(frozen=True, slots=True, repr=False)
 class NativeInputItem:
     native_id: int
     client_id: str
-    source: str
+    source: str | NativeInteractionSource
     delivery: str
 
 
@@ -40,7 +62,7 @@ class NativeInputState:
     pending: tuple[NativeInputItem, ...]
 
     @classmethod
-    def parse(cls, value: object) -> NativeInputState:
+    def parse(cls, value: object, *, interactions: bool = False) -> NativeInputState:
         if not isinstance(value, dict) or not isinstance(value.get("pending"), list):
             raise HostUnavailable("Original native input state is unavailable")
         if type(value.get("running")) is not bool or type(value.get("paused")) is not bool:
@@ -56,14 +78,24 @@ class NativeInputState:
                 not isinstance(item, dict)
                 or not isinstance(item.get("clientId"), str)
                 or not item["clientId"]
-                or item.get("source") not in _SOURCES
                 or item.get("delivery") not in _DELIVERY
                 or not isinstance(item.get("display"), str)
             ):
                 raise HostUnavailable("Original native pending input is unavailable")
+            source = item.get("source")
+            parsed_source: str | NativeInteractionSource
+            if isinstance(source, str) and source in _SOURCES:
+                parsed_source = source
+            elif interactions:
+                parsed_source = NativeInteractionSource.parse(source)
+                expected = f"interaction:{parsed_source.interaction_id}:{parsed_source.revision}"
+                if item["clientId"] != expected:
+                    raise HostUnavailable("Original interaction input identity is inconsistent")
+            else:
+                raise HostUnavailable("Original native input source is unavailable")
             items.append(
                 NativeInputItem(
-                    _number(item.get("id")), item["clientId"], item["source"], item["delivery"]
+                    _number(item.get("id")), item["clientId"], parsed_source, item["delivery"]
                 )
             )
         if len({item.native_id for item in items}) != len(items) or len(
@@ -82,11 +114,13 @@ class NativeInputSubmission:
     state: NativeInputState
 
     @classmethod
-    def parse(cls, client_id: str, value: object) -> NativeInputSubmission:
+    def parse(
+        cls, client_id: str, value: object, *, interactions: bool = False
+    ) -> NativeInputSubmission:
         if not isinstance(value, dict):
             raise HostUnavailable("Original native input acceptance is unavailable")
         native_id = _number(value.get("id"))
-        state = NativeInputState.parse(value.get("state"))
+        state = NativeInputState.parse(value.get("state"), interactions=interactions)
         if not any(
             item.native_id == native_id and item.client_id == client_id for item in state.pending
         ):
@@ -120,6 +154,7 @@ class OrderedInputProjection:
         self._binding = binding
         self._state: NativeInputState | None = None
         self._context: NativeInputContext | None = None
+        self.interactions = False
 
     def invalidate(self) -> None:
         self._state = self._context = None
@@ -129,7 +164,7 @@ class OrderedInputProjection:
             raise HostUnavailable("Original input update is unavailable")
         kind = update.get("kind")
         if kind == "state":
-            current = NativeInputState.parse(update.get("state"))
+            current = NativeInputState.parse(update.get("state"), interactions=self.interactions)
             previous = self._state
             if previous is not None and current.revision <= previous.revision:
                 if current != previous:
