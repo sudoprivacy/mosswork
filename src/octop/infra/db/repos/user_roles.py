@@ -5,7 +5,9 @@ from __future__ import annotations
 import builtins
 import json
 import sqlite3
-from dataclasses import dataclass
+from collections.abc import Set
+from dataclasses import dataclass, replace
+from typing import Any
 
 try:
     from psycopg import errors as pg_errors
@@ -18,7 +20,20 @@ from octop.infra.utils.ulid import new_ulid
 
 ADMIN_USER_ROLE_ID = "admin"
 SEEDED_USER_ROLE_ID = "user"
-BUILTIN_USER_ROLE_IDS = frozenset({ADMIN_USER_ROLE_ID, SEEDED_USER_ROLE_ID})
+EXTERNAL_EVENT_USER_ROLE_ID = "external_event_user"
+BUILTIN_USER_ROLE_IDS = frozenset(
+    {ADMIN_USER_ROLE_ID, SEEDED_USER_ROLE_ID, EXTERNAL_EVENT_USER_ROLE_ID}
+)
+
+
+class InvalidPromoRole(ValueError):
+    """The selected role cannot be granted to a campaign account."""
+
+
+class RoleInUse(ValueError):
+    def __init__(self, references: dict[str, int]) -> None:
+        super().__init__("role has active references")
+        self.references = references
 
 
 def parse_string_list(raw: object) -> builtins.list[str]:
@@ -91,6 +106,7 @@ class UserRoleRow:
     created_at: int
     updated_at: int
     avatar_icon: str | None = None
+    promo_managed: bool = False
 
     @classmethod
     def from_row(cls, row: DbRow) -> UserRoleRow:
@@ -109,11 +125,23 @@ class UserRoleRow:
             created_at=int(row["created_at"]),
             updated_at=int(row["updated_at"]),
             avatar_icon=avatar_icon or None,
+            promo_managed="promo_managed" in keys and bool(row["promo_managed"]),
         )
 
     @property
     def is_admin(self) -> bool:
         return self.user_role_id == ADMIN_USER_ROLE_ID
+
+    @property
+    def is_event_role(self) -> bool:
+        return self.user_role_id == EXTERNAL_EVENT_USER_ROLE_ID
+
+    def can_grant_on_claim(self, allowed: Set[str]) -> bool:
+        return (
+            not self.is_admin
+            and not self.policy_value("workspace_root_dir")
+            and set(self.permissions) <= allowed
+        )
 
     def policy_value(self, name: str) -> str | None:
         for key, value in self.policies:
@@ -130,7 +158,8 @@ class UserRoleRepo:
         with self._db.connect() as conn:
             rows = conn.execute(
                 "SELECT * FROM user_role ORDER BY "
-                "CASE user_role_id WHEN 'admin' THEN 0 WHEN 'user' THEN 1 ELSE 2 END, "
+                "CASE user_role_id WHEN 'admin' THEN 0 WHEN 'user' THEN 1 "
+                "WHEN 'external_event_user' THEN 2 ELSE 3 END, "
                 "user_role_name, id"
             ).fetchall()
         return map_rows(rows, UserRoleRow)
@@ -142,6 +171,37 @@ class UserRoleRepo:
                 (user_role_id,),
             ).fetchone()
         return UserRoleRow.from_row(row) if row else None
+
+    def lock_template(self, conn: Any, role_id: str, *, shared: bool = False) -> UserRoleRow | None:
+        lock = (
+            (" FOR SHARE" if shared else " FOR UPDATE") if self._db.dialect == "postgresql" else ""
+        )
+        row = conn.execute(
+            "SELECT * FROM user_role WHERE user_role_id = ?" + lock, (role_id,)
+        ).fetchone()
+        return UserRoleRow.from_row(row) if row else None
+
+    def lock_event_role(self, conn: Any) -> UserRoleRow:
+        role = self.lock_template(conn, EXTERNAL_EVENT_USER_ROLE_ID, shared=True)
+        if role is None:
+            raise InvalidPromoRole
+        return role
+
+    @staticmethod
+    def promo_references(conn: Any, role_id: str) -> dict[str, int]:
+        now = now_ts()
+        row = conn.execute(
+            """
+            SELECT (SELECT COUNT(*) FROM users WHERE role = ? AND promo_registered = 1) AS members,
+              (SELECT COUNT(*) FROM promo_campaigns WHERE grant_role_id = ? AND status <> 'ended'
+               AND (ends_at IS NULL OR ends_at > ?)) AS campaigns,
+              (SELECT COUNT(*) FROM promo_vouchers v JOIN promo_campaigns c ON c.id = v.campaign_id
+               WHERE v.grant_role_id = ? AND v.status = 'unclaimed' AND c.status <> 'ended'
+               AND (c.ends_at IS NULL OR c.ends_at > ?)) AS vouchers
+            """,
+            (role_id, role_id, now, role_id, now),
+        ).fetchone()
+        return {key: int(row[key]) for key in ("members", "campaigns", "vouchers")}
 
     def get_by_name(self, user_role_name: str) -> UserRoleRow | None:
         with self._db.connect() as conn:
@@ -159,6 +219,7 @@ class UserRoleRepo:
         permissions: builtins.list[str],
         policies: builtins.list[tuple[str, str]],
         user_role_id: str | None = None,
+        promo_managed: bool = False,
     ) -> UserRoleRow:
         ts = now_ts()
         public_id = user_role_id or new_ulid()
@@ -170,8 +231,8 @@ class UserRoleRepo:
                     conn,
                     "INSERT INTO user_role("
                     "user_role_id, user_role_name, description, permissions, policies, "
-                    "created_at, updated_at"
-                    ") VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    "created_at, updated_at, promo_managed"
+                    ") VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                     (
                         public_id,
                         user_role_name,
@@ -180,6 +241,7 @@ class UserRoleRepo:
                         dump_policies(policies),
                         ts,
                         ts,
+                        int(promo_managed),
                     ),
                 )
         except Exception as exc:
@@ -199,6 +261,8 @@ class UserRoleRepo:
         permissions: builtins.list[str] | None = None,
         policies: builtins.list[tuple[str, str]] | None = None,
         avatar_icon: str | None | object = ...,
+        grantable_permissions: Set[str] = frozenset(),
+        require_current_grantable: bool = False,
     ) -> UserRoleRow | None:
         current = self.get(user_role_id)
         if current is None:
@@ -227,18 +291,59 @@ class UserRoleRepo:
         params.append(user_role_id)
         try:
             with self._db.transaction() as conn:
+                locked = self.lock_template(conn, user_role_id)
+                if locked is None:
+                    return None
+                if require_current_grantable and not locked.can_grant_on_claim(
+                    grantable_permissions
+                ):
+                    raise InvalidPromoRole
+                after = replace(
+                    locked,
+                    permissions=locked.permissions if permissions is None else permissions,
+                    policies=locked.policies if policies is None else policies,
+                )
+                if not after.can_grant_on_claim(grantable_permissions) and (
+                    locked.is_event_role
+                    or locked.promo_managed
+                    or any(self.promo_references(conn, user_role_id).values())
+                ):
+                    raise InvalidPromoRole
                 conn.execute(
                     f"UPDATE user_role SET {', '.join(fields)} WHERE user_role_id = ?",
                     params,
                 )
+                if permissions is not None or user_role_name is not None:
+                    # The communication identity outbox observes writes to users.
+                    conn.execute(
+                        "UPDATE users SET permissions = ?, role_name = ? "
+                        "WHERE role = ? AND (promo_registered = 1 OR role = ?)",
+                        (
+                            json.dumps(after.permissions),
+                            user_role_name or locked.user_role_name,
+                            user_role_id,
+                            EXTERNAL_EVENT_USER_ROLE_ID,
+                        ),
+                    )
         except Exception as exc:
             if _is_unique_violation(exc):
                 raise ValueError("name_taken") from exc
             raise
         return self.get(user_role_id)
 
-    def delete(self, user_role_id: str) -> bool:
+    def delete(self, user_role_id: str, *, require_unassigned: bool = False) -> bool:
         with self._db.transaction() as conn:
+            self.lock_template(conn, user_role_id)
+            refs = self.promo_references(conn, user_role_id)
+            if any(refs.values()):
+                raise RoleInUse(refs)
+            if (
+                require_unassigned
+                and conn.execute(
+                    "SELECT 1 FROM users WHERE role = ? LIMIT 1", (user_role_id,)
+                ).fetchone()
+            ):
+                raise RoleInUse({})
             cur = conn.execute(
                 "DELETE FROM user_role WHERE user_role_id = ?",
                 (user_role_id,),

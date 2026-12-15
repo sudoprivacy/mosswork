@@ -52,37 +52,6 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
-def _backfill_baseline_permissions(services: SharedServices) -> None:
-    """Grant new baseline settings permissions to existing users and role templates.
-
-    ``BASELINE_PERMISSIONS`` only pre-checks newly created users; existing rows
-    store their permission list explicitly, and the non-admin ``user_role``
-    template seeds permissions for users created via POST /api/users — both
-    hold explicit lists, so without this backfill a new key like
-    ``credentials`` would stay invisible to everyone but admins. Only adds
-    missing baseline keys; never removes admin-customized entries.
-    """
-
-    from octop.infra.db.repos.user_roles import UserRoleRepo  # noqa: PLC0415
-    from octop.infra.users.permissions import BASELINE_PERMISSIONS  # noqa: PLC0415
-
-    for key in sorted(k for k in BASELINE_PERMISSIONS if k == "credentials"):
-        user_repo = services.user_repo
-        for user in user_repo.list():
-            if user.role == "admin" or key in (user.permissions or []):
-                continue
-            user_repo.set_permissions(user.id, [*(user.permissions or []), key])
-
-        role_repo = UserRoleRepo(services.db)
-        for role in role_repo.list_all():
-            if role.is_admin or key in (role.permissions or []):
-                continue
-            role_repo.update(
-                role.user_role_id,
-                permissions=[*(role.permissions or []), key],
-            )
-
-
 # Default 100 MiB per active log file before size-triggered rollover (in addition to daily).
 DEFAULT_LOG_MAX_BYTES = 100 * 1024 * 1024
 DEFAULT_LOG_RETENTION_DAYS = 14
@@ -317,6 +286,9 @@ class MossworkServer:
         self.execution: Any = None
         self._managed_backend = managed_backend
         self.runtime_shards: Any = None
+        from octop.infra.promos.assistant import PromoAssistantWorker
+
+        self.promo_assistants = PromoAssistantWorker(self)
         self._home = home or PathLayout.from_env().root
         self.paths = PathLayout(self._home)
         self.config: MossworkConfig | None = None
@@ -588,7 +560,6 @@ class MossworkServer:
         else:
             run_migrations(db)
         self.services = build_shared_services(db=db, paths=self.paths, config=config)
-        _backfill_baseline_permissions(self.services)
         if self.canonical_configuration is not None:
             self.canonical = self.canonical_configuration.build(self.services)
             self.execution = self.canonical.execution
@@ -709,7 +680,6 @@ class MossworkServer:
             db.close()
             raise
         self.services = build_shared_services(db=db, paths=self.paths, config=config)
-        _backfill_baseline_permissions(self.services)
         if self.role != "worker":
             from octop.infra.market.packaged_skills import seed_startup_market
             from octop.infra.utils.asyncio import offload
@@ -833,12 +803,20 @@ class MossworkServer:
         from octop.infra.setup.tls.renewal import install_auto_renewal_job
 
         if local_maintenance:
+            from octop.infra.credentials.rotation_reminder import RotationReminderService
+
             install_auto_renewal_job(cron_mgr, paths=self.paths)
+            RotationReminderService(
+                lambda: self.services.repos if self.services is not None else None, gateway
+            ).install(cron_mgr)
 
         from octop.infra.backup.auto import install_auto_backup_job
 
         if local_maintenance:
             install_auto_backup_job(cron_mgr, server=self)
+            from octop.infra.credits.schedule import install_credit_expiry_job
+
+            install_credit_expiry_job(cron_mgr, server=self)
 
         registry.set_cron_manager(cron_mgr)
         registry.set_credential_broker(self.credential_broker)
@@ -986,6 +964,7 @@ class MossworkServer:
 
         if self.canonical_configuration is None:
             asyncio.create_task(_resume_bridges(), name="bridge-auto-resume")
+        self.promo_assistants.start()
 
     def _emit_wizard_password(self, *, user_count: int) -> None:
         config = self.config
@@ -1021,6 +1000,7 @@ class MossworkServer:
         if not self._started:
             return
         try:
+            await self.promo_assistants.stop()
             if self.runtime_shards is not None:
                 await self.runtime_shards.close()
             if self.execution is not None:

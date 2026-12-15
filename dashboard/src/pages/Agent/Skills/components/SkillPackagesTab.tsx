@@ -16,6 +16,7 @@ import { createDetailRequestGate } from "../../../../utils/detailRequestGate";
 import { supportsHostSkillPackagesFromConfig } from "../../../Experts/components/agentBackendForm";
 import Markdown from "../../../../components/Markdown/LazyMarkdown";
 import { SkillCredentialBindings } from "./SkillCredentialBindings";
+import { useSkillDisplayName } from "../skillDisplayNames";
 import type { SkillDetail, SkillSpec } from "../useSkills";
 import styles from "../index.module.less";
 
@@ -62,6 +63,7 @@ export default function SkillPackagesTab({
   getDetail,
 }: SkillPackagesTabProps) {
   const { t } = useTranslation();
+  const skillDisplayName = useSkillDisplayName();
   const { agents } = useAgent();
   const agent = useMemo(
     () => agents.find((row) => row.agent_id === agentId) ?? null,
@@ -83,6 +85,7 @@ export default function SkillPackagesTab({
     pkg: string;
     slug: string;
     mounted: boolean;
+    displayName: string;
   }>();
   const [document, setDocument] = useState<SkillDetail | null>(null);
   useEffect(() => {
@@ -178,7 +181,7 @@ export default function SkillPackagesTab({
   };
 
   const handleToggleMount = (pack: SkillPackage, enabled: boolean) => {
-    if (enabled && !packagesSupported) return;
+    if (mountingId !== null || (enabled && !packagesSupported)) return;
     const next = enabled
       ? [...mountedIds, pack.id]
       : mountedIds.filter((id) => id !== pack.id);
@@ -334,7 +337,9 @@ export default function SkillPackagesTab({
                   >
                     <Switch
                       checked={mounted}
-                      disabled={!packagesSupported && !mounted}
+                      disabled={
+                        mountingId !== null || (!packagesSupported && !mounted)
+                      }
                       loading={mountingId === pack.id}
                       onChange={(checked) => handleToggleMount(pack, checked)}
                       aria-label={
@@ -421,19 +426,21 @@ export default function SkillPackagesTab({
               <div className={styles.packageSkillRowList}>
                 {detailPackage.skills.map((packageSkill) => {
                   const installed = skillsBySlug.get(packageSkill.slug);
-                  const { iconUrl, emoji } = resolvePackageSkillIcon(
-                    packageSkill,
-                    installed,
-                  );
-                  const displayName = packageSkill.name || packageSkill.slug;
-                  const displayDesc =
-                    packageSkill.description || t("skills.noDescription");
                   const shadows = workspaceSlugs.has(packageSkill.slug);
-                  const canToggle =
+                  const activeSkill =
                     detailMounted &&
                     installed?.kind === "package" &&
                     installed.package_id === detailPackage.id &&
-                    !shadows;
+                    !shadows
+                      ? installed
+                      : undefined;
+                  const { iconUrl, emoji } = resolvePackageSkillIcon(
+                    packageSkill,
+                    activeSkill,
+                  );
+                  const displayName = skillDisplayName(packageSkill);
+                  const displayDesc =
+                    packageSkill.description || t("skills.noDescription");
 
                   return (
                     <div key={packageSkill.slug}>
@@ -456,11 +463,8 @@ export default function SkillPackagesTab({
                                 setPreview({
                                   pkg: detailPackage.id,
                                   slug: packageSkill.slug,
-                                  mounted: Boolean(
-                                    detailMounted &&
-                                      installed?.kind === "package" &&
-                                      installed.package_id === detailPackage.id,
-                                  ),
+                                  mounted: Boolean(activeSkill),
+                                  displayName,
                                 })
                               }
                             >
@@ -477,12 +481,10 @@ export default function SkillPackagesTab({
                         <div className={styles.packageSkillRowAction}>
                           <Switch
                             size="small"
-                            checked={installed?.enabled ?? true}
-                            disabled={!canToggle}
+                            checked={activeSkill?.enabled ?? false}
+                            disabled={!activeSkill}
                             onChange={() => {
-                              if (canToggle && installed) {
-                                void toggleEnabled(installed);
-                              }
+                              if (activeSkill) void toggleEnabled(activeSkill);
                             }}
                           />
                         </div>
@@ -504,7 +506,7 @@ export default function SkillPackagesTab({
       </Drawer>
 
       <Drawer
-        title={document?.name ?? preview?.slug}
+        title={preview?.displayName}
         open={Boolean(preview)}
         onClose={() => setPreview(undefined)}
         width={700}
@@ -561,7 +563,7 @@ export default function SkillPackagesTab({
             {copyPackage.skills.map((skill) => (
               <Checkbox key={skill.slug} value={skill.slug}>
                 <span className={styles.skillTransferSkillName}>
-                  {skill.name || skill.slug}
+                  {skillDisplayName(skill)}
                 </span>
                 <span className={styles.skillTransferSkillSlug}>
                   {skill.slug}

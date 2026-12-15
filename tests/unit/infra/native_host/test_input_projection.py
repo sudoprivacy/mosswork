@@ -40,10 +40,6 @@ def test_pause_resume_requires_a_new_idle_to_active_boundary(initially_paused):
 
 
 @pytest.mark.parametrize("source", ["human", "peer", "subagent", "background", "scheduled"])
-def test_source_vocabulary_matches_the_pinned_native_variants(source):
+def test_source_vocabulary_matches_the_native_input_delivery_variants(source):
     value = state(1, pending=[{**item(), "source": source}])
-    if source == "scheduled":
-        with pytest.raises(HostUnavailable):
-            NativeInputState.parse(value)
-    else:
-        assert NativeInputState.parse(value).pending[0].source == source
+    assert NativeInputState.parse(value).pending[0].source == source

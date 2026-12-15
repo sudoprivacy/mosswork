@@ -19,6 +19,7 @@ from octop.infra.db.repos.credentials import (
     CredentialBindingRepo,
     CredentialRepo,
     CredentialTemplateRepo,
+    RotationReminderRepo,
 )
 from octop.infra.db.repos.cron import CronJobRepo
 from octop.infra.db.repos.devices import DeviceRepo
@@ -28,6 +29,7 @@ from octop.infra.db.repos.expert_assignments import ExpertAssignmentRepo
 from octop.infra.db.repos.invites import InviteRepo
 from octop.infra.db.repos.knowledge import KnowledgeRepo
 from octop.infra.db.repos.proactive_care_config import ProactiveCareConfigRepo
+from octop.infra.db.repos.promo_agent_jobs import PromoAgentJobRepo
 from octop.infra.db.repos.providers import ProviderRepo
 from octop.infra.db.repos.published_experts import PublishedExpertRepo
 from octop.infra.db.repos.resource_manifests import ResourceManifestRepo
@@ -51,6 +53,10 @@ from octop.infra.utils.paths import PathLayout
 @dataclass(frozen=True)
 class RepoBundle:
     db: DatabasePool
+
+    @property
+    def promo_agent_job_repo(self) -> PromoAgentJobRepo:
+        return PromoAgentJobRepo(self.db)
 
     @property
     def execution_repo(self) -> ExecutionRepo:
@@ -102,6 +108,7 @@ class RepoBundle:
     proactive_care_config_repo: ProactiveCareConfigRepo
     sso_repo: SsoRepo
     credential_template_repo: CredentialTemplateRepo
+    rotation_reminder_repo: RotationReminderRepo
     credential_repo: CredentialRepo
     credential_binding_repo: CredentialBindingRepo
 
@@ -135,6 +142,7 @@ class RepoBundle:
             proactive_care_config_repo=ProactiveCareConfigRepo(db),
             sso_repo=SsoRepo(db),
             credential_template_repo=CredentialTemplateRepo(db),
+            rotation_reminder_repo=RotationReminderRepo(db),
             credential_repo=CredentialRepo(db),
             credential_binding_repo=CredentialBindingRepo(db),
         )
@@ -149,6 +157,10 @@ class SharedServices:
     @property
     def db(self) -> DatabasePool:
         return self.repos.db
+
+    @property
+    def promo_agent_job_repo(self) -> PromoAgentJobRepo:
+        return self.repos.promo_agent_job_repo
 
     @property
     def execution_repo(self) -> ExecutionRepo:

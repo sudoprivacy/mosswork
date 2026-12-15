@@ -1,5 +1,5 @@
 import { memo, useMemo, useState, useCallback, useRef, useEffect } from "react";
-import { Image, Tooltip } from "antd";
+import { Image, Modal, Tooltip } from "antd";
 import { message as antMessage } from "@/utils/antdMessage";
 
 import Markdown from "../../../components/Markdown/LazyMarkdown";
@@ -43,6 +43,7 @@ import { useVoiceOutputContext } from "../../../context/VoiceOutputContext";
 import { prepareSpeechText } from "../../../utils/plainTextForSpeech";
 import {
   chatStreamErrorAction,
+  classifyChatStreamError,
   formatChatStreamError,
 } from "../../../utils/chatStreamError";
 import { MessageFileCard } from "./MessageFileCard";
@@ -50,6 +51,7 @@ import AskQuestionCard from "./AskQuestionCard";
 import HitlApprovalCard from "./HitlApprovalCard";
 import MessageSender, { ExpertMessageAvatar } from "./MessageSender";
 import { useCurrentUser } from "../../../hooks/useCurrentUser";
+import { isExternalEventUser } from "../../../utils/permissions";
 import { useAgent } from "../../../context/AgentContext";
 import {
   isTeamAgent,
@@ -614,6 +616,39 @@ function MessageBubble({
     el.style.height = "auto";
     el.style.height = `${Math.min(Math.max(el.scrollHeight, 120), 360)}px`;
   }, [isEditing, editText]);
+  useEffect(() => {
+    if (message.status !== "error" || message.historicalError) return;
+    const source = message.errorInfo?.message?.trim() || message.content;
+    const key = classifyChatStreamError(source, message.errorInfo?.code);
+    if (
+      key !== "stream_errors.credit_exhausted" &&
+      key !== "stream_errors.tool_forbidden"
+    )
+      return;
+    const flag = `mosswork:notice:${key}:${
+      message.errorInfo?.request_id || message.id
+    }`;
+    if (sessionStorage.getItem(flag)) return;
+    sessionStorage.setItem(flag, "1");
+    const exhausted = key === "stream_errors.credit_exhausted";
+    Modal.warning({
+      centered: true,
+      title: exhausted
+        ? t("stream_errors.credit_exhausted")
+        : t("stream_errors.tool_forbidden"),
+      content: exhausted
+        ? t("stream_errors.credit_exhausted_detail")
+        : t("stream_errors.tool_forbidden_detail"),
+      okText: t("common.gotIt"),
+    });
+  }, [
+    message.content,
+    message.errorInfo,
+    message.historicalError,
+    message.id,
+    message.status,
+    t,
+  ]);
   const usageParts = useMemo(
     () =>
       formatTokenUsage(message.usage, {
@@ -692,7 +727,9 @@ function MessageBubble({
   const errorBodyText = isError
     ? formatChatStreamError(errorSource, t, message.errorInfo)
     : textContent;
-  const errorAction = isError ? chatStreamErrorAction(errorSource) : null;
+  const errorAction = isError
+    ? chatStreamErrorAction(errorSource, message.errorInfo?.code)
+    : null;
   const canRetry = message.errorInfo?.retryable !== false;
   const attachments = message.attachments || [];
   const imageAttachments = attachments.filter(
@@ -1072,21 +1109,23 @@ function MessageBubble({
                   {!isUser && !isStreaming && speechText && (
                     <>
                       <CopyButton text={textContent} />
-                      <button
-                        className={`${styles.msgActionBtn} ${
-                          speakingId === message.id
-                            ? styles.msgActionBtnActive
-                            : ""
-                        }`}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          speak(message.id, textContent);
-                        }}
-                        title={t("voice.readAloud", "朗读")}
-                        type="button"
-                      >
-                        <Volume2 size={13} />
-                      </button>
+                      {!isExternalEventUser(user) && (
+                        <button
+                          className={`${styles.msgActionBtn} ${
+                            speakingId === message.id
+                              ? styles.msgActionBtnActive
+                              : ""
+                          }`}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            speak(message.id, textContent);
+                          }}
+                          title={t("voice.readAloud", "朗读")}
+                          type="button"
+                        >
+                          <Volume2 size={13} />
+                        </button>
+                      )}
                     </>
                   )}
                   {!isUser && !isStreaming && onRegenerate && (

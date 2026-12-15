@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 from typing import Any, Literal
 
 from octop.infra.db.repos.resource_market import MarketConflict, MarketDependencyConflict
@@ -15,17 +16,20 @@ from octop.infra.market.packages import (
     parse_package,
     semver_key,
 )
+from octop.infra.market.skill_titles import market_skill_title
 from octop.infra.skills.documents import distribution_source_path
 from octop.infra.users.identity import User
 from octop.infra.users.permissions import user_has_permission
 from octop.infra.utils.immutable_files import read_object, store_object
+from octop.infra.utils.locale import Locale
 from octop.infra.utils.ulid import new_ulid
 
 
 class ResourceMarket:
-    def __init__(self, services: SharedServices, user: User) -> None:
+    def __init__(self, services: SharedServices, user: User, locale: Locale = "zh") -> None:
         if not user_has_permission(user, "resource_market"):
             raise MossworkError.localized(ErrorCode.FORBIDDEN)
+        self.locale = locale
         self.services = services
         self.repo = services.resource_market_repo
         self.user = user
@@ -53,8 +57,7 @@ class ResourceMarket:
         self._resource(draft["resource_id"], manage=True)
         return draft
 
-    @staticmethod
-    def _item(row: dict[str, Any]) -> dict[str, Any]:
+    def _item(self, row: dict[str, Any]) -> dict[str, Any]:
         item = {
             key: value for key, value in row.items() if key != "id" and not key.endswith("_json")
         }
@@ -64,6 +67,8 @@ class ResourceMarket:
         if "inventory_json" in row:
             item["files"] = json.loads(row["inventory_json"])
         recommended_version_id = row.get("recommended_version_id")
+        if recommended_version_id and row.get("kind") == "skill":
+            item["name"] = market_skill_title(recommended_version_id, row["name"], self.locale)
         manifest = item.get("manifest")
         if recommended_version_id and isinstance(manifest, dict) and manifest.get("icon_path"):
             # Dashboard API helpers add the /api prefix. Keep resource URLs
@@ -251,38 +256,13 @@ class ResourceMarket:
 
 
 def example_package(kind: Literal["skill", "expert"]) -> bytes:
-    """Small self-contained template; no model, tools, network or private data."""
-    slug = "inspection-checklist" if kind == "skill" else "inspection-assistant"
-    manifest: dict[str, Any] = {
-        "format": "mosswork.market.v1",
-        "kind": kind,
-        "slug": slug,
-        "name": slug,
-        "description": "Offline inspection checklist template",
-        "version": "1.0.0",
-        "changelog": "Initial release",
-        "license": "MIT",
-        "runtime": {"execution_targets": ["server", "desktop"], "platforms": ["any"]},
+    """Bundle the editable example and its offline authoring guide."""
+    root = Path(__file__).with_name("templates")
+    entries = ("SKILL.md",) if kind == "skill" else ("manifest.json", "SOUL.md")
+    files = {
+        name: (root / kind / name).read_bytes() for name in ("market.json", "README.md", *entries)
     }
-    files = {"market.json": json.dumps(manifest).encode()}
-    if kind == "skill":
-        files["SKILL.md"] = (
-            f"---\nname: {slug}\ndescription: Create an inspection checklist from user-provided data.\n---\n\n"
-            "Ask for the equipment and inspection scope. Produce a checklist. "
-            "Mark missing data as unknown. Do not claim to have queried a live system.\n"
-        ).encode()
-    else:
-        files["manifest.json"] = json.dumps(
-            {
-                "id": slug,
-                "label": {"zh": "巡检助手", "en": "Inspection Assistant"},
-                "prompt_files": ["SOUL.md"],
-            },
-            ensure_ascii=False,
-        ).encode()
-        files["SOUL.md"] = (
-            b"Create inspection plans from user-provided data. Ask for missing facts. Do not claim live system access.\n"
-        )
+    files["README.md"] += b"\n" + (root / "package-rules.md").read_bytes()
     return parse_package(_example_archive(files)).archive()
 
 

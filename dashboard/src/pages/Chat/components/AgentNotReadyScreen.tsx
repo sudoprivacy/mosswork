@@ -12,6 +12,7 @@ import {
 import styles from "../index.module.less";
 
 interface AgentNotReadyScreenProps {
+  preparing?: boolean;
   agent: MossworkAgent | null;
   noAgents?: boolean;
   loading?: boolean;
@@ -20,6 +21,7 @@ interface AgentNotReadyScreenProps {
 export default function AgentNotReadyScreen({
   agent,
   noAgents = false,
+  preparing = false,
   loading = false,
 }: AgentNotReadyScreenProps) {
   const { t } = useTranslation();
@@ -31,6 +33,18 @@ export default function AgentNotReadyScreen({
     return (
       <div className={styles.agentNotReady}>
         <Spin />
+      </div>
+    );
+  }
+
+  if (preparing) {
+    return (
+      <div className={styles.agentNotReady}>
+        <Result
+          icon={<Spin />}
+          title={t("chat.agentStarting")}
+          subTitle={t("chat.agentStartingHint")}
+        />
       </div>
     );
   }

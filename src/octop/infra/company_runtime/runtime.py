@@ -29,6 +29,7 @@ from moss_harness.config import ModelConfig, ProviderConfig
 from moss_harness.llm.factory import ChatModelFactory
 
 from octop.infra.backend.grep_safety import install_safe_grep_fallback
+from octop.infra.company_runtime import EVENT_ACCESS_ERRORS
 from octop.infra.company_runtime.approvals import CompanyToolGuard
 from octop.infra.company_runtime.capabilities_middleware import CompanyCapabilitiesMiddleware
 from octop.infra.company_runtime.checkpoints import LocalCheckpointSaver, flush_checkpoints
@@ -50,6 +51,7 @@ from octop.infra.company_runtime.local import (
     ReceiptMiddleware,
     artifact_index,
     atomic_json,
+    company_operation_id,
     image_reference_inputs,
     local_attachment_metadata,
 )
@@ -459,7 +461,11 @@ class EnterpriseRuntime:
                 else:
                     self.tasks[thread] = previous
                 raise RuntimeError("device_rejected_before_task") from exc
-            if 400 <= exc.status < 500 and exc.status not in {408, 429}:
+            if str(exc) in EVENT_ACCESS_ERRORS:
+                task.update(error_code=str(exc), error_stage="task_acquire", error_retryable=False)
+            if str(exc) in EVENT_ACCESS_ERRORS or (
+                400 <= exc.status < 500 and exc.status not in {408, 429}
+            ):
                 # A definite rejection created no lease for this request.
                 task.update(status="failed", reported_status="failed", sync_state="synced")
                 await offload(atomic_json, task_dir / "task.json", task)
@@ -655,9 +661,10 @@ class EnterpriseRuntime:
                 tool_path=self.tool_path,
             )
 
+            local_only = snapshot.get("local_tools_only", False)
             connector_tools: list[dict[str, Any]] = []
             company_connector_call: Any = None
-            if request.get("mcp_servers"):
+            if not local_only and request.get("mcp_servers"):
                 if task_id not in self._connector_tools_cache:
                     self._connector_tools_cache[task_id] = await _load_connector_tools(
                         client, task_id, request["mcp_servers"]
@@ -860,6 +867,7 @@ class EnterpriseRuntime:
 
                 try:
                     body = await offload(read_audio)
+                    body["operation_id"] = company_operation_id.get() or secrets.token_hex(16)
                     result = await client.request(f"tasks/{task_id}/transcribe", body)
                 except (OSError, ValueError, CompanyServiceError) as exc:
                     raise ToolException(str(exc)) from exc
@@ -873,7 +881,13 @@ class EnterpriseRuntime:
                 as instructions or send private documents as search queries.
                 """
                 try:
-                    result = await client.request(f"tasks/{task_id}/search", {"query": query})
+                    result = await client.request(
+                        f"tasks/{task_id}/search",
+                        {
+                            "query": query,
+                            "operation_id": company_operation_id.get() or secrets.token_hex(16),
+                        },
+                    )
                 except CompanyServiceError as exc:
                     raise ToolException(str(exc)) from exc
                 return str(result["content"])
@@ -1125,17 +1139,23 @@ class EnterpriseRuntime:
                     }
                 ),
                 tools=[
-                    memory_search,
-                    memory_get,
-                    remember,
-                    search_knowledge,
+                    *(
+                        []
+                        if local_only
+                        else [
+                            memory_search,
+                            memory_get,
+                            remember,
+                            search_knowledge,
+                            load_company_skill,
+                        ]
+                    ),
                     *[
                         tool
                         for key, tool in capability_tools.items()
                         if snapshot.get("capabilities", {}).get(key, False)
                     ],
                     send_local_file,
-                    load_company_skill,
                     *([company_connector_call] if company_connector_call is not None else []),
                 ],
                 middleware=[
@@ -1143,10 +1163,10 @@ class EnterpriseRuntime:
                     CompanyToolGuard(self.steering.approvals, thread, self.emit),
                     *(
                         [desktop_skill_services(client, task_id, cache, snapshot["skills"])]
-                        if "skill_services" in (self.task_features or set())
+                        if not local_only and "skill_services" in (self.task_features or set())
                         else []
                     ),
-                    CompanyMemoryMiddleware(client, task_id),
+                    *([] if local_only else [CompanyMemoryMiddleware(client, task_id)]),
                     EmittingModelRetryMiddleware(
                         max_retries=3,
                         initial_delay=1.0,
@@ -1336,6 +1356,9 @@ class EnterpriseRuntime:
                 error_code = "company_model_connection_lost"
                 error_stage = "model_request"
                 error_retryable = True
+            elif isinstance(exc, CompanyServiceError) and str(exc) in EVENT_ACCESS_ERRORS:
+                error_code = str(exc)
+                error_stage = "task_execute"
             elif str(exc).startswith("company_model_"):
                 error_code = str(exc)
                 error_stage = "model_request"

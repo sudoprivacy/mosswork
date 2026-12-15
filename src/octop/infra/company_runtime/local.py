@@ -10,6 +10,7 @@ import mimetypes
 import os
 import time
 from collections.abc import Callable
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Annotated, Any, NotRequired
 
@@ -31,6 +32,8 @@ from octop.infra.company_runtime.processes import (
     windows_python_command as windows_python_command,
 )
 from octop.infra.utils.asyncio import offload
+
+company_operation_id: ContextVar[str | None] = ContextVar("company_operation_id", default=None)
 
 
 class LocalArtifactError(RuntimeError):
@@ -220,6 +223,9 @@ class ReceiptMiddleware(AgentMiddleware[_ReceiptState]):
                 self.journal.save, key, request_hash=digest, status="running", tool=call["name"]
             )
             token = _TOOL_CALL_ID.set(call_id)
+            operation = company_operation_id.set(
+                hashlib.sha256(json.dumps(key).encode()).hexdigest()
+            )
             try:
                 result = await handler(request)
             except BaseException:
@@ -228,6 +234,7 @@ class ReceiptMiddleware(AgentMiddleware[_ReceiptState]):
                 )
                 raise
             finally:
+                company_operation_id.reset(operation)
                 _TOOL_CALL_ID.reset(token)
             await offload(
                 self.journal.save,

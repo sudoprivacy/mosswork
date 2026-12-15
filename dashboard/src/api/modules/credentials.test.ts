@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   DEFAULT_FIELDS_BY_KIND,
+  defaultTestMethod,
   KIND_OPTIONS,
   RESERVED_FIELD_KEYS,
   missingAuthRoles,
@@ -20,6 +21,12 @@ const KINDS: CredentialKind[] = [
 function clone(kind: CredentialKind): TemplateField[] {
   return DEFAULT_FIELDS_BY_KIND[kind].map((f) => ({ ...f }));
 }
+
+it("prefers GET when allowed and never defaults to a disallowed method", () => {
+  expect(defaultTestMethod(["POST", "GET"])).toBe("GET");
+  expect(defaultTestMethod(["POST", "PATCH"])).toBe("POST");
+  expect(defaultTestMethod([])).toBeUndefined();
+});
 
 describe("DEFAULT_FIELDS_BY_KIND", () => {
   it("covers all five kinds (frontend mirror of the backend sets)", () => {

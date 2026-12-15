@@ -14,7 +14,7 @@ on:
         type: boolean
         default: false
       sign_bootstrap_candidate:
-        description: 'Qualify the Developer ID signed and notarized macOS bootstrap client from main'
+        description: 'Include the pinned Stack bootstrap when qualifying clients from the default branch'
         type: boolean
         default: false
       notary_submission_id:
@@ -63,14 +63,13 @@ jobs:
 
   source:
     if: ${{ github.event_name != 'workflow_dispatch' || inputs.notary_submission_id == '' }}
-    name: Verify tag and export source
+    name: Verify version and export source
     runs-on: ubuntu-24.04
     outputs:
       tag: ${{ steps.version.outputs.tag }}
       version: ${{ steps.version.outputs.version }}
       prerelease: ${{ steps.version.outputs.prerelease }}
-      signed_mac: ${{ steps.signing.outputs.enabled }}
-      bootstrap_mac: ${{ steps.signing.outputs.bootstrap }}
+      bootstrap_mac: ${{ steps.bootstrap.outputs.enabled }}
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
@@ -78,12 +77,12 @@ jobs:
           python-version: '3.12'
           enable-cache: true
       - id: version
-        name: Require a tag matching the package version
+        name: Resolve the build version
         env:
           OFFLINE_ONLY: ${{ inputs.offline_bundle_only || false }}
           CLIENT_ONLY: ${{ inputs.qualify_clients_only || false }}
           SIGN_CLIENT: ${{ inputs.sign_bootstrap_candidate || false }}
-          CANDIDATE: ${{ github.event_name == 'workflow_dispatch' && (inputs.qualify_clients_only || inputs.offline_bundle_only) || false }}
+          CANDIDATE: ${{ github.event_name == 'workflow_dispatch' && (github.ref_type == 'branch' || inputs.qualify_clients_only || inputs.offline_bundle_only) }}
         run: |
           if [[ "$OFFLINE_ONLY" == true && ("$CLIENT_ONLY" == true || "$SIGN_CLIENT" == true) ]]; then
             echo 'Choose either offline bundle or client qualification.' >&2
@@ -109,9 +108,9 @@ jobs:
           with open(os.environ['GITHUB_OUTPUT'], 'a') as out:
               out.write(f'tag={tag}\nversion={version}\nprerelease={str(prerelease).lower()}\n')
           PY
-      - name: Select the macOS signing path
+      - name: Select the optional macOS Stack bootstrap
         if: ${{ !inputs.offline_bundle_only }}
-        id: signing
+        id: bootstrap
         env:
           SIGN_CANDIDATE: ${{ inputs.sign_bootstrap_candidate || false }}
           QUALIFY: ${{ inputs.qualify_clients_only || false }}
@@ -122,7 +121,7 @@ jobs:
           enabled=false
           if [[ "$SIGN_CANDIDATE" == true ]]; then
             [[ "$QUALIFY" == true && "$GITHUB_REF" == "refs/heads/$DEFAULT_BRANCH" ]] || {
-              echo 'Signed candidate qualification requires the default branch and qualify_clients_only.' >&2; exit 1;
+              echo 'Stack bootstrap qualification requires the default branch and qualify_clients_only.' >&2; exit 1;
             }
             enabled=true
           elif [[ -n "$SIGNED_RELEASE_TAG" && "$GITHUB_REF" == "refs/tags/$SIGNED_RELEASE_TAG" ]]; then
@@ -131,13 +130,9 @@ jobs:
             git merge-base --is-ancestor "$GITHUB_SHA" FETCH_HEAD
             enabled=true
           fi
-          echo "bootstrap=$enabled" >> "$GITHUB_OUTPUT"
-          if [[ "$GITHUB_REF_TYPE" == tag && "$QUALIFY" != true ]]; then
-            enabled=true
-          fi
           echo "enabled=$enabled" >> "$GITHUB_OUTPUT"
       - name: Refuse overwriting a published release
-        if: ${{ !inputs.qualify_clients_only && !inputs.offline_bundle_only }}
+        if: ${{ github.ref_type == 'tag' && !inputs.qualify_clients_only && !inputs.offline_bundle_only }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
@@ -186,9 +181,9 @@ jobs:
       contents: write
     runs-on: ${{ matrix.os }}
     environment:
-      name: ${{ matrix.target == 'darwin' && needs.source.outputs.signed_mac == 'true' && 'mosswork-macos-release' || 'client-build' }}
-      deployment: ${{ matrix.target == 'darwin' && needs.source.outputs.signed_mac == 'true' }}
-    timeout-minutes: ${{ matrix.target == 'darwin' && needs.source.outputs.signed_mac == 'true' && 360 || 90 }}
+      name: ${{ matrix.target == 'darwin' && 'mosswork-macos-release' || 'client-build' }}
+      deployment: ${{ matrix.target == 'darwin' }}
+    timeout-minutes: ${{ matrix.target == 'darwin' && 360 || 90 }}
     strategy:
       fail-fast: false
       matrix:
@@ -308,7 +303,7 @@ jobs:
             throw 'WebView2 installer signature validation failed'
           }
       - name: Set up Apple signing on the ephemeral Mac
-        if: runner.os == 'macOS' && needs.source.outputs.signed_mac == 'true'
+        if: runner.os == 'macOS'
         env:
           BUILD_CERTIFICATE_BASE64: ${{ secrets.BUILD_CERTIFICATE_BASE64 }}
           P12_PASSWORD: ${{ secrets.P12_PASSWORD }}
@@ -336,16 +331,15 @@ jobs:
           TARGET_ARCH: ${{ matrix.arch }}
           COMPANY_URL: ${{ vars.MOSSWORK_COMPANY_URL }}
           INCLUDE_BOOTSTRAP: ${{ runner.os == 'macOS' && needs.source.outputs.bootstrap_mac == 'true' }}
-          SIGN_MAC: ${{ runner.os == 'macOS' && needs.source.outputs.signed_mac == 'true' }}
-          SIGN_IDENTITY: ${{ runner.os == 'macOS' && needs.source.outputs.signed_mac == 'true' && secrets.IDENTITY || '' }}
-          SIGN_TEAM: ${{ runner.os == 'macOS' && needs.source.outputs.signed_mac == 'true' && secrets.TEAM_ID || '' }}
+          SIGN_IDENTITY: ${{ runner.os == 'macOS' && secrets.IDENTITY || '' }}
+          SIGN_TEAM: ${{ runner.os == 'macOS' && secrets.TEAM_ID || '' }}
         run: |
           company_args=()
           if [[ -n "$COMPANY_URL" ]]; then company_args+=(--company-url "$COMPANY_URL"); fi
           if [[ "$INCLUDE_BOOTSTRAP" == true ]]; then
             company_args+=(--bootstrap-bundle "$RUNNER_TEMP/stack-bootstrap")
           fi
-          if [[ "$SIGN_MAC" == true ]]; then
+          if [[ "$TARGET_PLATFORM" == darwin ]]; then
             company_args+=(--sign-identity "$SIGN_IDENTITY"
                            --team-id "$SIGN_TEAM" --notary-profile mosswork-release)
           fi
@@ -354,7 +348,7 @@ jobs:
             "${company_args[@]}" \
             --runtime-dir desktop/portable/release --webview2-dir webview2 \
             --output "$RUNNER_TEMP/client"
-          if [[ "$SIGN_MAC" == true ]]; then
+          if [[ "$TARGET_PLATFORM" == darwin ]]; then
             jq -e --arg team "$SIGN_TEAM" '.signing == "developer-id" and
               .macos_distribution.team_identifier == $team and
               (.macos_distribution.checks | index("gatekeeper") != null)' \
@@ -362,7 +356,7 @@ jobs:
           fi
           cp "$RUNNER_TEMP/client/company-package-status.json" "$RUNNER_TEMP/client/mosswork-${GREEN_HOST_PLAT}-build.json"
       - name: Preserve Apple submission IDs for reconciliation
-        if: always() && runner.os == 'macOS' && needs.source.outputs.signed_mac == 'true'
+        if: always() && runner.os == 'macOS'
         uses: actions/upload-artifact@v4
         with:
           name: macos-notary-receipts-${{ github.run_attempt }}
@@ -400,6 +394,7 @@ jobs:
       RELEASE_TAG: ${{ needs.source.outputs.tag }}
       RELEASE_VERSION: ${{ needs.source.outputs.version }}
       IMAGE_ARCH: ${{ matrix.arch }}
+      BRANCH_INSTALLER: ${{ github.ref_type == 'branch' && !inputs.offline_bundle_only }}
     steps:
       - name: Reclaim hosted runner space for Docker layers and archives
         run: |
@@ -535,6 +530,7 @@ jobs:
         env:
           PRERELEASE: ${{ needs.source.outputs.prerelease }}
       - name: Assemble and verify the complete offline Compose bundle
+        if: env.BRANCH_INSTALLER != 'true'
         working-directory: ${{ runner.temp }}/source
         run: |
           set -euo pipefail
@@ -559,6 +555,7 @@ jobs:
           cp tools/fetch-bundle.sh "$output/"
           (cd "$output" && sha256sum -c "moss-server-$RELEASE_TAG-linux-amd64.tar.gz.sha256")
       - uses: actions/upload-artifact@v4
+        if: env.BRANCH_INSTALLER != 'true'
         with:
           name: offline-compose-${{ needs.source.outputs.tag }}-linux-amd64
           path: ${{ runner.temp }}/offline/*
@@ -566,7 +563,7 @@ jobs:
           if-no-files-found: error
           retention-days: 7
       - uses: actions/upload-artifact@v4
-        if: ${{ !inputs.offline_bundle_only }}
+        if: ${{ github.ref_type == 'tag' && !inputs.offline_bundle_only }}
         with:
           name: server-linux-${{ matrix.arch }}
           path: ${{ runner.temp }}/images/*
@@ -574,8 +571,66 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+      - name: Assemble the branch offline installer
+        if: env.BRANCH_INSTALLER == 'true'
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/installer"
+          cd "$RUNNER_TEMP/installer"
+          mv "$RUNNER_TEMP/assets/install-moss-server.sh" \
+            "$RUNNER_TEMP/images/moss-server-deploy-${RELEASE_TAG}.tar.gz" \
+            "$RUNNER_TEMP/images/moss-server-images-${RELEASE_TAG}-linux-${IMAGE_ARCH}.tar.gz"* \
+            "$RUNNER_TEMP/images/moss-server-postgres-${RELEASE_TAG}-linux-${IMAGE_ARCH}.tar.gz" .
+          bash "$RUNNER_TEMP/source/tools/package_deploy_clients.sh" "$RELEASE_TAG" "$RUNNER_TEMP/clients" .
+          sha256sum -- * > SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        if: env.BRANCH_INSTALLER == 'true'
+        with:
+          name: moss-server-scripts-${{ needs.source.outputs.tag }}-linux-${{ matrix.arch }}-run-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/installer/install-moss-server.sh
+            ${{ runner.temp }}/installer/SHA256SUMS.txt
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        if: env.BRANCH_INSTALLER == 'true'
+        with:
+          name: moss-server-deploy-${{ needs.source.outputs.tag }}-linux-${{ matrix.arch }}-run-${{ github.run_id }}
+          path: ${{ runner.temp }}/installer/moss-server-deploy-*.tar.gz
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        if: env.BRANCH_INSTALLER == 'true'
+        with:
+          name: moss-server-images-${{ needs.source.outputs.tag }}-linux-${{ matrix.arch }}-run-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/installer/moss-server-images-*.tar.gz*
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        if: env.BRANCH_INSTALLER == 'true'
+        with:
+          name: moss-server-postgres-${{ needs.source.outputs.tag }}-linux-${{ matrix.arch }}-run-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/installer/moss-server-postgres-*.tar.gz
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        if: env.BRANCH_INSTALLER == 'true'
+        with:
+          name: moss-server-clients-${{ needs.source.outputs.tag }}-linux-${{ matrix.arch }}-run-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/installer/mosswork-client-updates-*.tar.gz
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 7
+
   publish:
-    if: ${{ !inputs.qualify_clients_only && !inputs.offline_bundle_only }}
+    if: ${{ github.ref_type == 'tag' && !inputs.qualify_clients_only && !inputs.offline_bundle_only }}
     name: Publish server bundles and downloadable clients
     needs: [source, client, image]
     runs-on: ubuntu-24.04
@@ -628,18 +683,12 @@ jobs:
         working-directory: release
         run: |
           set -euo pipefail
-          client_dir="$RUNNER_TEMP/client-archive/moss-server/desktop-clients"
           test -s "moss-server-multihost-${RELEASE_TAG}.tar.gz"
           test -s "moss-server-multihost-images-${RELEASE_TAG}.env"
-          mkdir -p "$client_dir"
-          for installer in "mosswork-company-windows-amd64-${RELEASE_VERSION}.exe" "mosswork-company-macos-arm64-${RELEASE_VERSION}.dmg"; do
-            test -s "../clients/$installer"
-            ln "../clients/$installer" "$client_dir/"
-            mv "../clients/$installer" .
-          done
-          tar -cf - -C "$RUNNER_TEMP/client-archive" moss-server |
-            gzip -1 > "mosswork-client-updates-${RELEASE_TAG}.tar.gz"
-          for asset in "mosswork-company-windows-amd64-${RELEASE_VERSION}-update.exe" \
+          bash ../tools/package_deploy_clients.sh "$RELEASE_TAG" ../clients .
+          for asset in "mosswork-company-windows-amd64-${RELEASE_VERSION}.exe" \
+            "mosswork-company-macos-arm64-${RELEASE_VERSION}.dmg" \
+            "mosswork-company-windows-amd64-${RELEASE_VERSION}-update.exe" \
             "mosswork-company-macos-arm64-${RELEASE_VERSION}-update.zip" \
             mosswork-windows-amd64-build.json mosswork-darwin-arm64-build.json; do
             test -s "../clients/$asset"

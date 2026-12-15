@@ -8,6 +8,9 @@ from urllib.parse import urlparse
 
 from octop.infra.utils.locale import Locale
 
+# Bump when persisted employee skill labels need to be captured again.
+SKILL_DISPLAY_METADATA_VERSION = 2
+
 # Keep in sync with moss_harness.skills.catalog._summary_dict.
 _EXTENSION_NAMESPACES = ("mosswork", "octop", "harness", "lightclaw", "orca", "openclaw")
 
@@ -36,6 +39,7 @@ def apply_skill_presentation(
     frontmatter: Mapping[str, Any] | None = None,
     *,
     locale: Locale | None = None,
+    market_name: str | Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
     """Overlay optional UI metadata without changing the stable skill slug.
 
@@ -74,9 +78,26 @@ def apply_skill_presentation(
             out["icon_url"] = icon_url
     if display_name:
         out["display_name"] = display_name
+    if isinstance(market_name, Mapping):
+        original = _text(out.get("name"))
+        english_title = market_name.get("en") or original
+        if not out.get("display_name"):
+            out["label"] = {
+                "en": english_title if original == out.get("slug") else original,
+                "zh": market_name.get("zh") or original,
+                **(out.get("label") or {}),
+            }
+        market_name = english_title
+    if market_name and not out.get("display_name") and out.get("name") == out.get("slug"):
+        out["display_name"] = market_name
     if locale is not None:
         return localize_skill_summary(out, locale)
     return out
+
+
+def skill_display_fields(summary: Mapping[str, Any]) -> dict[str, Any]:
+    """Preserve display metadata across source and employee catalog projections."""
+    return {key: summary[key] for key in ("label", "summary", "display_name") if summary.get(key)}
 
 
 def localize_skill_summary(summary: Mapping[str, Any], locale: Locale) -> dict[str, Any]:
@@ -92,4 +113,4 @@ def localize_skill_summary(summary: Mapping[str, Any], locale: Locale) -> dict[s
     return out
 
 
-__all__ = ["apply_skill_presentation", "localize_skill_summary"]
+__all__ = ["apply_skill_presentation", "localize_skill_summary", "skill_display_fields"]

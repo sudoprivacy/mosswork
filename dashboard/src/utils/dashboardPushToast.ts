@@ -31,3 +31,17 @@ export function truncatePushText(text: string, max = 240): string {
   if (text.length <= max) return text;
   return `${text.slice(0, max)}…`;
 }
+
+export const CREDENTIAL_REMINDER_EVENT = "credential_rotation_reminder";
+
+export function parseCredentialReminderFrame(raw: unknown) {
+  if (!raw || typeof raw !== "object") return null;
+  const frame = raw as Record<string, unknown>;
+  if (
+    frame.type !== CREDENTIAL_REMINDER_EVENT ||
+    typeof frame.credential_id !== "string" ||
+    !frame.credential_id ||
+    typeof frame.display_name !== "string"
+  ) return null;
+  return { credential_id: frame.credential_id, display_name: frame.display_name };
+}

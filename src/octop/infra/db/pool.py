@@ -115,6 +115,8 @@ def _compat_row_factory(cursor: Any) -> Any:
 class _PgConnectionProxy:
     """Expose sqlite-like ``execute`` / ``executemany`` / ``executescript`` on a psycopg connection."""
 
+    dialect = "postgresql"
+
     def __init__(self, conn: Any) -> None:
         self._conn = conn
 

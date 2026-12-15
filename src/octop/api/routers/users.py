@@ -14,7 +14,7 @@ from octop.infra.errors import ErrorCode, MossworkError
 from octop.infra.knowledge.access import KnowledgeAccess
 from octop.infra.users.identity import Role, User
 from octop.infra.users.model_access import ModelAccess
-from octop.infra.users.permissions import PERMISSIONS, effective_permissions
+from octop.infra.users.permissions import MONITORING_VIEW, PERMISSIONS, effective_permissions
 from octop.infra.users.resource_policy import (
     normalize_max_agents,
     normalize_token_quota,
@@ -166,6 +166,7 @@ def _row_to_dict(r: Any, policy: Any | None = None, server: Any = None) -> dict[
         "login_retry_after_seconds": retry_after,
         "created_at": int(r.created_at),
         "permissions": list(getattr(r, "permissions", None) or []),
+        "promo_registered": getattr(r, "promo_registered", False),
         "role_name": getattr(r, "role_name", None) or None,
         "avatar_icon": getattr(r, "avatar_icon", None) or None,
         "avatar_url": _user_avatar_url(server, int(r.id)) if server is not None else None,
@@ -256,10 +257,14 @@ def _policy_kwargs_from_body(body: UserCreateBody | UserPatchBody) -> dict[str, 
     return policy_kwargs
 
 
-def _assert_can_assign(actor: User, permissions: list[str]) -> None:
+def _assert_can_assign(
+    actor: User, permissions: list[str], *, previous: list[str] | None = None
+) -> None:
     """Non-admin actors may only grant permissions they themselves hold."""
     if actor.is_admin:
         return
+    if (MONITORING_VIEW in permissions) != (MONITORING_VIEW in (previous or [])):
+        raise MossworkError(ErrorCode.FORBIDDEN, "only administrators may change monitoring access")
     missing = sorted(set(permissions) - set(actor.permissions or []))
     if missing:
         raise MossworkError(
@@ -271,7 +276,8 @@ def _assert_can_assign(actor: User, permissions: list[str]) -> None:
 
 def _assert_can_manage_target(actor: User, row: Any) -> None:
     _require_admin_to_grant_admin(actor, row.role)
-    _assert_can_assign(actor, list(row.permissions or []))
+    permissions = list(row.permissions or [])
+    _assert_can_assign(actor, permissions, previous=permissions)
 
 
 def _can_manage_users(row: Any) -> bool:
@@ -330,11 +336,12 @@ async def list_permission_catalog(
 
 @router.get("/roles", summary="List role templates")
 async def list_user_roles(
-    _: User = Depends(require_permission("users")), server: Any = Depends(get_server)
+    actor: User = Depends(require_permission("users", "promo_roles")),
+    server: Any = Depends(get_server),
 ) -> list[dict[str, Any]]:
     from octop.api.routers.user_roles import list_role_templates
 
-    return await management_read(server, list_role_templates, server)
+    return await management_read(server, list_role_templates, server, actor)
 
 
 @router.get("")
@@ -405,6 +412,12 @@ async def create_user(
         server, body.role
     )
     _require_admin_to_grant_admin(actor, role_id)
+    if (
+        role_id == Role.EXTERNAL_EVENT_USER
+        and "permissions" in body.model_fields_set
+        and set(body.permissions) != set(template_perms)
+    ):
+        raise MossworkError.localized(ErrorCode.PROMO_ROLE_INVALID)
     if role_id == Role.ADMIN:
         permissions: list[str] = []
     elif "permissions" in body.model_fields_set:
@@ -655,6 +668,12 @@ async def patch_user(
             ErrorCode.FORBIDDEN, "only administrators may assign knowledge to employees"
         )
     _assert_can_manage_target(actor, row)
+    inherits_permissions = (
+        getattr(row, "promo_registered", False)
+        or (body.role or row.role).strip() == Role.EXTERNAL_EVENT_USER
+    )
+    if inherits_permissions and body.permissions is not None:
+        raise MossworkError.localized(ErrorCode.PROMO_ROLE_INVALID)
     if body.model_access is not None:
         if not actor.is_admin or body.role == Role.ADMIN:
             raise MossworkError(
@@ -674,7 +693,7 @@ async def patch_user(
         else None
     )
     if body.permissions is not None:
-        _assert_can_assign(actor, body.permissions)
+        _assert_can_assign(actor, body.permissions, previous=list(row.permissions or []))
         # An administrator account keeps full access. The form stores that as
         # an empty permission list, which is not a removal of user management.
         stays_admin = (
@@ -695,11 +714,11 @@ async def patch_user(
             raise MossworkError(ErrorCode.FORBIDDEN, "cannot demote yourself")
         _require_admin_to_grant_admin(actor, role_id)
         if body.permissions is None:
-            _assert_can_assign(actor, template_perms)
+            _assert_can_assign(actor, template_perms, previous=list(row.permissions or []))
         await server.user_manager.set_role(row.username, role_id)
         if "role_name" not in body.model_fields_set:
             server.services.user_repo.set_role_name(user_id, template_name)
-        if body.permissions is None:
+        if body.permissions is None and not inherits_permissions:
             await server.user_manager.set_permissions(
                 row.username,
                 [] if role_id == Role.ADMIN else template_perms,

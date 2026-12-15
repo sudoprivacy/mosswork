@@ -34,7 +34,15 @@ def initialize_checkpoints(db: PostgresPool, conninfo: str) -> None:
 
 
 def _split_pg_sql(sql: str) -> list[str]:
-    parts = [p.strip() for p in _SQL_STMT_RE.split(sql)]
+    blocks = re.split(r"(\$\$.*?\$\$)", sql, flags=re.DOTALL)
+    parts = [""]
+    for index, block in enumerate(blocks):
+        if index % 2:
+            parts[-1] += block
+        else:
+            statements = _SQL_STMT_RE.split(block)
+            parts[-1] += statements[0]
+            parts.extend(statements[1:])
     out: list[str] = []
     for part in parts:
         if not part:
@@ -1045,9 +1053,9 @@ def _create_user_role_table(db: DatabasePool) -> None:
 
 
 def _seed_user_roles(db: DatabasePool) -> None:
-    """Ensure locked built-in admin and user role templates exist.
+    """Ensure the built-in admin, user, and external event role templates exist.
 
-    Both ids are immutable product constants matching ``users.role`` values.
+    These ids are product constants matching ``users.role`` values.
     Existing users are never rewritten.
     """
     if not _table_exists(db, "user_role"):
@@ -1082,6 +1090,20 @@ def _seed_user_roles(db: DatabasePool) -> None:
                 ") VALUES ('user', ?, ?, '[]', ?, ?)",
                 ("用户", payload, ts, ts),
             )
+    with db.transaction() as conn:
+        conn.execute(
+            "INSERT INTO user_role(user_role_id, user_role_name, description, permissions, "
+            "policies, created_at, updated_at) VALUES ('external_event_user', ?, ?, '[]', '[]', ?, ?) "
+            "ON CONFLICT (user_role_id) DO UPDATE SET description = excluded.description "
+            "WHERE user_role.description = ?",
+            (
+                "活动用户",
+                "活动用户的模块权限由此角色统一管理。",
+                ts,
+                ts,
+                "外部活动账号，只读内置角色，不可删除。",
+            ),
+        )
 
 
 def _ensure_thread_message_projection_schema(db: DatabasePool) -> None:
@@ -1984,7 +2006,11 @@ def _parse_perm_list(raw: Any) -> list[str] | None:
 
 
 def _grant_default_nav_permissions(db: DatabasePool) -> None:
-    """Grant experts/tasks/token usage once to accounts that already had them open.
+    _grant_legacy_permissions(db, _NAV_PAGE_PERMISSIONS, _NAV_PAGE_PERMISSIONS_FLAG)
+
+
+def _grant_legacy_permissions(db: DatabasePool, keys: tuple[str, ...], flag_key: str) -> None:
+    """Grant newly introduced defaults once to accounts and templates predating them.
 
     Later removals stick: the settings flag stops this from running again.
     Admins are skipped; an empty permission list means "all" for that role.
@@ -1994,7 +2020,7 @@ def _grant_default_nav_permissions(db: DatabasePool) -> None:
     with db.connect() as conn:
         flag = conn.execute(
             "SELECT value FROM settings WHERE key = ?",
-            (_NAV_PAGE_PERMISSIONS_FLAG,),
+            (flag_key,),
         ).fetchone()
     if flag is not None:
         return
@@ -2013,7 +2039,7 @@ def _grant_default_nav_permissions(db: DatabasePool) -> None:
                 continue
             merged = list(current)
             changed = False
-            for key in _NAV_PAGE_PERMISSIONS:
+            for key in keys:
                 if key not in merged:
                     merged.append(key)
                     changed = True
@@ -2029,17 +2055,21 @@ def _grant_default_nav_permissions(db: DatabasePool) -> None:
                 )
 
     grant("users", "id", "role <> 'admin'")
-    grant("user_role", "id", "user_role_id <> 'admin'")
+    grant(
+        "user_role",
+        "id",
+        "user_role_id NOT IN ('admin', 'external_event_user')",
+    )
     with db.transaction() as conn:
         if db.dialect == "postgresql":
             conn.execute(
                 "INSERT INTO settings(key, value) VALUES (?, ?) ON CONFLICT (key) DO NOTHING",
-                (_NAV_PAGE_PERMISSIONS_FLAG, "1"),
+                (flag_key, "1"),
             )
         else:
             conn.execute(
                 "INSERT OR IGNORE INTO settings(key, value) VALUES (?, ?)",
-                (_NAV_PAGE_PERMISSIONS_FLAG, "1"),
+                (flag_key, "1"),
             )
 
 
@@ -2172,6 +2202,9 @@ def _run_migrations(db: DatabasePool) -> None:
             continue
         # v18 touches optional ``user_invites``; use the idempotent helper for both
         # dialects so restores from pre-invite physical schemas do not fail.
+        if version == 35 and current < 35:
+            # Credential vault defaults apply only to accounts predating the vault.
+            _grant_legacy_permissions(db, ("credentials",), "granted_credential_vault_permission")
         if version == 18:
             _ensure_user_role_schema(db)
             with db.connect() as conn:

@@ -13,6 +13,7 @@ import tarfile
 from pathlib import Path
 
 import pytest
+import yaml
 
 pytestmark = pytest.mark.skipif(os.name != "posix", reason="Installer requires a POSIX shell")
 TAG = "v1.0.1b2"
@@ -119,6 +120,104 @@ elif name == 'curl':
         return result
 
     return downloads, script, run
+
+
+@pytest.mark.parametrize("mode", ["whole", "split", "missing-client"])
+def test_branch_artifact_runs_with_the_offline_installer(tmp_path, installer, mode):
+    downloads, script, install = installer
+    runner = tmp_path / "runner"
+    images, clients, assets = (runner / name for name in ("images", "clients", "assets"))
+    for folder in (images, clients, assets):
+        folder.mkdir(parents=True)
+    root = TEMPLATE.parents[1]
+    (runner / "source").symlink_to(root, target_is_directory=True)
+    shutil.copy2(script, assets / "install-moss-server.sh")
+    (downloads / DEPLOY).rename(images / DEPLOY)
+    app = f"moss-server-images-{TAG}-linux-amd64.tar.gz"
+    (downloads / app).rename(images / app)
+    postgres = app.replace("-images-", "-postgres-")
+    shutil.copy2(images / app, images / postgres)
+    if mode == "split":
+        (images / app).unlink()
+        (images / f"{app}.parts").write_text("2\n")
+        (images / f"{app}.part000").write_bytes(b"docker image ")
+        (images / f"{app}.part001").write_bytes(b"archive")
+    exe = f"mosswork-company-windows-amd64-{TAG[1:]}.exe"
+    dmg = f"mosswork-company-macos-arm64-{TAG[1:]}.dmg"
+    (clients / exe).write_bytes(b"windows")
+    if mode != "missing-client":
+        (clients / dmg).write_bytes(b"macos")
+
+    jobs = yaml.safe_load((root / ".github/workflows/mosswork-release.yml").read_bytes())["jobs"]
+    assemble = next(
+        s
+        for s in jobs["image"]["steps"]
+        if s.get("name") == "Assemble the branch offline installer"
+    )
+    result = subprocess.run(
+        ["bash", "-c", assemble["run"]],
+        env={
+            **os.environ,
+            "RUNNER_TEMP": str(runner),
+            "RELEASE_TAG": TAG,
+            "IMAGE_ARCH": "amd64",
+        },
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    if mode == "missing-client":
+        assert result.returncode and dmg in result.stderr
+        return
+    assert result.returncode == 0, result.stderr
+    expected_groups = {
+        "scripts": {"install-moss-server.sh", "SHA256SUMS.txt"},
+        "deploy": {DEPLOY},
+        "images": {f"{app}.part000", f"{app}.part001", f"{app}.parts"}
+        if mode == "split"
+        else {app},
+        "postgres": {postgres},
+        "clients": {CLIENT_UPDATES},
+    }
+    delivered = {}
+    for step in jobs["image"]["steps"]:
+        if step.get("uses") != "actions/upload-artifact@v4" or step.get("if") != assemble["if"]:
+            continue
+        artifact = step["with"]
+        group = artifact["name"].split("-")[2]
+        assert group not in delivered
+        files = set()
+        for pattern in artifact["path"].splitlines():
+            matches = list(runner.glob(pattern.removeprefix("${{ runner.temp }}/")))
+            assert matches, pattern
+            for path in matches:
+                shutil.copy2(path, downloads / path.name)
+                files.add(path.name)
+        delivered[group] = files
+    assert delivered == expected_groups
+    sums = (downloads / "SHA256SUMS.txt").read_text().splitlines()
+    assert {line.split("  ")[1] for line in sums} == {p.name for p in downloads.iterdir()} - {
+        "SHA256SUMS.txt"
+    }
+    subprocess.run(["sha256sum", "--check", "SHA256SUMS.txt"], cwd=downloads, check=True)
+    with tarfile.open(downloads / CLIENT_UPDATES) as bundle:
+        assert bundle.extractfile(f"moss-server/desktop-clients/{exe}").read() == b"windows"
+        assert bundle.extractfile(f"moss-server/desktop-clients/{dmg}").read() == b"macos"
+    assert (downloads / "install-moss-server.sh").read_bytes() == script.read_bytes()
+    result = install("--offline")
+    assert result.returncode == 0, result.stderr
+    assert (tmp_path / "deployed.args").read_text().splitlines() == ["--version", TAG]
+
+    (downloads / postgres).unlink()
+    result = install("--offline", "--upgrade", "--install-dir", "/data/moss-server")
+    assert result.returncode == 0, result.stderr
+    assert (tmp_path / "deployed.args").read_text().splitlines() == [
+        "--version",
+        TAG,
+        "--upgrade",
+        "--install-dir",
+        "/data/moss-server",
+    ]
 
 
 @pytest.mark.parametrize("mode", ["online", "offline", "missing", "tampered"])

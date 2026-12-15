@@ -93,7 +93,9 @@ async def agent_skill_document(server: Any, agent_id: str, slug: str) -> dict[st
             packages = skill_package_ids_list(cfg)
             if packages:
                 store = SkillPackageStore(
-                    repo=server.services.skill_package_repo, root=server.paths.skill_packages_dir
+                    repo=server.services.skill_package_repo,
+                    market_repo=server.services.resource_market_repo,
+                    root=server.paths.skill_packages_dir,
                 )
                 for package in reversed(packages):
                     try:
@@ -101,6 +103,9 @@ async def agent_skill_document(server: Any, agent_id: str, slug: str) -> dict[st
                     except FileNotFoundError:
                         continue
                     if not doc["frontmatter"].get("removed"):
+                        names = await offload(store.market_skill_names, package)
+                        if slug in names:
+                            doc["market_display_name"] = names[slug]
                         return result(doc, "package")
         directory = f"{root}/{slug}"
         raw = await ws.aread_text(directory + "/SKILL.md")

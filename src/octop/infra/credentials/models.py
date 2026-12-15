@@ -76,7 +76,7 @@ class RotationPolicy(BaseModel):
 
 
 class TemplateCreateBody(BaseModel):
-    template_id: str
+    template_id: str | None = None
     owner_type: OwnerType
     name: LocalizedText
     description: LocalizedText = Field(default_factory=LocalizedText)

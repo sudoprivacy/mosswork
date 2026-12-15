@@ -2,6 +2,8 @@ import { useEffect, useLayoutEffect, useRef } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { mossworkThreadsApi } from "../../../api/modules/mossworkThreads";
 import { mossworkAgentsApi } from "../../../api/modules/mossworkAgents";
+import { useCurrentUser } from "../../../hooks/useCurrentUser";
+import { isExternalEventUser } from "../../../utils/permissions";
 import * as chatStore from "./chatStore";
 import {
   pickPreferredSession,
@@ -14,6 +16,7 @@ import { EMPTY_CHAT_SESSION_KEY } from "../constants";
 import { useConversationPageVisible } from "../../../hooks/useConversationPageVisible";
 
 interface UseChatNavigationParams {
+  preparingAssistant?: boolean;
   routeAgentId: string | undefined;
   threadId: string | undefined;
   resolvedAgentId: string | null | undefined;
@@ -29,6 +32,7 @@ interface UseChatNavigationParams {
 }
 
 export function useChatNavigation({
+  preparingAssistant = false,
   routeAgentId,
   threadId,
   resolvedAgentId,
@@ -43,6 +47,7 @@ export function useChatNavigation({
   refreshAgents,
 }: UseChatNavigationParams) {
   const pageVisible = useConversationPageVisible();
+  const eventAccount = isExternalEventUser(useCurrentUser());
   const navigate = useNavigate();
   const location = useLocation();
   // One-shot blank-chat intent from minimal nav "+" on non-chat routes.
@@ -80,20 +85,32 @@ export function useChatNavigation({
       markedAgentReadRef.current = null;
       return;
     }
-    if (!resolvedAgentId) return;
+    if (!resolvedAgentId || eventAccount) return;
     if (markedAgentReadRef.current === resolvedAgentId) return;
     markedAgentReadRef.current = resolvedAgentId;
     void mossworkAgentsApi
       .markRead(resolvedAgentId)
       .then(() => refreshAgents({ silent: true }))
       .catch(() => {});
-  }, [resolvedAgentId, refreshAgents, pageVisible]);
+  }, [resolvedAgentId, refreshAgents, pageVisible, eventAccount]);
 
   useEffect(() => {
     if (!pageVisible) return;
-    const refreshBadges = () => void refreshAgents({ silent: true });
-    refreshBadges();
-    const intervalId = window.setInterval(refreshBadges, 10_000);
+    let refreshing = false;
+    const refreshBadges = async () => {
+      if (refreshing || document.hidden) return;
+      refreshing = true;
+      try {
+        await refreshAgents({ silent: true });
+      } finally {
+        refreshing = false;
+      }
+    };
+    void refreshBadges();
+    const intervalId = window.setInterval(
+      refreshBadges,
+      preparingAssistant ? 1000 : 10_000,
+    );
     const onVisibility = () => {
       if (document.visibilityState === "visible") refreshBadges();
     };
@@ -102,7 +119,7 @@ export function useChatNavigation({
       window.clearInterval(intervalId);
       document.removeEventListener("visibilitychange", onVisibility);
     };
-  }, [refreshAgents, pageVisible]);
+  }, [refreshAgents, pageVisible, preparingAssistant]);
 
   useEffect(() => {
     return chatStore.onStreamEvent((event) => {
@@ -167,7 +184,9 @@ export function useChatNavigation({
     if (sessions.length > 0) {
       const preferred = pickPreferredSession(sessions);
       if (preferred) {
-        void mossworkThreadsApi.rebind(agent, preferred.id).catch(() => {});
+        if (!eventAccount) {
+          void mossworkThreadsApi.rebind(agent, preferred.id).catch(() => {});
+        }
         navigate(`/chat/${agent}/${preferred.id}`, { replace: true });
       }
     } else if (!routeAgentId) {
@@ -182,6 +201,7 @@ export function useChatNavigation({
     navigate,
     prefillInputRef,
     pageVisible,
+    eventAccount,
   ]);
 
   const ensureThreadAttemptRef = useRef<string | null>(null);
@@ -217,9 +237,11 @@ export function useChatNavigation({
       if (result !== "missing") return;
       const preferred = pickPreferredSession(sessions);
       if (preferred) {
-        void mossworkThreadsApi
-          .rebind(resolvedAgentId, preferred.id)
-          .catch(() => {});
+        if (!eventAccount) {
+          void mossworkThreadsApi
+            .rebind(resolvedAgentId, preferred.id)
+            .catch(() => {});
+        }
         navigate(`/chat/${resolvedAgentId}/${preferred.id}`, { replace: true });
       } else {
         navigate(`/chat/${resolvedAgentId}`, { replace: true });
@@ -239,6 +261,7 @@ export function useChatNavigation({
     navigate,
     ensureThreadInList,
     pageVisible,
+    eventAccount,
   ]);
 
   const resetNavForAgentSwitch = () => {

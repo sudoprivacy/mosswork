@@ -13,11 +13,13 @@ import {
   type FormInstance,
 } from "antd";
 import { useTranslation } from "react-i18next";
-import { KeyRound, Pencil, Plus, ShieldBan } from "lucide-react";
+import { copyText } from "@/utils/copyText";
+import { Copy, KeyRound, Pencil, Plus, ShieldBan } from "lucide-react";
 import { message } from "@/utils/antdMessage";
 import {
   credentialAdminApi,
   DEFAULT_FIELDS_BY_KIND,
+  defaultTestMethod,
   KIND_OPTIONS,
   missingAuthRoles,
   OWNER_TYPE_OPTIONS,
@@ -30,11 +32,9 @@ import {
 } from "../../../api/modules/credentials";
 
 interface TemplateFormValues {
-  template_id: string;
   owner_type: OwnerType;
-  name_zh: string;
-  name_en: string;
-  description_zh?: string;
+  templateName: string;
+  description?: string;
   kind: CredentialKind;
   fields: TemplateField[];
   base_url?: string;
@@ -44,6 +44,7 @@ interface TemplateFormValues {
   header_name?: string;
   authorization_url?: string;
   token_url?: string;
+  test_method?: string;
   test_path?: string;
   remind_after_days?: number | null;
   expires_after_days?: number | null;
@@ -51,11 +52,9 @@ interface TemplateFormValues {
 
 function templateToValues(tpl: CredentialTemplate): TemplateFormValues {
   return {
-    template_id: tpl.template_id,
     owner_type: tpl.owner_type,
-    name_zh: tpl.name ?? "",
-    name_en: "",
-    description_zh: tpl.description ?? "",
+    templateName: tpl.name ?? "",
+    description: tpl.description ?? "",
     kind: tpl.kind,
     fields: tpl.fields ?? [],
     base_url: tpl.target_policy?.base_url ?? "",
@@ -67,6 +66,8 @@ function templateToValues(tpl: CredentialTemplate): TemplateFormValues {
     header_name: tpl.target_policy?.header_name ?? undefined,
     authorization_url: tpl.target_policy?.authorization_url ?? undefined,
     token_url: tpl.target_policy?.token_url ?? undefined,
+    test_method:
+      tpl.test_operation?.method ?? defaultTestMethod(tpl.target_policy?.allowed_methods ?? ["GET"]),
     test_path: tpl.test_operation?.path,
     remind_after_days: tpl.rotation_policy?.remind_after_days ?? undefined,
     expires_after_days: tpl.rotation_policy?.expires_after_days ?? undefined,
@@ -85,7 +86,8 @@ function applyKindDefaults(kind: CredentialKind, form: FormInstance): void {
 }
 
 export default function CredentialTemplatesPanel() {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const locale = i18n.language.startsWith("zh") ? "zh" : "en";
   const [form] = Form.useForm();
   const [templates, setTemplates] = useState<CredentialTemplate[]>([]);
   const [auditRows, setAuditRows] = useState<
@@ -101,9 +103,8 @@ export default function CredentialTemplatesPanel() {
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const kind = Form.useWatch("kind", form) as CredentialKind | undefined;
-  const networkScope =
-    (Form.useWatch("network_scope", form) as string | undefined) ??
-    "public_https";
+  const methods = (Form.useWatch("allowed_methods", form) as string[] | undefined) ?? [];
+  const networkScope = (Form.useWatch("network_scope", form) as string | undefined) ?? "public_https";
 
   const reload = useCallback(async () => {
     setLoading(true);
@@ -134,6 +135,7 @@ export default function CredentialTemplatesPanel() {
       fields: DEFAULT_FIELDS_BY_KIND.http_basic.map((f) => ({ ...f })),
       network_scope: "public_https",
       allowed_methods: ["GET"],
+      test_method: "GET",
     });
     setDrawerOpen(true);
   };
@@ -173,25 +175,25 @@ export default function CredentialTemplatesPanel() {
       .split("\n")
       .map((line) => line.trim())
       .filter(Boolean);
+    const path = values.test_path?.trim();
     const body: Record<string, unknown> = {
-      name: { zh: values.name_zh, en: values.name_en || values.name_zh },
-      description: { zh: values.description_zh ?? "", en: "" },
+      name: editing
+        ? values.templateName === editing.name ? undefined : { [locale]: values.templateName }
+        : { zh: values.templateName, en: values.templateName },
+      description: editing && (values.description ?? "") === (editing.description ?? "")
+        ? undefined
+        : { [locale]: values.description ?? "" },
       fields: values.fields,
       target_policy: {
         base_url: values.base_url ?? "",
         network_scope: values.network_scope ?? "public_https",
-        allowed_path_prefixes: prefixes,
+        allowed_path_prefixes: prefixes.length ? prefixes : ["/"],
         allowed_methods: values.allowed_methods ?? ["GET"],
         header_name: values.header_name ?? null,
         authorization_url: values.authorization_url ?? null,
         token_url: values.token_url ?? null,
       },
-      test_operation: values.test_path?.trim()
-        ? {
-            method: editing?.test_operation?.method ?? "GET",
-            path: values.test_path.trim(),
-          }
-        : null,
+      test_operation: path ? { method: values.test_method, path } : null,
       rotation_policy: {
         remind_after_days: values.remind_after_days ?? null,
         expires_after_days: values.expires_after_days ?? null,
@@ -204,7 +206,6 @@ export default function CredentialTemplatesPanel() {
       } else {
         await credentialAdminApi.createTemplate({
           ...body,
-          template_id: values.template_id,
           owner_type: values.owner_type,
           kind: values.kind,
         });
@@ -265,13 +266,7 @@ export default function CredentialTemplatesPanel() {
         pagination={false}
         columns={[
           {
-            title: t("credentials.colTemplateId", "模板 ID"),
-            dataIndex: "template_id",
-            width: 200,
-            ellipsis: true,
-          },
-          {
-            title: t("credentials.colName", "名称"),
+            title: t("credentials.templateName"),
             dataIndex: "name",
             ellipsis: true,
           },
@@ -287,6 +282,19 @@ export default function CredentialTemplatesPanel() {
             width: 150,
             render: (v: CredentialKind) =>
               KIND_OPTIONS.find((o) => o.value === v)?.label ?? v,
+          },
+          {
+            title: t("credentials.colTargetService"),
+            ellipsis: true,
+            render: (_: unknown, tpl: CredentialTemplate) => {
+              const url = tpl.target_policy?.base_url;
+              if (!url) return "—";
+              try {
+                return new URL(url).host;
+              } catch {
+                return url;
+              }
+            },
           },
           {
             title: t("credentials.colVersion", "版本"),
@@ -370,7 +378,7 @@ export default function CredentialTemplatesPanel() {
             : t("credentials.newTemplate", "新建模板")
         }
         open={drawerOpen}
-        width={560}
+        width={640}
         onClose={() => setDrawerOpen(false)}
         destroyOnHidden
         footer={
@@ -385,19 +393,27 @@ export default function CredentialTemplatesPanel() {
         }
       >
         <Form form={form} layout="vertical">
+          {editing && (
+            <Form.Item label={t("credentials.templateId")}>
+              <div style={{ display: "flex", gap: 8 }}>
+                <Input readOnly value={editing.template_id} />
+                <Button
+                  title={t("common.copy")}
+                  icon={<Copy size={16} />}
+                  onClick={async () => {
+                    if (await copyText(editing.template_id)) message.success(t("common.copied"));
+                    else message.error(t("common.copyFailed"));
+                  }}
+                />
+              </div>
+            </Form.Item>
+          )}
           <Form.Item
-            name="template_id"
-            label={t("credentials.templateId", "模板 ID")}
+            name="templateName"
+            label={t("credentials.templateName", "模板名称")}
             rules={[{ required: true }]}
-            extra={t(
-              "credentials.templateIdHelp",
-              "创建后不可修改，如 orders-readonly-v1",
-            )}
           >
-            <Input
-              disabled={Boolean(editing)}
-              placeholder="orders-readonly-v1"
-            />
+            <Input />
           </Form.Item>
           <Form.Item
             name="owner_type"
@@ -425,17 +441,7 @@ export default function CredentialTemplatesPanel() {
               onChange={(v: CredentialKind) => applyKindDefaults(v, form)}
             />
           </Form.Item>
-          <Form.Item
-            name="name_zh"
-            label={t("credentials.templateName", "模板名称")}
-            rules={[{ required: true }]}
-          >
-            <Input />
-          </Form.Item>
-          <Form.Item
-            name="description_zh"
-            label={t("credentials.templateDesc", "说明")}
-          >
+          <Form.Item name="description" label={t("credentials.templateDesc", "说明")}>
             <Input.TextArea rows={2} />
           </Form.Item>
 
@@ -491,7 +497,7 @@ export default function CredentialTemplatesPanel() {
           <Form.Item
             name="allowed_path_prefixes"
             label={t("credentials.pathPrefixes", "可访问路径前缀（每行一个）")}
-            rules={[{ required: true }]}
+            extra={t("credentials.pathPrefixesHelp")}
           >
             <Input.TextArea rows={2} placeholder={"/api/v1/orders/"} />
           </Form.Item>
@@ -502,6 +508,11 @@ export default function CredentialTemplatesPanel() {
           >
             <Select
               mode="multiple"
+              onChange={(selected: string[]) => {
+                if (!selected.includes(form.getFieldValue("test_method"))) {
+                  form.setFieldValue("test_method", defaultTestMethod(selected));
+                }
+              }}
               options={["GET", "POST", "PUT", "PATCH", "DELETE"].map((m) => ({
                 value: m,
                 label: m,
@@ -563,12 +574,14 @@ export default function CredentialTemplatesPanel() {
               </Form.Item>
             </>
           ) : null}
-          <Form.Item
-            name="test_path"
-            label={t("credentials.testPath", "测试路径（可选）")}
-          >
-            <Input placeholder="/api/v1/me" />
-          </Form.Item>
+          <div style={{ display: "flex", gap: 12 }}>
+            <Form.Item name="test_method" label={t("credentials.testMethod")} style={{ width: 120 }}>
+              <Select options={methods.map((value) => ({ value, label: value }))} />
+            </Form.Item>
+            <Form.Item name="test_path" label={t("credentials.testPath")} style={{ flex: 1 }}>
+              <Input placeholder="/api/v1/me" />
+            </Form.Item>
+          </div>
           <div style={{ display: "flex", gap: 12 }}>
             <Form.Item
               name="remind_after_days"
@@ -600,11 +613,13 @@ export default function CredentialTemplatesPanel() {
   );
 }
 
-/**
- * Editable field list. Presets are convenience only — every key, required
- * toggle and row (including preset ones) is freely editable/removable; the
- * auth-role badge is an indicator, never a lock.
- */
+const fieldRowStyle = {
+  display: "grid",
+  gridTemplateColumns: "minmax(100px, 1.2fr) minmax(84px, 1fr) 104px 100px 70px",
+  gap: 8,
+  alignItems: "center",
+};
+
 function FieldsEditor({
   value,
   onChange,
@@ -618,27 +633,19 @@ function FieldsEditor({
   const update = (next: TemplateField[]) => onChange?.(next);
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+    <div style={{ display: "flex", flexDirection: "column", gap: 8, overflowX: "auto" }}>
+      <div style={fieldRowStyle}>
+        <span>{t("credentials.colFieldKey")}</span>
+        <span>{t("credentials.fieldLabel")}</span>
+        <span>{t("credentials.colFieldType")}</span>
+        <span>{t("credentials.fieldRequired")}</span>
+        <span>{t("credentials.colActions")}</span>
+      </div>
       {fields.map((f, idx) => (
-        <div
-          key={idx}
-          style={{
-            display: "grid",
-            gridTemplateColumns: "1.2fr 1fr 1fr auto auto",
-            gap: 8,
-            alignItems: "center",
-          }}
-        >
+        <div key={idx} style={fieldRowStyle}>
           <Input
             value={f.key}
             placeholder="key"
-            addonAfter={
-              f.auth_role ? (
-                <Tag style={{ marginInlineEnd: 0 }} color="blue">
-                  {t("credentials.authRole", "用途")}:{f.auth_role}
-                </Tag>
-              ) : null
-            }
             onChange={(e) => {
               const next = [...fields];
               next[idx] = { ...f, key: e.target.value };
@@ -671,7 +678,7 @@ function FieldsEditor({
               next[idx] = {
                 ...f,
                 input_type: v,
-                secret: v === "password" ? true : f.secret,
+                secret: v === "password",
               };
               update(next);
             }}

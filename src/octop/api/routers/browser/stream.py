@@ -510,6 +510,9 @@ async def browser_stream_ws(
         return
     try:
         user = resolve_user_from_token(server, token)
+        if getattr(user, "promo_registered", False) or user.role == "external_event_user":
+            await websocket.close(code=4003, reason="permission required")
+            return
     except Exception as exc:
         await websocket.close(code=4001, reason=f"auth failed: {exc}")
         return

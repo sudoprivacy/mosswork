@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import time
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
@@ -12,9 +13,13 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from octop.infra.db.pool import DatabasePool
 from octop.infra.db.repos._base import (
     DbRow,
-    insert_returning_id,
     now_ts,
     sql_unix_day_bucket,
+)
+from octop.infra.db.repos.credit_usage import (
+    capture_usage_price,
+    credit_billing_enabled,
+    lookup_pricing,
 )
 
 _DAY_S = 86_400
@@ -166,41 +171,95 @@ class UsageRepo:
         source: str = "chat",
         ts: int | None = None,
         execution_id: str | None = None,
+        gateway_call_id: str | None = None,
     ) -> int:
-        """Append one usage row. Returns the new row id."""
+        with self._db.transaction() as conn:
+            return self._record(
+                conn,
+                agent_id=agent_id,
+                user_id=user_id,
+                input_tokens=input_tokens,
+                output_tokens=output_tokens,
+                uncached_input_tokens=uncached_input_tokens,
+                cache_read_tokens=cache_read_tokens,
+                cache_write_tokens=cache_write_tokens,
+                reasoning_tokens=reasoning_tokens,
+                model_calls=model_calls,
+                model=model,
+                thread_id=thread_id,
+                source=source,
+                ts=ts,
+                execution_id=execution_id,
+                gateway_call_id=gateway_call_id,
+            )
+
+    def record_many(self, rows: Sequence[dict[str, Any]]) -> list[int]:
+        """Persist all model calls in a turn and their price snapshots atomically."""
+        with self._db.transaction() as conn:
+            return [self._record(conn, **row) for row in rows]
+
+    def _record(
+        self,
+        conn: Any,
+        *,
+        agent_id: str,
+        user_id: int,
+        input_tokens: int,
+        output_tokens: int,
+        uncached_input_tokens: int | None = None,
+        cache_read_tokens: int = 0,
+        cache_write_tokens: int = 0,
+        reasoning_tokens: int = 0,
+        model_calls: int = 1,
+        model: str = "",
+        thread_id: str = "",
+        source: str = "chat",
+        ts: int | None = None,
+        execution_id: str | None = None,
+        gateway_call_id: str | None = None,
+    ) -> int:
         from octop.infra.utils.execution_context import execution_run_id
 
-        with self._db.connect() as conn:
-            return insert_returning_id(
-                conn,
-                """
-                INSERT INTO usage_log (
-                    ts, agent_id, user_id, thread_id, model,
-                    input_tokens, uncached_input_tokens,
-                    cache_read_tokens, cache_write_tokens,
-                    output_tokens, reasoning_tokens, total_tokens, model_calls, source, execution_run_id
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    ts or now_ts(),
-                    agent_id,
-                    user_id,
-                    thread_id,
-                    model,
-                    int(input_tokens),
-                    int(input_tokens)
-                    if uncached_input_tokens is None
-                    else int(uncached_input_tokens),
-                    int(cache_read_tokens),
-                    int(cache_write_tokens),
-                    int(output_tokens),
-                    int(reasoning_tokens),
-                    int(input_tokens) + int(output_tokens),
-                    int(model_calls),
-                    source,
-                    execution_id or execution_run_id.get(),
-                ),
-            )
+        timestamp = ts if ts is not None else now_ts()
+        inserted = conn.execute(
+            """
+            INSERT INTO usage_log (
+                ts, agent_id, user_id, thread_id, model,
+                input_tokens, uncached_input_tokens,
+                cache_read_tokens, cache_write_tokens,
+                output_tokens, reasoning_tokens, total_tokens, model_calls, source, execution_run_id, gateway_call_id
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT (user_id,thread_id,gateway_call_id) DO NOTHING RETURNING id
+            """,
+            (
+                timestamp,
+                agent_id,
+                user_id,
+                thread_id,
+                model,
+                int(input_tokens),
+                int(input_tokens) if uncached_input_tokens is None else int(uncached_input_tokens),
+                int(cache_read_tokens),
+                int(cache_write_tokens),
+                int(output_tokens),
+                int(reasoning_tokens),
+                int(input_tokens) + int(output_tokens),
+                int(model_calls),
+                source,
+                execution_id or execution_run_id.get(),
+                gateway_call_id or None,
+            ),
+        ).fetchone()
+        if inserted is None:
+            duplicate = conn.execute(
+                "SELECT id FROM usage_log WHERE user_id=? AND thread_id=? AND gateway_call_id=?",
+                (user_id, thread_id, gateway_call_id),
+            ).fetchone()
+            return int(duplicate["id"])
+        usage_id = int(inserted["id"])
+        if credit_billing_enabled(conn, user_id):
+            capture_usage_price(conn, usage_id, model, lookup_pricing(conn, model, timestamp))
+        return usage_id
 
     # --- read / aggregate ------------------------------------------------
 

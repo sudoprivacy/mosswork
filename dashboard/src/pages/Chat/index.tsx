@@ -23,7 +23,11 @@ import { useIsMobile } from "../../hooks/useIsMobile";
 import { useConversationPageVisible } from "../../hooks/useConversationPageVisible";
 import { useHitlEnabled } from "../../hooks/useHitlEnabled";
 import { useCurrentUser } from "../../hooks/useCurrentUser";
-import { navAllowed, userCan } from "../../utils/permissions";
+import {
+  isExternalEventUser,
+  navAllowed,
+  userCan,
+} from "../../utils/permissions";
 import { useChat } from "./hooks/useChat";
 import { useSessions, fetchAndSyncSessionArtifacts } from "./hooks/useSessions";
 import * as chatStore from "./hooks/chatStore";
@@ -130,7 +134,11 @@ function ChatPageInner() {
   const { t } = useTranslation();
   const navigate = useNavigate();
   const location = useLocation();
-  prefetchVoiceConfig();
+  const user = useCurrentUser();
+  const eventAccount = isExternalEventUser(user);
+  useEffect(() => {
+    if (!eventAccount) prefetchVoiceConfig();
+  }, [eventAccount]);
   const { agentId: routeAgentId, threadId } = useParams<{
     agentId?: string;
     threadId?: string;
@@ -138,10 +146,10 @@ function ChatPageInner() {
   usePluginToolUis({
     agentId: routeAgentId ?? null,
     threadId: threadId ?? null,
+    enabled: !eventAccount,
   });
   const isMobile = useIsMobile();
   const hitlEnabled = useHitlEnabled();
-  const user = useCurrentUser();
   const { layoutMode } = useLayoutMode();
   const isMinimalLayout = layoutMode === "minimal";
   const canTerminal = userCan(user, "terminal");
@@ -208,6 +216,7 @@ function ChatPageInner() {
 
   const {
     activeAgentId,
+    defaultAgentPending,
     agents,
     setActiveAgent,
     refresh: refreshAgents,
@@ -253,6 +262,8 @@ function ChatPageInner() {
     : t("chat.agentProfile.open");
   const ProfileIcon = isTeamChat ? Users : GraduationCap;
   const noAgents = !agentsLoading && agents.length === 0;
+  const preparingAssistant =
+    (noAgents && defaultAgentPending) || activeAgent?.state === "starting";
 
   // Sidebar only lists "enabled" experts (harness running). Stopped / failed
   // experts are hidden so the nav stays focused on agents that can actually
@@ -269,10 +280,13 @@ function ChatPageInner() {
     visible: memoryMaintVisible,
     blocking: memoryMaintBlocking,
     connectionLost: memoryMaintConnectionLost,
-  } = useMemoryMaintenance(resolvedAgentId, agentChatReady && !noAgents);
+  } = useMemoryMaintenance(
+    resolvedAgentId,
+    agentChatReady && !noAgents && !eventAccount,
+  );
   const historyMigration = useHistoryMigration(
     resolvedAgentId,
-    agentChatReady && !noAgents && !sharedExpertViewer,
+    agentChatReady && !noAgents && !sharedExpertViewer && !eventAccount,
   );
 
   useEffect(() => {
@@ -283,9 +297,11 @@ function ChatPageInner() {
     useExpertChatWelcome(activeAgent);
   const { skills: chatSkills } = useSkills(
     chatSkillCatalogAgentId(resolvedAgentId, agentChatReady, agentsLoading),
+    { enabled: !eventAccount },
   );
   const chatSubagents = useChatSubagents(
     chatSkillCatalogAgentId(resolvedAgentId, agentChatReady, agentsLoading),
+    !eventAccount,
   );
   const [trajectoryDrawerOpen, setTrajectoryDrawerOpen] = useState(false);
   const [turnRailVisible, setTurnRailVisible] = useState(false);
@@ -664,6 +680,7 @@ function ChatPageInner() {
   });
 
   const { resetNavForAgentSwitch, markInitialNavDone } = useChatNavigation({
+    preparingAssistant,
     routeAgentId,
     threadId,
     resolvedAgentId,
@@ -1461,7 +1478,9 @@ function ChatPageInner() {
       onSelectSession={(sessionId, agentId) => {
         setActiveAgent(agentId);
         if (agentId && agentId !== resolvedAgentId) {
-          void mossworkThreadsApi.rebind(agentId, sessionId).catch(() => {});
+          if (!eventAccount) {
+            void mossworkThreadsApi.rebind(agentId, sessionId).catch(() => {});
+          }
           navigate(`/chat/${agentId}/${sessionId}`);
           if (isMobile) setSidebarOpen(false);
           return;
@@ -1834,6 +1853,7 @@ function ChatPageInner() {
                 <AgentNotReadyScreen
                   agent={activeAgent}
                   noAgents={noAgents}
+                  preparing={preparingAssistant}
                   loading={agentsLoading}
                 />
               ) : showWelcome && needsModelConfiguration ? (

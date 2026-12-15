@@ -9,6 +9,7 @@ import CaptchaField, { type CaptchaFieldHandle } from '../../dashboard/src/pages
 import type { PublicCaptchaConfig } from '../../dashboard/src/pages/Login/captchaAdapters';
 import { useDesktopChrome } from '../../dashboard/src/hooks/useDesktopChrome';
 import { loginErrorMessage } from './errorMessage';
+import { PhoneChallenge, handoffToken, takeLaunchHandoff, type PhoneCaptcha } from './PhoneChallenge';
 import './style.css';
 
 const call = (name: string, ...args: unknown[]) => Call.ByName('main.App.'+name,...args);
@@ -27,6 +28,13 @@ export function EmployeeLogin() {
   const [busy,setBusy]=useState(false);
   const [error,setError]=useState<unknown>('');
   const [method,setMethod]=useState<'company'|'cloud'>('company');
+  const [launchToken] = useState(takeLaunchHandoff);
+  const [companyPhone,setCompanyPhone]=useState(!!launchToken);
+  const [phoneConfig,setPhoneConfig]=useState<PhoneCaptcha | null>(null);
+  const [phoneToken,setPhoneToken]=useState('');
+  const [voucher,setVoucher]=useState('');
+  const [link,setLink]=useState('');
+  const handoffOnce=useRef('');
   const [bootstrap,setBootstrap]=useState({available:false,configured:false});
   const [phone,setPhone]=useState('');
   const [code,setCode]=useState('');
@@ -51,17 +59,23 @@ export function EmployeeLogin() {
   useEffect(()=>{ void Promise.all([call('GetCompanyMode'),call('GetSettings'),call('GetBootstrapStatus').catch(()=>({available:false,configured:false}))]).then(([url,settings,capability])=>{
     const savedAddress=settings.companyUrl || url || '';
     setAddress(savedAddress);setBootstrap(capability);
-    if(capability.available && !savedAddress && !new URLSearchParams(location.search).has('server'))setMethod('cloud');
+    if(!launchToken && capability.available && !savedAddress && !new URLSearchParams(location.search).has('server'))setMethod('cloud');
     setEn(settings.locale==='en');void i18n.changeLanguage(settings.locale || 'zh');setLoaded(true);
   }).catch(()=>setLoaded(true)); },[]);
 
   useEffect(()=>{
     if(!loaded)return;
     let cancelled=false;
-    setConfigAddress('');setCanonical(false);setReady(false);setReset(n=>n+1);setError('');
+    setPhoneConfig(null);setPhoneToken('');setConfigAddress('');setCanonical(false);setReady(false);setReset(n=>n+1);setError('');
     if(method!=='company' || !address.trim()){setChecking(false);return;}
     setChecking(true);
     const timer=setTimeout(()=>{
+      if(companyPhone) {
+        void call('GetCompanyPhoneCaptcha',address.trim()).then((config:PhoneCaptcha)=>{
+          if(!cancelled) { setPhoneConfig(config);setConfigAddress(address.trim());setChecking(false); }
+        }).catch((err:unknown)=>{if(!cancelled){setChecking(false);setError(err);}});
+        return;
+      }
       void call('GetLoginConfig',address.trim()).then(async(config:PublicCaptchaConfig & {canonical?:boolean})=>{
         if(cancelled)return;
         setCanonical(config.canonical===true);
@@ -76,7 +90,43 @@ export function EmployeeLogin() {
       }).catch((err:unknown)=>{if(!cancelled){setChecking(false);setError(err);}});
     },450);
     return ()=>{cancelled=true;clearTimeout(timer);};
-  },[address,loaded,method]);
+  },[address,loaded,method,companyPhone]);
+
+  async function consumeHandoff(token:string, target:string) {
+    const payload = await call('ConsumeCompanyHandoff', target, token) as {phone:string;voucher_code?:string;next_send_in?:number};
+    setRemaining(payload.next_send_in ?? 0);
+    setPhone(payload.phone);setVoucher(payload.voucher_code || '');setCode('');setLink('');
+  }
+
+  useEffect(()=>{
+    if(!loaded || !launchToken || !configAddress || !companyPhone || handoffOnce.current===launchToken) return;
+    handoffOnce.current=launchToken;
+    void consumeHandoff(launchToken, configAddress).catch((err:unknown)=>setError(err));
+  },[configAddress,loaded,companyPhone,launchToken]);
+
+  async function fillClaimDetails() {
+    if(busy)return;
+    setBusy(true);setError('');
+    try {
+      const url = new URL(link.trim());
+      const target = new URL(address.includes('://') ? address : 'https://'+address);
+      const token = handoffToken(url);
+      if(!token || url.origin!==target.origin) throw Error(text('请粘贴当前服务器签发的活动登录链接','Paste a claim link issued by the selected server'));
+      await consumeHandoff(token, configAddress);
+    } catch(err) {setError(err);}
+    finally {setBusy(false);}
+  }
+
+  async function sendCompanyCode() {
+    if(busy || remaining || !phoneToken || configAddress!==address.trim()) return;
+    setBusy(true);setError('');
+    try {
+      const result=await call('SendCompanyPhoneCode', configAddress, phone.trim(), phoneToken) as {sent:boolean;next_send_in:number};
+      setRemaining(result.next_send_in);
+      setStatus(result.sent ? text('验证码已发送，请查看手机。','Code sent. Check your phone.') : text('请在倒计时结束后重新发送。','Request a code after the countdown.'));
+    } catch(err){setError(err);}
+    finally {setPhoneToken('');setReset(n=>n+1);setBusy(false);}
+  }
 
   useEffect(()=>{
     if(remaining<=0)return;
@@ -120,6 +170,13 @@ export function EmployeeLogin() {
   async function submit(event: React.FormEvent) {
     event.preventDefault();
     if(busy)return;
+    if(method==='company' && companyPhone) {
+      if(!phone.trim() || !/^\d{6}$/.test(code.trim()) || configAddress!==address.trim()) return;
+      setBusy(true);setError('');
+      try { await call('LoginCompanyPhone', address.trim(), phone.trim(), code.trim(), remember); }
+      catch(err){setError(err);setBusy(false);}
+      return;
+    }
     if(method==='cloud') {
       setBusy(true);setError('');setStatus(text('正在登录并准备本机环境…','Signing in and preparing this device…'));
       try {
@@ -160,7 +217,23 @@ export function EmployeeLogin() {
       <button type="button" className="server-toggle" data-action="send-code" disabled={busy || remaining>0 || !phone.trim()} onClick={()=>void sendCode()}>{remaining>0?text(`${remaining} 秒后可重新发送`,`Resend in ${remaining}s`):text('发送验证码','Send code')}</button>
       <label htmlFor="code">{text('验证码','Verification code')}</label><input id="code" inputMode="numeric" autoComplete="one-time-code" required pattern="[0-9]{4,8}" maxLength={8} value={code} onChange={e=>setCode(e.target.value)} disabled={busy}/>
     </>: <>
-    {!canonical && <>
+    <div className="login-methods" role="group" aria-label={text('企业登录方式','Company sign-in method')}>
+      <button type="button" aria-pressed={!companyPhone} disabled={busy} onClick={()=>setCompanyPhone(false)}>{text('企业账号登录','Company account')}</button>
+      <button type="button" aria-pressed={companyPhone} disabled={busy} onClick={()=>setCompanyPhone(true)}>{text('手机号验证码登录','Phone code')}</button>
+    </div>
+    {companyPhone ? <>
+      <details><summary>{text('使用活动登录链接','Use a claim link')}</summary>
+        <input type="url" aria-label={text('活动登录链接','Claim link')} value={link} onChange={e=>setLink(e.target.value)} autoComplete="off"/>
+        <button type="button" disabled={busy || !configAddress || !link.trim()} onClick={()=>void fillClaimDetails()}>{text('填入领取信息','Fill claim details')}</button>
+      </details>
+      <label htmlFor="company-phone">{text('手机号','Phone number')}</label>
+      <input id="company-phone" type="tel" required autoComplete="tel" value={phone} onChange={e=>{setPhone(e.target.value);setVoucher('');}} disabled={busy}/>
+      {voucher && <p className="hint">{text('活动兑换码','Voucher code')} <code>{voucher}</code></p>}
+      {phoneConfig && <PhoneChallenge key={configAddress+reset} config={phoneConfig} onToken={setPhoneToken} title={text('人机验证','Human verification')}/>}
+      <button type="button" className="code-send" disabled={busy || remaining>0 || !phone.trim() || !phoneToken} onClick={()=>void sendCompanyCode()}>{remaining>0?text(remaining+' 秒后可重新发送','Resend in '+remaining+'s'):text('发送验证码','Send code')}</button>
+      <label htmlFor="company-code">{text('验证码','Verification code')}</label>
+      <input id="company-code" required pattern="[0-9]{6}" maxLength={6} inputMode="numeric" autoComplete="one-time-code" value={code} onChange={e=>setCode(e.target.value)} disabled={busy}/>
+    </> : !canonical && <>
     <label htmlFor="username">{text('账号','Account')}</label><input id="username" autoComplete="username" placeholder={text('用户名或邮箱','Username or email')} required maxLength={320} value={username} onChange={e=>setUsername(e.target.value)} disabled={busy}/>
     <label htmlFor="password">{text('密码','Password')}</label><input id="password" type="password" autoComplete="current-password" placeholder={text('请输入密码','Password')} required maxLength={4096} value={password} onChange={e=>setPassword(e.target.value)} disabled={busy}/>
     {configAddress && <div className="captcha"><CaptchaField key={configAddress} ref={captchaRef} config={captcha} resetKey={reset} slideHint={text('向右滑动完成验证','Slide right to verify')} slideVerifiedLabel={text('验证通过','Verified')} unsupportedLabel={text('不支持的验证方式，请联系管理员','Unsupported verification; contact your administrator')} onReadyChange={setReady}/></div>}
@@ -169,7 +242,7 @@ export function EmployeeLogin() {
     </>}
     <p className="error" role="alert">{loginErrorMessage(error,en)}</p>
     {status && <p className="hint" role="status">{status}</p>}
-    <button className="login" type="submit" disabled={!loaded || busy || (method==='company' && (checking || (!!address.trim() && (configAddress!==address.trim() || (!canonical && !ready)))))}>{busy?text('请稍候…','Please wait…'):method==='company' && canonical?text('进入工作台登录','Sign in to workspace'):text('登录','Sign in')}</button>
+    <button className="login" type="submit" disabled={!loaded || busy || (method==='company' && (companyPhone ? (!configAddress || configAddress!==address.trim() || !phone.trim() || !/^\d{6}$/.test(code.trim())) : (checking || (!!address.trim() && (configAddress!==address.trim() || (!canonical && !ready))))))}>{busy?text('请稍候…','Please wait…'):method==='company' && canonical?text('进入工作台登录','Sign in to workspace'):text('登录','Sign in')}</button>
     {method==='company' && <>
     <div className="server-settings"><button className="server-toggle" type="button" aria-expanded={expanded} aria-controls="server-fields" onClick={()=>setExpanded(!expanded)} disabled={busy}><span>{text('服务器地址','Server address')}</span><span aria-hidden="true">{expanded?'⌃':'⌄'}</span></button>
     <div id="server-fields" hidden={!expanded}><label className="sr-only" htmlFor="server-address">{text('服务器地址','Server address')}</label><input ref={addressRef} id="server-address" value={address} onChange={e=>setAddress(e.target.value)} onBlur={()=>{if(address.trim())void call('SaveLoginAddress',address.trim()).catch((err:unknown)=>setError(err));}} placeholder={text('IP 或域名:端口','IP or hostname:port')} autoComplete="off" spellCheck={false} maxLength={2048} disabled={busy}/><p className="hint">{text('地址自动保存，默认使用 HTTPS。内网 HTTP 请填写完整的 http:// 地址。','Address is saved automatically and defaults to HTTPS. For intranet HTTP, enter the full http:// address.')}</p></div>

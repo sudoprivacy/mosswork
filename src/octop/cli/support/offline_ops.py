@@ -153,7 +153,9 @@ def set_user_password_offline(username: str, password: str, *, home: Path | None
 def set_user_role_offline(username: str, role: str, *, home: Path | None = None) -> None:
     with open_cli_services(home) as svc:
         uid = _require_username(svc, username)
-        svc.user_repo.set_role(uid, role)
+        from octop.infra.users.manager import assign_user_role
+
+        assign_user_role(svc.user_repo, uid, role)
 
 
 def disable_user_offline(username: str, *, home: Path | None = None) -> None:

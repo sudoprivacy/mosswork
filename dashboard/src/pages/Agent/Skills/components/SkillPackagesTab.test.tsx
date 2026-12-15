@@ -48,10 +48,12 @@ import type {
   SkillPackageDetail,
 } from "../../../../api/types/skillPackage";
 import SkillPackagesTab from "./SkillPackagesTab";
+import type { SkillSpec } from "../useSkills";
 
 const listMock = vi.mocked(skillPackagesApi.list);
 const listMountedMock = vi.mocked(skillPackagesApi.listMounted);
 const getMock = vi.mocked(skillPackagesApi.get);
+const replaceMountedMock = vi.mocked(skillPackagesApi.replaceMounted);
 
 const ALPHA = "pkg-alpha";
 const BETA = "pkg-beta";
@@ -88,11 +90,11 @@ function makeDetail(
   };
 }
 
-function renderTab() {
+function renderTab(skills: SkillSpec[] = []) {
   return render(
     <SkillPackagesTab
       agentId="a1"
-      skills={[]}
+      skills={skills}
       getDetail={vi.fn()}
       fetchSkills={vi.fn().mockResolvedValue(undefined)}
       toggleEnabled={vi.fn().mockResolvedValue(true)}
@@ -181,6 +183,57 @@ describe("<SkillPackagesTab /> detail request gate", () => {
     const modal = screen.getByRole("dialog");
     expect(within(modal).getAllByText("beta-skill").length).toBeGreaterThan(0);
     expect(within(modal).queryAllByText("alpha-skill")).toHaveLength(0);
+  });
+
+  it("waits for one mount update before replacing the list again", async () => {
+    const user = userEvent.setup();
+    let resolveFirst!: (result: { package_ids: string[] }) => void;
+    replaceMountedMock
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveFirst = resolve;
+          }),
+      )
+      .mockResolvedValueOnce({ package_ids: [ALPHA, BETA] });
+    renderTab();
+    const [alpha, beta] = await screen.findAllByRole("switch", {
+      name: "skills.mountPackage",
+    });
+
+    await user.click(alpha);
+    expect(beta).toBeDisabled();
+    expect(replaceMountedMock).toHaveBeenCalledExactlyOnceWith("a1", [ALPHA]);
+    await act(async () => resolveFirst({ package_ids: [ALPHA] }));
+
+    expect(beta).toBeEnabled();
+    await user.click(beta);
+    expect(replaceMountedMock).toHaveBeenNthCalledWith(2, "a1", [ALPHA, BETA]);
+    expect(alpha).toBeChecked();
+    expect(beta).toBeChecked();
+  });
+
+  it("shows a package skill as off when the expert uses a different source", async () => {
+    const user = userEvent.setup();
+    const detail = alphaDetail();
+    getMock.mockResolvedValue(detail);
+    listMountedMock.mockResolvedValue({ package_ids: [ALPHA, BETA] });
+    renderTab([
+      {
+        ...detail.skills[0],
+        kind: "package",
+        package_id: BETA,
+        enabled: true,
+      },
+    ]);
+    await user.click(
+      (await screen.findAllByRole("button", { name: "common.viewDetail" }))[0],
+    );
+    const toggle = await within(screen.getByRole("dialog")).findByRole(
+      "switch",
+    );
+    expect(toggle).toBeDisabled();
+    expect(toggle).not.toBeChecked();
   });
 
   it("opens the author document for a skill in the selected package", async () => {

@@ -16,6 +16,7 @@ from octop.infra.agents.experts.catalog import read_text_file_contents
 from octop.infra.backend.isolation import isolation_enabled
 from octop.infra.errors import MossworkError
 from octop.infra.market.expert_installation import LocalExpertMarket
+from octop.infra.market.skill_titles import market_skill_title
 from octop.infra.skills.presentation import apply_skill_presentation
 from octop.infra.skills.skill_package_store import SkillPackageStore
 from octop.infra.users.expert_access import ExpertAccess
@@ -99,7 +100,9 @@ def skill_choices(server: Any, user: Any, selected: set[str]) -> list[dict[str, 
 
     if user_has_permission(user, "skill_packages"):
         store = SkillPackageStore(
-            repo=server.services.skill_package_repo, root=server.paths.skill_packages_dir
+            repo=server.services.skill_package_repo,
+            market_repo=server.services.resource_market_repo,
+            root=server.paths.skill_packages_dir,
         )
         for package in store.repo.list_all():
             if not store.can_copy(package, user):
@@ -134,7 +137,7 @@ def _market_item(kind: str, row: dict[str, Any]) -> dict[str, Any]:
     return {
         "ref": f"market-{kind}/{version}",
         "kind": kind,
-        "name": market_display_name(manifest),
+        "name": market_skill_title(version, market_display_name(manifest), "zh"),
         "description": manifest["description"][:240],
         "slug": manifest["slug"],
         "icon_url": f"/api/resources/icons/{kind}/{version}" if manifest.get("icon_path") else "",

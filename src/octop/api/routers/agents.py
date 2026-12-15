@@ -278,8 +278,22 @@ def _assigned_source_dict(row: Any) -> dict[str, Any]:
     }
 
 
-@router.get("", summary="List agents")
+@router.get(
+    "",
+    summary="List agents",
+    responses={
+        200: {
+            "headers": {
+                "X-Mosswork-Preparing-Agent": {
+                    "description": "Reserved default assistant ID while a voucher claimant is waiting for the assistant to appear.",
+                    "schema": {"type": "string"},
+                }
+            }
+        }
+    },
+)
 async def list_agents(
+    response: Response,
     user: Any = Depends(current_user),
     server: Any = Depends(get_server),
     scope: Literal["mine", "all"] = Query(
@@ -297,6 +311,15 @@ async def list_agents(
     Holders of the ``users`` permission (and admins) may pass ``scope=all``.
     """
     payloads = await management_read(server, _list_agents, user, server, scope, owner_user_id)
+    if scope == "mine" and (not payloads or any(p["state"] == "unknown" for p in payloads)):
+        pending = await management_read(
+            server, server.services.promo_agent_job_repo.pending_agent, user.id
+        )
+        if pending:
+            response.headers["X-Mosswork-Preparing-Agent"] = pending
+            for payload in payloads:
+                if payload["agent_id"] == pending and payload["state"] == "unknown":
+                    payload["state"] = "starting"
     resources = getattr(server, "employee_resources", None)
     if resources is not None and scope == "mine":
         for payload in payloads:

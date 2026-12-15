@@ -24,6 +24,7 @@ from octop.infra.db.repos.expert_assignments import AssignmentConflict
 from octop.infra.db.repos.resource_manifests import ManifestConflict
 from octop.infra.errors import ErrorCode, MossworkError
 from octop.infra.skills.documents import distribution_source_path, document_fields
+from octop.infra.skills.presentation import skill_display_fields
 from octop.infra.skills.skill_package_store import SkillPackageStore
 from octop.infra.users.expert_access import ExpertAccess, denied
 from octop.infra.users.managed_resources import (
@@ -437,6 +438,7 @@ class EmployeeResources:
                 {
                     "slug": slug,
                     "name": record["name"],
+                    **skill_display_fields(record),
                     "description": record["description"],
                     "category": record["category"],
                     "kind": "workspace",
@@ -464,12 +466,15 @@ class EmployeeResources:
             raise denied("skill_name_conflict", 409)
         await self.authorize(user_id, agent_id)
         raw, path, original, services = documents.pop()
-        return document_fields(
+        document = document_fields(
             raw,
             path,
             original.decode("utf-8") if original else None,
             services=services.decode("utf-8") if services is not None else None,
         )
+        if name := selected[0].get("label") or selected[0].get("display_name"):
+            document["market_display_name"] = name
+        return document
 
     async def initialize_workspace(self, agent_id: str) -> None:
         """Materialize a lazily created managed workspace only for server execution."""
@@ -607,7 +612,9 @@ class EmployeeResources:
             return result
         records: dict[str, dict[str, Any]] = {}
         store = SkillPackageStore(
-            repo=self.services.skill_package_repo, root=self.services.paths.skill_packages_dir
+            repo=self.services.skill_package_repo,
+            market_repo=self.services.resource_market_repo,
+            root=self.services.paths.skill_packages_dir,
         )
         packages = {p.id: p for p in await self._read(self.services.skill_package_repo.list_all)}
         for row in await self._read(self.services.agent_repo.list_by_user, source_id):
@@ -656,6 +663,7 @@ class EmployeeResources:
                                 "name": str(
                                     summary.get("display_name") or summary.get("name") or slug
                                 ),
+                                **skill_display_fields(summary),
                                 "description": str(summary.get("description") or ""),
                                 "category": str(
                                     metadata.get("category") or summary.get("category") or "other"
@@ -702,6 +710,7 @@ class EmployeeResources:
                         "id": identity,
                         "slug": slug,
                         "name": summary.get("display_name") or summary.get("name") or slug,
+                        **skill_display_fields(summary),
                         "description": summary.get("description", ""),
                         "category": summary.get("category") or "other",
                         "kind": "package",

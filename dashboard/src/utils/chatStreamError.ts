@@ -7,6 +7,8 @@ const _STREAM_ERROR_KEYS = [
   "stream_errors.rate_limit",
   "stream_errors.auth",
   "stream_errors.insufficient_balance",
+  "stream_errors.credit_exhausted",
+  "stream_errors.tool_forbidden",
   "stream_errors.context_length",
   "stream_errors.recursion_limit",
   "stream_errors.timeout_network",
@@ -14,9 +16,17 @@ const _STREAM_ERROR_KEYS = [
   "stream_errors.invalid_request",
   "stream_errors.model_call_failed",
   "stream_errors.path_outside_root",
+  "apiErrors.MODEL_PRICING_MISSING",
+  "apiErrors.CREDIT_STREAM_LIMIT",
 ] as const;
 
 export type StreamErrorKey = (typeof _STREAM_ERROR_KEYS)[number];
+const eventPolicyMessages = new Map<string, StreamErrorKey>([
+  ["CREDIT_EXHAUSTED", "stream_errors.credit_exhausted"],
+  ["SERVER_TOOL_DENIED", "stream_errors.tool_forbidden"],
+  ["MODEL_PRICING_MISSING", "apiErrors.MODEL_PRICING_MISSING"],
+  ["CREDIT_STREAM_LIMIT", "apiErrors.CREDIT_STREAM_LIMIT"],
+]);
 
 export type StreamErrorAction = {
   path: string;
@@ -97,13 +107,28 @@ function unwrapModelRetryMessage(message: string): string {
 /** Return a stable i18n key for known model/stream failures, else null. */
 export function classifyChatStreamError(
   message: string | null | undefined,
+  code?: string | number,
 ): StreamErrorKey | null {
+  const policyKey =
+    typeof code === "string" && eventPolicyMessages.get(code.toUpperCase());
+  if (policyKey) return policyKey;
   if (!message) return null;
   const raw = normalizeMessage(message);
   const msg = unwrapModelRetryMessage(message);
   if (!msg && !raw) return null;
   const lower = msg.toLowerCase();
   const compact = lower.replace(/[_\s]/g, "");
+
+  if (lower.includes("credit_exhausted") || lower.includes("token credit exhausted")) {
+    return "stream_errors.credit_exhausted";
+  }
+  if (
+    lower.includes("server_tool_denied") ||
+    lower.includes("server tool denied") ||
+    msg.includes("当前账号无权使用该工具")
+  ) {
+    return "stream_errors.tool_forbidden";
+  }
 
   if (
     lower.includes("outside root directory") ||
@@ -244,8 +269,9 @@ export function formatChatStreamError(
   t: TFunction,
   failure?: { code?: string | number; stage?: string },
 ): string {
-  if (!message) return "";
   const code = failure?.code;
+  const key = classifyChatStreamError(message, code);
+  if (!message) return key ? t(key) : "";
   if (code === "execution_result_unknown") return message;
   if (typeof code === "string") {
     if (code.startsWith("stream_errors."))
@@ -276,7 +302,6 @@ export function formatChatStreamError(
     if (/^company_model_http_5\d\d$/.test(code))
       return t("stream_errors.provider_unavailable");
   }
-  const key = classifyChatStreamError(message);
   const detail = unwrapModelRetryMessage(message);
   if (key && key !== "stream_errors.model_call_failed") {
     return t(key, { defaultValue: message });
@@ -296,8 +321,9 @@ export function formatChatStreamError(
 /** Optional settings deep-link for known stream failures. */
 export function chatStreamErrorAction(
   message: string | null | undefined,
+  code?: string | number,
 ): StreamErrorAction | null {
-  const key = classifyChatStreamError(message);
+  const key = classifyChatStreamError(message, code);
   if (!key) return null;
   return STREAM_ERROR_ACTIONS[key] ?? null;
 }

@@ -11,11 +11,12 @@ from tests.unit.market.test_resource_market import market_env as market_env
 from octop.api.deps import current_user, get_server
 from octop.api.routers.resource_market import router
 from octop.infra.errors import MossworkError
-from octop.infra.market.service import example_package
+from octop.infra.market.packages import parse_package
 
 
 @pytest.mark.asyncio
-async def test_http_import_review_and_real_permission_gate(market_env):
+@pytest.mark.parametrize("kind", ["skill", "expert"])
+async def test_http_import_review_and_real_permission_gate(market_env, kind):
     services, users = market_env
     user = users["developer"]
     app = FastAPI()
@@ -32,9 +33,14 @@ async def test_http_import_review_and_real_permission_gate(market_env):
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://test"
     ) as client:
+        template = await client.get(f"/api/market/examples/{kind}")
+        assert template.status_code == 200
+        package = parse_package(template.content)
+        assert package.manifest.name == ("设备巡检清单" if kind == "skill" else "巡检助手")
+        assert "打包和发布" in package.files["README.md"].decode()
         response = await client.post(
             "/api/market/import",
-            content=example_package("expert"),
+            content=template.content,
             headers={"Content-Type": "application/zip"},
         )
         assert response.status_code == 201, response.text

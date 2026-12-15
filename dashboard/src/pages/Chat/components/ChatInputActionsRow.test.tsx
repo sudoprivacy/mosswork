@@ -83,6 +83,44 @@ describe("ChatInputActionsRow plus menu", () => {
     expect(screen.getByTestId("composer-settings")).toBeInTheDocument();
   });
 
+  it("omits unavailable event-account services but keeps model selection and local attachments", async () => {
+    const { rerender } = render(
+      <MemoryRouter>
+        <ChatInputActionsRow
+          {...baseProps}
+          eventAccount
+          availableConnectors={[]}
+          onConnectorsChange={vi.fn()}
+          availableKnowledgeBases={[]}
+          onKnowledgeBaseIdsChange={vi.fn()}
+          availableSkills={[]}
+          onInsertSkillCommand={vi.fn()}
+          onFileSelect={undefined}
+        />
+      </MemoryRouter>,
+    );
+    expect(screen.queryByLabelText("chat.polish.tooltip")).toBeNull();
+    expect(screen.queryByLabelText("语音输入")).toBeNull();
+    expect(screen.queryByLabelText("Upload attachment")).toBeNull();
+    fireEvent.click(screen.getByTestId("composer-plus"));
+    await screen.findByText("快捷指令");
+    expect(screen.queryByText("connectors.chatPicker")).toBeNull();
+    expect(screen.queryByText("chat.knowledgePicker")).toBeNull();
+    expect(screen.queryByText("chat.skillPicker")).toBeNull();
+    fireEvent.click(screen.getByTestId("composer-settings"));
+    fireEvent.click(await screen.findByRole("button", { name: "Model" }));
+    expect(await screen.findByRole("button", { name: /^Auto/ })).toBeVisible();
+    expect(screen.queryByText("chat.modelPickerManage")).toBeNull();
+
+    rerender(
+      <MemoryRouter>
+        <ChatInputActionsRow {...baseProps} eventAccount localRuntime />
+      </MemoryRouter>,
+    );
+    fireEvent.click(screen.getByLabelText("Upload attachment"));
+    expect(baseProps.onFileSelect).toHaveBeenCalledOnce();
+  });
+
   it("opens a flyout beside the plus menu instead of a window drawer", async () => {
     render(
       <MemoryRouter>
@@ -102,12 +140,7 @@ describe("ChatInputActionsRow plus menu", () => {
 
     const panel = await screen.findByTestId("composer-plus-panel");
     expect(panel.querySelector("img")).not.toBeNull();
-    const menu = document.querySelector("[class*='plusFlyoutMenu']");
-    if (menu && menu.getBoundingClientRect().height > 0) {
-      expect(Number.parseFloat(getComputedStyle(panel).maxHeight)).toBe(
-        Math.round(menu.getBoundingClientRect().height),
-      );
-    }
+    expect(panel.style.maxHeight).toBe("");
     expect(document.querySelector(".ant-drawer-content")).toBeNull();
     expect(document.querySelector(".ant-popover")).toBeInTheDocument();
     expect(screen.getByText("Model")).toBeInTheDocument();

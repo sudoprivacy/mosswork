@@ -82,6 +82,7 @@ import EmployeeModelPicker from "./EmployeeModelPicker";
 import type { EmployeeModelSelection } from "../../../api/modules/users";
 import { preferencesApi } from "../../../api/modules/preferences";
 import type { SidebarNavLayout } from "../../../layouts/sidebarNavLayout";
+import { isExternalEventUser } from "../../../utils/permissions";
 import { buildPermissionPickerGroups } from "./permissionPickerLayout";
 import { useCardTableView } from "../../../hooks/useCardTableView";
 import {
@@ -1631,7 +1632,11 @@ export default function UsersListPanel() {
           email: values.email?.trim() || null,
           password: values.password,
           role: values.role,
-          permissions: values.role === "admin" ? [] : values.permissions ?? [],
+          permissions: isExternalEventUser(values)
+            ? undefined
+            : values.role === "admin"
+            ? []
+            : values.permissions ?? [],
           role_name: values.role_name?.trim() || null,
           ...policyPayload(values, { workspaceRootAllowed }),
         }),
@@ -1764,7 +1769,11 @@ export default function UsersListPanel() {
           display_name: values.display_name?.trim() || null,
           email: values.email?.trim() || null,
           role: values.role,
-          permissions: values.role === "admin" ? [] : values.permissions ?? [],
+          permissions: isExternalEventUser({ ...editTarget, role: values.role })
+            ? undefined
+            : values.role === "admin"
+            ? []
+            : values.permissions ?? [],
           role_name: values.role_name?.trim() || null,
           knowledge_base_ids:
             values.role === "admin" ? undefined : knowledgeIds ?? undefined,
@@ -2446,8 +2455,20 @@ export default function UsersListPanel() {
               shouldUpdate={(prev, cur) => prev.role !== cur.role}
             >
               {({ getFieldValue }) => {
-                const isAdminRole = getFieldValue("role") === "admin";
-                if (isAdminRole) {
+                const role = getFieldValue("role") as string;
+                if (isExternalEventUser({ role })) {
+                  const template = userRoles.find(
+                    (item) => item.user_role_id === role,
+                  );
+                  return (
+                    <Typography.Text type="secondary">
+                      {t("promos.inheritedRole", {
+                        role: template ? userRoleLabel(template, t) : role,
+                      })}
+                    </Typography.Text>
+                  );
+                }
+                if (role === "admin") {
                   return (
                     <div className={styles.permAdminHint}>
                       <ShieldCheck size={15} strokeWidth={2} />
@@ -2623,7 +2644,11 @@ export default function UsersListPanel() {
               <span>{t("adminUsers.permEditHint")}</span>
             </div>
             <UserRoleField
-              roles={userRoles}
+              roles={
+                editTarget?.promo_registered
+                  ? userRoles.filter((role) => role.can_grant_on_claim)
+                  : userRoles
+              }
               workspaceRootAllowed={workspaceRootAllowed}
               confirmOverwrite
               actorIsAdmin={actorIsAdmin}
@@ -2654,8 +2679,25 @@ export default function UsersListPanel() {
               shouldUpdate={(prev, cur) => prev.role !== cur.role}
             >
               {({ getFieldValue }) => {
-                const isAdminRole = getFieldValue("role") === "admin";
-                if (isAdminRole) {
+                const role = getFieldValue("role") as string;
+                if (
+                  isExternalEventUser({
+                    role,
+                    promo_registered: editTarget?.promo_registered,
+                  })
+                ) {
+                  const template = userRoles.find(
+                    (item) => item.user_role_id === role,
+                  );
+                  return (
+                    <Typography.Text type="secondary">
+                      {t("promos.inheritedRole", {
+                        role: template ? userRoleLabel(template, t) : role,
+                      })}
+                    </Typography.Text>
+                  );
+                }
+                if (role === "admin") {
                   return (
                     <div className={styles.permAdminHint}>
                       <ShieldCheck size={15} strokeWidth={2} />

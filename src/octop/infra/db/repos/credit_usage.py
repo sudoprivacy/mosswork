@@ -1,0 +1,116 @@
+"""Persist the price applicable to each billable usage row at ingestion."""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass
+from typing import Any
+
+POLICY_CREDIT_BILLING = "credit_billing"
+
+
+@dataclass(frozen=True)
+class ModelPricingRow:
+    id: int
+    model_ref: str
+    input_micro_cny_per_1m: int
+    output_micro_cny_per_1m: int
+    cache_read_micro_cny_per_1m: int
+    cache_write_micro_cny_per_1m: int
+    effective_from: int
+    enabled: bool
+
+    @classmethod
+    def from_row(cls, row: Any) -> ModelPricingRow:
+        return cls(
+            id=int(row["id"]),
+            model_ref=str(row["model_ref"]),
+            input_micro_cny_per_1m=int(row["input_micro_cny_per_1m"]),
+            output_micro_cny_per_1m=int(row["output_micro_cny_per_1m"]),
+            cache_read_micro_cny_per_1m=int(row["cache_read_micro_cny_per_1m"]),
+            cache_write_micro_cny_per_1m=int(row["cache_write_micro_cny_per_1m"]),
+            effective_from=int(row["effective_from"]),
+            enabled=bool(row["enabled"]),
+        )
+
+
+def credit_billing_enabled(conn: Any, user_id: int) -> bool:
+    row = conn.execute(
+        "SELECT enabled, value FROM user_policies WHERE user_id = ? AND name = ?",
+        (user_id, POLICY_CREDIT_BILLING),
+    ).fetchone()
+    if row is None or not row["enabled"]:
+        return False
+    return str(row["value"]).strip() == "1"
+
+
+def lookup_exact_pricing(conn: Any, model_ref: str, now: int) -> ModelPricingRow | None:
+    row = conn.execute(
+        "SELECT * FROM model_pricing WHERE model_ref=? AND effective_from<=? "
+        "ORDER BY effective_from DESC, id DESC LIMIT 1",
+        (model_ref, now),
+    ).fetchone()
+    return ModelPricingRow.from_row(row) if row is not None and row["enabled"] else None
+
+
+def lookup_pricing(conn: Any, model_ref: str, now: int) -> ModelPricingRow | None:
+    ref = model_ref.strip()
+    if not ref:
+        return None
+    if "/" in ref or ref.startswith("plugin:"):
+        return lookup_exact_pricing(conn, ref, now)
+
+    # Bare names occur in historical usage and provider responses. Count distinct
+    # providers, including known providers with no price or a disabled price.
+    rows = conn.execute(
+        "SELECT DISTINCT model_ref FROM model_pricing WHERE effective_from <= ?", (now,)
+    ).fetchall()
+    qualified = {r["model_ref"] for r in rows if r["model_ref"].partition("/")[2] == ref}
+    for provider in conn.execute(
+        "SELECT name, models_json FROM providers WHERE models_json IS NOT NULL"
+    ):
+        try:
+            models = json.loads(provider["models_json"])
+        except (ValueError, TypeError):
+            continue
+        if isinstance(models, list) and any(
+            isinstance(model, dict) and model.get("id") == ref for model in models
+        ):
+            qualified.add(f"{provider['name']}/{ref}")
+    if len(qualified) > 1:
+        return None
+    return lookup_exact_pricing(conn, next(iter(qualified), ref), now)
+
+
+def capture_usage_price(
+    conn: Any, usage_id: int, model_ref: str, price: ModelPricingRow | None
+) -> None:
+    values = (
+        (None, None, None, None, None)
+        if price is None
+        else (
+            price.id,
+            price.input_micro_cny_per_1m,
+            price.cache_read_micro_cny_per_1m,
+            price.cache_write_micro_cny_per_1m,
+            price.output_micro_cny_per_1m,
+        )
+    )
+    conn.execute(
+        """
+        INSERT INTO credit_usage_settlements(
+          usage_log_id,status,model_ref,pricing_id,input_rate,cache_read_rate,cache_write_rate,output_rate
+        ) VALUES (?,?,?,?,?,?,?,?)
+        ON CONFLICT (usage_log_id) DO UPDATE SET
+          status=excluded.status,model_ref=excluded.model_ref,pricing_id=excluded.pricing_id,
+          input_rate=excluded.input_rate,cache_read_rate=excluded.cache_read_rate,
+          cache_write_rate=excluded.cache_write_rate,output_rate=excluded.output_rate
+        WHERE credit_usage_settlements.pricing_id IS NULL AND credit_usage_settlements.status <> 'settled'
+        """,
+        (
+            usage_id,
+            "missing_price" if price is None else "pending",
+            model_ref if price is None else price.model_ref,
+            *values,
+        ),
+    )

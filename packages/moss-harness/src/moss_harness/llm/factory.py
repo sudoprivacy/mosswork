@@ -211,6 +211,7 @@ class ChatModelFactory:
         if model is None or not model.enabled:
             raise ValueError(f"Model {model_ref!r} not found or disabled")
         instance = self._build(provider, model, max_retries=max_retries)
+        instance.metadata = {**(instance.metadata or {}), "mosswork_model_ref": model_ref}
         self._cache[cache_key] = instance
         return instance
 

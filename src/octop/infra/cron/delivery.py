@@ -188,15 +188,15 @@ class CronDeliveryService:
             # ``fresh_thread`` already put an empty thread on the session, so a run
             # that raised before this left a conversation with no rows at all.
             self._project_best_effort(session.thread_id, tracker.inputs)
-        if usage.usage is not None:
-            record_turn_usage(
-                self._repos.usage_repo,
-                agent_id=command.agent_id,
-                user_id=session.user_id,
-                thread_id=session.thread_id,
-                usage=usage.usage,
-                source="cron",
-            )
+            if usage.billing_calls:
+                record_turn_usage(
+                    self._repos.usage_repo,
+                    agent_id=command.agent_id,
+                    user_id=session.user_id,
+                    thread_id=session.thread_id,
+                    calls=usage.billing_calls,
+                    source="cron",
+                )
         await self._gateway.push_session_text(
             session,
             outbound,
@@ -265,6 +265,7 @@ class CronDeliveryService:
             model=command.model,
             message_kwargs=message_kwargs,
         )
+        request.setdefault("configurable", {})["mosswork_usage_source"] = "cron"
         if servers:
             request["mcp_servers"] = servers
         self._attach_turn_knowledge_config(request, command, session)

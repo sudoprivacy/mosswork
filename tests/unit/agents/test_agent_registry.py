@@ -132,6 +132,50 @@ async def test_boot_starts_pre_existing_agents(tmp_path: Path, monkeypatch) -> N
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("already_running", [False, True])
+async def test_interrupted_claim_resumes_reserved_expert_on_boot(
+    tmp_path: Path, monkeypatch, already_running: bool
+) -> None:
+    from octop.infra.agents.experts.catalog import ExpertCatalog, default_library_root
+    from octop.infra.agents.experts.default_agent import DEFAULT_EXPERT_ID
+    from octop.infra.promos.assistant import PromoAssistantWorker
+
+    services = _make_services(tmp_path)
+    uid = services.user_repo.create(username="claimant", role="external_event_user")
+    jobs = services.promo_agent_job_repo
+    with services.db.transaction() as conn:
+        jobs.enqueue(conn, uid, 1)
+    identity = jobs.pending_agent(uid)
+    assert identity
+    services.agent_repo.create(
+        agent_id=identity, user_id=uid, name="default", template_name=DEFAULT_EXPERT_ID
+    )
+    if already_running:
+        # The prior process exited between marking the runtime ready and acknowledging the job.
+        services.agent_repo.set_state(identity, "running")
+    catalog = ExpertCatalog(default_library_root())
+    catalog.refresh()
+    harness = _patch_harness(monkeypatch)
+    registry = AgentManager(repos=services.repos, paths=services.paths, expert_catalog=catalog)
+    await registry.boot()
+    assert harness.acreate_agent.await_count == int(already_running)
+    worker = PromoAssistantWorker(
+        SimpleNamespace(
+            services=services,
+            runtime_shards=None,
+            expert_catalog=catalog,
+            app_runtime=SimpleNamespace(agent_registry=registry),
+        )
+    )
+    assert await worker.process_one()
+    assert not await worker.process_one()
+    assert jobs.pending_agent(uid) is None
+    rows = registry.list_agents(uid)
+    assert [(row.agent_id, row.last_state) for row in rows] == [(identity, "running")]
+    harness.acreate_agent.assert_awaited_once()
+
+
+@pytest.mark.asyncio
 async def test_lazy_boot_does_not_preload_source_experts(tmp_path, monkeypatch):
     services = _make_services(tmp_path)
     fake_hm = _patch_harness(monkeypatch)
