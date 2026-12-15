@@ -38,6 +38,7 @@ def _user_json(user: Any, *, locale: str | None = None) -> dict[str, Any]:
         "display_name": user.display_name,
         "locale": loc,
         "permissions": effective_permissions(user),
+        "promo_registered": getattr(user, "promo_registered", False),
     }
 
 
@@ -95,6 +96,22 @@ class ClientDownloadsResponse(BaseModel):
     macos_url: str = Field(description="macOS 13+ Apple Silicon installer for this server version.")
 
 
+def matching_client_downloads(server: Any) -> ClientDownloadsResponse | None:
+    try:
+        for platform in ("windows", "macos"):
+            installer_path(server.services.config, server.paths.root, __version__, platform)
+    except MossworkError as exc:
+        if exc.code == ErrorCode.NOT_FOUND:
+            return None
+        raise
+    return ClientDownloadsResponse(
+        version=__version__,
+        configured=bool(server.services.config.company_url),
+        windows_url=f"/api/auth/client-downloads/windows?version={__version__}",
+        macos_url=f"/api/auth/client-downloads/macos?version={__version__}",
+    )
+
+
 @client_download_router.get(
     "/client-downloads",
     summary="Download desktop clients matching this server",
@@ -104,15 +121,11 @@ class ClientDownloadsResponse(BaseModel):
 def client_downloads(
     response: Response, server: Any = Depends(get_server)
 ) -> ClientDownloadsResponse:
-    for platform in ("windows", "macos"):
-        installer_path(server.services.config, server.paths.root, __version__, platform)
+    downloads = matching_client_downloads(server)
+    if downloads is None:
+        raise MossworkError.localized(ErrorCode.NOT_FOUND)
     response.headers["Cache-Control"] = "no-store"
-    return ClientDownloadsResponse(
-        version=__version__,
-        configured=bool(server.services.config.company_url),
-        windows_url=f"/api/auth/client-downloads/windows?version={__version__}",
-        macos_url=f"/api/auth/client-downloads/macos?version={__version__}",
-    )
+    return downloads
 
 
 @client_download_router.get(

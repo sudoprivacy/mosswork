@@ -1,0 +1,290 @@
+"""Shared stream leases and per-operation payments for company services."""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+import logging
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager, suppress
+from typing import Any
+from uuid import uuid4
+
+from anyio import CancelScope
+
+from octop.infra.credits import billing
+from octop.infra.credits.guards import is_external_event_user, max_concurrent_streams
+from octop.infra.db.pool import DatabasePool
+from octop.infra.db.repos._base import now_ts
+from octop.infra.errors import ErrorCode, MossworkError
+from octop.infra.utils.asyncio import offload
+
+LEASE_SECONDS = 60
+logger = logging.getLogger(__name__)
+
+
+def acquire_stream(db: DatabasePool, user_id: int, *, now: int | None = None) -> str:
+    ts = now_ts() if now is None else now
+    with db.transaction() as conn:
+        billing.lock_wallet(conn, user_id)
+        conn.execute(
+            "DELETE FROM credit_stream_leases WHERE user_id=? AND expires_at<=?", (user_id, ts)
+        )
+        count = conn.execute(
+            "SELECT COUNT(*) AS n FROM credit_stream_leases WHERE user_id=?", (user_id,)
+        ).fetchone()
+        limit = max_concurrent_streams()
+        if int(count["n"]) >= limit:
+            raise MossworkError(
+                ErrorCode.CREDIT_STREAM_LIMIT,
+                "too many concurrent streams",
+                status=429,
+                details={"limit": limit},
+            )
+        lease = uuid4().hex
+        conn.execute(
+            "INSERT INTO credit_stream_leases(lease_id,user_id,expires_at) VALUES (?,?,?)",
+            (lease, user_id, ts + LEASE_SECONDS),
+        )
+        return lease
+
+
+def release_stream(db: DatabasePool, lease: str) -> None:
+    with db.transaction() as conn:
+        conn.execute("DELETE FROM credit_stream_leases WHERE lease_id=?", (lease,))
+
+
+def _renew(db: DatabasePool, lease: str) -> bool:
+    ts = now_ts()
+    with db.transaction() as conn:
+        return (
+            conn.execute(
+                "UPDATE credit_stream_leases SET expires_at=? WHERE lease_id=? AND expires_at>?",
+                (ts + LEASE_SECONDS, lease, ts),
+            ).rowcount
+            == 1
+        )
+
+
+def _admit(db: DatabasePool, user_id: int, ref: str | None) -> str | None:
+    with db.connect() as conn:
+        if not billing.credit_billing_enabled(conn, user_id):
+            return None
+    if not ref:
+        raise MossworkError(ErrorCode.MODEL_PRICING_MISSING, "model pricing missing")
+    billing.assert_credit_precheck(db, user_id, model_ref=ref)
+    return acquire_stream(db, user_id)
+
+
+@asynccontextmanager
+async def _keep_alive(renew: Callable[[], bool]) -> AsyncIterator[None]:
+    owner = asyncio.current_task()
+
+    async def heartbeat() -> None:
+        try:
+            while True:
+                await asyncio.sleep(LEASE_SECONDS / 3)
+                if not await offload(renew):
+                    break
+        except Exception:
+            logger.exception("Credit reservation heartbeat failed")
+        if owner:
+            owner.cancel()
+
+    renewal = asyncio.create_task(heartbeat())
+    try:
+        yield
+    finally:
+        renewal.cancel()
+        with CancelScope(shield=True):
+            with suppress(asyncio.CancelledError):
+                await renewal
+
+
+@asynccontextmanager
+async def billed_stream(db: DatabasePool, user_id: int, ref: str | None) -> AsyncIterator[bool]:
+    with CancelScope(shield=True):
+        lease = await offload(_admit, db, user_id, ref)
+    if lease is None:
+        yield False
+        return
+    try:
+        async with _keep_alive(lambda: _renew(db, lease)):
+            yield True
+    finally:
+        with CancelScope(shield=True):
+            await offload(release_stream, db, lease)
+
+
+def _reserve(
+    db: DatabasePool, user: int, plugin: str, key: str, digest: str
+) -> tuple[str | None, dict[str, Any] | None]:
+    ts = now_ts()
+    with db.transaction() as conn:
+        external = is_external_event_user(conn, user)
+        if not external and not billing.credit_billing_enabled(conn, user):
+            return None, None
+        billing.lock_wallet(conn, user)
+        billing.expire_due_grants(conn, user, ts)
+        old = conn.execute(
+            "SELECT * FROM credit_plugin_operations WHERE user_id=? AND operation_key=?",
+            (user, key),
+        ).fetchone()
+        if old:
+            if old["request_hash"] != digest or old["plugin"] != plugin:
+                raise MossworkError(ErrorCode.FORBIDDEN, "operation key conflict", status=409)
+            if old["status"] == "completed":
+                return None, json.loads(old["result_json"])
+            if old["status"] == "reserved":
+                raise MossworkError(ErrorCode.FORBIDDEN, "operation in progress", status=409)
+            if old["status"] == "abandoned":
+                raise MossworkError(
+                    ErrorCode.FORBIDDEN,
+                    "provider result unknown",
+                    status=409,
+                    details={"reason": "operation_result_unknown"},
+                )
+        price = billing.lookup_pricing(conn, "plugin:" + plugin, ts)
+        if price is None or price.input_micro_cny_per_1m <= 0:
+            if not external:
+                return None, None
+            raise MossworkError(
+                ErrorCode.FORBIDDEN,
+                "plugin disabled",
+                details={"reason": "plugin_disabled", "plugin": plugin},
+            )
+        amount = price.input_micro_cny_per_1m
+        grants = billing.available_grants(conn, user, ts)
+        if sum(row["available_micro_cny"] for row in grants) < max(
+            amount, billing.min_balance_micro()
+        ):
+            raise MossworkError(ErrorCode.CREDIT_EXHAUSTED, "insufficient credit")
+        guard = uuid4().hex
+        conn.execute(
+            """INSERT INTO credit_plugin_operations
+            (user_id,operation_key,guard_token,plugin,request_hash,status,pricing_id,amount_micro_cny,created_at,expires_at)
+            VALUES (?,?,?,?,?,'reserved',?,?,?,?) ON CONFLICT(user_id,operation_key) DO UPDATE SET
+            guard_token=excluded.guard_token,status='reserved',pricing_id=excluded.pricing_id,
+            amount_micro_cny=excluded.amount_micro_cny,created_at=excluded.created_at,expires_at=excluded.expires_at""",
+            (user, key, guard, plugin, digest, price.id, amount, ts, ts + LEASE_SECONDS),
+        )
+        if old:
+            conn.execute(
+                "DELETE FROM credit_plugin_allocations WHERE user_id=? AND operation_key=?",
+                (user, key),
+            )
+        remaining = amount
+        for row in grants:
+            piece = min(remaining, int(row["available_micro_cny"]))
+            if piece:
+                conn.execute(
+                    "INSERT INTO credit_plugin_allocations(user_id,operation_key,grant_id,amount_micro_cny) VALUES (?,?,?,?)",
+                    (user, key, row["id"], piece),
+                )
+                remaining -= piece
+            if not remaining:
+                break
+        return guard, None
+
+
+def _renew_payment(db: DatabasePool, user: int, key: str, guard: str) -> bool:
+    ts = now_ts()
+    with db.transaction() as conn:
+        return (
+            conn.execute(
+                """UPDATE credit_plugin_operations SET expires_at=? WHERE
+            user_id=? AND operation_key=? AND guard_token=? AND status='reserved' AND expires_at>?""",
+                (ts + LEASE_SECONDS, user, key, guard, ts),
+            ).rowcount
+            == 1
+        )
+
+
+def _finish(
+    db: DatabasePool, user: int, key: str, guard: str, result: dict[str, Any] | None
+) -> None:
+    ts = now_ts()
+    with db.transaction() as conn:
+        billing.lock_wallet(conn, user)
+        op = conn.execute(
+            "SELECT * FROM credit_plugin_operations WHERE user_id=? AND operation_key=? AND guard_token=? AND status='reserved'",
+            (user, key, guard),
+        ).fetchone()
+        if op is None:
+            if result is not None:
+                raise MossworkError(
+                    ErrorCode.FORBIDDEN,
+                    "provider result unknown",
+                    status=409,
+                    details={"reason": "operation_result_unknown"},
+                )
+            return
+        conn.execute(
+            "UPDATE credit_plugin_operations SET status=?, result_json=? WHERE user_id=? AND operation_key=?",
+            (
+                "completed" if result is not None else "released",
+                json.dumps(result) if result is not None else None,
+                user,
+                key,
+            ),
+        )
+        if result is not None:
+            rows = conn.execute(
+                """SELECT a.amount_micro_cny,g.id,g.campaign_id FROM credit_plugin_allocations a JOIN credit_grants g ON g.id=a.grant_id
+                                WHERE a.user_id=? AND a.operation_key=? ORDER BY g.expires_at,g.id""",
+                (user, key),
+            ).fetchall()
+            for row in rows:
+                amount = int(row["amount_micro_cny"])
+                conn.execute(
+                    "UPDATE credit_grants SET remaining_micro_cny=remaining_micro_cny-? WHERE id=?",
+                    (amount, row["id"]),
+                )
+                billing._insert_ledger(
+                    conn,
+                    user_id=user,
+                    grant_id=row["id"],
+                    campaign_id=row["campaign_id"],
+                    usage_log_id=None,
+                    kind="consume",
+                    delta=-amount,
+                    balance_after=billing._active_remaining(conn, user),
+                    model_ref="plugin:" + op["plugin"],
+                    pricing_id=op["pricing_id"],
+                    meta={"operation_key": key, "plugin": op["plugin"], "per_call": True},
+                    now=ts,
+                )
+        billing.expire_due_grants(conn, user, ts)
+
+
+async def paid_company_call(
+    db: DatabasePool,
+    user: int,
+    task: str,
+    action: str,
+    plugin: str,
+    body: dict[str, Any],
+    invoke: Callable[[], Awaitable[dict[str, Any]]],
+) -> dict[str, Any]:
+    digest = hashlib.sha256(
+        json.dumps(body, sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
+    # Older desktop versions omitted operation IDs for search and transcription.
+    key = f"{task}/{action}/{body.get('operation_id') or digest}"
+    with CancelScope(shield=True):
+        guard, cached = await offload(_reserve, db, user, plugin, key, digest)
+    if cached is not None:
+        return cached
+    if guard is None:
+        return await invoke()
+    try:
+        async with _keep_alive(lambda: _renew_payment(db, user, key, guard)):
+            result = await invoke()
+    except BaseException:
+        with CancelScope(shield=True):
+            await offload(_finish, db, user, key, guard, None)
+        raise
+    with CancelScope(shield=True):
+        await offload(_finish, db, user, key, guard, result)
+    return result

@@ -1,3 +1,4 @@
+import CreditBadge from "../components/CreditBadge";
 import { FolderOpen } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { useNavigate } from "react-router-dom";
@@ -24,6 +25,7 @@ export default function WorkbenchHeader({
         className={styles.navigation}
         aria-label={t("workbenchUi.navigation")}
       />
+      <CreditBadge />
       {available && (
         <button
           type="button"

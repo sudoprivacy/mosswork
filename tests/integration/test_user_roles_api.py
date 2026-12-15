@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from tests.support.auth import TEST_PASSWORD, bearer, login
+from tests.support.auth import TEST_PASSWORD, auth_header, bearer, create_user, login
 
 
 async def test_builtin_roles_invite_reads_role_at_redeem(env):
@@ -362,3 +362,68 @@ async def test_create_role_accepts_caller_role_id(env):
     )
     assert builtin.status_code == 409, builtin.text
     assert builtin.json()["error"]["code"] == "USER_ROLE_ID_TAKEN"
+
+
+async def test_event_role_edits_only_module_permissions(env):
+    client, _, admin = env
+    role_id = "external_event_user"
+    path = "/api/users/roles/" + role_id
+    ops = await create_user(
+        client, admin, username="ops", permissions=["promo_roles", "credentials"]
+    )
+    employee = await create_user(client, admin, username="employee", permissions=[])
+    roles = (await client.get("/api/users/roles", headers=ops)).json()
+    assert role_id in {role["user_role_id"] for role in roles}
+    for forbidden in ("users", "monitoring_view", "terminal", "browser", "desktop", "mobile"):
+        assert (
+            await client.patch(path, headers=admin, json={"permissions": [forbidden]})
+        ).status_code == 400
+    for field in (
+        {"description": "x"},
+        {"avatar_icon": None},
+        {"policies": []},
+        {"user_role_name": "x"},
+    ):
+        assert (
+            await client.patch(path, headers=admin, json={**field, "permissions": ["credentials"]})
+        ).status_code == 403
+    assert (await client.delete(path + "/avatar", headers=admin)).status_code == 403
+    assert (
+        await client.post(
+            path + "/avatar", headers=admin, files={"file": ("image.png", b"x", "image/png")}
+        )
+    ).status_code == 403
+    assert (await client.patch(path, headers=employee, json={"permissions": []})).status_code == 403
+    assert (
+        await client.patch(path, headers=ops, json={"permissions": ["knowledge_bases"]})
+    ).status_code == 403
+    guest = await create_user(client, admin, username="legacy", role=role_id, permissions=[])
+    assert (await client.get("/api/credentials", headers=guest)).status_code == 403
+    (
+        await client.patch(path, headers=ops, json={"permissions": ["credentials"]})
+    ).raise_for_status()
+    assert (await client.get("/api/credentials", headers=guest)).status_code == 200
+    assert (await client.get("/api/credentials", headers=employee)).status_code == 403
+    user = (await client.get("/api/auth/me", headers=guest)).json()
+    assert user["permissions"] == ["credentials"] and not user["promo_registered"]
+    user_url = "/api/users/" + str(user["id"])
+    assert (
+        await client.patch(user_url, headers=admin, json={"permissions": []})
+    ).status_code == 400
+    new = await client.post(
+        "/api/users",
+        headers=admin,
+        json={"username": "new_member", "password": TEST_PASSWORD, "role": role_id},
+    )
+    new.raise_for_status()
+    assert new.json()["permissions"] == ["credentials"]
+    session = await auth_header(client, username="new_member")
+    assert (await client.get("/api/filesystem/defaults", headers=session)).status_code == 403
+    (await client.patch(path, headers=ops, json={"permissions": []})).raise_for_status()
+    assert (await client.get("/api/credentials", headers=guest)).status_code == 403
+    assert (await client.get("/api/credentials", headers=session)).status_code == 403
+    regular = await client.patch(
+        user_url, headers=admin, json={"role": "user", "permissions": ["credentials"]}
+    )
+    regular.raise_for_status()
+    assert regular.json()["role"] == "user" and regular.json()["permissions"] == ["credentials"]

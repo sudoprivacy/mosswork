@@ -4,11 +4,17 @@ from __future__ import annotations
 
 import builtins
 import json
+from collections.abc import Set
 from dataclasses import dataclass, field
 from typing import Any
 
 from octop.infra.db.pool import DatabasePool
 from octop.infra.db.repos._base import DbRow, bool_int, insert_returning_id, map_rows, now_ts
+from octop.infra.db.repos.user_roles import (
+    EXTERNAL_EVENT_USER_ROLE_ID,
+    InvalidPromoRole,
+    UserRoleRepo,
+)
 from octop.infra.db.retention import assert_user_deletable
 
 
@@ -66,11 +72,17 @@ class UserRow:
     permissions: builtins.list[str] = field(default_factory=list)
     role_name: str | None = None
     avatar_icon: str | None = None
+    phone: str | None = None
+    promo_registered: bool = False
 
     @classmethod
     def from_row(cls, r: DbRow) -> UserRow:
         keys = set(r.keys())
-        raw_name = r["role_name"] if "role_name" in keys else None
+        promo_registered = "promo_registered" in keys and bool(r["promo_registered"])
+        inherited = promo_registered or r["role"] == EXTERNAL_EVENT_USER_ROLE_ID
+        name_column = "inherited_role_name" if inherited else "role_name"
+        permissions_column = "inherited_permissions" if inherited else "permissions"
+        raw_name = r[name_column] if name_column in keys else None
         role_name = str(raw_name).strip() if isinstance(raw_name, str) else ""
         raw_icon = r["avatar_icon"] if "avatar_icon" in keys else None
         avatar_icon = str(raw_icon).strip() if isinstance(raw_icon, str) else ""
@@ -89,10 +101,20 @@ class UserRow:
             email=r["email"] if "email" in keys else None,
             sso_provider_id=r["sso_provider_id"] if "sso_provider_id" in keys else None,
             sso_subject=r["sso_subject"] if "sso_subject" in keys else None,
-            permissions=_parse_permissions(r["permissions"] if "permissions" in keys else None),
+            permissions=_parse_permissions(
+                r[permissions_column] if permissions_column in keys else None
+            ),
+            promo_registered=promo_registered,
             role_name=role_name or None,
             avatar_icon=avatar_icon or None,
+            phone=str(r["phone"]) if "phone" in keys and r["phone"] else None,
         )
+
+
+_USER_ROWS = """SELECT u.*, r.permissions AS inherited_permissions,
+    r.user_role_name AS inherited_role_name FROM users u
+    LEFT JOIN user_role r ON r.user_role_id = u.role
+    AND (u.promo_registered = 1 OR u.role = 'external_event_user')"""
 
 
 class UserRepo:
@@ -112,8 +134,12 @@ class UserRepo:
         sso_subject: str | None = None,
         permissions: builtins.list[str] | None = None,
         role_name: str | None = None,
+        phone: str | None = None,
     ) -> int:
         with self._db.transaction() as conn:
+            if role == EXTERNAL_EVENT_USER_ROLE_ID:
+                template = UserRoleRepo(self._db).lock_event_role(conn)
+                permissions, role_name = template.permissions, template.user_role_name
             return self.create_in_transaction(
                 conn,
                 username=username,
@@ -126,6 +152,7 @@ class UserRepo:
                 sso_subject=sso_subject,
                 permissions=permissions,
                 role_name=role_name,
+                phone=phone,
             )
 
     def create_in_transaction(
@@ -142,6 +169,7 @@ class UserRepo:
         sso_subject: str | None = None,
         permissions: builtins.list[str] | None = None,
         role_name: str | None = None,
+        phone: str | None = None,
     ) -> int:
         """Use the product allocator inside an already owned transaction."""
         perms_json = json.dumps(permissions or [], ensure_ascii=False)
@@ -149,8 +177,8 @@ class UserRepo:
             conn,
             "INSERT INTO users(username, password_hash, role, display_name, locale, "
             "email, sso_provider_id, sso_subject, disabled, created_at, permissions, "
-            "role_name) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)",
+            "role_name, phone) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?)",
             (
                 username,
                 password_hash,
@@ -163,6 +191,7 @@ class UserRepo:
                 now_ts(),
                 perms_json,
                 role_name,
+                phone,
             ),
         )
         # Once a source is explicitly configured, new employees wait for assignments.
@@ -177,18 +206,23 @@ class UserRepo:
 
     def get(self, user_id: int) -> UserRow | None:
         with self._db.connect() as conn:
-            r = conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
+            r = conn.execute(_USER_ROWS + " WHERE u.id = ?", (user_id,)).fetchone()
+        return UserRow.from_row(r) if r else None
+
+    def get_by_phone(self, phone: str) -> UserRow | None:
+        with self._db.connect() as conn:
+            r = conn.execute(_USER_ROWS + " WHERE u.phone = ?", (phone,)).fetchone()
         return UserRow.from_row(r) if r else None
 
     def get_by_username(self, username: str) -> UserRow | None:
         with self._db.connect() as conn:
-            r = conn.execute("SELECT * FROM users WHERE username = ?", (username,)).fetchone()
+            r = conn.execute(_USER_ROWS + " WHERE u.username = ?", (username,)).fetchone()
         return UserRow.from_row(r) if r else None
 
     def get_by_sso(self, provider_id: int, subject: str) -> UserRow | None:
         with self._db.connect() as conn:
             r = conn.execute(
-                "SELECT u.* FROM users u "
+                _USER_ROWS + " "
                 "INNER JOIN user_sso_identities i ON i.user_id = u.id "
                 "WHERE i.provider_id = ? AND i.subject = ?",
                 (provider_id, subject),
@@ -197,7 +231,7 @@ class UserRepo:
                 return UserRow.from_row(r)
             # Legacy single-slot fallback for rows not yet backfilled.
             r = conn.execute(
-                "SELECT * FROM users WHERE sso_provider_id = ? AND sso_subject = ?",
+                _USER_ROWS + " WHERE u.sso_provider_id = ? AND sso_subject = ?",
                 (provider_id, subject),
             ).fetchone()
         if r is None:
@@ -266,7 +300,7 @@ class UserRepo:
 
     def get_by_email(self, email: str) -> UserRow | None:
         with self._db.connect() as conn:
-            r = conn.execute("SELECT * FROM users WHERE email = ?", (email,)).fetchone()
+            r = conn.execute(_USER_ROWS + " WHERE u.email = ?", (email,)).fetchone()
         return UserRow.from_row(r) if r else None
 
     def set_sso(
@@ -305,10 +339,10 @@ class UserRepo:
             conn.execute(f"UPDATE users SET {', '.join(fields)} WHERE id = ?", params)
 
     def list(self, *, include_disabled: bool = False) -> builtins.list[UserRow]:
-        sql = "SELECT * FROM users"
+        sql = _USER_ROWS
         if not include_disabled:
             sql += " WHERE disabled = 0"
-        sql += " ORDER BY username"
+        sql += " ORDER BY u.username"
         with self._db.connect() as conn:
             rows = conn.execute(sql).fetchall()
         return map_rows(rows, UserRow)
@@ -332,7 +366,7 @@ class UserRepo:
                 conn.execute("SELECT COUNT(*) AS c FROM users" + where, params).fetchone()["c"]
             )
             rows = conn.execute(
-                "SELECT * FROM users" + where + " ORDER BY username, id LIMIT ? OFFSET ?",
+                _USER_ROWS + where + " ORDER BY username, u.id LIMIT ? OFFSET ?",
                 [*params, page_size, (page - 1) * page_size],
             ).fetchall()
         return map_rows(rows, UserRow), total
@@ -344,9 +378,23 @@ class UserRepo:
                 (bool_int(disabled), user_id),
             )
 
-    def set_role(self, user_id: int, role: str) -> None:
+    def set_role(
+        self, user_id: int, role: str, *, grantable_permissions: Set[str] = frozenset()
+    ) -> None:
         with self._db.transaction() as conn:
-            conn.execute("UPDATE users SET role = ? WHERE id = ?", (role, user_id))
+            row = conn.execute(
+                "SELECT promo_registered FROM users WHERE id = ?", (user_id,)
+            ).fetchone()
+            if row and (row["promo_registered"] or role == EXTERNAL_EVENT_USER_ROLE_ID):
+                template = UserRoleRepo(self._db).lock_template(conn, role, shared=True)
+                if template is None or not template.can_grant_on_claim(grantable_permissions):
+                    raise InvalidPromoRole
+                conn.execute(
+                    "UPDATE users SET role = ?, permissions = ?, role_name = ? WHERE id = ?",
+                    (role, json.dumps(template.permissions), template.user_role_name, user_id),
+                )
+            else:
+                conn.execute("UPDATE users SET role = ? WHERE id = ?", (role, user_id))
 
     def set_password_hash(self, user_id: int, password_hash: str) -> None:
         with self._db.transaction() as conn:
@@ -380,8 +428,8 @@ class UserRepo:
     def set_role_name(self, user_id: int, role_name: str | None) -> None:
         with self._db.transaction() as conn:
             conn.execute(
-                "UPDATE users SET role_name = ? WHERE id = ?",
-                (role_name, user_id),
+                "UPDATE users SET role_name = ? WHERE id = ? AND promo_registered = 0 AND role <> ?",
+                (role_name, user_id, EXTERNAL_EVENT_USER_ROLE_ID),
             )
 
     def set_avatar_icon(self, user_id: int, avatar_icon: str | None) -> None:
@@ -391,13 +439,14 @@ class UserRepo:
                 (avatar_icon, user_id),
             )
 
-    def set_permissions(self, user_id: int, permissions: builtins.list[str]) -> None:
+    def set_permissions(self, user_id: int, permissions: builtins.list[str]) -> bool:
         payload = json.dumps(permissions, ensure_ascii=False)
         with self._db.transaction() as conn:
-            conn.execute(
-                "UPDATE users SET permissions = ? WHERE id = ?",
-                (payload, user_id),
+            cur = conn.execute(
+                "UPDATE users SET permissions = ? WHERE id = ? AND promo_registered = 0 AND role <> ?",
+                (payload, user_id, EXTERNAL_EVENT_USER_ROLE_ID),
             )
+            return bool(cur.rowcount)
 
     def assert_deletable(self, user_id: int) -> None:
         with self._db.connect() as conn:

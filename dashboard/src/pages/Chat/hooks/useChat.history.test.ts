@@ -27,6 +27,7 @@ describe("history failures", () => {
       {
         content: "The model failed",
         status: "error",
+        historicalError: true,
         errorInfo: {
           code: "INTERNAL_ERROR",
           request_id: "server-1",

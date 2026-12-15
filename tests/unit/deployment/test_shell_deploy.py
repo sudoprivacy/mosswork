@@ -203,6 +203,35 @@ def test_upgrade_checks_database_and_only_commits_after_health(shell_deployment)
     assert sum("init" in call for call in calls()) == 1
 
 
+def test_upgrade_from_published_client_directory(shell_deployment, tmp_path):
+    install, run, calls = shell_deployment
+    assert run().returncode == 0
+    config = install / ".env"
+    with config.open("a") as stream:
+        stream.write("MOSSWORK_PACKAGED_CLIENT_SOURCE=desktop-clients/published-v0.0.3\n")
+    credentials = (install / "initial-admin.json").read_bytes()
+    clients = install / "data/desktop-clients"
+    previous = clients / "bundle-old"
+    previous.mkdir()
+    (clients / "published-v0.0.3").symlink_to(previous.name, target_is_directory=True)
+    for path in clients.glob("mosswork-company-*"):
+        path.rename(previous / path.name)
+        (tmp_path / "deployment/desktop-clients" / path.name).write_bytes(
+            b"rebuilt " + path.name.encode()
+        )
+
+    result = run(upgrade=True)
+    assert result.returncode == 0, result.stderr
+    assert (
+        "MOSSWORK_PACKAGED_CLIENT_SOURCE"
+        not in (install / "current/compose.release.yml").read_text()
+    )
+    for old in previous.iterdir():
+        assert (clients / old.name).read_bytes() == b"rebuilt " + old.read_bytes()
+    assert (install / "initial-admin.json").read_bytes() == credentials
+    assert sum("init" in call for call in calls()) == 1
+
+
 def test_missing_installer_stops_upgrade_before_service_shutdown(shell_deployment, tmp_path):
     install, run, calls = shell_deployment
     assert run().returncode == 0

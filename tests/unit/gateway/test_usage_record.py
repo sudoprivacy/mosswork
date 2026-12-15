@@ -195,3 +195,90 @@ def test_tracker_history_shaped_update_does_not_double_count() -> None:
     assert tracker.usage is not None
     assert tracker.usage["input_tokens"] == 300
     assert tracker.usage["output_tokens"] == 30
+
+
+def test_billing_keeps_provider_prices_and_skips_replayed_calls(tmp_path):
+    from types import SimpleNamespace
+
+    from moss_harness.protocols.langgraph import _usage_event
+
+    from octop.infra.credits.billing import manual_adjust, upsert_pricing
+    from octop.infra.db.migrate import run_migrations
+    from octop.infra.db.pool import SqlitePool
+    from octop.infra.db.repos.usage import UsageRepo
+    from octop.infra.db.repos.users import UserRepo
+    from octop.infra.gateway.process.usage_record import record_model_response, record_turn_usage
+
+    db = SqlitePool(tmp_path / "calls.sqlite")
+    run_migrations(db)
+    uid = UserRepo(db).create(username="operator", password_hash="x", role="admin")
+    with db.transaction() as conn:
+        conn.execute(
+            "INSERT INTO agents(agent_id,user_id,name,enabled,created_at,updated_at) "
+            "VALUES ('test-agent',?,'Agent',1,0,0)",
+            (uid,),
+        )
+        conn.execute(
+            "INSERT INTO user_policies(policy_id,user_id,name,enabled,value,created_at,updated_at) "
+            "VALUES ('billing',?,'credit_billing',1,'1',0,0)",
+            (uid,),
+        )
+    manual_adjust(
+        db, user_id=uid, delta_micro=100_000, actor="operator", valid_days=1, reason="test credit"
+    )
+    tracker = UsageTracker()
+    for provider, rate in (("first", 1), ("second", 5)):
+        ref = f"{provider}/shared"
+        upsert_pricing(
+            db,
+            model_ref=ref,
+            input_micro=rate * 1_000_000,
+            output_micro=2_000_000,
+            cache_read_micro=500_000,
+            cache_write_micro=3_000_000,
+            effective_from=1,
+            enabled=True,
+            actor_id=uid,
+        )
+        reported = SimpleNamespace(
+            type="ai",
+            id=f"call-{provider}",
+            usage_metadata={"input_tokens": 10, "output_tokens": 2},
+            response_metadata={"model_name": "shared"},
+        )
+        record_model_response(
+            UsageRepo(db),
+            messages=[reported],
+            model_ref=ref,
+            agent_id="test-agent",
+            user_id=uid,
+            thread_id="thread",
+            source="chat",
+        )
+        with db.connect() as conn:
+            remaining = conn.execute(
+                "SELECT SUM(remaining_micro_cny) FROM credit_grants"
+            ).fetchone()[0]
+        assert remaining == (99_986 if provider == "first" else 99_932)
+        event = _usage_event(reported, {"mosswork_model_ref": ref}, "model")
+        assert event is not None
+        tracker.observe(event)
+        tracker.observe(event)
+    assert tracker.usage is not None and tracker.usage["total_tokens"] == 24
+    for _ in range(2):
+        record_turn_usage(
+            UsageRepo(db),
+            agent_id="test-agent",
+            thread_id="thread",
+            user_id=uid,
+            calls=tracker.billing_calls,
+        )
+    with db.connect() as conn:
+        rows = conn.execute(
+            "SELECT u.model, u.source, l.delta_micro_cny FROM usage_log u "
+            "JOIN credit_ledger l ON l.usage_log_id=u.id ORDER BY u.id"
+        ).fetchall()
+    assert [(row[0], row[1], row[2]) for row in rows] == [
+        ("first/shared", "chat", -14),
+        ("second/shared", "chat", -54),
+    ]

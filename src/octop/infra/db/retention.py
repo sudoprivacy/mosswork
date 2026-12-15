@@ -17,8 +17,11 @@ def assert_agent_deletable(conn: Any, agent_id: str) -> None:
         WHERE a.agent_id = ?
         UNION ALL
         SELECT 1 FROM threads t JOIN canonical_user_projections p ON p.local_user_id = t.user_id
-        WHERE t.agent_id = ? LIMIT 1""",
-        (agent_id, agent_id, agent_id),
+        WHERE t.agent_id = ?
+        UNION ALL
+        SELECT 1 FROM usage_log u JOIN credit_usage_settlements s ON s.usage_log_id=u.id
+        WHERE u.agent_id=? LIMIT 1""",
+        (agent_id, agent_id, agent_id, agent_id),
     ).fetchone()
     if retained is not None:
         raise RetainedResourceError("Canonical resource and history must be retained")
@@ -55,3 +58,11 @@ def assert_user_deletable(conn: Any, user_id: int) -> None:
         "SELECT thread_id FROM threads WHERE user_id = ?", (user_id,)
     ).fetchall():
         assert_thread_deletable(conn, str(row["thread_id"]))
+    # Wallet and ledger rows use ON DELETE RESTRICT. Refuse the delete first so
+    # operators disable the account instead of breaking the conservation identity.
+    for table in ("credit_grants", "credit_ledger"):
+        held = conn.execute(
+            f"SELECT 1 FROM {table} WHERE user_id = ? LIMIT 1", (user_id,)
+        ).fetchone()
+        if held is not None:
+            raise RetainedResourceError("Credit balances and ledger history must be retained")

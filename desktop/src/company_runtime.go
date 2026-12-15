@@ -682,6 +682,10 @@ func (a *App) watchRuntimeIdentity(nonce, base string, epoch uint64, credential 
 }
 
 var runtimeErrorMessages = map[string]string{
+	"CREDIT_EXHAUSTED":                       "可用额度不足，请兑换新额度后再试。",
+	"MODEL_PRICING_MISSING":                  "所选模型尚未定价，请联系管理员。",
+	"CREDIT_STREAM_LIMIT":                    "并发请求已达上限，请等待当前回复结束后再试。",
+	"SERVER_TOOL_DENIED":                     "此账号无法使用服务器工具，请切换到桌面本机执行。",
 	"checkpoint_sync_pending":                "本地结果待同步，请核对当前任务状态。",
 	"local_runtime_error":                    "本地任务发生未分类错误，请核对任务状态。",
 	"workspace_authorization_required":       "请选择工作目录并授权本机终端执行。",

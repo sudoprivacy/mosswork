@@ -53,6 +53,17 @@ const NOT_FOUND_ERROR_CODES = new Set([
   "SKILL_PACKAGE_NOT_FOUND",
 ]);
 
+export function smsCooldownSeconds(error: unknown): number {
+  const parsed = parseApiError(error);
+  const seconds = parsed?.details?.retry_after_seconds;
+  return parsed?.code === "SMS_RATE_LIMITED" &&
+    typeof seconds === "number" &&
+    Number.isInteger(seconds) &&
+    seconds > 0
+    ? seconds
+    : 0;
+}
+
 /** True when a failed ``request`` / ``requestBlob`` looks like HTTP 404 / NOT_FOUND. */
 export function isNotFoundApiError(error: unknown): boolean {
   const parsed = parseApiError(error);

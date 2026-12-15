@@ -17,12 +17,19 @@ from octop.api.deps import get_server, require_permission
 from octop.api.routers.users import _assert_can_assign
 from octop.infra.db.repos.user_roles import (
     BUILTIN_USER_ROLE_IDS,
+    InvalidPromoRole,
+    RoleInUse,
     UserRoleRepo,
     UserRoleRow,
 )
 from octop.infra.errors import ErrorCode, MossworkError
 from octop.infra.users.identity import User
-from octop.infra.users.permissions import ALL_PERMISSION_KEYS, validate_permission_keys
+from octop.infra.users.permissions import (
+    ALL_PERMISSION_KEYS,
+    CAMPAIGN_PERMISSION_KEYS,
+    EVENT_ROLE_PERMISSION_KEYS,
+    validate_permission_keys,
+)
 from octop.infra.users.resource_policy import (
     POLICY_MAX_AGENTS,
     POLICY_TOKEN_QUOTA,
@@ -197,6 +204,10 @@ def public_role(row: UserRoleRow, *, avatar_url: str | None = None) -> dict[str,
         "policies": policies,
         "deletable": row.user_role_id not in BUILTIN_USER_ROLE_IDS,
         "immutable": row.is_admin,
+        "editable_permission_keys": sorted(EVENT_ROLE_PERMISSION_KEYS)
+        if row.is_event_role
+        else None,
+        "can_grant_on_claim": row.can_grant_on_claim(CAMPAIGN_PERMISSION_KEYS),
         "workspace_root_dir": workspace_root_dir,
         "token_quota": token_quota,
         "max_agents": max_agents,
@@ -217,14 +228,29 @@ def _name_taken(exc: ValueError) -> None:
     raise MossworkError(ErrorCode.FORBIDDEN, "role name already exists", status=409) from exc
 
 
-def list_role_templates(server: Any) -> list[dict[str, Any]]:
-    return [_public(server, row) for row in _repo(server).list_all()]
+def _delegated(actor: User) -> bool:
+    return not actor.is_admin and "users" not in actor.permissions
+
+
+def _can_manage_role(actor: User, role: UserRoleRow) -> bool:
+    return not _delegated(actor) or (
+        (role.promo_managed or role.is_event_role)
+        and role.can_grant_on_claim(CAMPAIGN_PERMISSION_KEYS.intersection(actor.permissions))
+    )
+
+
+def list_role_templates(server: Any, actor: User | None = None) -> list[dict[str, Any]]:
+    return [
+        _public(server, row)
+        for row in _repo(server).list_all()
+        if actor is None or _can_manage_role(actor, row)
+    ]
 
 
 @router.post("", status_code=201, summary="Create a role template")
 async def create_user_role(
     body: UserRoleBody,
-    actor: User = Depends(require_permission("users")),
+    actor: User = Depends(require_permission("users", "promo_roles")),
     server: Any = Depends(get_server),
 ) -> dict[str, Any]:
     try:
@@ -233,12 +259,18 @@ async def create_user_role(
         raise MossworkError(ErrorCode.FORBIDDEN, str(exc), status=400) from exc
     _assert_can_assign(actor, permissions)
     policies = _policies_for_write(body) or []
+    if _delegated(actor) and (
+        not CAMPAIGN_PERMISSION_KEYS.issuperset(permissions)
+        or any(name == POLICY_WORKSPACE_ROOT_DIR for name, _ in policies)
+    ):
+        raise MossworkError.localized(ErrorCode.PROMO_ROLE_INVALID)
     try:
         row = _repo(server).create(
             user_role_name=_clean_name(body.user_role_name),
             description=_clean_description(body.description),
             permissions=permissions,
             policies=policies,
+            promo_managed=_delegated(actor),
             user_role_id=_clean_user_role_id(body.user_role_id),
         )
     except ValueError as exc:
@@ -252,16 +284,27 @@ async def create_user_role(
     return _public(server, row)
 
 
-@router.patch("/{user_role_id}", summary="Update a role template")
+@router.patch(
+    "/{user_role_id}",
+    summary="Update a role template",
+    description="The built-in event role accepts only module permissions. Campaign members inherit changes on their next authorized request.",
+)
 async def patch_user_role(
     user_role_id: str,
     body: UserRolePatchBody,
-    actor: User = Depends(require_permission("users")),
+    actor: User = Depends(require_permission("users", "promo_roles")),
     server: Any = Depends(get_server),
 ) -> dict[str, Any]:
     current = _repo(server).get(user_role_id)
     if current is None:
         raise MossworkError(ErrorCode.NOT_FOUND, "role not found")
+    if not _can_manage_role(actor, current):
+        raise MossworkError.localized(ErrorCode.FORBIDDEN)
+    fields = body.model_fields_set
+    if not fields:
+        return _public(server, current)
+    if current.is_admin or (current.is_event_role and fields - {"permissions"}):
+        raise MossworkError.localized(ErrorCode.ROLE_IMMUTABLE, status=403)
     name = _clean_name(body.user_role_name) if body.user_role_name is not None else None
     description: str | None | object = ...
     if "description" in body.model_fields_set:
@@ -272,26 +315,6 @@ async def patch_user_role(
 
         avatar_icon = clean_avatar_icon(body.avatar_icon)
         delete_profile_avatar(server.services.paths.role_avatars_dir, user_role_id)
-    if current.is_admin:
-        if name is None and description is ... and avatar_icon is ...:
-            return _public(server, current)
-        try:
-            updated = _repo(server).update(
-                user_role_id,
-                user_role_name=name,
-                description=description,
-                avatar_icon=avatar_icon,
-            )
-        except ValueError as exc:
-            _name_taken(exc)
-            raise
-        assert updated is not None
-        server.services.audit_repo.write(
-            actor=actor.username,
-            action="user_role.update",
-            target=updated.user_role_name,
-        )
-        return _public(server, updated)
 
     permissions: list[str] | None = None
     if body.permissions is not None:
@@ -300,6 +323,8 @@ async def patch_user_role(
         except ValueError as exc:
             raise MossworkError(ErrorCode.FORBIDDEN, str(exc), status=400) from exc
         _assert_can_assign(actor, permissions, previous=list(current.permissions or []))
+    grantable = EVENT_ROLE_PERMISSION_KEYS if current.is_event_role else CAMPAIGN_PERMISSION_KEYS
+    delegated = _delegated(actor)
     try:
         updated = _repo(server).update(
             user_role_id,
@@ -308,7 +333,13 @@ async def patch_user_role(
             permissions=permissions,
             policies=_policies_for_write(body),
             avatar_icon=avatar_icon,
+            grantable_permissions=grantable.intersection(actor.permissions)
+            if delegated
+            else grantable,
+            require_current_grantable=delegated,
         )
+    except InvalidPromoRole as exc:
+        raise MossworkError.localized(ErrorCode.PROMO_ROLE_INVALID) from exc
     except ValueError as exc:
         _name_taken(exc)
         raise
@@ -324,21 +355,29 @@ async def patch_user_role(
 @router.delete("/{user_role_id}", status_code=204, summary="Delete a role template")
 async def delete_user_role(
     user_role_id: str,
-    actor: User = Depends(require_permission("users")),
+    actor: User = Depends(require_permission("users", "promo_roles")),
     server: Any = Depends(get_server),
 ) -> None:
     current = _repo(server).get(user_role_id)
     if current is None:
         raise MossworkError(ErrorCode.NOT_FOUND, "role not found")
+    if not _can_manage_role(actor, current):
+        raise MossworkError.localized(ErrorCode.FORBIDDEN)
     if current.user_role_id in BUILTIN_USER_ROLE_IDS:
         raise MossworkError(ErrorCode.FORBIDDEN, "built-in role cannot be deleted")
-    in_use = server.services.user_repo.count_by_role(user_role_id)
-    if in_use > 0:
-        raise MossworkError(
-            ErrorCode.USER_ROLE_IN_USE,
-            f"role is assigned to {in_use} user(s); reassign them first",
-        )
-    _repo(server).delete(user_role_id)
+    try:
+        _repo(server).delete(user_role_id, require_unassigned=True)
+    except RoleInUse as exc:
+        refs = exc.references
+        if refs:
+            raise MossworkError.localized(
+                ErrorCode.PROMO_ROLE_IN_USE,
+                details=refs,
+                members=refs["members"],
+                campaigns=refs["campaigns"],
+                vouchers=refs["vouchers"],
+            ) from exc
+        raise MossworkError(ErrorCode.USER_ROLE_IN_USE, "role has assigned users") from exc
     from octop.infra.users.profile_avatar import delete_profile_avatar
 
     delete_profile_avatar(server.services.paths.role_avatars_dir, user_role_id)
@@ -353,12 +392,18 @@ async def delete_user_role(
 async def upload_role_avatar(
     user_role_id: str,
     file: UploadFile = File(...),  # noqa: B008
-    _: Any = Depends(require_permission("users")),
+    actor: User = Depends(require_permission("users", "promo_roles")),
     server: Any = Depends(get_server),
 ) -> dict[str, str | None]:
     row = _repo(server).get(user_role_id)
     if row is None:
         raise MossworkError(ErrorCode.NOT_FOUND, "role not found")
+    if not _can_manage_role(actor, row):
+        raise MossworkError.localized(ErrorCode.FORBIDDEN)
+    if row.is_admin or row.is_event_role:
+        raise MossworkError(
+            ErrorCode.ROLE_IMMUTABLE, "built-in role cannot be modified", status=403
+        )
     from octop.infra.users.profile_avatar import write_profile_avatar
 
     write_profile_avatar(
@@ -372,24 +417,34 @@ async def upload_role_avatar(
 @router.get("/{user_role_id}/avatar")
 async def get_role_avatar(
     user_role_id: str,
-    _: Any = Depends(require_permission("users")),
+    actor: User = Depends(require_permission("users", "promo_roles")),
     server: Any = Depends(get_server),
 ) -> Any:
     from octop.infra.users.profile_avatar import avatar_response
 
-    if _repo(server).get(user_role_id) is None:
+    row = _repo(server).get(user_role_id)
+    if row is None:
         raise MossworkError(ErrorCode.NOT_FOUND, "role not found")
+    if not _can_manage_role(actor, row):
+        raise MossworkError.localized(ErrorCode.FORBIDDEN)
     return avatar_response(server.services.paths.role_avatars_dir, user_role_id)
 
 
 @router.delete("/{user_role_id}/avatar", status_code=204)
 async def delete_role_avatar(
     user_role_id: str,
-    _: Any = Depends(require_permission("users")),
+    actor: User = Depends(require_permission("users", "promo_roles")),
     server: Any = Depends(get_server),
 ) -> None:
-    if _repo(server).get(user_role_id) is None:
+    row = _repo(server).get(user_role_id)
+    if row is None:
         raise MossworkError(ErrorCode.NOT_FOUND, "role not found")
+    if not _can_manage_role(actor, row):
+        raise MossworkError.localized(ErrorCode.FORBIDDEN)
+    if row.is_admin or row.is_event_role:
+        raise MossworkError(
+            ErrorCode.ROLE_IMMUTABLE, "built-in role cannot be modified", status=403
+        )
     from octop.infra.users.profile_avatar import delete_profile_avatar
 
     delete_profile_avatar(server.services.paths.role_avatars_dir, user_role_id)

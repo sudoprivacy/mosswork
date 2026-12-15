@@ -11,6 +11,7 @@ class Role(StrEnum):
 
     ADMIN = "admin"
     USER = "user"
+    EXTERNAL_EVENT_USER = "external_event_user"
 
 
 @dataclass
@@ -21,6 +22,8 @@ class User:
     display_name: str | None
     locale: str = "zh"
     permissions: list[str] = field(default_factory=list)
+
+    promo_registered: bool = False
 
     @property
     def label(self) -> str:

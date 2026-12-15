@@ -28,6 +28,7 @@ from octop.infra.db.repos.expert_assignments import ExpertAssignmentRepo
 from octop.infra.db.repos.invites import InviteRepo
 from octop.infra.db.repos.knowledge import KnowledgeRepo
 from octop.infra.db.repos.proactive_care_config import ProactiveCareConfigRepo
+from octop.infra.db.repos.promo_agent_jobs import PromoAgentJobRepo
 from octop.infra.db.repos.providers import ProviderRepo
 from octop.infra.db.repos.published_experts import PublishedExpertRepo
 from octop.infra.db.repos.resource_manifests import ResourceManifestRepo
@@ -51,6 +52,10 @@ from octop.infra.utils.paths import PathLayout
 @dataclass(frozen=True)
 class RepoBundle:
     db: DatabasePool
+
+    @property
+    def promo_agent_job_repo(self) -> PromoAgentJobRepo:
+        return PromoAgentJobRepo(self.db)
 
     @property
     def execution_repo(self) -> ExecutionRepo:
@@ -149,6 +154,10 @@ class SharedServices:
     @property
     def db(self) -> DatabasePool:
         return self.repos.db
+
+    @property
+    def promo_agent_job_repo(self) -> PromoAgentJobRepo:
+        return self.repos.promo_agent_job_repo
 
     @property
     def execution_repo(self) -> ExecutionRepo:

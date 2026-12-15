@@ -20,7 +20,11 @@ from langchain_core.utils.function_calling import convert_to_openai_tool
 from langgraph.checkpoint.base import WRITES_IDX_MAP, BaseCheckpointSaver, CheckpointTuple
 from pydantic import ConfigDict, Field
 
-from octop.infra.company_runtime import PROTOCOL_VERSION, SNAPSHOT_PROTOCOL_HEADER
+from octop.infra.company_runtime import (
+    PROTOCOL_VERSION,
+    SNAPSHOT_PROTOCOL_HEADER,
+    event_access_error,
+)
 from octop.infra.company_runtime.model_context import calibrated_prompt_tokens
 from octop.infra.utils.error_context import context_fields, valid_identifier
 
@@ -159,7 +163,12 @@ class CompanyClient:
             envelope, request_id = _response_error(response)
             details = envelope.get("details")
             detail_reason = details.get("reason") if isinstance(details, dict) else None
-            reason = detail_reason or envelope.get("code") or reason
+            reason = (
+                event_access_error(envelope.get("code"), details)
+                or detail_reason
+                or envelope.get("code")
+                or reason
+            )
             error = CompanyServiceError(reason, response.status_code, request_id)
             if request_id:
                 error.add_note(f"Remote request_id={request_id}")
@@ -287,9 +296,12 @@ class CompanyChatModel(BaseChatModel):
             status = exc.response.status_code
             error, request_id = http_error or _response_error(exc.response)
             stage = error.get("stage")
+            access_error = event_access_error(error.get("code"), error.get("details"))
             raise CompanyModelError(
-                f"company_model_http_{status}",
-                retryable=not received and (status in {408, 429} or status >= 500),
+                access_error or f"company_model_http_{status}",
+                retryable=access_error is None
+                and not received
+                and (status in {408, 429} or status >= 500),
                 request_id=request_id,
                 stage=stage if isinstance(stage, str) else "model.server.request",
             ) from exc

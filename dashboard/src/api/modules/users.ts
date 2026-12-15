@@ -2,6 +2,7 @@ import { request } from "../request";
 import type { MossworkAgent } from "../../context/AgentContext";
 
 export interface UserRow {
+  promo_registered?: boolean;
   id: number;
   username: string;
   /** Role-template public id: admin | user | custom ULID. */

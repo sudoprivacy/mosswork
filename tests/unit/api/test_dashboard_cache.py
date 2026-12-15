@@ -67,3 +67,12 @@ def test_public_shell_edge_cache_keeps_browser_revalidation(tmp_path: Path) -> N
     assert local.headers["Cache-Control"] == public.headers["Cache-Control"] == "no-cache"
     assert "Cloudflare-CDN-Cache-Control" not in local.headers
     assert public.headers["Cloudflare-CDN-Cache-Control"] == "public, max-age=60"
+
+
+def test_claim_and_login_shells_set_referrer_policy_on_the_initial_response(tmp_path: Path) -> None:
+    index = tmp_path / "index.html"
+    index.write_text("<html></html>")
+    for edge in (False, True):
+        for path in ("e/unique-token", "login", "login/"):
+            response = _dashboard_fallback(index, path, public_edge_cache=edge)
+            assert response.headers["Referrer-Policy"] == "no-referrer"

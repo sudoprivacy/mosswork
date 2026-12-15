@@ -439,6 +439,7 @@ async function throwIfUnauthorized(
 export async function request<T = unknown>(
   path: string,
   options: RequestInit = {},
+  onHeaders?: (headers: Headers) => void,
 ): Promise<T> {
   assertNotSetupLocked(path);
 
@@ -469,6 +470,7 @@ export async function request<T = unknown>(
     throw diagnosticHttpError(response, text);
   }
 
+  onHeaders?.(response.headers);
   if (response.status === 204) {
     return undefined as T;
   }

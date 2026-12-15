@@ -99,6 +99,8 @@ def _dashboard_fallback(
     if is_dashboard_asset_path(full_path):
         raise HTTPException(status_code=404, detail="Not Found")
     response = _dashboard_response(index_file, "")
+    if full_path.rstrip("/").lower() == "login" or full_path.lower().startswith("e/"):
+        response.headers["Referrer-Policy"] = "no-referrer"
     if public_edge_cache:
         # The shell contains no account data. Browsers still revalidate it;
         # the explicit public-host cache rule may keep it at the edge briefly.
@@ -393,7 +395,11 @@ def build_app(
             allow_credentials=True,
             allow_methods=["*"],
             allow_headers=["*"],
-            expose_headers=[ACCESS_TOKEN_RESPONSE_HEADER, "X-mosswork-Request-Id"],
+            expose_headers=[
+                ACCESS_TOKEN_RESPONSE_HEADER,
+                "X-mosswork-Request-Id",
+                "X-Mosswork-Preparing-Agent",
+            ],
         )
 
     from octop.api.middleware.bridge_proxy import install as install_bridge_proxy
@@ -438,6 +444,7 @@ def build_app(
         auth_ldap,
         auth_oauth,
         auth_oidc,
+        auth_phone,
         backup,
         bridge,
         browser,
@@ -452,6 +459,8 @@ def build_app(
         desktop,
         devices,
         envs,
+        event_credits,
+        event_promos,
         executions,
         expert_assignments,
         experts,
@@ -512,6 +521,11 @@ def build_app(
         [
             _RouterMount(setup.router, "/api", ["setup"]),
             _RouterMount(auth.router, "/api/auth", ["auth"]),
+            _RouterMount(auth_phone.router, "/api/auth", ["auth"]),
+            _RouterMount(event_promos.public_router, "/api/public/events", ["events"]),
+            _RouterMount(event_promos.admin_router, "/api/admin/promos", ["events"]),
+            _RouterMount(event_credits.router, "/api/credits", ["credits"]),
+            _RouterMount(event_credits.admin_router, "/api/admin", ["credits"]),
             _RouterMount(auth_oidc.router, "/api/auth", ["auth"]),
             _RouterMount(auth_oauth.router, "/api/auth", ["auth"]),
             _RouterMount(auth_ldap.router, "/api/auth", ["auth"]),

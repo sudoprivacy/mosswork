@@ -33,6 +33,7 @@ import {
   syncSessionHitlPolicy,
 } from "./useSessions";
 import { isTeamAgent } from "../../../utils/teamAgent";
+import { isExternalEventUser } from "../../../utils/permissions";
 import * as chatStore from "./chatStore";
 import {
   DEFAULT_CONVERSATION_MODE,
@@ -55,6 +56,11 @@ export function useChatComposerResources(
   stickyHitlPolicy?: HitlSessionPolicy | null,
 ) {
   const user = useCurrentUser();
+  const eventAccount = isExternalEventUser(user);
+  const restrictConnectors =
+    eventAccount && !user?.permissions?.includes("connectors");
+  const restrictKnowledge =
+    eventAccount && !user?.permissions?.includes("knowledge_bases");
   const currentUserId = user?.id ?? null;
   const { agents } = useAgent();
   const expert = agents.find((item) => item.agent_id === resolvedAgentId);
@@ -195,7 +201,7 @@ export function useChatComposerResources(
   }, [isNewSession, stickyHitlPolicy, activeThreadId]);
 
   useEffect(() => {
-    if (teamHost) {
+    if (teamHost || restrictConnectors) {
       setSelectedConnectors([]);
       setChatConnectors([]);
       return;
@@ -265,10 +271,11 @@ export function useChatComposerResources(
     expertMcpKey,
     teamHost,
     remoteBridge,
+    restrictConnectors,
   ]);
 
   useEffect(() => {
-    if (teamHost) {
+    if (teamHost || restrictKnowledge) {
       setSelectedKnowledgeBaseIds([]);
       setChatKnowledgeBases(undefined);
       return;
@@ -351,6 +358,7 @@ export function useChatComposerResources(
     expertKbKey,
     teamHost,
     remoteBridge,
+    restrictKnowledge,
   ]);
 
   useEffect(() => {

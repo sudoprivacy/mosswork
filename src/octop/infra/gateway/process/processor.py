@@ -31,6 +31,7 @@ from octop.infra.agents.teams.team_manager import (
 from octop.infra.agents.teams.team_manager import (
     stamp_team_host_chunk as _maybe_stamp_team_host,
 )
+from octop.infra.credits import is_credit_admission_error
 from octop.infra.errors import MossworkError
 from octop.infra.gateway.cli.events import message_event_to_cli_chunks
 from octop.infra.gateway.hitl.coordinator import (
@@ -720,12 +721,12 @@ class GlobalProcessor:
                     )
                 if thread_id:
                     self._touch_thread_after_turn(thread_id, msg.text)
-                    if usage_tracker.usage:
+                    if usage_tracker.billing_calls:
                         self._record_turn_usage(
                             agent_id=agent_id,
                             user_id=user_id,
                             thread_id=thread_id,
-                            usage=usage_tracker.usage,
+                            calls=usage_tracker.billing_calls,
                         )
             yield MessageEvent.completed()
             return
@@ -767,15 +768,14 @@ class GlobalProcessor:
                     await self._finish_history(
                         history_tracker, completed=answer_outcome.completed_turn
                     )
+                    self._record_turn_usage(
+                        agent_id=agent_id,
+                        user_id=user_id,
+                        thread_id=ask_record.thread_id,
+                        calls=usage_tracker.billing_calls,
+                    )
                 if answer_outcome.completed_turn:
                     self._touch_thread_after_turn(ask_record.thread_id, msg.text)
-                    if usage_tracker.usage:
-                        self._record_turn_usage(
-                            agent_id=agent_id,
-                            user_id=user_id,
-                            thread_id=ask_record.thread_id,
-                            usage=usage_tracker.usage,
-                        )
                     await self._record_turn_history(ask_record.thread_id, history_tracker)
                 yield MessageEvent.completed()
                 return
@@ -928,12 +928,6 @@ class GlobalProcessor:
         else:
             if stream_ok and not hitl_paused:
                 self._touch_thread_after_turn(thread_id, msg.text)
-                self._record_turn_usage(
-                    agent_id=agent_id,
-                    user_id=user_id,
-                    thread_id=thread_id,
-                    usage=usage_tracker.usage,
-                )
                 await self._record_turn_history(thread_id, history_tracker)
                 hint = self._plan_ready_hint(thread_id, locale)
                 if hint:
@@ -942,6 +936,12 @@ class GlobalProcessor:
                         content=[TextContent(text=hint)],
                     )
         finally:
+            self._record_turn_usage(
+                agent_id=agent_id,
+                user_id=user_id,
+                thread_id=thread_id,
+                calls=usage_tracker.billing_calls,
+            )
             if not failure_saved and (not stream_ok and not hitl_paused):
                 await self._persist_incomplete_turn(
                     thread_id, history_tracker, title_source=msg.text
@@ -1038,12 +1038,12 @@ class GlobalProcessor:
                 )
             if slash_outcome.completed_turn and thread_id:
                 self._touch_thread_after_turn(thread_id, msg.text)
-                if usage_tracker.usage:
+                if usage_tracker.billing_calls:
                     self._record_turn_usage(
                         agent_id=agent_id,
                         user_id=user_id,
                         thread_id=thread_id,
-                        usage=usage_tracker.usage,
+                        calls=usage_tracker.billing_calls,
                     )
             yield _maybe_stamp_team_host(
                 self._done_chunk(thread_id) if thread_id else {"type": "done"},
@@ -1090,15 +1090,14 @@ class GlobalProcessor:
                     await self._finish_history(
                         history_tracker, completed=answer_outcome.completed_turn
                     )
+                    self._record_turn_usage(
+                        agent_id=agent_id,
+                        user_id=user_id,
+                        thread_id=ask_record.thread_id,
+                        calls=usage_tracker.billing_calls,
+                    )
                 if answer_outcome.completed_turn:
                     self._touch_thread_after_turn(ask_record.thread_id, msg.text)
-                    if usage_tracker.usage:
-                        self._record_turn_usage(
-                            agent_id=agent_id,
-                            user_id=user_id,
-                            thread_id=ask_record.thread_id,
-                            usage=usage_tracker.usage,
-                        )
                     await self._record_turn_history(ask_record.thread_id, history_tracker)
                 yield _maybe_stamp_team_host(
                     self._done_chunk(ask_record.thread_id),
@@ -1305,13 +1304,19 @@ class GlobalProcessor:
             }
             if error_code:
                 payload["error_code"] = error_code
-            if output_started:
+            if output_started or is_credit_admission_error(exc):
                 payload["retryable"] = False
             history_tracker.observe(payload)
             await self._persist_incomplete_turn(thread_id, history_tracker, title_source=msg.text)
             failure_saved = True
             yield _maybe_stamp_team_host(payload, agent_id, team_host)
         finally:
+            self._record_turn_usage(
+                agent_id=agent_id,
+                user_id=user_id,
+                thread_id=thread_id,
+                calls=usage_tracker.billing_calls,
+            )
             self._finish_trajectory(thread_id=thread_id, usage=usage_tracker.usage, enabled=traj_on)
             if not failure_saved and not stream_ok:
                 await self._persist_incomplete_turn(
@@ -1321,12 +1326,6 @@ class GlobalProcessor:
                 await self._finish_history(history_tracker, completed=stream_ok)
         if stream_ok:
             self._touch_thread_after_turn(thread_id, msg.text)
-            self._record_turn_usage(
-                agent_id=agent_id,
-                user_id=user_id,
-                thread_id=thread_id,
-                usage=usage_tracker.usage,
-            )
             await self._record_turn_history(thread_id, history_tracker)
         yield _maybe_stamp_team_host(self._done_chunk(thread_id), agent_id, team_host)
 
@@ -1410,13 +1409,19 @@ class GlobalProcessor:
             }
             if error_code:
                 payload["error_code"] = error_code
-            if output_started:
+            if output_started or is_credit_admission_error(exc):
                 payload["retryable"] = False
             history_tracker.observe(payload)
             await self._persist_incomplete_turn(thread_id, history_tracker, title_source=None)
             failure_saved = True
             yield _maybe_stamp_team_host(payload, agent_id, team_host)
         finally:
+            self._record_turn_usage(
+                agent_id=agent_id,
+                user_id=user_id,
+                thread_id=thread_id,
+                calls=usage_tracker.billing_calls,
+            )
             self._finish_trajectory(thread_id=thread_id, usage=usage_tracker.usage, enabled=traj_on)
             if not failure_saved and not completed:
                 await self._persist_incomplete_turn(thread_id, history_tracker, title_source=None)
@@ -1424,12 +1429,6 @@ class GlobalProcessor:
                 await self._finish_history(history_tracker, completed=completed)
             if completed:
                 self._touch_thread_after_turn(thread_id, None)
-                self._record_turn_usage(
-                    agent_id=agent_id,
-                    user_id=user_id,
-                    thread_id=thread_id,
-                    usage=usage_tracker.usage,
-                )
                 await self._record_turn_history(thread_id, history_tracker)
 
     async def _build_dashboard_request(
@@ -1784,16 +1783,16 @@ class GlobalProcessor:
         agent_id: str,
         user_id: int,
         thread_id: str,
-        usage: dict[str, Any] | None,
+        calls: list[dict[str, Any]],
     ) -> None:
-        if self._usage_repo is None or not usage:
+        if self._usage_repo is None or not calls:
             return
         record_turn_usage(
             self._usage_repo,
             agent_id=agent_id,
             user_id=user_id,
             thread_id=thread_id,
-            usage=usage,
+            calls=calls,
         )
 
     async def _persist_incomplete_turn(

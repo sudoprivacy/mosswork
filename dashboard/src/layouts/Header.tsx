@@ -1,3 +1,4 @@
+import CreditBadge from "../components/CreditBadge";
 import { Menu as MenuIcon, X } from "lucide-react";
 import PwaInstallPrompt from "../components/PwaInstallPrompt";
 import AppVersionBadge from "../components/AppVersionBadge";
@@ -58,6 +59,7 @@ export default function Header({
         </div>
       </div>
       <div className={styles.actions}>
+        <CreditBadge />
         <PwaInstallPrompt compact />
       </div>
     </header>

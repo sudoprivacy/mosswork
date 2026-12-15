@@ -40,6 +40,7 @@ import {
 } from "../../../api/modules/userRoles";
 import { request } from "../../../api/request";
 import { apiErrorMessage } from "../../../utils/apiError";
+import { useCurrentUser } from "../../../hooks/useCurrentUser";
 import { useCardTableView } from "../../../hooks/useCardTableView";
 import { fetchFilesystemDefaults } from "../../Experts/components/agentBackendForm";
 import { HOST_FS_ROOT } from "../../Experts/components/rootDirTree";
@@ -73,6 +74,10 @@ function isValidRoleId(value: string): boolean {
 }
 
 export default function RolesPanel() {
+  const actor = useCurrentUser();
+  const delegated = Boolean(
+    actor && actor.role !== "admin" && !actor.permissions?.includes("users"),
+  );
   const { t } = useTranslation();
   const [rows, setRows] = useState<UserRole[]>([]);
   const [loading, setLoading] = useState(false);
@@ -110,8 +115,23 @@ export default function RolesPanel() {
   useEffect(() => {
     void refresh();
     request<PermissionCatalogItem[]>("/users/permissions")
-      .then(setPermCatalog)
+      .then((items) =>
+        setPermCatalog(
+          delegated
+            ? items.filter(
+                (item) =>
+                  item.category !== "admin" &&
+                  item.key !== "monitoring_view" &&
+                  actor?.permissions?.includes(item.key),
+              )
+            : items,
+        ),
+      )
       .catch(() => setPermCatalog([]));
+    if (delegated) {
+      setWorkspaceRootAllowed(false);
+      return;
+    }
     fetchFilesystemDefaults()
       .then((defaults) => {
         setFsTreeRoots(
@@ -125,7 +145,7 @@ export default function RolesPanel() {
         setFsTreeRoots([HOST_FS_ROOT]);
         setWorkspaceRootAllowed(true);
       });
-  }, [refresh]);
+  }, [refresh, delegated, actor]);
 
   const descriptionForForm = useCallback(
     (row: UserRole) => {
@@ -200,18 +220,19 @@ export default function RolesPanel() {
     const editing = editor !== "new" ? editor : null;
     setSubmitting(true);
     try {
-      if (editing?.immutable) {
+      if (editing?.immutable) return;
+      if (editing) {
         await userRolesApi.update(editing.user_role_id, {
-          user_role_name: values.name.trim(),
-          description: values.description?.trim() || null,
-        });
-        message.success(t("adminUsers.roleUpdateSuccess"));
-      } else if (editing) {
-        await userRolesApi.update(editing.user_role_id, {
-          user_role_name: values.name.trim(),
-          description: values.description?.trim() || null,
           permissions: values.permissions ?? [],
-          policies: rolePoliciesFromForm(values, { workspaceRootAllowed }),
+          ...(editing.editable_permission_keys
+            ? {}
+            : {
+                user_role_name: values.name.trim(),
+                description: values.description?.trim() || null,
+                policies: rolePoliciesFromForm(values, {
+                  workspaceRootAllowed,
+                }),
+              }),
         });
         message.success(t("adminUsers.roleUpdateSuccess"));
       } else {
@@ -263,7 +284,27 @@ export default function RolesPanel() {
   };
 
   const editing = editor !== "new" ? editor : null;
-  const locked = Boolean(editing?.immutable);
+  const permissionKeys = editing?.editable_permission_keys;
+  const permissionsField = (
+    <Form.Item
+      label={t("adminUsers.colPermissions")}
+      name="permissions"
+      className={styles.createUserPermItem}
+    >
+      <PermissionCheckboxPicker
+        catalog={
+          permissionKeys
+            ? permCatalog.filter(
+                (item) =>
+                  permissionKeys.includes(item.key) &&
+                  (actor?.role === "admin" ||
+                    actor?.permissions?.includes(item.key)),
+              )
+            : permCatalog
+        }
+      />
+    </Form.Item>
+  );
 
   return (
     <>
@@ -369,13 +410,22 @@ export default function RolesPanel() {
                         : t("adminUsers.rolePolicyUnlimited")}
                     </span>
                     <span className={styles.userCardFooterSpacer} />
-                    <Button
-                      type="text"
-                      size="small"
-                      icon={<Pencil size={14} />}
-                      onClick={() => openEdit(row)}
-                      aria-label={t("common.edit")}
-                    />
+                    <Tooltip
+                      title={
+                        row.immutable
+                          ? t("adminUsers.roleEditBuiltin")
+                          : t("common.edit")
+                      }
+                    >
+                      <Button
+                        type="text"
+                        size="small"
+                        icon={<Pencil size={14} />}
+                        disabled={row.immutable}
+                        onClick={() => openEdit(row)}
+                        aria-label={t("common.edit")}
+                      />
+                    </Tooltip>
                     <Popconfirm
                       title={t("adminUsers.roleDeleteConfirm", {
                         name: userRoleLabel(row, t),
@@ -474,10 +524,17 @@ export default function RolesPanel() {
               width: 100,
               render: (_, row) => (
                 <Space size={4}>
-                  <Tooltip title={t("common.edit")}>
+                  <Tooltip
+                    title={
+                      row.immutable
+                        ? t("adminUsers.roleEditBuiltin")
+                        : t("common.edit")
+                    }
+                  >
                     <button
                       type="button"
                       className={styles.userCardIconBtn}
+                      disabled={row.immutable}
                       onClick={() => openEdit(row)}
                       aria-label={t("common.edit")}
                     >
@@ -557,151 +614,146 @@ export default function RolesPanel() {
           onFinish={(values) => void onSubmit(values)}
           className={styles.createUserForm}
         >
-          <ProfileAvatarPicker
-            kind="role"
-            avatarUrl={editing?.avatar_url}
-            icon={editing ? editing.avatar_icon : pendingIcon}
-            onSelectIcon={async (icon) => {
-              if (!editing) {
-                setPendingIcon(icon);
-                setPendingAvatar(null);
-                return;
-              }
-              try {
-                const updated = await userRolesApi.update(
-                  editing.user_role_id,
-                  {
-                    avatar_icon: icon,
-                  },
-                );
-                setEditor({
-                  ...editing,
-                  avatar_url: updated.avatar_url,
-                  avatar_icon: updated.avatar_icon,
-                });
-                void refresh();
-              } catch (err) {
-                message.error(
-                  apiErrorMessage(err, t("experts.avatarUploadFailed"), t),
-                );
-                throw err;
-              }
-            }}
-            onPick={async (file) => {
-              if (!editing) {
-                setPendingAvatar(file);
-                return;
-              }
-              try {
-                const result = await userRolesApi.uploadAvatar(
-                  editing.user_role_id,
-                  file,
-                );
-                setEditor({ ...editing, avatar_url: result.avatar_url });
-                void refresh();
-              } catch (err) {
-                message.error(
-                  apiErrorMessage(err, t("experts.avatarUploadFailed"), t),
-                );
-                throw err;
-              }
-            }}
-            onRemove={
-              editing
-                ? async () => {
-                    try {
-                      await userRolesApi.deleteAvatar(editing.user_role_id);
-                      setEditor({ ...editing, avatar_url: null });
-                      void refresh();
-                    } catch (err) {
-                      message.error(
-                        apiErrorMessage(
-                          err,
-                          t("experts.avatarRemoveFailed"),
-                          t,
-                        ),
-                      );
-                      throw err;
-                    }
-                  }
-                : () => setPendingAvatar(null)
-            }
-          />
-          <Form.Item
-            label={t("adminUsers.roleColName")}
-            name="name"
-            rules={[
-              { required: true, message: t("adminUsers.roleNameRequired") },
-            ]}
-          >
-            <Input maxLength={64} autoFocus prefix={<IdCard size={16} />} />
-          </Form.Item>
-          {editing ? (
-            <Form.Item label={t("adminUsers.roleColId")}>
-              <Typography.Text
-                code
-                copyable={{ text: editing.user_role_id }}
-                className={styles.roleIdField}
-              >
-                {editing.user_role_id}
-              </Typography.Text>
-            </Form.Item>
-          ) : (
-            <Form.Item
-              label={t("adminUsers.roleColId")}
-              name="user_role_id"
-              extra={t("adminUsers.roleIdHint")}
-              rules={[
-                {
-                  required: true,
-                  whitespace: true,
-                  message: t("adminUsers.roleIdRequired"),
-                },
-                {
-                  validator: (_, value: string | undefined) => {
-                    const roleId = value?.trim() ?? "";
-                    if (!roleId || isValidRoleId(roleId)) {
-                      return Promise.resolve();
-                    }
-                    return Promise.reject(
-                      new Error(t("adminUsers.roleIdInvalid")),
-                    );
-                  },
-                },
-              ]}
-            >
-              <Input
-                maxLength={ROLE_ID_MAX}
-                placeholder={t("adminUsers.roleIdPlaceholder")}
-              />
-            </Form.Item>
-          )}
-          <Form.Item label={t("adminUsers.roleDescription")} name="description">
-            <Input.TextArea
-              maxLength={500}
-              rows={3}
-              showCount
-              placeholder={t("adminUsers.roleDescriptionPlaceholder")}
-            />
-          </Form.Item>
-          {locked ? (
-            <div className={styles.permAdminHint}>
-              <span>{t("adminUsers.roleAdminLocked")}</span>
-            </div>
+          {permissionKeys ? (
+            permissionsField
           ) : (
             <>
+              <ProfileAvatarPicker
+                kind="role"
+                avatarUrl={editing?.avatar_url}
+                icon={editing ? editing.avatar_icon : pendingIcon}
+                onSelectIcon={async (icon) => {
+                  if (!editing) {
+                    setPendingIcon(icon);
+                    setPendingAvatar(null);
+                    return;
+                  }
+                  try {
+                    const updated = await userRolesApi.update(
+                      editing.user_role_id,
+                      {
+                        avatar_icon: icon,
+                      },
+                    );
+                    setEditor({
+                      ...editing,
+                      avatar_url: updated.avatar_url,
+                      avatar_icon: updated.avatar_icon,
+                    });
+                    void refresh();
+                  } catch (err) {
+                    message.error(
+                      apiErrorMessage(err, t("experts.avatarUploadFailed"), t),
+                    );
+                    throw err;
+                  }
+                }}
+                onPick={async (file) => {
+                  if (!editing) {
+                    setPendingAvatar(file);
+                    return;
+                  }
+                  try {
+                    const result = await userRolesApi.uploadAvatar(
+                      editing.user_role_id,
+                      file,
+                    );
+                    setEditor({ ...editing, avatar_url: result.avatar_url });
+                    void refresh();
+                  } catch (err) {
+                    message.error(
+                      apiErrorMessage(err, t("experts.avatarUploadFailed"), t),
+                    );
+                    throw err;
+                  }
+                }}
+                onRemove={
+                  editing
+                    ? async () => {
+                        try {
+                          await userRolesApi.deleteAvatar(editing.user_role_id);
+                          setEditor({ ...editing, avatar_url: null });
+                          void refresh();
+                        } catch (err) {
+                          message.error(
+                            apiErrorMessage(
+                              err,
+                              t("experts.avatarRemoveFailed"),
+                              t,
+                            ),
+                          );
+                          throw err;
+                        }
+                      }
+                    : () => setPendingAvatar(null)
+                }
+              />
+              <Form.Item
+                label={t("adminUsers.roleColName")}
+                name="name"
+                rules={[
+                  { required: true, message: t("adminUsers.roleNameRequired") },
+                ]}
+              >
+                <Input maxLength={64} autoFocus prefix={<IdCard size={16} />} />
+              </Form.Item>
+              {editing ? (
+                <Form.Item label={t("adminUsers.roleColId")}>
+                  <Typography.Text
+                    code
+                    copyable={{ text: editing.user_role_id }}
+                    className={styles.roleIdField}
+                  >
+                    {editing.user_role_id}
+                  </Typography.Text>
+                </Form.Item>
+              ) : (
+                <Form.Item
+                  label={t("adminUsers.roleColId")}
+                  name="user_role_id"
+                  extra={t("adminUsers.roleIdHint")}
+                  rules={[
+                    {
+                      required: true,
+                      whitespace: true,
+                      message: t("adminUsers.roleIdRequired"),
+                    },
+                    {
+                      validator: (_, value: string | undefined) => {
+                        const roleId = value?.trim() ?? "";
+                        if (!roleId || isValidRoleId(roleId)) {
+                          return Promise.resolve();
+                        }
+                        return Promise.reject(
+                          new Error(t("adminUsers.roleIdInvalid")),
+                        );
+                      },
+                    },
+                  ]}
+                >
+                  <Input
+                    maxLength={ROLE_ID_MAX}
+                    placeholder={t("adminUsers.roleIdPlaceholder")}
+                  />
+                </Form.Item>
+              )}
+              <Form.Item
+                label={t("adminUsers.roleDescription")}
+                name="description"
+              >
+                <Input.TextArea
+                  maxLength={500}
+                  rows={3}
+                  showCount
+                  placeholder={t("adminUsers.roleDescriptionPlaceholder")}
+                />
+              </Form.Item>
               <div
                 className={`${styles.permAdminHint} ${styles.permSectionHint}`}
               >
                 <span>{t("adminUsers.roleCustomHint")}</span>
               </div>
-              <Form.Item
-                label={t("adminUsers.colPermissions")}
-                name="permissions"
-                className={styles.createUserPermItem}
-              >
-                <PermissionCheckboxPicker catalog={permCatalog} />
-              </Form.Item>
+              {permissionsField}
               <ResourcePolicyFields
                 fsTreeRoots={fsTreeRoots}
                 workspaceRootAllowed={workspaceRootAllowed}
