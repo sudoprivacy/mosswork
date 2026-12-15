@@ -1,6 +1,17 @@
 name: mosswork COS mirror
 
 on:
+  workflow_call:
+    inputs:
+      dev_bundle_tag:
+        description: Version built by the branch installer job
+        required: true
+        type: string
+    secrets:
+      TENCENT_SECRET_ID:
+        required: true
+      TENCENT_SECRET_KEY:
+        required: true
   workflow_dispatch:
     inputs:
       release_tag:
@@ -12,8 +23,57 @@ permissions:
   contents: read
 
 jobs:
+  dev-bundle:
+    name: Upload the branch installer ZIP
+    if: ${{ inputs.dev_bundle_tag != '' }}
+    runs-on: ubuntu-24.04
+    env:
+      RELEASE_TAG: ${{ inputs.dev_bundle_tag }}
+      COS_BUCKET: sudowork-release-1309794936
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: 'moss-server-{scripts,deploy,images,postgres,clients}-${{ inputs.dev_bundle_tag }}-linux-amd64-run-${{ github.run_id }}'
+          merge-multiple: true
+          path: ${{ runner.temp }}/installer
+      - name: Package the offline installer
+        run: |
+          set -euo pipefail
+          day=$(TZ=Asia/Shanghai date +%Y%m%d)
+          name="mosswork-dev-${RELEASE_TAG}-linux-amd64-${day}-run${GITHUB_RUN_ID}-a${GITHUB_RUN_ATTEMPT}.zip"
+          python3 tools/package_dev_installer.py "$RUNNER_TEMP/installer" "$RELEASE_TAG" "$RUNNER_TEMP/$name"
+          echo "BUNDLE_NAME=$name" >> "$GITHUB_ENV"
+      - name: Upload the ZIP to Beijing COS and verify the download link
+        env:
+          TENCENT_SECRET_ID: ${{ secrets.TENCENT_SECRET_ID }}
+          TENCENT_SECRET_KEY: ${{ secrets.TENCENT_SECRET_KEY }}
+        run: |
+          set -euo pipefail
+          : "${TENCENT_SECRET_ID:?Missing TENCENT_SECRET_ID}" "${TENCENT_SECRET_KEY:?Missing TENCENT_SECRET_KEY}"
+          python3 -m pip install --disable-pip-version-check --quiet coscmd
+          coscmd config -a "$TENCENT_SECRET_ID" -s "$TENCENT_SECRET_KEY" -b "$COS_BUCKET" -r ap-beijing
+          archive="$RUNNER_TEMP/$BUNDLE_NAME"
+          key="mosswork/dev/$BUNDLE_NAME"
+          coscmd upload "$archive" "$key"
+          url="https://${COS_BUCKET}.cos.ap-beijing.myqcloud.com/$key"
+          size=$(stat -c %s "$archive")
+          remote_size=$(curl --fail --silent --show-error --head --retry 3 -o /dev/null -w '%header{content-length}' "$url")
+          [[ "$remote_size" == "$size" ]] || { echo "Unexpected COS size: $remote_size (expected $size)" >&2; exit 1; }
+          checksum=$(sha256sum "$archive")
+          {
+            echo "## Branch offline installer"
+            echo
+            echo "[$BUNDLE_NAME]($url)"
+            echo
+            echo "Size: $size bytes"
+            echo
+            echo "SHA-256: \`${checksum%% *}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
   publish:
     name: Mirror ${{ inputs.release_tag }} to Tencent COS
+    if: ${{ inputs.release_tag != '' }}
     runs-on: ubuntu-24.04
     concurrency:
       group: mosswork-cos-publication

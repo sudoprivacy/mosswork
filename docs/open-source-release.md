@@ -26,6 +26,8 @@ Web、Control 和多台 Worker 的发行操作见[多机部署包的 GitHub 发�
 
 要从分支生成单机离线部署包，在 GitHub Actions 的 **mosswork release → Run workflow** 选择该分支，所有选项保持默认。在本次运行的 **Artifacts** 按需下载 `moss-server-{scripts,deploy,images,postgres,clients}-<tag>-linux-amd64-run-<运行编号>`，将所需 ZIP 解压到同一个目录。首次完整离线安装取齐五项，运行 `sudo bash install-moss-server.sh --offline`。
 
+在 `feature/event-prd-complete` 或 `codex/dev-cos-bundle` 上使用默认选项时，也可以从运行摘要下载北京 COS `mosswork/dev/` 下的单个 ZIP。文件名包含北京时间日期、运行编号和尝试次数。解压后进入该目录，运行 `sha256sum -c SHA256SUMS.txt` 校验安装脚本、部署包、服务端镜像、PostgreSQL 镜像和客户端包，再执行 `sudo bash install-moss-server.sh --offline`。
+
 组件保留 7 天，scripts 包提供安装入口和该次构建的 SHA256SUMS.txt。每次 CI 构建 DMG 时，macOS 应用和 DMG 都使用 Developer ID 签名并经过 Apple 公证。通过 Gatekeeper 校验后才上传安装包。
 
 单独验证两个原生客户端时勾选 `qualify_clients_only`。构建使用 `deploy.sh` 的离线 Compose 包时勾选 `offline_bundle_only`。这些分支构建只上传 Actions 产物。
