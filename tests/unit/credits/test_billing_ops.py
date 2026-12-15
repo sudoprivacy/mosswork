@@ -14,6 +14,7 @@ from pathlib import Path
 
 import pytest
 import pyzipper
+from tests.support.legacy_recharge import legacy_mock_order
 
 from octop.api.deps import is_jwt_exempt_path
 from octop.api.routers.auth_phone import _login_hits, _prune_hits
@@ -249,16 +250,16 @@ def test_idempotent_recharge_and_duplicate_payment_ref(tmp_path: Path) -> None:
     pool, admin = _db(tmp_path)
     user_id = _user(pool, "payer")
     service = RechargeService(pool)
-    first = service.create_online(
-        user_id=user_id, amount_micro=10_000_000, provider="mock", idempotency_key="same"
+    first = legacy_mock_order(
+        pool, user_id=user_id, amount_micro=10_000_000, provider="mock", idempotency_key="same"
     )
-    second = service.create_online(
-        user_id=user_id, amount_micro=10_000_000, provider="mock", idempotency_key="same"
+    second = legacy_mock_order(
+        pool, user_id=user_id, amount_micro=10_000_000, provider="mock", idempotency_key="same"
     )
     assert first["order_no"] == second["order_no"]
     with pytest.raises(MossworkError) as conflict:
-        service.create_online(
-            user_id=user_id, amount_micro=20_000_000, provider="mock", idempotency_key="same"
+        legacy_mock_order(
+            pool, user_id=user_id, amount_micro=20_000_000, provider="mock", idempotency_key="same"
         )
     assert conflict.value.code is ErrorCode.IDEMPOTENCY_CONFLICT
     service.create_offline(
@@ -582,9 +583,9 @@ def test_webhook_credits_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -
     pool, _admin = _db(tmp_path)
     user_id = _user(pool, "online")
     _enable(pool, user_id)
-    service = RechargeService(pool)
-    order = service.create_online(
-        user_id=user_id, amount_micro=10_000_000, provider="mock", idempotency_key="on-1"
+    RechargeService(pool)
+    order = legacy_mock_order(
+        pool, user_id=user_id, amount_micro=10_000_000, provider="mock", idempotency_key="on-1"
     )
     body = json.dumps(
         {
@@ -1124,9 +1125,9 @@ def test_mismatch_alert_is_deduped_and_query_credits(
     pool, _admin = _db(tmp_path)
     user_id = _user(pool, "query-pay")
     _enable(pool, user_id)
-    service = RechargeService(pool)
-    order = service.create_online(
-        user_id=user_id, amount_micro=10_000_000, provider="mock", idempotency_key="q-1"
+    RechargeService(pool)
+    order = legacy_mock_order(
+        pool, user_id=user_id, amount_micro=10_000_000, provider="mock", idempotency_key="q-1"
     )
 
     def _post(event_id: str, amount: int) -> None:
@@ -1346,8 +1347,8 @@ def test_lost_webhook_is_recovered_by_query(tmp_path: Path) -> None:
     user_id = _user(pool, "channel")
     _enable(pool, user_id)
     service = RechargeService(pool)
-    order = service.create_online(
-        user_id=user_id, amount_micro=10_000_000, provider="mock", idempotency_key="ch-1"
+    order = legacy_mock_order(
+        pool, user_id=user_id, amount_micro=10_000_000, provider="mock", idempotency_key="ch-1"
     )
     record_mock_channel_paid(pool, str(order["order_no"]))
     found = service.get_user_order(user_id, str(order["order_no"]), query=True)
@@ -1355,8 +1356,8 @@ def test_lost_webhook_is_recovered_by_query(tmp_path: Path) -> None:
     assert found["status"] == "credited"
     assert again["status"] == "credited"
     assert wallet_summary(pool, user_id)["available_micro_cny"] == 10_000_000
-    scanned = service.create_online(
-        user_id=user_id, amount_micro=10_000_000, provider="mock", idempotency_key="ch-2"
+    scanned = legacy_mock_order(
+        pool, user_id=user_id, amount_micro=10_000_000, provider="mock", idempotency_key="ch-2"
     )
     record_mock_channel_paid(pool, str(scanned["order_no"]))
     with pool.transaction() as conn:
@@ -1916,8 +1917,8 @@ def test_a20_concurrent_credit_posts_principal_once(tmp_path: Path) -> None:
     user_id = _user(pool, "once")
     _enable(pool, user_id)
     service = RechargeService(pool)
-    order = service.create_online(
-        user_id=user_id, amount_micro=10_000_000, provider="mock", idempotency_key="a20"
+    order = legacy_mock_order(
+        pool, user_id=user_id, amount_micro=10_000_000, provider="mock", idempotency_key="a20"
     )
     with pool.transaction() as conn:
         conn.execute(
@@ -2095,9 +2096,9 @@ def test_a37_paid_after_close_survives_amount_mismatch(tmp_path: Path) -> None:
     pool, _admin = _db(tmp_path)
     user_id = _user(pool, "closed")
     _enable(pool, user_id)
-    service = RechargeService(pool)
-    order = service.create_online(
-        user_id=user_id, amount_micro=10_000_000, provider="mock", idempotency_key="a37"
+    RechargeService(pool)
+    order = legacy_mock_order(
+        pool, user_id=user_id, amount_micro=10_000_000, provider="mock", idempotency_key="a37"
     )
     with pool.transaction() as conn:
         conn.execute(

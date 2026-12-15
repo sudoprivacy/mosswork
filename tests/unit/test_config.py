@@ -41,6 +41,52 @@ def test_defaults_when_missing(tmp_path: Path):
     assert "password" not in written.get("database", {})
     assert written.get("backup", {}).get("auto_enabled") is False
     assert written["max_upload_mb"] == 100
+    assert written["fuiou"]["environment"] == "sandbox"
+    assert load_config(cfg_path).fuiou is None
+    assert cfg.recharge.min_amount_cny is None
+    assert cfg.recharge.order_expire_minutes == 15
+
+
+@pytest.mark.parametrize(
+    "section, values",
+    [
+        ("fuiou", {"private_key": "sensitive-text", "private_key_file": "secret.pem"}),
+        ("fuiou", {"private_key_file": "missing.pem"}),
+        ("fuiou", {"environment": "prod"}),
+        ("fuiou", {"timeout_ms": 0}),
+        ("fuiou", {"merchant_code": "0001"}),
+        ("recharge", {"min_amount_cny": 0}),
+        ("recharge", {"min_amount_cny": "0.009"}),
+        ("recharge", {"min_amount_cny": "NaN"}),
+        ("recharge", {"order_expire_minutes": True}),
+        ("recharge", {"order_expire_minutes": -1}),
+    ],
+)
+def test_invalid_payment_settings(tmp_path: Path, section: str, values: dict[str, object]):
+    path = tmp_path / "config.json"
+    path.write_text(json.dumps({section: values}), encoding="utf-8")
+    with pytest.raises(ValueError, match=section) as exc:
+        load_config(path)
+    assert "sensitive-text" not in str(exc.value)
+
+
+def test_fuiou_inline_credentials_are_private(tmp_path: Path):
+    path = tmp_path / "config.json"
+    settings = {
+        "merchant_code": "000123",
+        "private_key": "sensitive-text",
+        "fuiou_public_key": "gateway-key",
+        "public_base": "https://wallet.example.org",
+        "test_api_url": "https://test.example.org/",
+    }
+    path.write_text(json.dumps({"fuiou": settings}), encoding="utf-8")
+    config = load_config(path)
+    assert config.fuiou is not None
+    assert config.fuiou.merchant_code == "000123"
+    assert config.fuiou.api_url == "https://test.example.org"
+    assert config.fuiou.private_key == "sensitive-text"
+    assert "sensitive-text" not in repr(config)
+    assert "sensitive-text" not in repr(config.fuiou)
 
 
 def test_company_runtime_snapshot_profiles(tmp_path: Path):

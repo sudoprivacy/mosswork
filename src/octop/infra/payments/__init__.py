@@ -10,6 +10,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, Protocol
 
+from octop.config import FuiouConfig
 from octop.infra.db.repos._base import now_ts
 from octop.infra.errors import ErrorCode, MossworkError
 
@@ -216,8 +217,17 @@ def mock_secret(secret_repo: Any | None = None) -> bytes:
 
 
 def provider_for(
-    code: str, db: Any | None = None, secret_repo: Any | None = None
+    code: str,
+    db: Any | None = None,
+    secret_repo: Any | None = None,
+    *,
+    fuiou_config: FuiouConfig | None = None,
 ) -> PaymentProvider:
+    from octop.infra.payments import fuiou
+
+    if code in fuiou.METHODS:
+        return fuiou.provider(code, secret_repo, fuiou_config)
+    # Older orders keep their original channel for callbacks, queries and refunds.
     if code == "mock" or (mock_enabled() and code in MOCK_CHANNELS):
         return MockPaymentProvider(db, code)
     from octop.infra.payments.merchant import merchant_for

@@ -7,6 +7,7 @@ import logging
 import os
 import re
 from dataclasses import asdict, dataclass, field, replace
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote_plus, urlparse
@@ -146,6 +147,26 @@ class BackupConfig:
     include_chats: bool = False
 
 
+@dataclass(frozen=True)
+class FuiouConfig:
+    """Merchant settings resolved from the server's config.json at startup."""
+
+    merchant_code: str
+    public_base: str
+    private_key: str = field(repr=False)
+    fuiou_public_key: str = field(repr=False)
+    environment: str = "sandbox"
+    timeout_ms: int = 10_000
+    api_url: str = ""
+    refund_url: str = ""
+
+
+@dataclass(frozen=True)
+class RechargeConfig:
+    min_amount_cny: str | None = None
+    order_expire_minutes: int = 15
+
+
 _VALID_MOBILE_BACKENDS = frozenset({"physical", "redroid", "emulator", "none"})
 
 
@@ -200,6 +221,8 @@ class MossworkConfig:
     database_in_file: bool = False
     tls: TlsConfig = field(default_factory=TlsConfig)
     backup: BackupConfig = field(default_factory=BackupConfig)
+    fuiou: FuiouConfig | None = field(default=None, repr=False)
+    recharge: RechargeConfig = field(default_factory=RechargeConfig)
     capabilities: CapabilitiesConfig = field(default_factory=CapabilitiesConfig)
     monitoring: MonitoringConfig = field(default_factory=MonitoringConfig)
     max_upload_mb: int = DEFAULT_MAX_UPLOAD_MB
@@ -212,6 +235,14 @@ class MossworkConfig:
 
 def _defaults_for_file() -> dict[str, Any]:
     data = asdict(MossworkConfig())
+    data["fuiou"] = {
+        "environment": "sandbox",
+        "merchant_code": "",
+        "public_base": "",
+        "private_key_file": "",
+        "fuiou_public_key_file": "",
+        "timeout_ms": 10_000,
+    }
     data.pop("company_url", None)  # Deployment environment, not a config.json setting.
     data.pop("database_in_file", None)
     data["monitoring"] = {}  # Omitted values can inherit deployment defaults.
@@ -220,6 +251,99 @@ def _defaults_for_file() -> dict[str, Any]:
     db.pop("url", None)
     data["database"] = db
     return data
+
+
+def _positive_int(value: object, name: str) -> int:
+    if type(value) is not int or value < 1:
+        raise ValueError(f"config.{name} must be a positive integer")
+    return value
+
+
+def _parse_recharge(raw: object) -> RechargeConfig:
+    if raw is None:
+        return RechargeConfig()
+    if not isinstance(raw, dict):
+        raise ValueError("config.recharge must be an object")
+    minutes = _positive_int(
+        raw.get("order_expire_minutes", RechargeConfig.order_expire_minutes),
+        "recharge.order_expire_minutes",
+    )
+    minimum = raw.get("min_amount_cny")
+    if minimum is None:
+        return RechargeConfig(order_expire_minutes=minutes)
+    try:
+        amount = Decimal(str(minimum))
+        if not amount.is_finite() or not 0 < amount <= Decimal("9223372036854.77"):
+            raise InvalidOperation
+        if amount != amount.quantize(Decimal("0.01")):
+            raise InvalidOperation
+    except InvalidOperation:
+        raise ValueError("config.recharge.min_amount_cny must be positive whole cents") from None
+    return RechargeConfig(min_amount_cny=format(amount, ".2f"), order_expire_minutes=minutes)
+
+
+def _parse_fuiou(raw: object, directory: Path) -> FuiouConfig | None:
+    if raw is None:
+        return None
+    if not isinstance(raw, dict):
+        raise ValueError("config.fuiou must be an object")
+
+    def text(key: str, default: str = "") -> str:
+        value = raw.get(key, default)
+        if not isinstance(value, str):
+            raise ValueError(f"config.fuiou.{key} must be a string")
+        return value.strip()
+
+    def key_data(name: str) -> str:
+        inline, filename = text(name), text(name + "_file")
+        if inline and filename:
+            raise ValueError(f"Set only one of config.fuiou.{name} and {name}_file")
+        if filename:
+            try:
+                return (directory / filename).read_text(encoding="utf-8").strip()
+            except (OSError, ValueError):
+                raise ValueError(f"Cannot read config.fuiou.{name}_file") from None
+        return inline
+
+    environment = text("environment", "sandbox")
+    if environment not in {"sandbox", "production"}:
+        raise ValueError("config.fuiou.environment must be sandbox or production")
+    timeout = _positive_int(raw.get("timeout_ms", FuiouConfig.timeout_ms), "fuiou.timeout_ms")
+    merchant, base = text("merchant_code"), text("public_base")
+    private, public = key_data("private_key"), key_data("fuiou_public_key")
+    if not any(
+        (merchant, base, private, public, text("private_key_file"), text("fuiou_public_key_file"))
+    ):
+        return None
+    if not all((merchant, base, private, public)):
+        raise ValueError("config.fuiou requires merchant_code, public_base and both RSA keys")
+    prefix = "test" if environment == "sandbox" else "prod"
+    api_url = text(f"{prefix}_api_url")
+    refund_url = text(f"{prefix}_refund_url")
+    for url in (base, api_url, refund_url):
+        if url:
+            parsed = urlparse(url)
+            if (
+                parsed.scheme != "https"
+                or not parsed.hostname
+                or parsed.username is not None
+                or parsed.query
+                or parsed.fragment
+                or parsed.port == 0
+            ):
+                raise ValueError(
+                    "config.fuiou requires HTTPS URLs without credentials, query or fragment"
+                )
+    return FuiouConfig(
+        merchant_code=merchant,
+        public_base=base,
+        private_key=private,
+        fuiou_public_key=public,
+        environment=environment,
+        timeout_ms=timeout,
+        api_url=api_url.rstrip("/"),
+        refund_url=refund_url.rstrip("/"),
+    )
 
 
 def _parse_tls_section(raw: object) -> TlsConfig:
@@ -797,6 +921,8 @@ def load_config(path: Path) -> MossworkConfig:
         database_in_file=database_in_file,
         tls=_parse_tls_section(raw.get("tls")),
         backup=backup,
+        fuiou=_parse_fuiou(raw.get("fuiou"), path.parent),
+        recharge=_parse_recharge(raw.get("recharge")),
         capabilities=capabilities,
         monitoring=_parse_monitoring_section(raw.get("monitoring")),
         max_upload_mb=int(merged.get("max_upload_mb", DEFAULT_MAX_UPLOAD_MB)),

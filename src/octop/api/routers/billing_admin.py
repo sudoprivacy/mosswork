@@ -9,6 +9,7 @@ from fastapi import APIRouter, Depends, Header, Query
 from fastapi.responses import Response as RawResponse
 from pydantic import BaseModel, Field
 
+from octop.api.common.billing_inputs import BillingDay, BillingMonth, CnyAmount
 from octop.api.deps import get_server, require_admin, require_permission
 from octop.infra.credits.billing import format_cny, list_pricing, lookup_pricing
 from octop.infra.credits.cards import CardService, card_revenue_summary, load_card_pepper
@@ -29,7 +30,9 @@ def _cards(server: Any) -> CardService:
 
 
 def _recharge(server: Any) -> RechargeService:
-    return RechargeService(server.services.db, server.services.secret_repo)
+    return RechargeService(
+        server.services.db, server.services.secret_repo, config=server.services.config
+    )
 
 
 class FreezeBody(BaseModel):
@@ -38,20 +41,20 @@ class FreezeBody(BaseModel):
 
 class OfflineOrderBody(BaseModel):
     user_id: int
-    principal_cny: str
-    paid_cny: str
+    principal_cny: CnyAmount
+    paid_cny: CnyAmount
     method: str
     payment_ref: str
     payer_name: str
     proof_file_ids: list[str] = Field(min_length=1)
-    bonus_cny: str = "0"
-    bonus_valid_days: int = 365
+    bonus_cny: CnyAmount = "0"
+    bonus_valid_days: int = Field(default=365, gt=0)
     note: str = ""
     idempotency_key: str
 
 
 class RefundBody(BaseModel):
-    amount_cny: str
+    amount_cny: CnyAmount
     reason: str = Field(min_length=5)
     idempotency_key: str
     payout_method: str = "offline"
@@ -61,20 +64,20 @@ class RefundBody(BaseModel):
 
 class CardBatchBody(BaseModel):
     partner_id: int | None = Field(default=None, gt=0)
-    face_value_cny: str
-    sale_price_cny: str
+    face_value_cny: CnyAmount
+    sale_price_cny: CnyAmount
     quantity: int = Field(ge=1, le=100000)
     brand_code: str = Field(min_length=4, max_length=4)
     sales_channel: str = "direct"
     redeem_window_days: int = 1095
-    bonus_cny: str = "0"
+    bonus_cny: CnyAmount = "0"
 
 
 class StockOutBody(BaseModel):
     card_no_from: str
     card_no_to: str
     receiver: str
-    amount_received_cny: str = "0"
+    amount_received_cny: CnyAmount = "0"
     approver_id: int | None = None
 
 
@@ -90,23 +93,26 @@ async def search_wallets(
     _user: User = Depends(require_permission("billing.view")),
     server: Any = Depends(get_server),
 ) -> dict[str, Any]:
+    q = q.strip()
+    if not q:
+        return {"items": []}
+    literal = q.replace("!", "!!").replace("%", "!%").replace("_", "!_")
     with server.services.db.connect() as conn:
         rows = conn.execute(
             """
             SELECT u.id, u.username, u.phone
             FROM users u
-            LEFT JOIN recharge_orders o ON o.user_id = u.id
-            LEFT JOIN promo_vouchers v ON v.claimed_by_user_id = u.id
-            WHERE CAST(u.id AS TEXT) = ?
+            WHERE LOWER(u.username) LIKE LOWER(?) ESCAPE '!'
+               OR CAST(u.id AS TEXT) = ?
                OR u.phone = ?
-               OR o.payment_ref = ?
-               OR o.order_no = ?
-               OR v.voucher_code = ?
-               OR v.qr_token = ?
-            GROUP BY u.id
+               OR u.id IN (SELECT user_id FROM recharge_orders WHERE payment_ref = ? OR order_no = ?)
+               OR u.id IN (SELECT claimed_by_user_id FROM promo_vouchers WHERE voucher_code = ? OR qr_token = ?)
+            ORDER BY CASE WHEN u.username = ? THEN 0 WHEN LOWER(u.username) = LOWER(?) THEN 1
+                          WHEN CAST(u.id AS TEXT) = ? OR u.phone = ? THEN 2 ELSE 3 END,
+                     LOWER(u.username), u.id
             LIMIT 20
             """,
-            (q, q, q, q, q.upper(), q),
+            (f"%{literal}%", q, q, q, q, q.upper(), q, q, q, q, q),
         ).fetchall()
     return {
         "items": [
@@ -396,7 +402,7 @@ async def mark_paid(
 
 
 class WriteoffBody(BaseModel):
-    amount_cny: str
+    amount_cny: CnyAmount
     reason: str = Field(min_length=5)
 
 
@@ -551,10 +557,10 @@ async def list_cards(
         if q.strip():
             rows = conn.execute(
                 """
-                SELECT card_no, status, batch_id, redeemed_by_user_id
-                FROM prepaid_cards
+                SELECT c.card_no, c.status, c.batch_id, c.redeemed_by_user_id, u.username
+                FROM prepaid_cards c LEFT JOIN users u ON u.id = c.redeemed_by_user_id
                 WHERE card_no = ? OR CAST(batch_id AS TEXT) = ? OR CAST(redeemed_by_user_id AS TEXT) = ?
-                ORDER BY id DESC
+                ORDER BY c.id DESC
                 LIMIT 50
                 """,
                 (q, q, q),
@@ -562,9 +568,9 @@ async def list_cards(
         else:
             rows = conn.execute(
                 """
-                SELECT card_no, status, batch_id, redeemed_by_user_id
-                FROM prepaid_cards
-                ORDER BY id DESC
+                SELECT c.card_no, c.status, c.batch_id, c.redeemed_by_user_id, u.username
+                FROM prepaid_cards c LEFT JOIN users u ON u.id = c.redeemed_by_user_id
+                ORDER BY c.id DESC
                 LIMIT 50
                 """
             ).fetchall()
@@ -575,6 +581,7 @@ async def list_cards(
                 "status": str(row["status"]),
                 "batch_id": int(row["batch_id"]),
                 "redeemed_by_user_id": row["redeemed_by_user_id"],
+                "redeemed_by_username": row["username"],
             }
             for row in rows
         ]
@@ -589,10 +596,11 @@ async def unsettled(
     with server.services.db.connect() as conn:
         rows = conn.execute(
             """
-            SELECT id, user_id, model_ref, amount_micro_cny, status, retry_count, last_error, usage_log_id
-            FROM credit_holds
-            WHERE status = 'settlement_failed'
-            ORDER BY created_at ASC
+            SELECT h.id, h.user_id, u.username, h.model_ref, h.amount_micro_cny, h.status,
+                   h.retry_count, h.last_error, h.usage_log_id
+            FROM credit_holds h LEFT JOIN users u ON u.id = h.user_id
+            WHERE h.status = 'settlement_failed'
+            ORDER BY h.created_at ASC
             LIMIT 200
             """
         ).fetchall()
@@ -601,6 +609,7 @@ async def unsettled(
             {
                 "id": int(row["id"]),
                 "user_id": int(row["user_id"]),
+                "username": row["username"],
                 "model_ref": str(row["model_ref"]),
                 "amount_cny": format_cny(int(row["amount_micro_cny"])),
                 "status": str(row["status"]),
@@ -670,7 +679,7 @@ async def pricing_versions(
 
 @router.get("/finance/summary", summary="Live finance totals for a month")
 async def finance_summary(
-    month: str = Query(pattern=r"^\d{4}-\d{2}$"),
+    month: BillingMonth,
     _user: User = Depends(require_permission("billing.finance")),
     server: Any = Depends(get_server),
 ) -> dict[str, Any]:
@@ -724,7 +733,7 @@ async def finance_summary(
 
 @router.get("/finance/month-end", summary="Preview the month or read its locked totals")
 def month_end(
-    month: str = Query(pattern=r"^[0-9]{4}-(0[1-9]|1[0-2])$"),
+    month: BillingMonth,
     _user: User = Depends(require_permission("billing.finance")),
     server: Any = Depends(get_server),
 ) -> dict[str, Any]:
@@ -735,7 +744,7 @@ def month_end(
 
 @router.post("/finance/month-end/lock", summary="Lock a completed month and its user statements")
 def lock_month(
-    month: str = Query(pattern=r"^[0-9]{4}-(0[1-9]|1[0-2])$"),
+    month: BillingMonth,
     user: User = Depends(require_permission("billing.approve")),
     server: Any = Depends(get_server),
 ) -> dict[str, Any]:
@@ -994,7 +1003,7 @@ def margins(
 
 @router.get("/finance/export.xlsx", summary="Download the monthly eight-sheet finance workbook")
 def finance_workbook(
-    month: str = Query(pattern=r"^[0-9]{4}-(0[1-9]|1[0-2])$"),
+    month: BillingMonth,
     _user: User = Depends(require_permission("billing.finance")),
     server: Any = Depends(get_server),
 ) -> RawResponse:
@@ -1021,7 +1030,11 @@ def original_refund(
     from octop.infra.payments.webhook import pay_original_refund
 
     return pay_original_refund(
-        server.services.db, refund_id, user.id, secret_repo=server.services.secret_repo
+        server.services.db,
+        refund_id,
+        user.id,
+        secret_repo=server.services.secret_repo,
+        fuiou_config=server.services.config.fuiou,
     )
 
 
@@ -1030,7 +1043,7 @@ def original_refund(
     summary="Compare mock channel receipts and posted transactions for a day",
 )
 def channel_report(
-    day: str = Query(pattern=r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$"),
+    day: BillingDay,
     provider: str = "mock",
     _user: User = Depends(require_permission("billing.finance")),
     server: Any = Depends(get_server),
@@ -1068,9 +1081,13 @@ def put_channel(
     _user: User = Depends(require_permission("billing.finance")),
     server: Any = Depends(get_server),
 ) -> dict[str, Any]:
-    from octop.infra.payments.merchant import configure
+    from octop.infra.payments.fuiou import METHODS, configure
 
-    configure(server.services.secret_repo, method, body.settings)
+    if method != "fuiou" and method not in METHODS:
+        raise MossworkError(
+            ErrorCode.RECHARGE_STATE_INVALID, "Unsupported payment gateway", status=422
+        )
+    configure(server.services.secret_repo, body.settings, server.services.config.fuiou)
     return {"method": method, "configured": True}
 
 
@@ -1078,13 +1095,15 @@ def put_channel(
 def list_channels(
     _user: User = Depends(require_permission("billing.finance")), server: Any = Depends(get_server)
 ) -> dict[str, Any]:
-    from octop.infra.payments.merchant import METHODS
+    from octop.infra.payments.fuiou import METHODS, configured
+
+    ready = configured(server.services.secret_repo, server.services.config.fuiou)
 
     return {
         "items": [
             {
                 "method": m,
-                "configured": bool(server.services.secret_repo.get("payment.channel." + m)),
+                "configured": ready,
             }
             for m in METHODS
         ]
@@ -1101,7 +1120,7 @@ class ChannelStatement(BaseModel):
 )
 def reconcile_statement(
     body: ChannelStatement,
-    day: str = Query(pattern=r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$"),
+    day: BillingDay,
     provider: str = Query(min_length=1, max_length=40),
     user: User = Depends(require_permission("billing.finance")),
     server: Any = Depends(get_server),

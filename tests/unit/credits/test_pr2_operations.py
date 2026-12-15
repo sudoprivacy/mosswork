@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from tests.support.legacy_recharge import legacy_mock_order
 
 from octop.infra.credits.billing import fefo_debit, wallet_summary
 from octop.infra.credits.finance import month_report, month_statement, register_invoice
@@ -66,10 +67,11 @@ def test_payment_channels_and_month_lock(ops_db: Any, monkeypatch: pytest.Monkey
     db, uid, _ = ops_db
     monkeypatch.setenv("MOSSWORK_PAYMENT_MOCK", "1")
     key = b"local-test"
-    service = RechargeService(db)
+    RechargeService(db)
     start, end = shanghai_month_bounds("2026-11")
     for index, channel in enumerate(MOCK_CHANNELS):
-        order = service.create_online(
+        order = legacy_mock_order(
+            db,
             user_id=uid,
             amount_micro=10_000_000,
             provider=channel,
@@ -139,8 +141,8 @@ def test_original_refund_and_channel_day(
     db, owner, reviewer = ops_db
     monkeypatch.setenv("MOSSWORK_PAYMENT_MOCK", "1")
     service = RechargeService(db)
-    payment = service.create_online(
-        user_id=owner, amount_micro=12_340_000, provider=method, idempotency_key="one"
+    payment = legacy_mock_order(
+        db, user_id=owner, amount_micro=12_340_000, provider=method, idempotency_key="one"
     )
     record_mock_channel_paid(db, payment["order_no"])
     assert service.get_user_order(owner, payment["order_no"], query=True)["status"] == "credited"
@@ -160,8 +162,8 @@ def test_original_refund_and_channel_day(
     )
     assert report["ledger_micro_cny"] == report["channel_micro_cny"] == 10_000_000
     assert report["differences"] == []
-    other = service.create_online(
-        user_id=owner, amount_micro=10_000_000, provider=method, idempotency_key="two"
+    other = legacy_mock_order(
+        db, user_id=owner, amount_micro=10_000_000, provider=method, idempotency_key="two"
     )
     assert cancel_online(db, owner, other["order_no"])["status"] == "closed"
 
@@ -356,6 +358,7 @@ def test_operator_order_references_and_invoice_response(ops_db: Any) -> None:
     from octop.api.app import _install_exception_handlers
     from octop.api.deps import current_user, get_server
     from octop.api.routers import billing_admin, event_credits
+    from octop.config import MossworkConfig
     from octop.infra.users.identity import User
 
     db, creator, reviewer = ops_db
@@ -377,11 +380,43 @@ def test_operator_order_references_and_invoice_response(ops_db: Any) -> None:
     app.include_router(event_credits.router, prefix="/api/credits")
     _install_exception_handlers(app)
     app.dependency_overrides[get_server] = lambda: SimpleNamespace(
-        services=SimpleNamespace(db=db, secret_repo=None)
+        services=SimpleNamespace(db=db, secret_repo=None, config=MossworkConfig())
     )
     actor = User(creator, "operator", "admin", None)
     app.dependency_overrides[current_user] = lambda: actor
     with TestClient(app) as client:
+        for path in (
+            "/api/credits/statements?month=2026-13",
+            "/api/admin/finance/summary?month=2026-00",
+            "/api/admin/finance/month-end?month=0000-01",
+            "/api/admin/finance/export.xlsx?month=9999-12",
+            "/api/admin/payments/reconciliation?day=2026-02-29",
+        ):
+            assert client.get(path).status_code == 422
+        for amount in ("abc", "-0.01", "NaN", "1e999"):
+            assert (
+                client.put("/api/credits/preferences", json={"low_balance_cny": amount}).status_code
+                == 422
+            )
+            assert (
+                client.post(
+                    "/api/credits/invoices",
+                    json={"title": "Demo", "amount_cny": amount, "order_no": order["order_no"]},
+                ).status_code
+                == 422
+            )
+            assert (
+                client.post(
+                    "/api/admin/card-batches",
+                    json={
+                        "face_value_cny": "10",
+                        "sale_price_cny": amount,
+                        "quantity": 1,
+                        "brand_code": "1234",
+                    },
+                ).status_code
+                == 422
+            )
         invoice = client.post(
             "/api/credits/invoices",
             json={"title": "Demo", "amount_cny": "1.00", "order_no": order["order_no"]},
