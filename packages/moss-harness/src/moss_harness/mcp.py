@@ -233,6 +233,14 @@ async def aload_mcp_tools(  # noqa: PLR0912
                 server_name=name,
                 tool_arg_aliases=tool_arg_aliases,
             )
+            for tool in server_tools:
+                tool.metadata = {
+                    **(tool.metadata or {}),
+                    "mcp_server": name,
+                    "mcp_host": (
+                        not isinstance(spec, dict) or bool(spec.get("command") or spec.get("transport") == "stdio")
+                    ),
+                }
             tools.extend(server_tools)
         except DEFENSIVE_OP_ERRORS:
             if errors is not None:

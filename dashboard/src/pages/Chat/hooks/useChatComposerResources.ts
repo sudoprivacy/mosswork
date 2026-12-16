@@ -33,7 +33,7 @@ import {
   syncSessionHitlPolicy,
 } from "./useSessions";
 import { isTeamAgent } from "../../../utils/teamAgent";
-import { isExternalEventUser } from "../../../utils/permissions";
+import { userCan } from "../../../utils/permissions";
 import * as chatStore from "./chatStore";
 import {
   DEFAULT_CONVERSATION_MODE,
@@ -56,11 +56,8 @@ export function useChatComposerResources(
   stickyHitlPolicy?: HitlSessionPolicy | null,
 ) {
   const user = useCurrentUser();
-  const eventAccount = isExternalEventUser(user);
-  const restrictConnectors =
-    eventAccount && !user?.permissions?.includes("connectors");
-  const restrictKnowledge =
-    eventAccount && !user?.permissions?.includes("knowledge_bases");
+  const restrictConnectors = !userCan(user, "connectors");
+  const restrictKnowledge = !userCan(user, "knowledge_bases");
   const currentUserId = user?.id ?? null;
   const { agents } = useAgent();
   const expert = agents.find((item) => item.agent_id === resolvedAgentId);

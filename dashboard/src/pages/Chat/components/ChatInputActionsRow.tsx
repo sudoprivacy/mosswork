@@ -264,16 +264,13 @@ export default function ChatInputActionsRow({
   );
   const allowWriteTools = conversationMode === "craft";
   const showConnectorPicker = Boolean(
-    !eventAccount &&
-      allowWriteTools &&
-      availableConnectors &&
-      onConnectorsChange,
+    allowWriteTools && availableConnectors && onConnectorsChange,
   );
   const showKnowledgePicker = Boolean(
-    !eventAccount && availableKnowledgeBases && onKnowledgeBaseIdsChange,
+    availableKnowledgeBases && onKnowledgeBaseIdsChange,
   );
   const showSkillPicker = Boolean(
-    !eventAccount && allowWriteTools && availableSkills && onInsertSkillCommand,
+    allowWriteTools && availableSkills && onInsertSkillCommand,
   );
   const showExpertPicker = Boolean(
     allowWriteTools &&

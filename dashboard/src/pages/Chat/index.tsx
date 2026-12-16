@@ -295,9 +295,11 @@ function ChatPageInner() {
 
   const { quickCards: expertQuickCards, welcomeSuffix } =
     useExpertChatWelcome(activeAgent);
+  const canUseSkills = userCan(user, "skill_packages");
+  const canUseConnectors = userCan(user, "connectors");
   const { skills: chatSkills } = useSkills(
     chatSkillCatalogAgentId(resolvedAgentId, agentChatReady, agentsLoading),
-    { enabled: !eventAccount },
+    { enabled: canUseSkills },
   );
   const chatSubagents = useChatSubagents(
     chatSkillCatalogAgentId(resolvedAgentId, agentChatReady, agentsLoading),
@@ -2067,16 +2069,18 @@ function ChatPageInner() {
                 hitlEnabled ? handleComposerHitlPolicyChange : undefined
               }
               availableConnectors={
-                isTeamChat || enterpriseChat ? undefined : chatConnectors
+                isTeamChat || !canUseConnectors ? undefined : chatConnectors
               }
               selectedConnectors={isTeamChat ? [] : selectedConnectors}
               onConnectorsChange={
-                isTeamChat || enterpriseChat
+                isTeamChat || !canUseConnectors
                   ? undefined
                   : handleConnectorsChange
               }
               availableKnowledgeBases={
-                isTeamChat ? undefined : chatKnowledgeBases
+                isTeamChat || !userCan(user, "knowledge_bases")
+                  ? undefined
+                  : chatKnowledgeBases
               }
               selectedKnowledgeBaseIds={
                 isTeamChat ? [] : selectedKnowledgeBaseIds
@@ -2084,7 +2088,9 @@ function ChatPageInner() {
               onKnowledgeBaseIdsChange={
                 isTeamChat ? undefined : handleKnowledgeBaseIdsChange
               }
-              availableSkills={isTeamChat ? undefined : chatSkills}
+              availableSkills={
+                isTeamChat || !canUseSkills ? undefined : chatSkills
+              }
               availableAgents={chatAgentOptions}
               availableExperts={
                 isTeamChat ? teamExpertOptions : chatAgentOptionsPickable

@@ -664,7 +664,8 @@ class EnterpriseRuntime:
             local_only = snapshot.get("local_tools_only", False)
             connector_tools: list[dict[str, Any]] = []
             company_connector_call: Any = None
-            if not local_only and request.get("mcp_servers"):
+            modules = snapshot.get("capabilities", {})
+            if modules.get("connectors", not local_only) and request.get("mcp_servers"):
                 if task_id not in self._connector_tools_cache:
                     self._connector_tools_cache[task_id] = await _load_connector_tools(
                         client, task_id, request["mcp_servers"]
@@ -1051,6 +1052,12 @@ class EnterpriseRuntime:
                     ):
                         raise ValueError("invalid_skill_path")
                     if destination.exists():
+                        # A pinned manifest may already be cached when its role grant is revoked.
+                        if item["path"] == f"skills/{name}/SKILL.md":
+                            manifest_response = await client.http.get(
+                                f"tasks/{task_id}/skills/{item['sha256']}"
+                            )
+                            manifest_response.raise_for_status()
                         if (
                             hashlib.sha256(await offload(destination.read_bytes)).hexdigest()
                             != item["sha256"]
@@ -1139,16 +1146,12 @@ class EnterpriseRuntime:
                     }
                 ),
                 tools=[
+                    *([] if local_only else [memory_search, memory_get, remember]),
+                    *([search_knowledge] if modules.get("knowledge_bases", not local_only) else []),
                     *(
-                        []
-                        if local_only
-                        else [
-                            memory_search,
-                            memory_get,
-                            remember,
-                            search_knowledge,
-                            load_company_skill,
-                        ]
+                        [load_company_skill]
+                        if modules.get("skill_packages", not local_only)
+                        else []
                     ),
                     *[
                         tool
@@ -1163,7 +1166,8 @@ class EnterpriseRuntime:
                     CompanyToolGuard(self.steering.approvals, thread, self.emit),
                     *(
                         [desktop_skill_services(client, task_id, cache, snapshot["skills"])]
-                        if not local_only and "skill_services" in (self.task_features or set())
+                        if modules.get("skill_packages", not local_only)
+                        and "skill_services" in (self.task_features or set())
                         else []
                     ),
                     *([] if local_only else [CompanyMemoryMiddleware(client, task_id)]),

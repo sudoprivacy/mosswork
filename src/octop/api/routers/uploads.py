@@ -10,6 +10,7 @@ from fastapi import APIRouter, Depends, File, UploadFile
 
 from octop.api.common.attachments import (
     StoredAttachment,
+    chat_attachment_scope,
     dashboard_inbound_preview_url,
     save_attachment,
 )
@@ -64,6 +65,7 @@ async def upload_attachment(
     user: Any = Depends(current_user),
     server: Any = Depends(get_server),
 ) -> dict[str, str]:
+    shared_owner = await chat_attachment_scope(server, user, agent_id, as_user)
     ws = await require_running_workspace(agent_id, user=user, as_user=as_user, server=server)
     max_bytes = (
         int(server.services.config.max_upload_bytes) if server.services is not None else None
@@ -75,6 +77,7 @@ async def upload_attachment(
     stored = await save_attachment(
         ws,
         owner_id=user.id,
+        shared_owner=shared_owner,
         filename=filename,
         media_type=media_type,
         data=data,

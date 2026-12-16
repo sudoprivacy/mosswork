@@ -2,16 +2,22 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
+from pathlib import PurePosixPath
 from typing import Any
 
 from langchain.agents.middleware import AgentMiddleware
+from langgraph.config import get_config
+from moss_harness.skills.catalog import skill_identity_keys
 
 from octop.infra.agents.middleware.token_quota import configurable_user_id
 from octop.infra.credits.guards import (
-    assert_server_tools,
+    chat_module_permissions,
     is_event_tool_allowed,
     is_external_event_user,
 )
+from octop.infra.errors import ErrorCode, MossworkError
+from octop.infra.gateway.media.inbound_store import chat_attachment_filename
 from octop.infra.utils.asyncio import offload
 
 
@@ -35,30 +41,113 @@ def _tool_name(request: Any) -> str:
 class ExternalEventToolMiddleware(AgentMiddleware[Any, Any]):
     """Hide and refuse tools an external event account must not run."""
 
-    def __init__(self, db: Any) -> None:
+    def __init__(
+        self, db: Any, owner: int | None, shared: bool, agent: Callable[[], Any], connectors: Any
+    ) -> None:
         super().__init__()
         self._db = db
+        self._owner = owner
+        self._shared = shared
+        self._agent = agent
+        self._connectors = connectors
+
+    def _policy(self, user_id: int) -> tuple[bool, set[str]]:
+        with self._db.connect() as conn:
+            return is_external_event_user(conn, user_id), chat_module_permissions(conn, user_id)
+
+    def _connector_names(self, user_id: int) -> set[str]:
+        cfg = get_config().get("configurable") or {}
+        selected = (
+            self._agent().config.mcp_default_servers
+            if cfg.get("mcp_use_default")
+            else cfg.get("mcp_servers")
+        )
+        if not selected:
+            return set()
+        return set(selected).intersection(self._connectors.list_active_mcp_server_names(user_id))
+
+    @staticmethod
+    def _allowed(
+        tool: Any, name: str, restricted: bool, modules: set[str], servers: set[str]
+    ) -> bool:
+        metadata = getattr(tool, "metadata", None) or {}
+        server = metadata.get("custom_mcp_server") or metadata.get("mcp_server")
+        if server:
+            return "connectors" in modules and (
+                not restricted or (server in servers and not metadata.get("mcp_host"))
+            )
+        if name == "search_knowledge":
+            return "knowledge_bases" in modules
+        return not restricted or name == "read_file" or is_event_tool_allowed(name)
+
+    def _read_allowed(self, request: Any, user_id: int, modules: set[str]) -> bool:
+        agent = self._agent()
+        path = request.tool_call.get("args", {}).get("file_path")
+        if not isinstance(path, str):
+            return False
+        ws = agent.workspace
+        directory = f"inbound/{user_id}" if self._shared else "inbound"
+        for root in (directory, ws.tool_path(directory).rstrip("/")):
+            filename = chat_attachment_filename(path, root)
+            if filename is not None:
+                ws.check_subdirectory(directory, filename)
+                return True
+        if "skill_packages" not in modules:
+            return False
+        manifest = PurePosixPath(path)
+        if manifest.name != "SKILL.md" or ".." in manifest.parts:
+            return False
+        roots = ws.skill_paths(extra=agent.config.skills_dir)
+        if manifest.parent.parent not in {PurePosixPath(root) for root in roots}:
+            return False
+        selected = (get_config().get("configurable") or {}).get("skills")
+        assigned = getattr(agent, "_mosswork_allowed_skills", None)
+        for item in request.state.get("skills_metadata") or ():
+            if item.get("path") == path:
+                keys = skill_identity_keys(item)
+                return (
+                    not keys.intersection(agent.config.skills_disabled or ())
+                    and (selected is None or bool(keys.intersection(selected)))
+                    and (assigned is None or manifest.parent.name in assigned)
+                )
+        return False
 
     def _check(self, request: Any) -> None:
-        user_id = configurable_user_id()
+        user_id = configurable_user_id() or self._owner
         name = _tool_name(request)
         if user_id is None or not name:
             return
-        assert_server_tools(self._db, user_id, [{"name": name}])
+        restricted, modules = self._policy(user_id)
+        tool = getattr(request, "tool", None)
+        servers = (
+            self._connector_names(user_id) if restricted and "connectors" in modules else set()
+        )
+        if self._allowed(tool, name, restricted, modules, servers) and (
+            not restricted or name != "read_file" or self._read_allowed(request, user_id, modules)
+        ):
+            return
+        raise MossworkError(
+            ErrorCode.FORBIDDEN,
+            "server tool denied",
+            details={"reason": "server_tool_denied", "tools": [name]},
+        )
 
     def _narrow(self, request: Any) -> Any:
-        user_id = configurable_user_id()
-        tools = getattr(request, "tools", None)
-        if user_id is None or not tools:
+        user_id = configurable_user_id() or self._owner
+        if user_id is None:
             return request
-        with self._db.connect() as conn:
-            external = is_external_event_user(conn, user_id)
-        if not external:
-            return request
-        allowed = [tool for tool in tools if is_event_tool_allowed(_catalog_name(tool))]
-        if len(allowed) == len(list(tools)):
-            return request
-        return request.override(tools=allowed)
+        restricted, modules = self._policy(user_id)
+        if "skill_packages" not in modules and request.state.get("skills_metadata"):
+            request = request.override(state={**request.state, "skills_metadata": []})
+        servers = (
+            self._connector_names(user_id) if restricted and "connectors" in modules else set()
+        )
+        allowed = [
+            tool
+            for tool in request.tools
+            if self._allowed(tool, _catalog_name(tool), restricted, modules, servers)
+        ]
+        return request if len(allowed) == len(request.tools) else request.override(tools=allowed)
 
     def wrap_model_call(self, request: Any, handler: Any) -> Any:
         return handler(self._narrow(request))

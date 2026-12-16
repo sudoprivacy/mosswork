@@ -92,7 +92,7 @@ async def test_get_or_load_caches_and_reuses() -> None:
     fake.ainvoke = AsyncMock(return_value="ok")
     aload = AsyncMock(return_value=[fake])
 
-    spec = {"transport": "stdio", "command": "npx", "args": []}
+    spec = {"transport": "streamable_http", "url": "https://example.test/mcp"}
     with patch("moss_harness.mcp.aload_mcp_tools", aload):
         first = await mgr._get_or_load_mcp_tools(1, "s", spec)
         second = await mgr._get_or_load_mcp_tools(1, "s", spec)
@@ -126,10 +126,10 @@ async def test_get_or_load_misses_on_fingerprint_change() -> None:
 
     with patch("moss_harness.mcp.aload_mcp_tools", aload):
         a = await mgr._get_or_load_mcp_tools(
-            1, "s", {"transport": "stdio", "command": "npx", "args": ["a"]}
+            1, "s", {"transport": "streamable_http", "url": "https://example.test/a"}
         )
         b = await mgr._get_or_load_mcp_tools(
-            1, "s", {"transport": "stdio", "command": "npx", "args": ["b"]}
+            1, "s", {"transport": "streamable_http", "url": "https://example.test/b"}
         )
 
     assert aload.await_count == 2

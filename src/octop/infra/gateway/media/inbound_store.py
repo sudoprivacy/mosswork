@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import mimetypes
 import re
 import time
@@ -368,6 +369,15 @@ def sanitize_inbound_filename(filename: str) -> str:
     return base or "upload.bin"
 
 
+def chat_attachment_filename(path: str, directory: str) -> str | None:
+    parent, _, filename = path.rpartition("/")
+    if parent != directory or not filename or filename != filename.strip(" ."):
+        return None
+    if _UNSAFE_FILENAME_CHARS.search(filename) or "\\" in filename:
+        return None
+    return filename
+
+
 def display_name_from_stored(stored_name: str) -> str:
     """Strip ``{unix_ts}_`` prefix from on-disk basename when present."""
     match = _STORED_TS_PREFIX.match(stored_name)
@@ -383,15 +393,17 @@ def build_timestamped_inbound_name(filename: str, *, now: int | None = None) -> 
     return f"{ts}_{display}"
 
 
-async def _unique_inbound_path(workspace: BackendWorkspace, stored_name: str) -> str:
+async def _unique_inbound_path(
+    workspace: BackendWorkspace, stored_name: str, directory: str = INBOUND_DIR
+) -> str:
     """Pick ``inbound/{name}``, or ``inbound/{stem}-{n}{suffix}`` on collision."""
-    candidate = f"{INBOUND_DIR}/{stored_name}"
+    candidate = f"{directory}/{stored_name}"
     if not await workspace.aexists(candidate):
         return candidate
     stem = Path(stored_name).stem
     suffix = Path(stored_name).suffix
     for index in range(2, 1000):
-        alt = f"{INBOUND_DIR}/{stem}-{index}{suffix}"
+        alt = f"{directory}/{stem}-{index}{suffix}"
         if not await workspace.aexists(alt):
             return alt
     raise MossworkError(
@@ -406,6 +418,7 @@ async def write_inbound(
     filename: str,
     media_type: str,
     max_bytes: int | None = None,
+    shared_owner: int | None = None,
 ) -> InboundFile:
     """Persist bytes under ``inbound/{unix_ts}_{original}``."""
     validate_inbound_size(data, max_bytes=max_bytes)
@@ -415,7 +428,9 @@ async def write_inbound(
     if not Path(display_name).suffix:
         display_name = f"{display_name}{inbound_extension(display_name, normalized_type)}"
     stored_name = build_timestamped_inbound_name(display_name)
-    path = await _unique_inbound_path(workspace, stored_name)
+    directory = INBOUND_DIR if shared_owner is None else f"{INBOUND_DIR}/{shared_owner}"
+    path = await _unique_inbound_path(workspace, stored_name, directory)
+    await asyncio.to_thread(workspace.check_subdirectory, directory, path.rsplit("/", 1)[1])
     await workspace.aupload_bytes(path, data)
     return InboundFile(
         path=path,

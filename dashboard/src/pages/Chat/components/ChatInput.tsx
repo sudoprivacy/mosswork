@@ -23,7 +23,6 @@ import { useKeepInVisualViewport } from "../../../hooks/useKeepInVisualViewport"
 import { useSlashCommands } from "../../../hooks/useSlashCommands";
 import SlashCommandMenu from "./SlashCommandMenu";
 import { agentChatApi } from "../../../api/modules/agentChat";
-import { isCompanyDesktop } from "../../../api/desktopRuntime";
 import { useCurrentUser } from "../../../hooks/useCurrentUser";
 import { isExternalEventUser } from "../../../utils/permissions";
 import type { ChatAttachment } from "../hooks/useChat";
@@ -214,7 +213,6 @@ const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
   ) {
     const { t, i18n } = useTranslation();
     const eventAccount = isExternalEventUser(useCurrentUser());
-    const canAttach = !eventAccount || isCompanyDesktop();
     const { modal, message: antMessage } = App.useApp();
     const { commands: slashCommands, labelFor } = useSlashCommands("ui");
     const skillDisplayName = useSkillDisplayName();
@@ -874,10 +872,10 @@ const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
       <div
         ref={shellRef}
         className={`${styles.chatInput} ${dragOver ? styles.dropActive : ""}`}
-        onDragEnter={canAttach ? handleDragEnter : undefined}
+        onDragEnter={handleDragEnter}
         onDragLeave={handleDragLeave}
         onDragOver={handleDragOver}
-        onDrop={canAttach ? handleDrop : (event) => event.preventDefault()}
+        onDrop={handleDrop}
       >
         {onRemoveQueued && onReclaimQueued && (
           <div className={styles.queuedMessagesDock}>
@@ -912,7 +910,7 @@ const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
                 handleTextChange(e.target.value);
               }}
               onKeyDown={handleKeyDown}
-              onPaste={canAttach ? handlePaste : undefined}
+              onPaste={handlePaste}
               placeholder={
                 isStreaming || holdSend
                   ? t(
@@ -1050,22 +1048,20 @@ const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
             slashPickerGroups={slashPickerGroups}
             slashMenuItems={slashMenuItems}
             onSlashShortcutSelect={handleSlashSelect}
-            onFileSelect={canAttach ? handleFileSelect : undefined}
+            onFileSelect={handleFileSelect}
             onPolish={() => void handlePolish()}
             onToggleVoice={() => toggleVoice()}
             onCancel={onCancel}
             onSubmit={submitMessage}
           />
 
-          {canAttach && (
-            <input
-              ref={fileInputRef}
-              type="file"
-              multiple
-              style={{ display: "none" }}
-              onChange={handleFileChange}
-            />
-          )}
+          <input
+            ref={fileInputRef}
+            type="file"
+            multiple
+            style={{ display: "none" }}
+            onChange={handleFileChange}
+          />
         </div>
         {(!isMobile || hasComposerUsage) && (
           <div className={styles.composerStatus}>
