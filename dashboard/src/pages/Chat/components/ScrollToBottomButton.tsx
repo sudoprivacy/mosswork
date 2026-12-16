@@ -74,26 +74,27 @@ export default function ScrollToBottomButton({
 
   const actuallyVisible = visible && !overlapsTool;
   return (
-    <button
-      ref={buttonRef}
-      className={`${styles.scrollToBottomBtn} ${
-        actuallyVisible
-          ? styles.scrollToBottomBtnVisible
-          : styles.scrollToBottomBtnHidden
-      }${
-        hasNewActivity && actuallyVisible
-          ? ` ${styles.scrollToBottomBtnHasNew}`
-          : ""
-      }`}
-      onClick={onClick}
-      type="button"
-      title={label}
-      aria-label={label}
-      aria-hidden={!actuallyVisible}
-      tabIndex={actuallyVisible ? 0 : -1}
+    <div
+      className={`${styles.messageListInner} ${styles.scrollToBottomOverlay}`}
     >
-      <ChevronDown size={14} strokeWidth={2} aria-hidden />
-      <span>{label}</span>
-    </button>
+      <button
+        ref={buttonRef}
+        className={`${styles.scrollToBottomBtn}${
+          actuallyVisible ? "" : ` ${styles.scrollToBottomBtnHidden}`
+        }${
+          hasNewActivity && actuallyVisible
+            ? ` ${styles.scrollToBottomBtnHasNew}`
+            : ""
+        }`}
+        onClick={onClick}
+        type="button"
+        title={label}
+        aria-label={label}
+        aria-hidden={!actuallyVisible}
+        tabIndex={actuallyVisible ? 0 : -1}
+      >
+        <ChevronDown size={16} strokeWidth={2} aria-hidden />
+      </button>
+    </div>
   );
 }

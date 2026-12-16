@@ -59,26 +59,14 @@ function userMessage(extra: Partial<ChatMessage> = {}): ChatMessage {
 }
 
 describe("MessageBubble user avatar", () => {
-  it("shows the account preset icon instead of name initials", () => {
-    currentUser.avatar_icon = "business";
-    currentUser.avatar_url = null;
-    render(<MessageBubble message={userMessage()} showAvatar />);
+  it.each([null, "/api/users/7/avatar"])(
+    "omits the account avatar (%s)",
+    (url) => {
+      currentUser.avatar_url = url;
+      render(<MessageBubble message={userMessage()} showAvatar />);
 
-    const sender = screen.getByLabelText("Ada");
-    expect(sender.querySelector("svg")).toBeTruthy();
-    expect(sender).not.toHaveTextContent("A");
-  });
-
-  it("shows the uploaded account photo when present", () => {
-    currentUser.avatar_icon = "user";
-    currentUser.avatar_url = "/api/users/7/avatar";
-    render(<MessageBubble message={userMessage()} showAvatar />);
-
-    const sender = screen.getByLabelText("Ada");
-    expect(sender.querySelector("img")).toHaveAttribute(
-      "src",
-      "/api/users/7/avatar",
-    );
-    expect(sender.querySelector("svg")).toBeNull();
-  });
+      expect(screen.getByText("hello there")).toBeVisible();
+      expect(screen.queryByLabelText("Ada")).toBeNull();
+    },
+  );
 });

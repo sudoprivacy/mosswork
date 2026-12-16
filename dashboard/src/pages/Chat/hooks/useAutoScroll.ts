@@ -5,7 +5,7 @@
  *
  *  "follow" — default. New content scrolls to the bottom automatically.
  *  "free"   — user scrolled up intentionally. No automatic movement.
- *             The button appears once the viewport leaves the bottom.
+ *             The button appears more than one viewport height from the bottom.
  *
  * Programmatic scroll guard:
  *  Any scrollTo / scrollIntoView fires scroll events. We mark them as
@@ -28,9 +28,9 @@ import { shouldEnterFreeModeOnScrollUp } from "./scrollFreeMode";
 export const AT_BOTTOM_THRESHOLD = 80;
 
 /**
- * Resume follow (and hide ↓) only when truly near the end.
+ * Resume follow only when truly near the end.
  * Using AT_BOTTOM_THRESHOLD here immediately undid free mode after a small
- * scroll-up inside the sticky zone, so the jump-to-bottom control never stayed.
+ * scroll-up inside the sticky zone.
  */
 export const FOLLOW_RESUME_THRESHOLD = 12;
 
@@ -104,6 +104,14 @@ export interface UseAutoScrollReturn {
 
 // ─── hook ─────────────────────────────────────────────────────────────────────
 
+function getGapToBottom(scroller: HTMLElement): number {
+  return (
+    scroller.scrollHeight -
+    Math.max(0, scroller.scrollTop) -
+    scroller.clientHeight
+  );
+}
+
 export function useAutoScroll({
   deps = [],
   smooth = true,
@@ -172,9 +180,7 @@ export function useAutoScroll({
     (threshold = AT_BOTTOM_THRESHOLD): boolean => {
       const c = getScroller();
       if (!c) return true;
-      return (
-        c.scrollHeight - Math.max(0, c.scrollTop) - c.clientHeight <= threshold
-      );
+      return getGapToBottom(c) <= threshold;
     },
     [getScroller],
   );
@@ -197,7 +203,7 @@ export function useAutoScroll({
     }
     scrollModeRef.current = "free";
     setIsFollowMode(false);
-    setShowScrollBtn(!isAtBottom(FOLLOW_RESUME_THRESHOLD));
+    setShowScrollBtn(getGapToBottom(scroller) > scroller.clientHeight);
     isProgrammaticRef.current = false;
     if (guardTimerRef.current !== null) {
       clearTimeout(guardTimerRef.current);
@@ -207,17 +213,20 @@ export function useAutoScroll({
       cancelAnimationFrame(rafRef.current);
       rafRef.current = null;
     }
-  }, [getScroller, isAtBottom]);
+  }, [getScroller]);
 
   const syncFreeModePosition = useCallback(() => {
     if (scrollModeRef.current !== "free") return;
-    if (isAtBottom(FOLLOW_RESUME_THRESHOLD)) {
+    const scroller = getScroller();
+    if (!scroller) return;
+    const gap = getGapToBottom(scroller);
+    if (gap <= FOLLOW_RESUME_THRESHOLD) {
       setShowScrollBtn(false);
       enterFollowMode();
     } else {
-      setShowScrollBtn(true);
+      setShowScrollBtn(gap > scroller.clientHeight);
     }
-  }, [enterFollowMode, isAtBottom]);
+  }, [enterFollowMode, getScroller]);
 
   const pinScrollerToBottom = useCallback(
     (scroller: HTMLElement, instant: boolean) => {

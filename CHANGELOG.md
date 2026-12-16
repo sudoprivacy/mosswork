@@ -18,7 +18,9 @@
 
 - Keep chat sidebar controls clear of the conversation timeline and provide visible buttons to hide or show the sidebars.
 - Resume enterprise desktop tasks after an interrupted model response by retrying the current model step and clearing its incomplete output.
-- Show the chat's back-to-bottom button only when scrolled away, and clear the new-reply hint after returning to the bottom.
+- Show a compact back-to-bottom button beside the chat text column once the reader scrolls more than one viewport away from the bottom.
+- Round the corners of user message bubbles and remove account avatars from the chat transcript.
+- Keep completed tool summaries visible in earlier chat turns while the assistant works on a new reply.
 - Restore readable Chinese text in the error diagnostics panel.
 - Preserve Python exception chains and Go error stacks in private diagnostics while keeping public error codes unchanged.
 - Apply staged model stream timeouts so inner failures remain visible before client deadlines expire.
