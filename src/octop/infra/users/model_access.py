@@ -8,6 +8,8 @@ from typing import Any
 
 from octop.infra.agents.providers.resolved import list_resolved_models
 from octop.infra.agents.providers.store import ProviderStore
+from octop.infra.db.repos._base import now_ts
+from octop.infra.db.repos.credit_usage import active_model_refs, is_event_account
 from octop.infra.errors import ErrorCode, MossworkError
 from octop.infra.utils.ulid import new_ulid
 
@@ -45,10 +47,14 @@ class ModelAccess:
         if row.disabled:
             return []
         candidates = list(refs)
-        if row.role == "admin":
+        event = is_event_account(row.role, getattr(row, "promo_registered", False))
+        if row.role == "admin" and not event:
             return candidates
         state, _ = self._stored(user_id)
         granted = set(state["model_refs"])
+        if event:
+            with self.services.db.connect() as conn:
+                granted.intersection_update(active_model_refs(conn, now_ts()))
         return [ref for ref in candidates if ref in granted]
 
     def require(self, user_id: int, ref: str) -> None:

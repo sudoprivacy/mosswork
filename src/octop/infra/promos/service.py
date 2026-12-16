@@ -21,6 +21,7 @@ from octop.infra.auth.sms_delivery import load_sms_verification
 from octop.infra.credits.billing import for_update, format_cny, grant_credit, lookup_exact_pricing
 from octop.infra.db.pool import DatabasePool
 from octop.infra.db.repos._base import now_ts
+from octop.infra.db.repos.credit_usage import is_external_event_user
 from octop.infra.db.repos.promo_agent_jobs import PromoAgentJobRepo
 from octop.infra.db.repos.settings import SettingsRepo
 from octop.infra.db.repos.user_roles import UserRoleRepo, UserRoleRow
@@ -34,6 +35,11 @@ _QR_ALPHABET = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
 _CODE_ALPHABET = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"
 EXTERNAL_EVENT_ROLE = "external_event_user"
 logger = logging.getLogger(__name__)
+
+
+def _require_event_account(conn: Any, user_id: int) -> None:
+    if not is_external_event_user(conn, user_id):
+        raise MossworkError(ErrorCode.FORBIDDEN, "event account required", status=403)
 
 
 def allow_direct_code_redeem() -> bool:
@@ -523,6 +529,7 @@ class PromoService:
     ) -> dict[str, Any]:
         ts = now if now is not None else now_ts()
         with self._db.transaction() as conn:
+            _require_event_account(conn, user_id)
             campaign, voucher = self._lock_card(conn, "voucher_code", voucher_code.strip().upper())
             status = _voucher_status(voucher["status"], campaign, ts)
             self._reject_dead(status)
@@ -667,6 +674,7 @@ class PromoService:
                 raise MossworkError(ErrorCode.VOUCHER_ALREADY_CLAIMED, "voucher already claimed")
             user_id = int(voucher["claimed_by_user_id"])
             is_new = False
+            _require_event_account(conn, user_id)
             user = conn.execute("SELECT disabled FROM users WHERE id = ?", (user_id,)).fetchone()
             if user["disabled"]:
                 raise MossworkError(ErrorCode.USER_DISABLED, "user disabled")
@@ -793,6 +801,7 @@ class PromoService:
         if existing is not None:
             if existing["disabled"]:
                 raise MossworkError(ErrorCode.USER_DISABLED, "user disabled")
+            _require_event_account(conn, int(existing["id"]))
             return int(existing["id"]), False
         template = self._grant_role(conn, role)
         username = f"u_{phone}"

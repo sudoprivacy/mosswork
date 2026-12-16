@@ -781,17 +781,30 @@ def expire_stale_holds(db: DatabasePool, *, now: int | None = None) -> int:
     return changed
 
 
-def retry_failed_holds(db: DatabasePool, *, limit: int = 50, now: int | None = None) -> int:
+def retry_failed_holds(
+    db: DatabasePool,
+    *,
+    limit: int = 50,
+    now: int | None = None,
+    hold_ids: list[int] | None = None,
+    fallback_usage: dict[str, int] | None = None,
+) -> int:
     ts = now if now is not None else now_ts()
+    ids = list(dict.fromkeys(hold_ids or []))
+    condition = "retry_count < 3"
+    if ids:
+        # Operators may retry after the automatic retry budget is exhausted.
+        condition = "id IN (" + ",".join("?" for _ in ids) + ")"
+        limit = len(ids)
     with db.connect() as conn:
         rows = conn.execute(
-            """
+            f"""
             SELECT id, actual_usage_json FROM credit_holds
-            WHERE status = 'settlement_failed' AND retry_count < 3
+            WHERE status = 'settlement_failed' AND {condition}
             ORDER BY COALESCE(last_retry_at, created_at),id
             LIMIT ?
             """,
-            (limit,),
+            (*ids, limit),
         ).fetchall()
     done = 0
     for row in rows:
@@ -803,6 +816,8 @@ def retry_failed_holds(db: DatabasePool, *, limit: int = 50, now: int | None = N
                     usage = parsed
             except json.JSONDecodeError:
                 usage = {}
+        if not usage_has_measure(usage) and len(ids) == 1 and fallback_usage:
+            usage = dict(fallback_usage)
         try:
             if not usage_has_measure(usage):
                 _alert_missing_usage(db, int(row["id"]), now=ts)

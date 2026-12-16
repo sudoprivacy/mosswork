@@ -1,4 +1,56 @@
 {
+  "pricingAdmin": {
+    "title": "Pricing",
+    "subtitle": "Model and plugin prices for event accounts · CNY",
+    "models": "Model pricing",
+    "plugins": "Plugin pricing",
+    "model": "Model",
+    "plugin": "Plugin",
+    "rate": "Price",
+    "basis": "Upstream cost",
+    "tokens": "CNY / 1M tokens",
+    "call": "CNY / call",
+    "second": "CNY / second",
+    "input": "Input",
+    "output": "Output",
+    "cache_read": "Cache read",
+    "cache_write": "Cache write",
+    "unit_price": "Unit price",
+    "cap": "Hold limit (CNY)",
+    "capCol": "Hold limit",
+    "filter": "Search name or reference",
+    "all": "All statuses",
+    "enabled": "Enabled",
+    "disabled": "Disabled",
+    "pending": "Scheduled",
+    "expired": "Expired",
+    "missing": "Unpriced",
+    "priced": "Priced",
+    "action": "Actions",
+    "duration": "Validity",
+    "start": "Effective from",
+    "end": "Expires at",
+    "now": "Effective immediately",
+    "open": "No expiry",
+    "currency": "Currency and conversion note",
+    "note": "Version note",
+    "reason": "Reason for pricing below cost",
+    "required": "A reason is required for below-cost pricing",
+    "range": "Expiry must be after the effective time",
+    "invalid": "Enter a non-negative amount with up to six decimal places",
+    "history": "Price history",
+    "edit": "Edit price",
+    "saved": "Price version saved",
+    "new": "Add price",
+    "select": "Select a model",
+    "unknown": "Cost not set",
+    "image": "Image generation",
+    "video": "Video generation",
+    "asr": "Speech recognition",
+    "tts": "Text to speech",
+    "web_search": "Web search",
+    "rules": "Event accounts can only use assigned models with active prices. Enterprise accounts use administrator-assigned models and quotas."
+  },
   "opsUI": {
     "collection": "Record payment",
     "redInvoice": "Record credit note",
@@ -7103,8 +7155,10 @@
       "pricing": "Pricing",
       "reconcile": "Reconciliation"
     },
-    "pricingHint": "Sell prices, cost, cache read/write, and hold caps used when a call is settled. Campaign pricing only chooses which models a gift card may use.",
-    "reconcileHint": "Wallet reconciliation checks each bucket ($t(walletBuckets.paid), $t(walletBuckets.bonus), $t(walletBuckets.promo), $t(walletBuckets.comp)), outstanding debt, and the overall ledger. The campaign board tracks gift cards issued and redeemed for a single campaign."
+    "pricingHint": "Event accounts can only use assigned models with active prices. Enterprise accounts use administrator-assigned models and quotas.",
+    "walletReconcile": "Wallet ledger",
+    "campaignReconcile": "Campaign credits",
+    "reconcileHint": "The wallet ledger includes campaign credits. Reconciliation checks each bucket ($t(walletBuckets.paid), $t(walletBuckets.bonus), $t(walletBuckets.promo), $t(walletBuckets.comp)), outstanding debt, and the overall ledger."
   },
   "pageShell": {
     "experts": {
@@ -7201,7 +7255,7 @@
     },
     "adminPromos": {
       "title": "Campaigns and credit",
-      "subtitle": "Gift-card campaigns, reconciliation, model prices, and SMS"
+      "subtitle": "Gift-card campaigns and SMS"
     },
     "wallet": {
       "title": "Wallet",
@@ -7209,7 +7263,7 @@
     },
     "adminBilling": {
       "title": "Wallet and finance",
-      "subtitle": "User wallets, recharge orders, prepaid cards, and model prices. Gift-card campaigns stay under Campaigns and credit"
+      "subtitle": "Event account balances, recharges, prepaid cards and reconciliation"
     },
     "adminUpdates": {
       "title": "Updates",

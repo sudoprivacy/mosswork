@@ -95,7 +95,11 @@ def test_policy(tmp_path):
     k = usage(db, u, h)
     settle_usage(db, usage_log_id=k)
     assert h is None and debit(db) == (0, 0)
-    assert row(db, "select billing_status,sell_micro_cny from usage_log") == ("shadow", 100000)
+    assert row(db, "select pricing_id,sell_micro_cny,cost_micro_cny from usage_log") == (
+        None,
+        None,
+        None,
+    )
 
 
 def test_open_price(tmp_path):
@@ -181,6 +185,24 @@ def test_append_version(tmp_path):
     h2 = begin_billed_stream(db, u, "demo/m", max_output_tokens=100000)
     settle_hold(db, h2, {"output_tokens": 100000}, usage(db, u, h2))
     assert debit(db) == (2, 400000)
+
+
+def test_manual_retry_uses_stored_usage_once_and_skips_non_failures(tmp_path):
+    from octop.infra.credits.holds import mark_settlement_failed
+
+    db, uid, admin = seeded(tmp_path)
+    _price(db, admin)
+    failed = begin_billed_stream(db, uid, "demo/m")
+    active = begin_billed_stream(db, uid, "demo/m")
+    assert failed and active
+    for _ in range(4):
+        mark_settlement_failed(db, failed, usage={"output_tokens": 100}, error="test")
+    assert retry_failed_holds(db) == 0
+    targets = [failed, failed, active, 99999]
+    assert retry_failed_holds(db, hold_ids=targets, fallback_usage={"output_tokens": 500}) == 1
+    assert retry_failed_holds(db, hold_ids=targets) == 0
+    assert debit(db) == (1, 100)
+    assert wallet_summary(db, uid)["reserved_micro_cny"] == 50000
 
 
 def test_retry(tmp_path):

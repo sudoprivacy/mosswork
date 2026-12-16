@@ -26,6 +26,7 @@ from octop.infra.auth.turnstile import public_turnstile
 from octop.infra.credits.billing import cny_to_micro, settle_usage
 from octop.infra.credits.reconcile import (
     build_reconciliation_xlsx,
+    reconciliation_campaigns,
     reconciliation_download_name,
     reconciliation_overview,
 )
@@ -345,15 +346,19 @@ async def list_vouchers(
     "/campaigns/{campaign_id}/reconciliation",
     summary="Campaign reconciliation snapshot",
 )
-async def campaign_reconciliation(
+def campaign_reconciliation(
     campaign_id: int,
     start: int | None = None,
     end: int | None = None,
-    _user: User = Depends(require_admin()),
+    user: User = Depends(require_permission("billing.finance")),
     server: Any = Depends(get_server),
 ) -> dict[str, Any]:
     return reconciliation_overview(
-        server.services.db, campaign_id=campaign_id, start=start, end=end
+        server.services.db,
+        campaign_id=campaign_id,
+        start=start,
+        end=end,
+        include_phone=user.role == "admin",
     )
 
 
@@ -447,25 +452,44 @@ def _export_day(server: Any) -> str:
     return datetime.now(zone).strftime("%Y%m%d")
 
 
+class ReconciliationCampaign(BaseModel):
+    id: int
+    name: str
+    slug: str
+
+
+@admin_router.get("/reconciliation/campaigns", summary="List campaign filters for reconciliation")
+def list_reconciliation_campaigns(
+    _user: User = Depends(require_permission("billing.finance")),
+    server: Any = Depends(get_server),
+) -> dict[str, list[ReconciliationCampaign]]:
+    items = reconciliation_campaigns(server.services.db)
+    return {"items": [ReconciliationCampaign.model_validate(item) for item in items]}
+
+
 @admin_router.get("/reconciliation", summary="Campaign reconciliation snapshot")
-async def reconciliation_snapshot(
+def reconciliation_snapshot(
     campaign_id: int | None = None,
     start: int | None = None,
     end: int | None = None,
-    _user: User = Depends(require_admin()),
+    user: User = Depends(require_permission("billing.finance")),
     server: Any = Depends(get_server),
 ) -> dict[str, Any]:
     return reconciliation_overview(
-        server.services.db, campaign_id=campaign_id, start=start, end=end
+        server.services.db,
+        campaign_id=campaign_id,
+        start=start,
+        end=end,
+        include_phone=user.role == "admin",
     )
 
 
 @admin_router.get("/reconciliation/export.xlsx", summary="Export campaign reconciliation")
-async def export_reconciliation(
+def export_reconciliation(
     campaign_id: int | None = None,
     start: int | None = None,
     end: int | None = None,
-    _user: User = Depends(require_admin()),
+    _user: User = Depends(require_permission("billing.finance")),
     server: Any = Depends(get_server),
 ) -> RawResponse:
     filename = reconciliation_download_name(server.services.db, campaign_id, _export_day(server))

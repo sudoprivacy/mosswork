@@ -84,6 +84,7 @@ def _user(pool: SqlitePool, name: str) -> int:
 
 def _enable(pool: SqlitePool, user_id: int) -> None:
     with pool.transaction() as conn:
+        conn.execute("UPDATE users SET role='external_event_user' WHERE id=?", (user_id,))
         conn.execute(
             """
             INSERT INTO user_policies(policy_id, user_id, name, enabled, value, created_at, updated_at)
@@ -640,8 +641,11 @@ def test_webhook_credits_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -
     assert unsigned.value.status in {401, 403}
 
 
-def test_event_user_can_open_wallet_routes_and_not_admin() -> None:
+def test_event_user_can_open_wallet_routes_and_read_resolved_models() -> None:
     role = "external_event_user"
+    for path in ("/api/providers/active-model", "/api/providers/resolved"):
+        assert not external_event_http_denied(role, path, "GET")
+        assert external_event_http_denied(role, path, "PUT")
     assert not external_event_http_denied(role, "/api/credits/recharge-orders", "POST")
     assert not external_event_http_denied(role, "/api/credits/cards/redeem", "POST")
     assert not external_event_http_denied(role, "/api/credits/statements", "GET")
@@ -662,11 +666,6 @@ def test_event_user_can_open_wallet_routes_and_not_admin() -> None:
         "/api/credits/summary",
     ):
         assert not external_event_http_denied(role, path, "GET")
-    for path in ("/api/identity/members", "/api/admin/pricing", "/api/cron"):
-        assert external_event_http_denied(role, path, "POST")
-    assert external_event_http_denied(role, "/api/admin/recharge-orders", "POST")
-    assert external_event_http_denied(role, "/api/admin/cards", "GET")
-    assert external_event_http_denied(role, "/api/admin/refunds/1/approve", "POST")
     assert is_jwt_exempt_path("/api/payments/webhooks/mock")
     for key in (
         "billing.view",
@@ -1704,7 +1703,7 @@ def test_phone_claim_savepoint_keeps_one_user(tmp_path: Path) -> None:
 
     pool, _admin = _db(tmp_path)
     phone = "13800138000"
-    winner = UserRepo(pool).create(username="winner", password_hash="x", role="user")
+    winner = UserRepo(pool).create(username="winner", password_hash="x", role="external_event_user")
     with pool.transaction() as conn:
         conn.execute("UPDATE users SET phone = ? WHERE id = ?", (phone, winner))
     service = PromoService(pool)

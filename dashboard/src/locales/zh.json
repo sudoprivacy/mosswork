@@ -1,4 +1,56 @@
 {
+  "pricingAdmin": {
+    "title": "计价管理",
+    "subtitle": "活动用户的模型与插件价格 · 人民币（CNY）",
+    "models": "模型计价",
+    "plugins": "插件计价",
+    "model": "模型",
+    "plugin": "插件",
+    "rate": "售价",
+    "basis": "上游成本",
+    "tokens": "元 / 百万 Token",
+    "call": "元 / 次",
+    "second": "元 / 秒",
+    "input": "输入",
+    "output": "输出",
+    "cache_read": "缓存读",
+    "cache_write": "缓存写",
+    "unit_price": "单价",
+    "cap": "单次预占上限（元）",
+    "capCol": "预占上限",
+    "filter": "搜索模型名称或引用",
+    "all": "全部状态",
+    "enabled": "启用",
+    "disabled": "已停用",
+    "pending": "待生效",
+    "expired": "已失效",
+    "missing": "未定价",
+    "priced": "已定价",
+    "action": "操作",
+    "duration": "有效期",
+    "start": "生效时间",
+    "end": "失效时间",
+    "now": "立即生效",
+    "open": "长期有效",
+    "currency": "原币种与汇率说明",
+    "note": "版本说明",
+    "reason": "低于成本的改价原因",
+    "required": "低于成本时必须填写原因",
+    "range": "失效时间须晚于生效时间",
+    "invalid": "请填写非负金额，最多六位小数",
+    "history": "版本历史",
+    "edit": "编辑单价",
+    "saved": "价格版本已保存",
+    "new": "新增计价",
+    "select": "选择模型",
+    "unknown": "成本未录入",
+    "image": "图片生成",
+    "video": "视频生成",
+    "asr": "语音识别",
+    "tts": "语音合成",
+    "web_search": "网络搜索",
+    "rules": "活动用户仅可使用已获授权且定价生效的模型。企业账号沿用管理员分配的模型及额度。"
+  },
   "opsUI": {
     "collection": "登记补收",
     "redInvoice": "登记红冲",
@@ -7103,8 +7155,10 @@
       "pricing": "计价",
       "reconcile": "对账"
     },
-    "pricingHint": "这里维护对话和插件的售价、成本、缓存读写价和预占上限，按实际调用结算。活动额度里的「模型计价」只决定礼卡能用于哪些模型，不改这里的单价。",
-    "reconcileHint": "钱包对账按$t(walletBuckets.paid)、$t(walletBuckets.bonus)、$t(walletBuckets.promo)、$t(walletBuckets.comp)四类资金分别核对，并检查欠款和全局账本是否守恒。活动额度中的「对账看板」统计单个活动的礼卡发放与核销。"
+    "pricingHint": "活动用户仅可使用已获授权且定价生效的模型。企业账号沿用管理员分配的模型及额度。",
+    "walletReconcile": "钱包总账",
+    "campaignReconcile": "活动额度",
+    "reconcileHint": "钱包总账已包含活动额度，按$t(walletBuckets.paid)、$t(walletBuckets.bonus)、$t(walletBuckets.promo)、$t(walletBuckets.comp)核对余额，并检查欠款和全局账本是否守恒。"
   },
   "pageShell": {
     "experts": {
@@ -7201,7 +7255,7 @@
     },
     "adminPromos": {
       "title": "活动与额度",
-      "subtitle": "管理礼卡活动、对账、模型计价和短信"
+      "subtitle": "管理礼卡活动和短信"
     },
     "wallet": {
       "title": "钱包",
@@ -7209,7 +7263,7 @@
     },
     "adminBilling": {
       "title": "钱包与财务",
-      "subtitle": "管理用户钱包、充值单、充值卡和模型售价。活动礼卡的发放与核销仍在「活动额度」"
+      "subtitle": "管理活动用户钱包、充值单、充值卡与财务对账"
     },
     "adminUpdates": {
       "title": "应用更新",

@@ -389,6 +389,26 @@ def test_record_all_then_retry_one_original_price_across_connections(
     assert report["conservation_error_micro_cny"] == 0
 
 
+def test_campaign_report_excludes_personal_topups(wallet: tuple[DatabasePool, int]) -> None:
+    pool, uid = wallet
+    _grant(pool, uid, 300, 4_000_000_000, 1)
+    with pool.transaction() as conn:
+        billing.grant_credit(
+            conn, user_id=uid, amount=700, expires_at=0, source="topup", kind="topup", now=20
+        )
+    report = reconciliation_overview(
+        pool, campaign_id=None, start=None, end=None, include_phone=False
+    )
+    assert report["conservation_ok"]
+    assert report["active_remaining_micro_cny"] == report["ledger_delta_micro_cny"] == 300
+    assert [r["kind"] for r in report["ledger"]] == ["redeem"]
+    assert "user_phone" not in report["ledger"][0]
+    book = load_workbook(
+        io.BytesIO(build_reconciliation_xlsx(pool, campaign_id=None, start=None, end=None))
+    )
+    assert [row[2] for row in list(book["ledger"].values)[1:]] == [1]
+
+
 def test_conservation_for_each_campaign_and_window(
     wallet: tuple[DatabasePool, int], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -682,7 +702,7 @@ def test_upgrade_039_keeps_users_and_identifies_only_previously_billable_usage(
             )
             conn.execute("""INSERT INTO model_pricing(model_ref,input_micro_cny_per_1m,output_micro_cny_per_1m,
                          effective_from,enabled,created_at,updated_at) VALUES('a/m',1000000,0,0,1,1,1)""")
-        for version in range(42, 49):
+        for version in range(42, 53):
             with monkeypatch.context() as patch:
                 patch.setattr(
                     migrate,
@@ -807,6 +827,76 @@ def test_imported_voucher_role_snapshot_and_bound_login(wallet):
     )
     service.issue_batch(campaign["id"], count=1, batch_no="new", actor_id=actor, code_prefix="B")
     qr = service.export_rows(campaign["id"], "new")[0]["qr_token"]
-    service.claim(qr_token=qr, phone="13800001998", display_name=None)
+    with pytest.raises(MossworkError) as denied:
+        service.claim(qr_token=qr, phone="13800001998", display_name=None)
+    assert denied.value.code is ErrorCode.FORBIDDEN
+    with db.connect() as conn:
+        assert (
+            conn.execute("SELECT status FROM promo_vouchers WHERE qr_token=?", (qr,)).fetchone()[0]
+            == "unclaimed"
+        )
+        assert not conn.execute("SELECT 1 FROM credit_grants WHERE user_id=?", (staff,)).fetchone()
     existing = UserRepo(db).get(staff)
     assert not existing.promo_registered and existing.permissions == ["contacts"]
+
+
+@pytest.mark.parametrize("dialect", ["sqlite", "postgresql"])
+@pytest.mark.parametrize("preview", [48, 51])
+def test_wallet_preview_adds_main_migrations_once(
+    preview: int, dialect: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from octop.infra.db import migrate
+
+    db: DatabasePool
+    if dialect == "postgresql":
+        url = os.getenv("MOSSWORK_TEST_DATABASE_URL")
+        if not url:
+            pytest.skip("dedicated PostgreSQL required")
+        from tests.integration.test_postgresql_control_plane import _reset_public_schema
+
+        db = PostgresPool(url)
+        _reset_public_schema(db)
+    else:
+        db = SqlitePool(tmp_path / "preview.db")
+    try:
+        discover = migrate._discover
+        with monkeypatch.context() as patch:
+            patch.setattr(
+                migrate,
+                "_discover",
+                lambda d: [r for r in discover(d) if r[0] <= preview - 6 or 47 <= r[0] <= 52],
+            )
+            migrate.run_migrations(db)
+        with db.transaction() as conn:
+            conn.execute("UPDATE _schema_version SET version=?", (preview,))
+            uid = conn.execute(
+                "INSERT INTO users(username,password_hash,role,created_at) VALUES('preview','hash','user',1) RETURNING id"
+            ).fetchone()[0]
+            conn.execute(
+                "INSERT INTO credit_accounts(user_id,created_at,updated_at) VALUES(?,1,1)", (uid,)
+            )
+        for _ in range(2):
+            migrate.run_migrations(db)
+            with db.connect() as conn:
+                assert conn.execute("SELECT version FROM _schema_version").fetchone()[0] == 52
+                assert (
+                    conn.execute(
+                        "SELECT promo_registered FROM users WHERE id=?", (uid,)
+                    ).fetchone()[0]
+                    == 0
+                )
+                assert (
+                    conn.execute(
+                        "SELECT COUNT(*) FROM credit_accounts WHERE user_id=?", (uid,)
+                    ).fetchone()[0]
+                    == 1
+                )
+                for name in (
+                    "credential_rotation_reminders",
+                    "promo_agent_jobs",
+                    "managed_agent_placements",
+                    "billing_statements",
+                ):
+                    assert conn.execute(f"SELECT COUNT(*) FROM {name}").fetchone()[0] == 0
+    finally:
+        db.close()

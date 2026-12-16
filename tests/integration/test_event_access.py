@@ -44,12 +44,51 @@ async def test_external_event_user_cannot_open_server_admin_paths(
         "/api/filesystem/defaults",
         "/api/desktop/status",
         "/api/admin/promos/campaigns",
+        "/api/providers",
+        "/api/admin/recharge-orders",
+        "/api/admin/cards",
+        "/api/admin/promos/reconciliation",
+        "/api/admin/promos/reconciliation/campaigns",
+        "/api/admin/finance/reconciliation",
     ):
         response = await client.get(path, headers=guest)
         assert response.status_code == 403, path
     assert (await client.get("/api/browser/env-status", headers=guest)).status_code == 200
     chat = await client.get("/api/agents", headers=guest)
     assert chat.status_code != 403
+    assert (await client.post("/api/admin/refunds/1/approve", headers=guest)).status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_reconciliation_requires_staff_finance_permission(env):
+    client, server, admin = env
+    await create_user(
+        client,
+        admin,
+        username="finance-reader",
+        password=TEST_PASSWORD,
+        role="user",
+        permissions=["billing.finance"],
+    )
+    staff = await auth_header(client, username="finance-reader", password=TEST_PASSWORD)
+    paths = (
+        "/api/admin/finance/reconciliation",
+        "/api/admin/promos/reconciliation",
+        "/api/admin/promos/reconciliation/campaigns",
+        "/api/admin/promos/reconciliation/export.xlsx",
+    )
+    for path in paths:
+        assert (await client.get(path, headers=staff)).status_code == 200, path
+    assert (await client.get("/api/admin/promos/campaigns", headers=staff)).status_code == 403
+    role = "/api/users/roles/external_event_user"
+    (
+        await client.patch(role, headers=admin, json={"permissions": ["billing.finance"]})
+    ).raise_for_status()
+    with server.services.db.transaction() as conn:
+        conn.execute("UPDATE users SET role='external_event_user' WHERE username='finance-reader'")
+    event = await auth_header(client, username="finance-reader", password=TEST_PASSWORD)
+    for path in paths:
+        assert (await client.get(path, headers=event)).status_code == 403, path
 
 
 @pytest.mark.asyncio

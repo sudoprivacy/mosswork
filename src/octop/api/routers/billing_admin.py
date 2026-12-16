@@ -16,6 +16,7 @@ from octop.infra.credits.billing import format_cny, list_pricing, lookup_pricing
 from octop.infra.credits.cards import CardService, card_revenue_summary, load_card_pepper
 from octop.infra.credits.recharge import RechargeService
 from octop.infra.db.repos._base import now_ts
+from octop.infra.db.repos.credit_usage import is_external_event_user
 from octop.infra.errors import ErrorCode, MossworkError
 from octop.infra.users.identity import User
 from octop.infra.users.permissions import user_has_permission
@@ -104,11 +105,12 @@ async def search_wallets(
             """
             SELECT u.id, u.username, u.phone
             FROM users u
-            WHERE LOWER(u.username) LIKE LOWER(?) ESCAPE '!'
+            WHERE (u.role='external_event_user' OR u.promo_registered=1)
+              AND (LOWER(u.username) LIKE LOWER(?) ESCAPE '!'
                OR CAST(u.id AS TEXT) = ?
                OR u.phone = ?
                OR u.id IN (SELECT user_id FROM recharge_orders WHERE payment_ref = ? OR order_no = ?)
-               OR u.id IN (SELECT claimed_by_user_id FROM promo_vouchers WHERE voucher_code = ? OR qr_token = ?)
+               OR u.id IN (SELECT claimed_by_user_id FROM promo_vouchers WHERE voucher_code = ? OR qr_token = ?))
             ORDER BY CASE WHEN u.username = ? THEN 0 WHEN LOWER(u.username) = LOWER(?) THEN 1
                           WHEN CAST(u.id AS TEXT) = ? OR u.phone = ? THEN 2 ELSE 3 END,
                      LOWER(u.username), u.id
@@ -284,12 +286,15 @@ async def reject_request(
 
 
 @router.post("/recharge-orders", summary="Create an offline recharge order")
-async def create_offline(
+def create_offline(
     body: OfflineOrderBody,
     user: User = Depends(require_permission("billing.operate")),
     server: Any = Depends(get_server),
     idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
 ) -> dict[str, Any]:
+    with server.services.db.connect() as conn:
+        if not is_external_event_user(conn, body.user_id):
+            raise MossworkError(ErrorCode.FORBIDDEN, "event wallet required", status=403)
     return _recharge(server).create_offline(
         user_id=body.user_id,
         principal_micro=_micro(body.principal_cny),
@@ -663,7 +668,7 @@ async def unsettled(
 
 
 class RetryBody(BaseModel):
-    hold_ids: list[int] = Field(default_factory=list)
+    hold_ids: list[int] = Field(default_factory=list, max_length=200)
     usage: dict[str, int] | None = None
 
 
@@ -672,24 +677,16 @@ class HoldWriteoffBody(BaseModel):
 
 
 @router.post("/finance/unsettled-usage/retry", summary="Retry failed hold settlement")
-async def retry_unsettled(
+def retry_unsettled(
     body: RetryBody,
     _user: User = Depends(require_permission("billing.finance")),
     server: Any = Depends(get_server),
 ) -> dict[str, Any]:
-    from octop.infra.credits.holds import retry_failed_holds, settle_hold, usage_has_measure
+    from octop.infra.credits.holds import retry_failed_holds
 
-    if not body.hold_ids:
-        done = retry_failed_holds(server.services.db)
-        return {"retried": done}
-    explicit = body.usage if usage_has_measure(body.usage) else None
-    done = 0
-    for hold_id in body.hold_ids:
-        try:
-            settle_hold(server.services.db, hold_id, explicit)
-            done += 1
-        except MossworkError:
-            continue
+    done = retry_failed_holds(
+        server.services.db, hold_ids=body.hold_ids, fallback_usage=body.usage
+    )
     return {"retried": done}
 
 

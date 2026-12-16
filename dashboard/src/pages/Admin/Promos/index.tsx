@@ -1,10 +1,9 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useSearchParams } from "react-router-dom";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { Navigate, useSearchParams } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 import {
   Alert,
   Button,
-  DatePicker,
   Empty,
   Form,
   Input,
@@ -17,10 +16,10 @@ import {
   Tag,
   Typography,
 } from "antd";
-import dayjs, { type Dayjs } from "dayjs";
+import dayjs from "dayjs";
 import utc from "dayjs/plugin/utc";
 import timezone from "dayjs/plugin/timezone";
-import { Coins, Download, MessageSquare, Scale, Ticket } from "lucide-react";
+import { Download, MessageSquare, Ticket } from "lucide-react";
 import PageShell from "../../../layouts/PageShell";
 import TabBar, { type TabBarItem } from "../../../components/TabLabel/TabBar";
 import { TabPanelHeader } from "../../Settings/AdvancedSettings/TabPanelHeader";
@@ -33,12 +32,11 @@ import { formatServerDateTime } from "../../../utils/formatMessageTime";
 import styles from "./index.module.less";
 import { adjustAmountError } from "./adjustAmount";
 
-const { RangePicker } = DatePicker;
 dayjs.extend(utc);
 dayjs.extend(timezone);
 const WALL_TIME = "YYYY-MM-DDTHH:mm:ss";
 
-type TabKey = "campaigns" | "reconcile" | "pricing" | "sms";
+type TabKey = "campaigns" | "sms";
 
 const SELECTED_CAMPAIGN_KEY = "mosswork.promos.campaign";
 const VOUCHERS_PER_PAGE = 20;
@@ -95,16 +93,6 @@ type CatalogItem = {
   priced?: boolean;
 };
 
-type PricingRow = {
-  model_ref: string;
-  input_cny_per_1m: string;
-  output_cny_per_1m: string;
-  cache_read_cny_per_1m: string;
-  cache_write_cny_per_1m: string;
-  enabled: boolean;
-  active: boolean;
-};
-
 type Voucher = PromoUser & {
   id: number;
   batch_no: string;
@@ -115,7 +103,7 @@ type Voucher = PromoUser & {
   redeemed_at: number | null;
 };
 
-type PricingPayload = { items: PricingRow[]; catalog: CatalogItem[] };
+type PricingPayload = { catalog: CatalogItem[] };
 
 type SmsVerificationSettings = {
   template_parameters: "code" | "code_and_minutes";
@@ -166,44 +154,13 @@ type LookupHit = {
   redeemed_at: number | null;
 };
 
-type Overview = {
-  as_of: number;
-  conservation_ok: boolean;
-  conservation_error_micro_cny: number;
-  issued_count: number;
-  claimed_count: number;
-  redeemed_count: number;
-  claim_rate: number | null;
-  redemption_rate: number | null;
-  consumed_cny: string;
-  remaining_cny: string;
-  expired_count: number;
-  revoked_count: number;
-  sms_ok?: number;
-  sms_failed?: number;
-  sms_success_rate?: number | null;
-  unsettled_count: number;
-  settlement_anomaly_count: number;
-  settlement_issues: { usage_log_id: number; status: string }[];
-  ledger: (PromoUser & {
-    id: number;
-    user_id: number;
-    kind: string;
-    delta_cny: string;
-    model_ref?: string | null;
-    created_at: number;
-  })[];
-};
-
 const TABS: TabBarItem<TabKey>[] = [
   { key: "campaigns", labelKey: "promos.tabs.campaigns", icon: Ticket },
-  { key: "reconcile", labelKey: "promos.tabs.reconcile", icon: Scale },
-  { key: "pricing", labelKey: "promos.tabs.pricing", icon: Coins },
   { key: "sms", labelKey: "promos.tabs.sms", icon: MessageSquare },
 ];
 
 function parseTab(raw: string | null): TabKey {
-  if (raw === "reconcile" || raw === "pricing" || raw === "sms") return raw;
+  if (raw === "sms") return raw;
   return "campaigns";
 }
 
@@ -212,23 +169,6 @@ function statusColor(status: string): string {
   if (status === "paused") return "warning";
   if (status === "ended") return "error";
   return "default";
-}
-
-function reconciliationFilename(slug: string | null, timeZone: string) {
-  const parts = new Intl.DateTimeFormat("en-US", {
-    timeZone,
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  }).formatToParts(new Date());
-  const year = parts.find((part) => part.type === "year")?.value ?? "0000";
-  const month = parts.find((part) => part.type === "month")?.value ?? "00";
-  const day = parts.find((part) => part.type === "day")?.value ?? "00";
-  const stamp = `${year}${month}${day}`;
-  const safe = (slug ?? "").replace(/[^A-Za-z0-9_-]/g, "");
-  return safe
-    ? `reconciliation_${safe}_${stamp}.xlsx`
-    : `reconciliation_all_${stamp}.xlsx`;
 }
 
 function adjustTarget(account: string): { user_id?: number; phone?: string } {
@@ -269,20 +209,14 @@ export default function AdminPromosPage() {
     storeCampaign(id);
   }, []);
   const [catalog, setCatalog] = useState<CatalogItem[]>([]);
-  const [prices, setPrices] = useState<PricingRow[]>([]);
   const [sms, setSms] = useState<SmsConfig | null>(null);
   const [smsForm] = Form.useForm();
-  const [overview, setOverview] = useState<Overview | null>(null);
-  const [overviewTick, setOverviewTick] = useState(0);
-  const [range, setRange] = useState<[Dayjs, Dayjs] | null>(null);
   const [loadError, setLoadError] = useState("");
   const [createOpen, setCreateOpen] = useState(false);
   const [batchMode, setBatchMode] = useState<"batch" | "replacement" | null>(
     null,
   );
   const [revokeOpen, setRevokeOpen] = useState(false);
-  const [priceOpen, setPriceOpen] = useState(false);
-  const [priceTarget, setPriceTarget] = useState<CatalogItem | null>(null);
   const [busy, setBusy] = useState(false);
   const [testResult, setTestResult] = useState("");
   const [vouchers, setVouchers] = useState<Voucher[]>([]);
@@ -320,14 +254,12 @@ export default function AdminPromosPage() {
   const loadPricing = useCallback(async () => {
     const payload = await request<PricingPayload>("/admin/pricing");
     setCatalog(payload.catalog ?? []);
-    setPrices(payload.items ?? []);
   }, []);
 
   useEffect(() => {
     void reload().catch((exc: unknown) => fail(exc, t("promos.loadFailed")));
     void loadPricing().catch(() => {
       setCatalog([]);
-      setPrices([]);
     });
     void request<typeof roles>("/admin/promos/grant-roles")
       .then(setRoles)
@@ -354,19 +286,6 @@ export default function AdminPromosPage() {
     }
   };
 
-  const rangeQuery = useMemo(() => {
-    if (!range) return "";
-    const start = dayjs
-      .tz(range[0].format("YYYY-MM-DD"), timeZone)
-      .startOf("day")
-      .unix();
-    const end = dayjs
-      .tz(range[1].format("YYYY-MM-DD"), timeZone)
-      .endOf("day")
-      .unix();
-    return `&start=${start}&end=${end}`;
-  }, [range, timeZone]);
-
   useEffect(() => {
     setVouchers([]);
     if (selected == null) {
@@ -392,44 +311,6 @@ export default function AdminPromosPage() {
   }, [activeTab, fail, selected, t, voucherPage, voucherTick]);
 
   useEffect(() => {
-    if (activeTab !== "reconcile") return;
-    const path =
-      selected == null
-        ? "/admin/promos/reconciliation"
-        : `/admin/promos/campaigns/${selected}/reconciliation`;
-    const controller = new AbortController();
-    let pending = false;
-    async function refresh() {
-      if (pending || document.hidden) return;
-      pending = true;
-      try {
-        const payload = await request<Overview>(
-          path + rangeQuery.replace(/^&/, "?"),
-          { signal: controller.signal },
-        );
-        if (!controller.signal.aborted) {
-          setOverview(payload);
-          setLoadError("");
-        }
-      } catch (exc) {
-        if (!controller.signal.aborted)
-          setLoadError(apiErrorMessage(exc, t("promos.loadFailed"), t));
-      } finally {
-        pending = false;
-      }
-    }
-    setOverview(null);
-    void refresh();
-    const timer = window.setInterval(refresh, 30_000);
-    document.addEventListener("visibilitychange", refresh);
-    return () => {
-      controller.abort();
-      window.clearInterval(timer);
-      document.removeEventListener("visibilitychange", refresh);
-    };
-  }, [activeTab, overviewTick, rangeQuery, selected, t]);
-
-  useEffect(() => {
     if (pickedCampaign.current || campaigns.length === 0) return;
     const stored = readStoredCampaign();
     if (stored === "all") {
@@ -453,11 +334,6 @@ export default function AdminPromosPage() {
   }, [campaigns]);
 
   const selectedCampaign = campaigns.find((row) => row.id === selected) ?? null;
-  const priceByRef = useMemo(() => {
-    const map = new Map<string, PricingRow>();
-    for (const row of prices) if (row.active) map.set(row.model_ref, row);
-    return map;
-  }, [prices]);
   const grantOptions = catalog.map((item) => ({
     value: item.ref,
     disabled: !item.priced,
@@ -584,14 +460,6 @@ export default function AdminPromosPage() {
     return "default";
   };
 
-  const kindLabel = (kind: string) => {
-    if (kind === "redeem") return t("credits.kindRedeem");
-    if (kind === "consume") return t("credits.kindConsume");
-    if (kind === "adjust") return t("credits.kindAdjust");
-    if (kind === "expire") return t("credits.kindExpire");
-    return kind;
-  };
-
   async function runLookup(raw: string) {
     const sequence = ++lookupSequence.current;
     const q = raw.trim();
@@ -674,37 +542,19 @@ export default function AdminPromosPage() {
         }
         setAdjustOpen(false);
         message.success(t("promos.adjustOk"));
-        if (activeTab === "reconcile") setOverviewTick((value) => value + 1);
       },
     });
   }
 
-  async function exportFile(format: "csv" | "zip" | "xlsx") {
-    if (format !== "xlsx" && selected == null) return;
+  async function exportFile(format: "csv" | "zip") {
+    if (selected == null) return;
     setLoadError("");
     setBusy(true);
     try {
-      if (format === "xlsx") {
-        const slug =
-          selected == null
-            ? null
-            : campaigns.find((row) => row.id === selected)?.slug ?? null;
-        const query =
-          selected == null
-            ? rangeQuery.replace(/^&/, "?")
-            : `?campaign_id=${selected}${rangeQuery}`;
-        await download(
-          `/admin/promos/reconciliation/export.xlsx${
-            query === "?" ? "" : query
-          }`,
-          reconciliationFilename(slug, timeZone),
-        );
-      } else {
-        await download(
-          `/admin/promos/campaigns/${selected}/vouchers/export?format=${format}`,
-          format === "csv" ? "vouchers.csv" : "vouchers.zip",
-        );
-      }
+      await download(
+        `/admin/promos/campaigns/${selected}/vouchers/export?format=${format}`,
+        format === "csv" ? "vouchers.csv" : "vouchers.zip",
+      );
       message.success(t("common.savedToDownloads"));
     } catch (exc: unknown) {
       fail(exc, t("promos.downloadFailed"));
@@ -712,54 +562,6 @@ export default function AdminPromosPage() {
       setBusy(false);
     }
   }
-
-  const rateKpi = (label: string, rate: number | null | undefined) => ({
-    label,
-    value: rate == null ? "—" : (rate * 100).toFixed(1),
-    unit: rate == null ? "" : t("promos.kpiUnitPercent"),
-  });
-  const kpis = overview
-    ? [
-        {
-          label: t("promos.kpiIssued"),
-          value: String(overview.issued_count),
-          unit: t("promos.kpiUnitCount"),
-        },
-        {
-          label: t("promos.kpiClaimed"),
-          value: String(overview.claimed_count),
-          unit: t("promos.kpiUnitCount"),
-        },
-        rateKpi(t("promos.kpiClaimRate"), overview.claim_rate),
-        {
-          label: t("promos.kpiRedeemed"),
-          value: String(overview.redeemed_count),
-          unit: t("promos.kpiUnitCount"),
-        },
-        rateKpi(t("promos.kpiRedemptionRate"), overview.redemption_rate),
-        {
-          label: t("promos.kpiConsumed"),
-          value: overview.consumed_cny,
-          unit: t("promos.kpiUnitMoney"),
-        },
-        {
-          label: t("promos.kpiRemaining"),
-          value: overview.remaining_cny,
-          unit: t("promos.kpiUnitMoney"),
-        },
-        {
-          label: t("promos.kpiExpired"),
-          value: String(overview.expired_count),
-          unit: t("promos.kpiUnitCount"),
-        },
-        {
-          label: t("promos.kpiRevoked"),
-          value: String(overview.revoked_count),
-          unit: t("promos.kpiUnitCount"),
-        },
-        rateKpi(t("promos.kpiSmsRate"), overview.sms_success_rate),
-      ]
-    : [];
 
   const voucherActions = (
     row: Pick<Voucher, "id" | "voucher_code" | "status">,
@@ -960,13 +762,6 @@ export default function AdminPromosPage() {
             >
               {t("promos.exportZip")}
             </Button>
-            <Button
-              icon={<Download size={14} />}
-              loading={busy}
-              onClick={() => void exportFile("xlsx")}
-            >
-              {t("promos.exportExcel")}
-            </Button>
           </div>
         </div>
       ) : null}
@@ -1007,219 +802,6 @@ export default function AdminPromosPage() {
           ]}
         />
       ) : null}
-    </div>
-  );
-
-  const reconcilePanel = (
-    <div className={styles.stack}>
-      <TabPanelHeader
-        icon={<Scale size={22} />}
-        title={t("promos.tabs.reconcile")}
-        description={t("promos.conservationHint")}
-      />
-      {loadError && <Alert type="error" showIcon message={loadError} />}
-      <div className={styles.filters}>
-        <Select
-          style={{ minWidth: 220 }}
-          value={selected ?? "all"}
-          options={[
-            { value: "all", label: t("promos.allCampaigns") },
-            ...campaigns.map((row) => ({ value: row.id, label: row.name })),
-          ]}
-          onChange={(value) =>
-            setSelected(value === "all" ? null : Number(value))
-          }
-        />
-        <RangePicker
-          value={range}
-          onChange={(value) => {
-            if (value && value[0] && value[1]) setRange([value[0], value[1]]);
-            else setRange(null);
-          }}
-        />
-        {overview ? (
-          <Tag color={overview.conservation_ok ? "success" : "error"}>
-            {overview.conservation_ok
-              ? t("promos.conservationOk")
-              : t("promos.conservationBad", {
-                  amount: overview.conservation_error_micro_cny,
-                })}
-          </Tag>
-        ) : null}
-        <Button
-          icon={<Download size={14} />}
-          loading={busy}
-          onClick={() => void exportFile("xlsx")}
-        >
-          {t("promos.exportExcel")}
-        </Button>
-      </div>
-      {overview && (
-        <Typography.Text type="secondary">
-          {t("promos.kpiLastUpdated", {
-            time: formatServerDateTime(overview.as_of, timeZone),
-          })}
-        </Typography.Text>
-      )}
-      <div className={styles.kpiGrid}>
-        {kpis.map((item) => (
-          <div key={item.label} className={styles.kpi}>
-            <p className={styles.kpiLabel}>{item.label}</p>
-            <p className={styles.kpiValue}>
-              {item.value}
-              <span className={styles.kpiUnit}>{item.unit}</span>
-            </p>
-          </div>
-        ))}
-      </div>
-      {overview &&
-      (overview.unsettled_count > 0 ||
-        overview.settlement_anomaly_count > 0) ? (
-        <Alert
-          type="warning"
-          showIcon
-          message={t("promos.settlementIssues", {
-            unsettled: overview.unsettled_count,
-            anomalies: overview.settlement_anomaly_count,
-          })}
-          description={overview.settlement_issues?.map((issue) => (
-            <div key={issue.usage_log_id}>
-              #{issue.usage_log_id} ·{" "}
-              {t(`promos.settlementStatus.${issue.status}`, {
-                defaultValue: issue.status,
-              })}
-              {issue.status !== "settled" && (
-                <Button
-                  type="link"
-                  disabled={busy}
-                  onClick={async () => {
-                    setBusy(true);
-                    try {
-                      await request(
-                        `/admin/promos/reconciliation/settlements/${issue.usage_log_id}/retry`,
-                        { method: "POST" },
-                      );
-                      setOverviewTick((value) => value + 1);
-                    } catch (exc) {
-                      fail(exc, t("promos.retryFailed"));
-                    } finally {
-                      setBusy(false);
-                    }
-                  }}
-                >
-                  {t("promos.retrySettlement")}
-                </Button>
-              )}
-            </div>
-          ))}
-        />
-      ) : null}
-      <Table
-        rowKey="id"
-        dataSource={overview?.ledger ?? []}
-        pagination={{ pageSize: 20, hideOnSinglePage: true }}
-        locale={{ emptyText: <Empty description={t("promos.ledgerEmpty")} /> }}
-        columns={[
-          {
-            title: t("promos.colTime"),
-            dataIndex: "created_at",
-            render: (value: number) => formatServerDateTime(value, timeZone),
-          },
-          {
-            title: t("promos.colKind"),
-            dataIndex: "kind",
-            render: (kind: string) => <Tag>{kindLabel(kind)}</Tag>,
-          },
-          {
-            title: t("promos.colDelta"),
-            dataIndex: "delta_cny",
-            render: (value: string) => (
-              <span
-                className={
-                  value.startsWith("-") ? styles.amountNeg : styles.amountPos
-                }
-              >
-                {value.startsWith("-") ? value : `+${value}`}
-              </span>
-            ),
-          },
-          { title: t("promos.colUser"), render: userLabel },
-          {
-            title: t("promos.colModel"),
-            dataIndex: "model_ref",
-            render: (value: string | null | undefined) => value || "—",
-          },
-        ]}
-      />
-    </div>
-  );
-
-  const pricingPanel = (
-    <div className={styles.stack}>
-      <TabPanelHeader
-        icon={<Coins size={22} />}
-        title={t("promos.tabs.pricing")}
-        description={t("promos.pricingHint")}
-      />
-      <Table
-        rowKey="ref"
-        dataSource={catalog}
-        rowClassName={(row) => (row.priced ? "" : styles.unpriced)}
-        pagination={{ pageSize: 20, hideOnSinglePage: true }}
-        locale={{ emptyText: <Empty description={t("promos.pricingEmpty")} /> }}
-        columns={[
-          { title: t("promos.pricingRef"), dataIndex: "ref" },
-          {
-            title: t("promos.colName"),
-            render: (_value, row: CatalogItem) =>
-              [row.provider_name, row.model].filter(Boolean).join(" · ") || "—",
-          },
-          {
-            title: t("promos.pricingColInput"),
-            render: (_value, row: CatalogItem) =>
-              priceByRef.get(row.ref)?.input_cny_per_1m || "—",
-          },
-          {
-            title: t("promos.pricingColCacheRead"),
-            render: (_value, row: CatalogItem) =>
-              priceByRef.get(row.ref)?.cache_read_cny_per_1m || "—",
-          },
-          {
-            title: t("promos.pricingColCacheWrite"),
-            render: (_value, row: CatalogItem) =>
-              priceByRef.get(row.ref)?.cache_write_cny_per_1m || "—",
-          },
-          {
-            title: t("promos.pricingColOutput"),
-            render: (_value, row: CatalogItem) =>
-              priceByRef.get(row.ref)?.output_cny_per_1m || "—",
-          },
-          {
-            title: t("promos.colStatus"),
-            dataIndex: "priced",
-            render: (priced: boolean | undefined) =>
-              priced ? (
-                <Tag color="success">{t("promos.pricingPriced")}</Tag>
-              ) : (
-                <Tag color="warning">{t("promos.pricingUnpriced")}</Tag>
-              ),
-          },
-          {
-            title: t("common.actions"),
-            render: (_value, row: CatalogItem) => (
-              <Button
-                type="link"
-                onClick={() => {
-                  setPriceTarget(row);
-                  setPriceOpen(true);
-                }}
-              >
-                {t("promos.pricingEdit")}
-              </Button>
-            ),
-          },
-        ]}
-      />
     </div>
   );
 
@@ -1394,18 +976,21 @@ export default function AdminPromosPage() {
     </div>
   );
 
-  const body =
-    activeTab === "reconcile"
-      ? reconcilePanel
-      : activeTab === "pricing"
-      ? pricingPanel
-      : activeTab === "sms"
-      ? smsPanel
-      : campaignsPanel;
+  if (isAdmin && searchParams.get("tab") === "pricing")
+    return <Navigate replace to="/admin/pricing" />;
 
-  const existingPrice = priceTarget
-    ? priceByRef.get(priceTarget.ref)
-    : undefined;
+  if (isAdmin && searchParams.get("tab") === "reconcile")
+    return (
+      <Navigate
+        replace
+        to={
+          "/admin/billing?tab=reconcile&scope=campaigns" +
+          (selected ? "&campaign_id=" + selected : "")
+        }
+      />
+    );
+
+  const body = activeTab === "sms" ? smsPanel : campaignsPanel;
 
   return (
     <PageShell.Tabbed
@@ -1889,87 +1474,6 @@ export default function AdminPromosPage() {
             </Button>
             <Button htmlType="submit" danger type="primary">
               {t("promos.revoke")}
-            </Button>
-          </Space>
-        </Form>
-      </Modal>
-      <Modal
-        title={t("promos.pricingEdit")}
-        open={priceOpen}
-        onCancel={() => setPriceOpen(false)}
-        footer={null}
-        destroyOnClose
-      >
-        <Form
-          layout="vertical"
-          initialValues={{
-            model_ref: priceTarget?.ref ?? "",
-            input_cny_per_1m: existingPrice?.input_cny_per_1m ?? "",
-            output_cny_per_1m: existingPrice?.output_cny_per_1m ?? "",
-            cache_read_cny_per_1m: existingPrice?.cache_read_cny_per_1m ?? "0",
-            cache_write_cny_per_1m:
-              existingPrice?.cache_write_cny_per_1m ?? "0",
-          }}
-          onFinish={(values: {
-            model_ref: string;
-            input_cny_per_1m: string;
-            output_cny_per_1m: string;
-            cache_read_cny_per_1m: string;
-            cache_write_cny_per_1m: string;
-          }) => {
-            void request("/admin/pricing", {
-              method: "PUT",
-              body: JSON.stringify(values),
-            })
-              .then(async () => {
-                setPriceOpen(false);
-                message.success(t("common.saveSuccess"));
-                await loadPricing();
-              })
-              .catch((exc: unknown) => fail(exc, t("common.saveFailed")));
-          }}
-        >
-          <Form.Item
-            name="model_ref"
-            label={t("promos.pricingRef")}
-            rules={[{ required: true }]}
-          >
-            <Input />
-          </Form.Item>
-          <Form.Item
-            name="input_cny_per_1m"
-            label={t("promos.pricingInput")}
-            rules={[{ required: true }]}
-          >
-            <Input />
-          </Form.Item>
-          <Form.Item
-            name="output_cny_per_1m"
-            label={t("promos.pricingOutput")}
-            rules={[{ required: true }]}
-          >
-            <Input />
-          </Form.Item>
-          <Form.Item
-            name="cache_read_cny_per_1m"
-            label={t("promos.pricingCacheRead")}
-            rules={[{ required: true }]}
-          >
-            <Input />
-          </Form.Item>
-          <Form.Item
-            name="cache_write_cny_per_1m"
-            label={t("promos.pricingCacheWrite")}
-            rules={[{ required: true }]}
-          >
-            <Input />
-          </Form.Item>
-          <Space>
-            <Button onClick={() => setPriceOpen(false)}>
-              {t("common.cancel")}
-            </Button>
-            <Button htmlType="submit" type="primary">
-              {t("promos.pricingSave")}
             </Button>
           </Space>
         </Form>

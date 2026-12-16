@@ -13,6 +13,7 @@ from octop.infra.credits.holds import period_start
 from octop.infra.credits.recharge import RechargeService, order_no
 from octop.infra.db.pool import DatabasePool
 from octop.infra.db.repos._base import now_ts
+from octop.infra.db.repos.credit_usage import is_event_account
 from octop.infra.errors import ErrorCode, MossworkError
 from octop.infra.identity.phone_auth import normalize_phone
 
@@ -52,7 +53,7 @@ def import_recharges(
             try:
                 uid = int(row.get("user_id") or 0)
                 user = conn.execute(
-                    "SELECT id FROM users WHERE id=? OR phone=?",
+                    "SELECT id, role, promo_registered FROM users WHERE id=? OR phone=?",
                     (uid, normalize_phone(row.get("phone")) if not uid else None),
                 ).fetchone()
                 principal = cny_to_micro(row.get("principal_cny") or "")
@@ -60,6 +61,7 @@ def import_recharges(
                 days = int(row.get("bonus_valid_days") or 365)
                 if (
                     not user
+                    or not is_event_account(user["role"], bool(user["promo_registered"]))
                     or not ref
                     or principal <= 0
                     or bonus < 0

@@ -32,6 +32,7 @@ from octop.infra.credits.billing import (
     wallet_summary,
 )
 from octop.infra.db.repos._base import now_ts
+from octop.infra.db.repos.credit_usage import is_event_account
 from octop.infra.errors import ErrorCode, MossworkError
 from octop.infra.identity.phone_auth import normalize_phone
 from octop.infra.payments import MOCK_CHANNELS, mock_enabled, mock_secret, record_mock_channel_paid
@@ -41,7 +42,13 @@ from octop.infra.users.identity import User
 from octop.infra.users.model_access import ModelAccess
 from octop.infra.users.permissions import user_has_permission
 
-router = APIRouter()
+
+def require_event_wallet(user: User = Depends(current_user)) -> None:
+    if not is_event_account(user.role, getattr(user, "promo_registered", False)):
+        raise MossworkError(ErrorCode.FORBIDDEN, "event wallet required", status=403)
+
+
+router = APIRouter(dependencies=[Depends(require_event_wallet)])
 admin_router = APIRouter()
 
 
@@ -223,6 +230,9 @@ async def get_pricing(
         {**model, "priced": str(model.get("ref") or "") in priced}
         for model in ModelAccess(server.services).catalog()
     ]
+    if not user_has_permission(_user, "billing.pricing"):
+        # The campaign picker needs availability, never the upstream costs.
+        return {"catalog": catalog, "items": []}
     return {"items": items, "catalog": catalog}
 
 

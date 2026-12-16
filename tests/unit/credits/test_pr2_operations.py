@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from fastapi import Request
 from tests.support.legacy_recharge import legacy_mock_order
 
 from octop.infra.credits.billing import fefo_debit, wallet_summary
@@ -51,16 +52,19 @@ def ops_db(request: Any, tmp_path: Path) -> Any:
 
 def test_batch_dry_run_review_and_replay(ops_db: Any) -> None:
     db, creator, reviewer = ops_db
-    text = f"user_id,principal_cny,bonus_cny,payment_ref\n{creator},13.50,1.5,batch-ref\n"
+    payer = UserRepo(db).create(username="recipient", role="external_event_user")
+    text = f"user_id,principal_cny,bonus_cny,payment_ref\n{payer},13.50,1.5,batch-ref\n"
+    staff_csv = text.replace(f"{payer},13.50", f"{creator},13.50")
+    assert not import_recharges(db, staff_csv, "staff", creator, dry_run=True)["valid"]
     assert import_recharges(db, text, "B1", creator, dry_run=True)["valid"]
     result = import_recharges(db, text, "B1", creator, dry_run=False)
     assert import_recharges(db, text, "B1", creator, dry_run=False) == result
-    assert wallet_summary(db, creator)["available_micro_cny"] == 0
+    assert wallet_summary(db, payer)["available_micro_cny"] == 0
     with pytest.raises(MossworkError):
         approve_batch(db, result["approval_id"], creator)
     for _ in range(2):
         assert approve_batch(db, result["approval_id"], reviewer)["status"] == "approved"
-    assert wallet_summary(db, creator)["available_micro_cny"] == 15_000_000
+    assert wallet_summary(db, payer)["available_micro_cny"] == 15_000_000
 
 
 def test_payment_channels_and_month_lock(ops_db: Any, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -311,7 +315,8 @@ def test_five_processes_share_one_prepaid_balance(ops_db: Any) -> None:
     from octop.infra.credits.billing import manual_adjust
     from octop.infra.db.repos.user_policies import UserPolicyRepo
 
-    db, user, _ = ops_db
+    db, _, _ = ops_db
+    user = UserRepo(db).create(username="concurrent", role="external_event_user")
     UserPolicyRepo(db).set(user, "credit_billing", "1")
     manual_adjust(
         db,
@@ -362,9 +367,10 @@ def test_operator_order_references_and_invoice_response(ops_db: Any) -> None:
     from octop.infra.users.identity import User
 
     db, creator, reviewer = ops_db
+    payer = UserRepo(db).create(username="payer", role="external_event_user")
     service = RechargeService(db)
     order = service.create_offline(
-        user_id=creator,
+        user_id=payer,
         principal_micro=12_340_000,
         paid_micro=12_340_000,
         method="bank_transfer",
@@ -383,8 +389,30 @@ def test_operator_order_references_and_invoice_response(ops_db: Any) -> None:
         services=SimpleNamespace(db=db, secret_repo=None, config=MossworkConfig())
     )
     actor = User(creator, "operator", "admin", None)
-    app.dependency_overrides[current_user] = lambda: actor
+
+    def logged_in(request: Request) -> User:
+        if request.url.path.startswith("/api/credits/"):
+            return User(payer, "payer", "external_event_user", None)
+        return actor
+
+    app.dependency_overrides[current_user] = logged_in
     with TestClient(app) as client:
+        assert client.get("/api/admin/wallets?q=operator").json()["items"] == []
+        assert client.get("/api/admin/wallets?q=pay").json()["items"][0]["user_id"] == payer
+        blocked = client.post(
+            "/api/admin/recharge-orders",
+            json={
+                "user_id": creator,
+                "principal_cny": "10",
+                "paid_cny": "10",
+                "method": "bank_transfer",
+                "payment_ref": "not-eligible",
+                "payer_name": "staff",
+                "proof_file_ids": ["proof"],
+                "idempotency_key": "not-eligible",
+            },
+        )
+        assert blocked.status_code == 403
         for path in (
             "/api/credits/statements?month=2026-13",
             "/api/admin/finance/summary?month=2026-00",
@@ -470,7 +498,7 @@ def test_operator_order_references_and_invoice_response(ops_db: Any) -> None:
             ).status_code
             == 404
         )
-        assert wallet_summary(db, creator)["available_micro_cny"] == 0
+        assert wallet_summary(db, payer)["available_micro_cny"] == 0
 
 
 def test_locked_workbook_and_cost_are_stable(ops_db: Any) -> None:
@@ -478,7 +506,8 @@ def test_locked_workbook_and_cost_are_stable(ops_db: Any) -> None:
     from octop.infra.credits.finance import export_month, month_report
     from octop.infra.credits.holds import place_hold, settle_hold
 
-    db, uid, actor = ops_db
+    db, _, actor = ops_db
+    uid = UserRepo(db).create(username="holder", role="external_event_user")
     start, end = shanghai_month_bounds("2026-01")
     with db.transaction() as c:
         c.execute(
@@ -659,3 +688,126 @@ def test_red_invoice_is_one_per_refund(ops_db: Any) -> None:
     with pytest.raises(MossworkError):
         register_red_invoice(db, refund["id"], "other", reviewer)
     assert service.list_refunds()[0]["red_reference"] == "red"
+
+
+def test_campaign_pricing_and_enterprise_quota_are_independent(ops_db: Any) -> None:
+    from types import SimpleNamespace
+
+    from octop.infra.credits.billing import upsert_pricing
+    from octop.infra.credits.guards import begin_billed_stream
+    from octop.infra.credits.holds import settle_hold
+    from octop.infra.db.repos.usage import UsageRepo
+    from octop.infra.db.repos.user_policies import UserPolicyRepo
+    from octop.infra.promos.service import PromoService
+    from octop.infra.users.model_access import ModelAccess
+    from octop.infra.users.resource_policy import assert_token_quota_available
+
+    db, admin, _ = ops_db
+    users = UserRepo(db)
+    policies = UserPolicyRepo(db)
+    access = ModelAccess(SimpleNamespace(db=db, user_repo=users, user_policy_repo=policies))
+    employee = users.create(username="employee", role="user")
+    policies.set(
+        employee, "model_access", json.dumps({"model_refs": ["demo/free"], "revision": "1"})
+    )
+    policies.set(employee, "credit_billing", "1")
+    assert access.filter_refs(employee, ["demo/free", "demo/m"]) == ["demo/free"]
+    assert begin_billed_stream(db, employee, "demo/free") is None
+    opts = {
+        "input_micro": 1_000_000,
+        "cache_read_micro": 5_000,
+        "cache_write_micro": 50_000,
+        "output_micro": 2_000_000,
+        "actor_id": admin,
+    }
+    upsert_pricing(db, model_ref="demo/m", effective_from=1, enabled=True, **opts)
+    upsert_pricing(db, model_ref="demo/other", effective_from=1, enabled=True, **opts)
+    events = PromoService(db)
+    campaign = events.create_campaign(
+        admin,
+        {
+            "name": "Event",
+            "slug": "pricing",
+            "amount_micro_cny": 2_000_000,
+            "status": "active",
+            "grant_model_refs": ["demo/m"],
+            "auto_redeem_on_claim": True,
+        },
+    )
+    events.issue_batch(campaign["id"], count=1, batch_no="prices", actor_id=admin, code_prefix="PR")
+    qr = events.export_rows(campaign["id"], "prices")[0]["qr_token"]
+    claim = events.claim(qr_token=qr, phone="13800001902", display_name=None)
+    uid = claim["user_id"]
+    with db.transaction() as conn:
+        conn.execute("DELETE FROM user_policies WHERE user_id=? AND name='credit_billing'", (uid,))
+    assert access.filter_refs(uid, ["demo/m", "demo/free", "demo/other", "plugin:image"]) == [
+        "demo/m"
+    ]
+    policies.set(uid, "token_quota", "0")
+    assert_token_quota_available(policies, UsageRepo(db), uid)
+    hold = begin_billed_stream(db, uid, "demo/m", max_output_tokens=100000)
+    assert hold and wallet_summary(db, uid)["reserved_micro_cny"] == 200000
+    assert (
+        settle_hold(
+            db,
+            hold,
+            {
+                "uncached_input_tokens": 10000,
+                "cache_read_tokens": 20000,
+                "cache_write_tokens": 30000,
+                "output_tokens": 40000,
+            },
+        )
+        == 91600
+    )
+    assert wallet_summary(db, uid)["available_micro_cny"] == 1908400
+    upsert_pricing(db, model_ref="demo/m", effective_from=2, enabled=False, **opts)
+    assert access.filter_refs(uid, ["demo/m"]) == []
+    with pytest.raises(MossworkError):
+        begin_billed_stream(db, uid, "demo/m")
+    assert access.filter_refs(employee, ["demo/free"]) == ["demo/free"]
+
+
+def test_wallet_is_event_only_even_with_legacy_policy(ops_db: Any) -> None:
+    from types import SimpleNamespace
+
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from octop.api.app import _install_exception_handlers
+    from octop.api.deps import current_user, get_server
+    from octop.api.routers import event_credits
+    from octop.infra.users.identity import User
+
+    db, admin, _ = ops_db
+    staff = UserRepo(db).create(username="enterprise", role="user")
+    app = FastAPI()
+    _install_exception_handlers(app)
+    app.include_router(event_credits.router, prefix="/api/credits")
+    app.dependency_overrides[get_server] = lambda: SimpleNamespace(services=SimpleNamespace(db=db))
+    actor = User(staff, "enterprise", "user", None)
+    app.dependency_overrides[current_user] = lambda: actor
+    with TestClient(app) as client:
+        for account in (
+            User(staff, "enterprise", "user", None),
+            User(admin, "operator", "admin", None),
+        ):
+            actor = account
+            for method, path in [
+                ("GET", "summary"),
+                ("GET", "ledger"),
+                ("GET", "recharge-options"),
+                ("POST", "recharge-orders"),
+                ("POST", "cards/redeem"),
+                ("POST", "redeem"),
+                ("GET", "statements"),
+                ("POST", "invoices"),
+                ("GET", "notifications"),
+                ("PUT", "preferences"),
+            ]:
+                assert client.request(method, "/api/credits/" + path).status_code == 403
+        with db.transaction() as conn:
+            conn.execute("UPDATE users SET promo_registered=1 WHERE id=?", (staff,))
+        actor = User(staff, "enterprise", "user", None, promo_registered=True)
+        response = client.get("/api/credits/summary")
+        assert response.status_code == 200 and response.json()["billing_enabled"]
