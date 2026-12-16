@@ -298,8 +298,8 @@ class CredentialTemplateRepo:
             )
         counts["requests"] = int(
             conn.execute(
-                "SELECT count(*) AS n FROM credential_requests WHERE template_id=? AND closed=0 AND status='pending' AND expires_at>? AND consumer_id NOT LIKE 'mcp:%'",
-                (key, now),
+                "SELECT count(*) AS n FROM credential_requests WHERE template_id=? AND closed=0 AND status='pending' AND expires_at>? AND consumer_id NOT LIKE ?",
+                (key, now, "mcp:%"),
             ).fetchone()["n"]
         )
         return {name: n for name, n in counts.items() if n}

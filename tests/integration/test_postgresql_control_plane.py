@@ -109,6 +109,51 @@ def test_pg_migrate_and_user_roundtrip(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @requires_postgresql
 @pytest.mark.postgresql
+def test_pg_credential_template_dependency_counts() -> None:
+    from octop.infra.db.migrate import run_migrations
+    from octop.infra.db.pool import PostgresPool
+    from octop.infra.db.repos._base import now_ts
+    from octop.infra.db.repos.credentials import CredentialTemplateRepo
+
+    pool = PostgresPool(_conninfo())
+    try:
+        _reset_public_schema(pool)
+        run_migrations(pool)
+        template_id = f"pg-credential-template-{uuid.uuid4().hex}"
+        now = now_ts()
+        with pool.transaction() as conn:
+            for request_id, consumer_id in (
+                ("request-normal", "orders"),
+                ("request-mcp", "mcp:orders"),
+            ):
+                conn.execute(
+                    "INSERT INTO credential_requests "
+                    "(request_id,user_id,agent_id,thread_id,scope_key,call_id,consumer_id,"
+                    "requirement_id,template_id,template_version,digest,expires_at) "
+                    "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (
+                        request_id,
+                        1,
+                        "agent",
+                        "thread",
+                        "",
+                        request_id,
+                        consumer_id,
+                        "requirement",
+                        template_id,
+                        1,
+                        "digest",
+                        now + 3600,
+                    ),
+                )
+
+        assert CredentialTemplateRepo(pool).dependencies(template_id) == {"requests": 1}
+    finally:
+        pool.close()
+
+
+@requires_postgresql
+@pytest.mark.postgresql
 def test_pg_control_plane_repo_smoke() -> None:
     """Exercise the main control-plane repos on a live PG schema."""
     from octop.infra.db.migrate import run_migrations
