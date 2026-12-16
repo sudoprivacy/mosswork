@@ -2200,6 +2200,9 @@ def _run_migrations(db: DatabasePool) -> None:
         )
         if version <= current and not replay_vault:
             continue
+        if version == 46 and not _table_exists(db, "retained_session_projections"):
+            _ensure_canonical_product_projection_schema(db)
+            _ensure_retained_session_projection_schema(db)
         # v18 touches optional ``user_invites``; use the idempotent helper for both
         # dialects so restores from pre-invite physical schemas do not fail.
         if version == 35 and current < 35:

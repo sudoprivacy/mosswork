@@ -1,6 +1,6 @@
 import { Dropdown, Select, Spin } from "antd";
 import type { DefaultOptionType } from "antd/es/select";
-import type { MenuProps } from "antd";
+import type { MenuProps, SelectProps } from "antd";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { ChevronDown } from "lucide-react";
@@ -29,6 +29,17 @@ interface AgentSelectorProps {
    * expert-only.
    */
   showTeams?: boolean;
+}
+
+export function AgentPickerSelect(props: SelectProps<string>) {
+  return (
+    <Select
+      className={styles.select}
+      listHeight={360}
+      popupMatchSelectWidth={320}
+      {...props}
+    />
+  );
 }
 
 function agentAccent(agent: MossworkAgent): string {
@@ -387,8 +398,7 @@ export default function AgentSelector({
             </div>
           ) : null
         ) : (
-          <Select
-            className={styles.select}
+          <AgentPickerSelect
             value={
               currentId &&
               selectable.some((agent) => agent.agent_id === currentId)
@@ -397,8 +407,6 @@ export default function AgentSelector({
             }
             placeholder={heading}
             onChange={(id) => setActiveAgent(id)}
-            listHeight={360}
-            popupMatchSelectWidth={320}
             optionLabelProp="label"
             options={selectOptions}
             optionRender={(opt) => {

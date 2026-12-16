@@ -1,11 +1,8 @@
-"""Check a published execution through the existing owner-authenticated cohost RPC.
-
-This adapter consumes one already resolved connection and native execution proof.
-It does not mint credentials, create sessions or implement the ACP transport.
-"""
+"""Prepare and check owner-bound executions through the existing cohost RPCs."""
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 from collections.abc import Awaitable, Callable
@@ -90,22 +87,114 @@ class _Session(BaseModel):
     session_endpoint: _Endpoint
 
 
+class _StartedSession(BaseModel):
+    model_config = ConfigDict(strict=True, extra="ignore")
+
+    session_id: str = Field(min_length=1)
+    session_endpoint: _Endpoint
+    workspace_path: str = Field(min_length=1)
+    durable_session_id: str | None = None
+
+
 def _invalid_constant(_value: str) -> None:
     raise ValueError("Non-JSON constant in native response")
 
 
-def _session_response(raw: str) -> _Session:
+def _response(raw: str) -> object:
     body = json.loads(raw, parse_constant=_invalid_constant)
     if isinstance(body, dict):
         if "error" in body:
             raise HostUnavailable("Native execution lookup failed")
         if "result" in body:
             body = body["result"]
-    return _Session.model_validate(body)
+    return body
 
 
 ExecutionProof = Callable[[PublishedCohostExecution], Awaitable[None]]
 AdmissionCheck = Callable[[HostBinding, PublishedCohostExecution], Awaitable[None]]
+
+
+class ManagedResumeUnconfirmed(HostUnavailable):
+    """A resume may have allocated a child. Its owner must reconcile custody."""
+
+    def __init__(self, execution: PublishedCohostExecution | None) -> None:
+        super().__init__("Original managed resume could not be confirmed")
+        self.execution = execution
+
+
+class ManagedResumeCancelled(asyncio.CancelledError):
+    """Keep the original allocation evidence when the caller is cancelled."""
+
+    def __init__(self, execution: PublishedCohostExecution | None) -> None:
+        super().__init__("Original managed resume was interrupted")
+        self.execution = execution
+
+
+async def prepare_managed_resume(
+    binding: HostBinding,
+    connection: OwnerAuthenticatedNexusConnection,
+    *,
+    model: str,
+    authorize_start: Callable[[HostBinding], Awaitable[None]],
+    assert_current_execution: ExecutionProof,
+    assert_admission: AdmissionCheck,
+) -> CohostRuntimeHost:
+    """Prepare one fixed-profile child for the original durable conversation.
+
+    The caller owns the delegated connection and serializes allocation for the
+    conversation. Its start assertion checks current authority and confirms prior
+    writer retirement. The SDK rechecks the actual grant before dispatch. On an
+    uncertain result, the owner must reconcile the original request before trying
+    again. This function does not retry, send ACP, or stop a live execution.
+    """
+    _required_strings(model)
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", binding.native.durable_session_id):
+        raise ValueError("Require the original durable session ID")
+    await _require_completion(authorize_start(binding))
+    try:
+        raw = await connection.call(
+            "managed_agent.start_session_v1",
+            json.dumps(
+                {
+                    "agent_id": binding.native.agent_id,
+                    "model": model,
+                    "managed_child": True,
+                    "resume_session_id": binding.native.durable_session_id,
+                }
+            ),
+            "",
+        )
+    except asyncio.CancelledError:
+        raise ManagedResumeCancelled(None) from None
+    execution = None
+    try:
+        started = _StartedSession.model_validate(_response(raw))
+        endpoint = started.session_endpoint
+        execution = PublishedCohostExecution(
+            started.session_id,
+            CohostSessionEndpoint(
+                endpoint.channel_id, endpoint.agent, endpoint.controller, endpoint.transcript
+            ),
+            started.workspace_path,
+        )
+        if started.durable_session_id is not None or endpoint.agent != binding.native.agent_id:
+            raise HostUnavailable("Managed resume returned an unexpected channel")
+        host = CohostRuntimeHost(
+            binding,
+            execution,
+            connection,
+            assert_current_execution=assert_current_execution,
+            assert_admission=assert_admission,
+        )
+        await host._check_admission(binding, load_state="prepared")
+    except asyncio.CancelledError:
+        raise ManagedResumeCancelled(execution) from None
+    except Exception:
+        raise ManagedResumeUnconfirmed(execution) from None
+    return host
+
+
+_LoadState = Literal["established", "prepared", "prepared_or_established"]
 
 
 class CohostRuntimeHost(NativeHostPort):
@@ -134,10 +223,14 @@ class CohostRuntimeHost(NativeHostPort):
         self._assert_current_execution = assert_current_execution
         self._assert_admission = assert_admission
 
-    async def check_current(self, binding: HostBinding) -> None:
-        await self._check_current(binding, preparing_load=False)
+    @property
+    def execution(self) -> PublishedCohostExecution:
+        return self._execution
 
-    async def _check_current(self, binding: HostBinding, *, preparing_load: bool) -> None:
+    async def check_current(self, binding: HostBinding) -> None:
+        await self._check_current(binding, load_state="established")
+
+    async def _check_current(self, binding: HostBinding, *, load_state: _LoadState) -> None:
         if binding != self._binding:
             raise PermissionError("Execution does not belong to this host binding")
         try:
@@ -147,7 +240,7 @@ class CohostRuntimeHost(NativeHostPort):
                 json.dumps({"session_id": self._execution.process_id}),
                 "",
             )
-            snapshot = _session_response(raw)
+            snapshot = _Session.model_validate(_response(raw))
             if (
                 snapshot.owner_id != binding.native.owner_id
                 or snapshot.agent_id != binding.native.agent_id
@@ -156,11 +249,12 @@ class CohostRuntimeHost(NativeHostPort):
             expected = self._execution.endpoint
             endpoint = snapshot.session_endpoint
             active = (
-                snapshot.durable_session_id == binding.native.durable_session_id
+                load_state != "prepared"
+                and snapshot.durable_session_id == binding.native.durable_session_id
                 and snapshot.state in {"ready", "busy", "awaiting_input"}
             )
             prepared = (
-                preparing_load
+                load_state != "established"
                 and snapshot.state == "warming_up"
                 and snapshot.durable_session_id is None
                 and snapshot.prepared_resume_session_id == binding.native.durable_session_id
@@ -184,22 +278,22 @@ class CohostRuntimeHost(NativeHostPort):
             raise HostUnavailable("Current cohost execution is unavailable") from None
 
     async def check_admission(self, binding: HostBinding) -> None:
-        await self._check_admission(binding, preparing_load=False)
+        await self._check_admission(binding, load_state="established")
 
     async def check_prepared_session_load(
         self, binding: HostBinding, *, admit: bool = False
     ) -> None:
         if admit:
-            await self._check_admission(binding, preparing_load=True)
+            await self._check_admission(binding, load_state="prepared_or_established")
         else:
-            await self._check_current(binding, preparing_load=True)
+            await self._check_current(binding, load_state="prepared_or_established")
 
-    async def _check_admission(self, binding: HostBinding, *, preparing_load: bool) -> None:
-        await self._check_current(binding, preparing_load=preparing_load)
+    async def _check_admission(self, binding: HostBinding, *, load_state: _LoadState) -> None:
+        await self._check_current(binding, load_state=load_state)
         try:
             await _require_completion(self._assert_admission(binding, self._execution))
         except PermissionError:
             raise PermissionError("Current cohost admission denied") from None
         except Exception:
             raise HostUnavailable("Current cohost admission is unavailable") from None
-        await self._check_current(binding, preparing_load=preparing_load)
+        await self._check_current(binding, load_state=load_state)

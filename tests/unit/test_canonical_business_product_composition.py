@@ -13,6 +13,7 @@ from starlette.requests import Request
 from octop.api.app import build_app
 from octop.api.common.canonical_identity import canonical_authenticated_request
 from octop.config import MossworkConfig
+from octop.infra.db.migrate import run_migrations
 from octop.infra.db.repos.agents import AgentRepo
 from octop.infra.db.repos.execution import ExecutionRepo
 from octop.infra.db.repos.retained_cohost import RetainedCohostBindingRepo
@@ -27,6 +28,7 @@ from octop.infra.db.repos.users import UserRepo
 from octop.infra.db.services import build_shared_services
 from octop.infra.errors import MossworkError
 from octop.infra.execution.admission import CanonicalRunAdmissions
+from octop.infra.execution.dashboard_authority import DashboardChatAuthority
 from octop.infra.execution.selection import ProductCohostSelections
 from octop.infra.identity.composition import build_canonical_business
 from octop.infra.native_host.authority import RetainedCohostAuthority
@@ -35,6 +37,7 @@ from octop.infra.native_host.sudograph import RegisteredSudographPorts
 from octop.infra.server import MossworkServer
 from octop.infra.sudograph.client import SudographClient
 from octop.infra.sudograph.protocol import ModelBinding, SudographError
+from octop.infra.users.expert_access import ExpertAccess
 from tests.unit.identity.test_canonical_business_composition import environment as environment
 from tests.unit.identity.test_canonical_business_composition import legacy_db as legacy_db
 from tests.unit.identity.test_canonical_business_composition import product as product
@@ -195,6 +198,24 @@ async def queued_original(application, environment):
     )
 
 
+@pytest.mark.parametrize("watermark", [39, 45])
+async def test_upgrade_retains_native_agent_route(application, environment, watermark):
+    existing = await retained_original(application, environment)
+    repo = AgentRepo(environment.product)
+    repo.create(agent_id="local", user_id=existing.user, name="Local expert")
+    with environment.product.transaction() as conn:
+        conn.execute("DROP TABLE managed_agent_placements")
+        conn.execute("UPDATE _schema_version SET version = ?", (watermark,))
+
+    run_migrations(environment.product)
+    run_migrations(environment.product)
+
+    assert repo.managed_agent_ids() == {existing.selection.agent_id}
+    assert (
+        await existing.selections.current(existing.principal.identity.snapshot, existing.selection)
+    ).durable_session_id == "original_native_history"
+
+
 async def test_employee_discovers_only_current_original_conversations(application, environment):
     existing = await queued_original(application, environment)
     server = application.state.mosswork_server
@@ -212,7 +233,13 @@ async def test_employee_discovers_only_current_original_conversations(applicatio
         backend=backend, runtime_inputs=SimpleNamespace(selections=existing.selections)
     )
     server.app_runtime = SimpleNamespace(
-        user_manager=None, agent_registry=SimpleNamespace(_managed_backend=backend)
+        user_manager=None,
+        agent_registry=SimpleNamespace(
+            _managed_backend=backend,
+            assert_chat_current=observe,
+            uses_managed_backend_for=lambda _: True,
+            has_local_chat_authority=False,
+        ),
     )
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=application), base_url="http://test"
@@ -225,6 +252,7 @@ async def test_employee_discovers_only_current_original_conversations(applicatio
         assert result.json() == [
             {
                 "agent_id": existing.selection.agent_id,
+                "agent_name": "Original",
                 "thread_id": existing.selection.thread_id,
                 "title": "Original",
             }
@@ -233,6 +261,86 @@ async def test_employee_discovers_only_current_original_conversations(applicatio
         assert (await client.get(url, headers=headers)).json() == []
         server.app_runtime.agent_registry._managed_backend = None
         assert (await client.get(url, headers=headers)).status_code == 503
+
+
+async def test_directory_and_local_chat_share_current_product_assignment(application, environment):
+    existing = await retained_original(application, environment)
+    server = application.state.mosswork_server
+    repos = server.services.repos
+    admin = repos.user_repo.create(username="assignment-admin", role="admin")
+    repos.agent_repo.create(agent_id="source", user_id=admin, name="Assignment source")
+    access = ExpertAccess(repos)
+    access.configure_source(admin, admin, 0)
+    access.save(admin, existing.user, ["source"], "assigned_only", 0, 1)
+    local_id = access.repo.reserve(existing.user, "source")["instance_agent_id"]
+    repos.agent_repo.create(agent_id=local_id, user_id=existing.user, name="Local Agent")
+    access.repo.finish_instance(local_id, ready=True)
+    for thread_id, agent_id, user_id in (
+        ("local-thread", local_id, existing.user),
+        ("foreign-thread", local_id, admin),
+        ("native-unbound-thread", existing.selection.agent_id, existing.user),
+    ):
+        repos.thread_repo.insert(
+            thread_id=thread_id,
+            agent_id=agent_id,
+            user_id=user_id,
+            channel_type="dashboard",
+            session_key=thread_id,
+            title=thread_id,
+        )
+
+    authority = DashboardChatAuthority(repos)
+    native_id = existing.selection.agent_id
+
+    async def observe(agent, thread, *, admission, operation):
+        assert operation == "observe"
+        await admission.revalidate()
+        if agent == native_id:
+            assert thread == existing.selection.thread_id
+        else:
+            await authority(agent, thread, admission=admission, operation=operation)
+        await admission.revalidate()
+
+    backend = SimpleNamespace(assert_chat_current=observe)
+    server.canonical = SimpleNamespace(
+        backend=backend, runtime_inputs=SimpleNamespace(selections=existing.selections)
+    )
+    server.app_runtime = SimpleNamespace(
+        user_manager=None,
+        agent_registry=SimpleNamespace(
+            _managed_backend=backend,
+            assert_chat_current=observe,
+            uses_managed_backend_for=lambda agent: agent == native_id,
+            has_local_chat_authority=True,
+        ),
+    )
+    headers = {"Authorization": "Bearer " + existing.pair["access_token"]}
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=application), base_url="http://test"
+    ) as client:
+        url = "/api/identity/conversations"
+        answers = (await client.get(url, headers=headers)).json()
+        assert {(item["agent_name"], item["thread_id"]) for item in answers} == {
+            ("Original", existing.selection.thread_id),
+            ("Local Agent", "local-thread"),
+        }
+        for operation in ("submit", "observe", "cancel"):
+            await authority(
+                local_id, "local-thread", admission=existing.principal, operation=operation
+            )
+            with pytest.raises(MossworkError) as foreign:
+                await authority(
+                    local_id, "foreign-thread", admission=existing.principal, operation=operation
+                )
+            assert foreign.value.status == 403
+        access.save(admin, existing.user, [], "assigned_only", 1, 1)
+        answers = (await client.get(url, headers=headers)).json()
+        assert [item["thread_id"] for item in answers] == [existing.selection.thread_id]
+        with pytest.raises(MossworkError) as withdrawn:
+            await authority(
+                local_id, "local-thread", admission=existing.principal, operation="submit"
+            )
+        assert withdrawn.value.status == 403
 
 
 @pytest.mark.parametrize("change", [None, "revoked_before_claim", "original_rebind"])

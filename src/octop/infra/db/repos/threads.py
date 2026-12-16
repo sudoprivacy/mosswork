@@ -92,6 +92,30 @@ class ThreadRow:
         )
 
 
+@dataclass(frozen=True, slots=True)
+class ChatReference:
+    agent_id: str
+    agent_name: str
+    thread_id: str
+    title: str
+
+    @classmethod
+    def from_row(cls, row: DbRow) -> ChatReference:
+        return cls(row["agent_id"], row["agent_name"], row["thread_id"], row["title"])
+
+
+_LOCAL_DASHBOARD_THREADS = """
+    FROM threads t JOIN agents a ON a.agent_id = t.agent_id AND a.user_id = t.user_id
+    WHERE t.user_id = ? AND t.channel_type = 'dashboard'
+      AND NOT EXISTS (
+          SELECT 1 FROM managed_agent_placements m WHERE m.agent_row_id = a.id
+      )
+      AND NOT EXISTS (
+          SELECT 1 FROM retained_session_projections p WHERE p.thread_id = t.thread_id
+      )
+"""
+
+
 def clip_thread_title(title: str, *, max_len: int = 40) -> str:
     """Bound stored thread titles; longer names end with an ellipsis.
 
@@ -224,6 +248,31 @@ class ThreadRepo:
                 (agent_id, user_id, limit),
             ).fetchall()
         return map_rows(rows, ThreadRow)
+
+    def local_dashboard_threads(self, user_id: int) -> list[ChatReference]:
+        """Find local dashboard candidates owned by this projected member."""
+        with self._db.connect() as conn:
+            rows = conn.execute(
+                """SELECT t.agent_id, a.name AS agent_name, t.thread_id,
+                          COALESCE(NULLIF(t.title, ''), a.name) AS title """
+                + _LOCAL_DASHBOARD_THREADS
+                + " ORDER BY t.last_active DESC, t.thread_id",
+                (user_id,),
+            ).fetchall()
+        return map_rows(rows, ChatReference)
+
+    def local_dashboard_agent_enabled(
+        self, *, user_id: int, agent_id: str, thread_id: str
+    ) -> bool | None:
+        """Return enabled state only for the exact owned local conversation."""
+        with self._db.connect() as conn:
+            row = conn.execute(
+                "SELECT a.enabled "
+                + _LOCAL_DASHBOARD_THREADS
+                + " AND t.agent_id = ? AND t.thread_id = ?",
+                (user_id, agent_id, thread_id),
+            ).fetchone()
+        return bool(row["enabled"]) if row is not None else None
 
     def list_by_session(self, *, session_key: str, limit: int = 50) -> list[ThreadRow]:
         with self._db.connect() as conn:

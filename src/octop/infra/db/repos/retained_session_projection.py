@@ -9,6 +9,7 @@ from octop.infra.db.pool import DatabasePool
 from octop.infra.db.repos._base import DbRow, now_ts
 from octop.infra.db.repos.canonical_identity import CanonicalIdentityProjectionRepo
 from octop.infra.db.repos.retained_cohost import RetainedCohostBinding
+from octop.infra.db.repos.threads import ChatReference
 
 if TYPE_CHECKING:
     from octop.infra.identity.projection import CanonicalLocalUserProjection
@@ -69,11 +70,12 @@ class RetainedSessionProjectionRepo:
         self._db = product_db
         self._identities = CanonicalIdentityProjectionRepo(product_db)
 
-    def for_member(self, member: CanonicalLocalUserProjection) -> list[tuple[str, str, str]]:
+    def for_member(self, member: CanonicalLocalUserProjection) -> list[ChatReference]:
         identity = member.identity
         with self._db.connect() as conn:
             rows = conn.execute(
-                "SELECT p.agent_id, p.thread_id, COALESCE(NULLIF(t.title,''),a.name) AS title "
+                "SELECT p.agent_id, a.name AS agent_name, p.thread_id, "
+                "COALESCE(NULLIF(t.title,''),a.name) AS title "
                 + _JOINS
                 + """ WHERE p.authority_id=? AND q.account_id=? AND p.organization_id=?
                     AND p.owner_id=? AND q.local_user_id=?
@@ -86,7 +88,7 @@ class RetainedSessionProjectionRepo:
                     member.local_user_id,
                 ),
             ).fetchall()
-        return [(row["agent_id"], row["thread_id"], row["title"]) for row in rows]
+        return [ChatReference.from_row(row) for row in rows]
 
     def get(self, authority_id: str, agent_id: str, thread_id: str) -> RetainedSessionProjection:
         with self._db.connect() as conn:

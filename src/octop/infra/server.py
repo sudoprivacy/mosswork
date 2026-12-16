@@ -713,6 +713,9 @@ class MossworkServer:
             expert_catalog=self.expert_catalog,
             plugin_manager=self.plugin_manager,
             managed_backend=self._managed_backend,
+            local_chat_authority=(
+                self.canonical.local_chat_authority if self.canonical is not None else None
+            ),
         )
         registry.runtime_shards = self.runtime_shards
 

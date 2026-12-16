@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING, Protocol
 from moss_gateway.channels.feishu import FeishuChannel
 
 from octop.config import MossworkConfig
-from octop.infra.agents.execution_backend import ManagedExecutionBackend
+from octop.infra.agents.execution_backend import ChatAuthority, ManagedExecutionBackend
 from octop.infra.db.factory import resolve_sqlite_db_path
 from octop.infra.db.pool import SqlitePool
 from octop.infra.db.repos.canonical_identity import CanonicalIdentityProjectionRepo
@@ -24,6 +24,7 @@ from octop.infra.db.repos.retained_review import RetainedHumanReviewDocumentRepo
 from octop.infra.db.repos.retained_session_projection import RetainedSessionProjectionRepo
 from octop.infra.db.services import SharedServices
 from octop.infra.execution.admission import CanonicalRunAdmissions
+from octop.infra.execution.dashboard_authority import DashboardChatAuthority
 from octop.infra.execution.selection import ProductCohostSelections
 from octop.infra.execution.service import ExecutionService
 from octop.infra.gateway.feishu_delivery import FeishuSessionAssertion
@@ -109,6 +110,7 @@ class CanonicalProductConfiguration:
     node: str
     incarnation: str
     capacity: int
+    enable_local_dashboard_chat: bool = False
     login_policy_readiness: CanonicalLoginMethodReadiness | None = None
     platform_login_policy_readiness: CanonicalPlatformLoginMethodReadiness | None = None
     sms_configuration_vault: CanonicalSmsConfigurationVault | None = None
@@ -252,7 +254,13 @@ class CanonicalProductConfiguration:
             else None
         )
         return CanonicalProductServices(
-            business, admissions, execution, inputs, backend, human_review_ports
+            business,
+            admissions,
+            execution,
+            inputs,
+            backend,
+            human_review_ports,
+            DashboardChatAuthority(services.repos) if self.enable_local_dashboard_chat else None,
         )
 
 
@@ -264,3 +272,4 @@ class CanonicalProductServices:
     runtime_inputs: CanonicalRuntimeInputs
     backend: ManagedExecutionBackend
     human_review_ports: CanonicalHumanReviewPorts | None = None
+    local_chat_authority: ChatAuthority | None = None

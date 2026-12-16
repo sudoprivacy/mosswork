@@ -113,7 +113,7 @@ class LocalChannel:
 def worker(directory, repo, graph, run, *, auth=None):
     agent = SimpleNamespace(graph=graph, _invocation=nullcontext)
     registry = SimpleNamespace(
-        uses_managed_backend=False,
+        uses_managed_backend_for=lambda _: False,
         _mosswork_harness_or_none=lambda _: agent,
         get_agent=lambda _: agent,
         get_thread_model=lambda *_: None,

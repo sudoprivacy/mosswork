@@ -503,6 +503,27 @@ before successful boot or after close refuse rather than entering the harness.
 Successful lifecycle assertions complete with `None`; malformed verdicts refuse.
 The local boot flag describes adapter initialization and never caches a grant.
 
+Canonical deployments can enable `enable_local_dashboard_chat` in their
+trusted Product configuration. In that composition an explicit managed
+registration selects the managed backend. Other Agents use the MossWork
+harness with the deployed human's signed `sessions:attach` scope, exact
+Product ownership and current expert assignment. The original all-managed
+mode remains the default.
+
+The canonical account shell groups existing conversations by Agent using
+`GET /api/identity/conversations`. The directory uses the same observation
+authority as the WebSocket. It returns Product names for currently authorized
+sessions. Chat, reconnect, history and cancellation use the selected Agent
+and original thread ID.
+
+Trusted provisioning records the managed registration with its owned expert
+row in one Product transaction. The registration references the immutable
+Agent row ID. Register before starting the dispatcher, which reads the routes
+at startup. The original native session remains in the retained selection
+store. The Product registration carries neither a second native session ID
+nor health, credentials or connection state. An installed managed Agent stays
+on its registered route even if its runtime cannot serve a request.
+
 Canonical chat uses the existing `/api/agents/{agent_id}/chat/ws` route and the
 same execution service and private admission carrier. It requires an existing
 thread and a stable client request key; no native input or replacement session
@@ -721,6 +742,22 @@ precedes configuration and PEM paths; current connection authority is checked
 again after the probe and Ready. This metadata does not establish native Ready
 or grant access to a file. Select the exact PR151 component by digest; the
 same-version PR147/148/150 components cannot substitute for the Read surface.
+
+### Managed child resume and applied egress policy
+
+`prepare_managed_resume` selects the original durable ID through the fixed
+native launch profile on the owner-delegated controller. The caller serializes
+the allocation and verifies current grants and prior writer retirement before
+it prepares a child. The returned host has an authenticated, prepared load
+target. Use its exact endpoint and workspace with the existing mailbox and ACP
+attach adapters. A failed or interrupted preparation retains any acknowledged
+allocation for reconciliation. It cannot authorize another allocation.
+
+`ManagedEgressAdmission` brackets the read of applied runtime policy with
+the current desired-policy reader. The controller checks the configured model
+mount through the same delegated connection. Require `egress.assert` at SDK
+capability negotiation. The desired policy reader and model mount come from
+the trusted deployment, and the native gate remains the effect-time enforcer.
 
 `await sdk.read_file(original_trusted_path)` uses the same owner SDK connection
 and checks current dispatch authority after capacity/lock waits and after I/O.
