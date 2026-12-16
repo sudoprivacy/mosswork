@@ -24,19 +24,33 @@
   }
 }
 
+.messageList,
+.scrollToBottomOverlay {
+  scrollbar-gutter: stable;
+
+  &::-webkit-scrollbar {
+    width: 6px;
+  }
+
+  @media (max-width: 767px) {
+    scrollbar-gutter: auto;
+    scrollbar-width: none;
+
+    &::-webkit-scrollbar {
+      width: 0;
+      display: none;
+    }
+  }
+}
+
 .messageList {
   flex: 1;
   overflow-y: auto;
   padding: 20px 0 24px;
-  scrollbar-gutter: stable;
   /* Disable browser scroll anchoring — fights follow-mode pins while
      thinking/tool rows grow and causes visible up/down jitter. */
   overflow-anchor: none;
 
-  /* Custom scrollbar for visual polish */
-  &::-webkit-scrollbar {
-    width: 6px;
-  }
   &::-webkit-scrollbar-track {
     background: transparent;
   }
@@ -51,57 +65,34 @@
 }
 
 .scrollToBottomBtn {
-  /* Layout: centered, floating above the message list */
-  position: absolute;
-  bottom: 20px;
-  left: 50%;
-  z-index: 20;
-
-  /* Quiet secondary affordance — readable but not competing with messages */
+  grid-column: 3;
+  justify-self: start;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 4px;
-  padding: 6px 12px 6px 10px;
+  width: 32px;
+  height: 32px;
+  padding: 0;
   background: color-mix(
     in srgb,
-    var(--fn-bg-elevated, var(--fn-bg-primary)) 88%,
+    var(--fn-bg-elevated, var(--fn-bg-primary)) 80%,
     transparent
   );
   border: 1px solid var(--fn-border-secondary, var(--fn-card-border-normal));
-  border-radius: 6px;
+  border-radius: 50%;
   color: var(--fn-text-secondary);
-  font-size: 12px;
-  font-weight: 500;
   cursor: pointer;
-  box-shadow: var(--fn-shadow-xs);
-  backdrop-filter: blur(8px);
-  white-space: nowrap;
+  pointer-events: auto;
 
   transition:
     background var(--fn-transition-fast),
     color var(--fn-transition-fast),
-    box-shadow var(--fn-transition-fast),
-    border-color var(--fn-transition-fast),
-    opacity 0.22s ease,
-    transform 0.22s ease,
-    visibility 0.22s;
-
-  opacity: 1;
-  transform: translateX(-50%) translateY(0);
-  visibility: visible;
-  pointer-events: auto;
+    border-color var(--fn-transition-fast);
 
   &:hover {
     background: var(--fn-bg-elevated, var(--fn-bg-primary));
     color: var(--fn-text-primary);
     border-color: var(--fn-border-primary, var(--fn-card-border-normal));
-    box-shadow: var(--fn-shadow-xs);
-    transform: translateX(-50%);
-  }
-
-  &:active {
-    transform: translateX(-50%) translateY(0);
   }
 
   &:focus-visible {
@@ -110,23 +101,8 @@
   }
 }
 
-/* Explicit visible state — entrance from below */
-.scrollToBottomBtnVisible {
-  opacity: 1;
-  transform: translateX(-50%) translateY(0);
-  visibility: visible;
-  pointer-events: auto;
-  animation: scrollBtnEnter 0.24s cubic-bezier(0.34, 1.56, 0.64, 1) both;
-}
-
 .scrollToBottomBtnHasNew {
-  color: var(--fn-color-brand);
-  border-color: color-mix(in srgb, var(--fn-color-brand) 35%, transparent);
-  background: color-mix(
-    in srgb,
-    var(--fn-color-brand) 8%,
-    var(--fn-bg-elevated, var(--fn-bg-primary))
-  );
+  border-color: color-mix(in srgb, var(--fn-color-brand) 30%, transparent);
 
   &:hover {
     color: var(--fn-color-brand);
@@ -134,23 +110,9 @@
   }
 }
 
-/* Hidden state — exits downward, pointer-events disabled to avoid ghost clicks */
 .scrollToBottomBtnHidden {
-  opacity: 0;
-  transform: translateX(-50%) translateY(10px);
   visibility: hidden;
   pointer-events: none;
-}
-
-@keyframes scrollBtnEnter {
-  from {
-    opacity: 0;
-    transform: translateX(-50%) translateY(8px) scale(0.96);
-  }
-  to {
-    opacity: 1;
-    transform: translateX(-50%) translateY(0) scale(1);
-  }
 }
 
 .messageListInner {
@@ -200,8 +162,7 @@
 }
 
 /* ---------- Message bubbles ---------- */
-/* Desktop: 3 columns — expert avatar | composer-aligned text | user avatar.
-   Mobile (≤767): only the active side keeps a slot (see overrides below). */
+/* Equal side gutters center the desktop text column with the composer. */
 .chatMsgColumns() {
   display: grid;
   grid-template-columns:
@@ -210,6 +171,26 @@
   column-gap: var(--chat-msg-gutter, 0px);
   justify-content: center;
   width: 100%;
+}
+
+.scrollToBottomOverlay {
+  .chatMsgColumns();
+  position: absolute;
+  inset-inline: 0;
+  bottom: 8px;
+  z-index: 20;
+  overflow: hidden;
+  padding-block: 4px;
+  pointer-events: none;
+
+  @media (max-width: 767px) {
+    grid-template-columns: minmax(0, 1fr);
+
+    .scrollToBottomBtn {
+      grid-column: 1;
+      justify-self: end;
+    }
+  }
 }
 
 .messageBubble {
@@ -280,11 +261,6 @@
     justify-self: end;
     max-width: min(75%, 600px);
   }
-
-  .avatarCol {
-    grid-column: 3;
-    justify-self: center;
-  }
 }
 
 .userBubbleWithTags {
@@ -297,8 +273,7 @@
     max-width: min(75%, 600px);
   }
 
-  .bubbleContent,
-  .avatarCol {
+  .bubbleContent {
     grid-row: 2;
   }
 }
@@ -359,31 +334,6 @@
   line-height: 0;
 }
 
-.msgUserAvatar {
-  width: 36px;
-  height: 36px;
-  border-radius: 6px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  overflow: hidden;
-  flex-shrink: 0;
-  user-select: none;
-
-  img,
-  svg {
-    width: 100%;
-    height: 100%;
-    object-fit: cover;
-    display: block;
-  }
-
-  svg {
-    width: 20px;
-    height: 20px;
-  }
-}
-
 .avatarCol {
   display: flex;
   justify-content: center;
@@ -425,7 +375,7 @@
   padding: 8px 14px;
   border: 1px solid var(--fn-border-primary);
   border-inline-start: 3px solid var(--fn-color-brand);
-  border-radius: 6px;
+  border-radius: 18px;
   font-size: 14px;
   line-height: 1.55;
   white-space: pre-wrap;
@@ -755,14 +705,10 @@
   }
 
   .userBubble {
-    grid-template-columns: minmax(0, 1fr) var(--chat-msg-avatar-slot, 44px);
+    grid-template-columns: minmax(0, 1fr);
 
     .bubbleContent {
       grid-column: 1;
-    }
-
-    .avatarCol {
-      grid-column: 2;
     }
   }
 
@@ -789,16 +735,6 @@
 /* Mobile: same gutter on every row, assistant copy uses the empty right
    avatar slot so replies are not a narrow center column. */
 @media (max-width: 767px) {
-  .messageList {
-    scrollbar-gutter: auto;
-    scrollbar-width: none;
-
-    &::-webkit-scrollbar {
-      width: 0;
-      display: none;
-    }
-  }
-
   .assistantBubble .bubbleContent,
   .processSummaryRow .processSummary,
   .turnInset > * {

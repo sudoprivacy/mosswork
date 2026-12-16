@@ -49,7 +49,7 @@ import {
 import { MessageFileCard } from "./MessageFileCard";
 import AskQuestionCard from "./AskQuestionCard";
 import HitlApprovalCard from "./HitlApprovalCard";
-import MessageSender, { ExpertMessageAvatar } from "./MessageSender";
+import { ExpertMessageAvatar } from "./MessageSender";
 import { useCurrentUser } from "../../../hooks/useCurrentUser";
 import { isExternalEventUser } from "../../../utils/permissions";
 import { useAgent } from "../../../context/AgentContext";
@@ -58,8 +58,6 @@ import {
   isTeamHostSpeaker as isTeamHostSpeakerId,
 } from "../../../utils/teamAgent";
 import { rewritePeerSpeakerId } from "../../../utils/remoteExpert";
-import { accountDisplayName } from "../utils/accountDisplayName";
-import { ProfileAvatar } from "../../Admin/Users/ProfileAvatar";
 import {
   extractAskQuestions,
   isAskHitl,
@@ -588,7 +586,6 @@ function MessageBubble({
     ? t("chat.teamHostHover", { name: activeAgent?.name || expert?.name || "" })
     : expert?.name;
   const avatarProfileId = isTeamHostSpeaker ? activeAgent?.agent_id : speakerId;
-  const userName = accountDisplayName(user);
 
   const [isEditing, setIsEditing] = useState(false);
   const [editText, setEditText] = useState(message.content);
@@ -814,30 +811,20 @@ function MessageBubble({
       : "";
 
   const showSender =
-    (isUser || groupPosition === "first" || groupPosition === "only") &&
-    (isUser || showAvatar);
-  const senderAvatar = !showSender ? null : isUser ? (
-    <MessageSender
-      name={userName}
-      avatar={
-        <ProfileAvatar
-          url={user?.avatar_url}
-          icon={user?.avatar_icon}
-          kind="user"
-          className={styles.msgUserAvatar}
-        />
-      }
-    />
-  ) : expert || avatarProfileId ? (
-    <ExpertMessageAvatar
-      name={expert?.name || avatarProfileId}
-      color={expert?.color}
-      iconName={expert?.icon_name}
-      iconUrl={expert?.icon_url}
-      tooltip={avatarTooltip}
-      profileAgentId={avatarProfileId}
-    />
-  ) : null;
+    !isUser &&
+    showAvatar &&
+    (groupPosition === "first" || groupPosition === "only");
+  const senderAvatar =
+    showSender && (expert || avatarProfileId) ? (
+      <ExpertMessageAvatar
+        name={expert?.name || avatarProfileId}
+        color={expert?.color}
+        iconName={expert?.icon_name}
+        iconUrl={expert?.icon_url}
+        tooltip={avatarTooltip}
+        profileAgentId={avatarProfileId}
+      />
+    ) : null;
 
   return (
     <div
@@ -847,7 +834,7 @@ function MessageBubble({
         isError ? styles.errorBubble : ""
       } ${compact ? styles.compactBubble : ""}`}
     >
-      {!isUser && senderAvatar ? (
+      {senderAvatar ? (
         <div className={styles.avatarCol}>{senderAvatar}</div>
       ) : null}
       {showUserComposerTags ? (
@@ -1168,9 +1155,6 @@ function MessageBubble({
             </div>
           )}
       </div>
-      {isUser && senderAvatar ? (
-        <div className={styles.avatarCol}>{senderAvatar}</div>
-      ) : null}
     </div>
   );
 }

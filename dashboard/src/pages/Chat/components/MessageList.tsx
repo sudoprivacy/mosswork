@@ -159,6 +159,7 @@ function renderMessageGroup(
     ctx.onOpenBrowser && groupIndex === ctx.lastBrowserGroupIndex
       ? ctx.onOpenBrowser
       : undefined;
+  const isCurrentTurn = groupIndex > ctx.lastUserGroupIndex;
   const isTurnInProgress = isLiveAssistantTurn({
     isStreaming: Boolean(ctx.isStreaming),
     groupIndex,
@@ -180,6 +181,7 @@ function renderMessageGroup(
           <AssistantTurnView
             messages={[msg]}
             agentId={ctx.agentId}
+            isCurrentTurn={isCurrentTurn}
             isTurnInProgress={isTurnInProgress}
             liveSpeakers={ctx.liveSpeakers}
             onRegenerate={ctx.onRegenerate}
@@ -236,6 +238,7 @@ function renderMessageGroup(
       <AssistantTurnView
         messages={group.messages}
         agentId={ctx.agentId}
+        isCurrentTurn={isCurrentTurn}
         isTurnInProgress={isTurnInProgress}
         liveSpeakers={ctx.liveSpeakers}
         onRegenerate={ctx.onRegenerate}

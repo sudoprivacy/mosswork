@@ -39,6 +39,8 @@ interface AssistantTurnViewProps {
   messages: ChatMessage[];
   agentId?: string | null;
   isStreaming?: boolean;
+  /** This group belongs to the round after the latest user message. */
+  isCurrentTurn?: boolean;
   /** True while this assistant turn is still being generated (incl. between tool calls). */
   isTurnInProgress?: boolean;
   /**
@@ -137,6 +139,7 @@ function turnHasLiveSpeaker(
 export default function AssistantTurnView({
   messages: originalMessages,
   agentId: agentIdProp,
+  isCurrentTurn = true,
   isTurnInProgress = false,
   liveSpeakers = [],
   onRegenerate,
@@ -170,7 +173,8 @@ export default function AssistantTurnView({
 
   const speakerLive = turnHasLiveSpeaker(messages, liveSpeakers);
   const hasStreamingMsg = messages.some((m) => m.status === "streaming");
-  const turnStreaming = isTurnInProgress || hasStreamingMsg || speakerLive;
+  const turnStreaming =
+    isCurrentTurn && (isTurnInProgress || hasStreamingMsg || speakerLive);
 
   const hitlLayout = useMemo(
     () => layoutAssistantTurnHitl(messages),

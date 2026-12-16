@@ -115,7 +115,7 @@ describe("useAutoScroll", () => {
     vi.restoreAllMocks();
   });
 
-  it("shows the scroll button after wheeling away from the bottom", () => {
+  it("shows the scroll button only beyond one viewport from the bottom", () => {
     const container = makeScroller();
     const containerRef = { current: container };
     const end = document.createElement("div");
@@ -134,7 +134,14 @@ describe("useAutoScroll", () => {
 
     expect(result.current.showScrollBtn).toBe(false);
     act(() => scrollToPosition(container, 760));
+    expect(result.current.showScrollBtn).toBe(false);
+    act(() => scrollToPosition(container, 600));
+    expect(result.current.showScrollBtn).toBe(false);
+    act(() => scrollToPosition(container, 599));
     expect(result.current.showScrollBtn).toBe(true);
+    act(() => scrollToPosition(container, 600));
+    expect(result.current.showScrollBtn).toBe(false);
+    expect(result.current.isFollowMode).toBe(false);
   });
 
   it.each([0, 8])(
@@ -209,7 +216,7 @@ describe("useAutoScroll", () => {
       container.dispatchEvent(
         new WheelEvent("wheel", { deltaY: -40, bubbles: true }),
       );
-      scrollToPosition(container, 760);
+      scrollToPosition(container, 500);
     });
 
     expect(result.current.showScrollBtn).toBe(true);
@@ -233,7 +240,7 @@ describe("useAutoScroll", () => {
       );
       scrollToPosition(container, 760);
     });
-    expect(result.current.showScrollBtn).toBe(true);
+    expect(result.current.isFollowMode).toBe(false);
 
     endRef.current.scrollIntoView = vi.fn();
     rerender({ token: 2 });
@@ -289,7 +296,7 @@ describe("useAutoScroll", () => {
       container.dispatchEvent(
         new WheelEvent("wheel", { deltaY: -40, bubbles: true }),
       );
-      scrollToPosition(container, 760);
+      scrollToPosition(container, 500);
     });
     expect(result.current.showScrollBtn).toBe(true);
 
@@ -386,7 +393,7 @@ describe("useAutoScroll", () => {
       container.dispatchEvent(new Event("scroll", { bubbles: true }));
     });
 
-    expect(result.current.showScrollBtn).toBe(true);
+    expect(result.current.showScrollBtn).toBe(false);
     expect(result.current.isFollowMode).toBe(false);
     vi.useRealTimers();
   });
@@ -515,22 +522,22 @@ describe("useAutoScroll", () => {
 
     // User scrolls up genuinely → free mode, button shown.
     act(() => {
-      container.scrollTop = 750;
+      container.scrollTop = 550;
       container.dispatchEvent(new Event("scroll", { bubbles: true }));
     });
     expect(result.current.isFollowMode).toBe(false);
     expect(result.current.showScrollBtn).toBe(true);
 
-    // Content shrinks (scrollHeight 1000 → 850): the browser clamps scrollTop
-    // from 750 to the new max 650 — a scroll-up event whose resulting position
+    // Content shrinks (scrollHeight 1000 → 700): the browser clamps scrollTop
+    // from 550 to the new max 500 — a scroll-up event whose resulting position
     // is exactly the bottom. Follow must resume and the button must hide, even
     // though no scroll-down event fires the normal resume path.
     Object.defineProperty(container, "scrollHeight", {
-      value: 850,
+      value: 700,
       configurable: true,
     });
     act(() => {
-      container.scrollTop = 750; // setter clamps to 650
+      container.scrollTop = 550; // setter clamps to 500
       container.dispatchEvent(new Event("scroll", { bubbles: true }));
     });
 
@@ -539,10 +546,10 @@ describe("useAutoScroll", () => {
     vi.useRealTimers();
   });
 
-  it("keeps the jump-to-bottom control after scrolling up inside the sticky zone", () => {
+  it("stays in free mode after scrolling up inside the sticky zone", () => {
     vi.useFakeTimers();
     // Regression: resume-follow used the loose 80px threshold, so a settle
-    // scroll while still "at bottom" immediately hid ↓ again.
+    // scroll while still "at bottom" immediately resumed follow.
     const container = makeScroller({
       scrollHeight: 1000,
       clientHeight: 200,
@@ -565,7 +572,7 @@ describe("useAutoScroll", () => {
       container.dispatchEvent(new Event("scroll", { bubbles: true }));
     });
     expect(result.current.isFollowMode).toBe(false);
-    expect(result.current.showScrollBtn).toBe(true);
+    expect(result.current.showScrollBtn).toBe(false);
 
     // A non-upward settle while still in the sticky zone must not cancel free.
     act(() => {
@@ -573,7 +580,7 @@ describe("useAutoScroll", () => {
       container.dispatchEvent(new Event("scroll", { bubbles: true }));
     });
     expect(result.current.isFollowMode).toBe(false);
-    expect(result.current.showScrollBtn).toBe(true);
+    expect(result.current.showScrollBtn).toBe(false);
     vi.useRealTimers();
   });
 
@@ -631,7 +638,7 @@ describe("useAutoScroll", () => {
 
     expect(result.current.isFollowMode).toBe(false);
     expect(result.current.showScrollBtn).toBe(false);
-    act(() => scrollToPosition(container, 760));
+    act(() => scrollToPosition(container, 500));
     expect(result.current.showScrollBtn).toBe(true);
     vi.useRealTimers();
   });
@@ -643,7 +650,7 @@ describe("useAutoScroll", () => {
 
     act(() => {
       container.dispatchEvent(new WheelEvent("wheel", { deltaY: -80 }));
-      scrollToPosition(container, 700);
+      scrollToPosition(container, 500);
     });
     expect(result.current.showScrollBtn).toBe(true);
 
