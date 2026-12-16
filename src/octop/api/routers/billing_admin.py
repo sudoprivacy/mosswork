@@ -10,13 +10,15 @@ from fastapi.responses import Response as RawResponse
 from pydantic import BaseModel, Field
 
 from octop.api.common.billing_inputs import BillingDay, BillingMonth, CnyAmount
-from octop.api.deps import get_server, require_admin, require_permission
+from octop.api.deps import get_server, require_permission
+from octop.infra.credits import admin_views
 from octop.infra.credits.billing import format_cny, list_pricing, lookup_pricing
 from octop.infra.credits.cards import CardService, card_revenue_summary, load_card_pepper
 from octop.infra.credits.recharge import RechargeService
 from octop.infra.db.repos._base import now_ts
 from octop.infra.errors import ErrorCode, MossworkError
 from octop.infra.users.identity import User
+from octop.infra.users.permissions import user_has_permission
 
 router = APIRouter()
 
@@ -136,16 +138,19 @@ def _mask(phone: Any) -> str | None:
 
 
 @router.get("/wallets/{user_id}", summary="Wallet 360 view")
-async def wallet_detail(
+def wallet_detail(
     user_id: int,
+    page: int = Query(default=1, ge=1),
+    kind: str = "all",
+    bucket: str | None = None,
     _user: User = Depends(require_permission("billing.view")),
     server: Any = Depends(get_server),
 ) -> dict[str, Any]:
-    from octop.infra.credits.billing import wallet_summary
-
-    summary = wallet_summary(server.services.db, user_id)
-    orders = _recharge(server).list_user_orders(user_id)
-    return {"summary": summary, "recharge_orders": orders}
+    profile = admin_views.wallet_profile(
+        server.services.db, user_id, page=page, kind=kind, bucket=bucket
+    )
+    profile["recharge_orders"] = _recharge(server).list_user_orders(user_id)
+    return profile
 
 
 @router.post("/wallets/{user_id}/freeze", summary="Freeze a wallet")
@@ -198,11 +203,45 @@ def _set_frozen(server: Any, user_id: int, frozen: bool, reason: str, actor_id: 
 
 
 @router.get("/recharge-orders", summary="List recharge orders")
-async def list_recharge_orders(
+def list_recharge_orders(
+    q: str = "",
+    status: str = "",
+    channel: str = "",
+    page: int = Query(default=1, ge=1),
     _user: User = Depends(require_permission("billing.view")),
     server: Any = Depends(get_server),
 ) -> dict[str, Any]:
-    return {"items": _recharge(server).list_orders()}
+    rows = _recharge(server).list_orders(
+        limit=51, offset=(page - 1) * 50, query=q, status=status, channel=channel
+    )
+    return {"items": rows[:50], "has_more": len(rows) > 50}
+
+
+@router.get(
+    "/recharge-orders/{order_id}/detail", summary="Recharge details and authorized receipts"
+)
+def recharge_detail(
+    order_id: int,
+    user: User = Depends(require_permission("billing.view")),
+    server: Any = Depends(get_server),
+) -> dict[str, Any]:
+    return admin_views.order_detail(
+        server.services.db, order_id, show_receipts=user_has_permission(user, "billing.finance")
+    )
+
+
+@router.get("/payments/events", summary="Recent payment event outcomes without raw webhook data")
+def payment_events(
+    _user: User = Depends(require_permission("billing.finance")), server: Any = Depends(get_server)
+) -> dict[str, Any]:
+    return {"items": admin_views.payment_events(server.services.db)}
+
+
+@router.get("/billing/model-budgets", summary="Daily model cost budgets")
+def budgets(
+    _user: User = Depends(require_permission("billing.pricing")), server: Any = Depends(get_server)
+) -> dict[str, Any]:
+    return {"items": admin_views.model_budgets(server.services.db)}
 
 
 @router.get("/refunds", summary="List refund requests")
@@ -557,18 +596,18 @@ async def list_cards(
         if q.strip():
             rows = conn.execute(
                 """
-                SELECT c.card_no, c.status, c.batch_id, c.redeemed_by_user_id, u.username
+                SELECT c.card_no, c.status, c.batch_id, c.redeemed_by_user_id, c.redeem_deadline, u.username
                 FROM prepaid_cards c LEFT JOIN users u ON u.id = c.redeemed_by_user_id
-                WHERE card_no = ? OR CAST(batch_id AS TEXT) = ? OR CAST(redeemed_by_user_id AS TEXT) = ?
+                WHERE c.card_no = ? OR CAST(c.batch_id AS TEXT) = ? OR CAST(c.redeemed_by_user_id AS TEXT) = ? OR LOWER(u.username)=LOWER(?)
                 ORDER BY c.id DESC
                 LIMIT 50
                 """,
-                (q, q, q),
+                (q, q, q, q),
             ).fetchall()
         else:
             rows = conn.execute(
                 """
-                SELECT c.card_no, c.status, c.batch_id, c.redeemed_by_user_id, u.username
+                SELECT c.card_no, c.status, c.batch_id, c.redeemed_by_user_id, c.redeem_deadline, u.username
                 FROM prepaid_cards c LEFT JOIN users u ON u.id = c.redeemed_by_user_id
                 ORDER BY c.id DESC
                 LIMIT 50
@@ -578,6 +617,7 @@ async def list_cards(
         "items": [
             {
                 "card_no": str(row["card_no"]),
+                "redeem_deadline": row["redeem_deadline"],
                 "status": str(row["status"]),
                 "batch_id": int(row["batch_id"]),
                 "redeemed_by_user_id": row["redeemed_by_user_id"],
@@ -668,7 +708,7 @@ async def writeoff_hold_route(
 @router.get("/pricing/{model_ref:path}/versions", summary="Price version history")
 async def pricing_versions(
     model_ref: str,
-    _user: User = Depends(require_admin()),
+    _user: User = Depends(require_permission("billing.pricing")),
     server: Any = Depends(get_server),
 ) -> dict[str, Any]:
     items = [item for item in list_pricing(server.services.db) if item["model_ref"] == model_ref]
@@ -762,7 +802,7 @@ def invoices(
             "items": [
                 dict(row)
                 for row in conn.execute(
-                    "SELECT * FROM credit_invoice_requests ORDER BY id DESC LIMIT 200"
+                    "SELECT i.*,u.username FROM credit_invoice_requests i LEFT JOIN users u ON u.id=i.user_id ORDER BY i.id DESC LIMIT 200"
                 )
             ]
         }
@@ -880,7 +920,10 @@ def list_rules(
     with server.services.db.connect() as conn:
         return {
             "items": [
-                dict(r) for r in conn.execute("SELECT * FROM billing_alert_rules ORDER BY user_id")
+                dict(r)
+                for r in conn.execute(
+                    "SELECT r.*,u.username FROM billing_alert_rules r LEFT JOIN users u ON u.id=r.user_id ORDER BY r.user_id"
+                )
             ]
         }
 
@@ -893,7 +936,9 @@ def list_alerts(
         return {
             "items": [
                 dict(r)
-                for r in conn.execute("SELECT * FROM billing_alerts ORDER BY id DESC LIMIT 200")
+                for r in conn.execute(
+                    "SELECT a.*,u.username FROM billing_alerts a LEFT JOIN users u ON u.id=a.user_id ORDER BY a.id DESC LIMIT 200"
+                )
             ]
         }
 
@@ -989,14 +1034,20 @@ def batch_report(
 
 @router.get("/finance/margin", summary="Group recognized revenue, marketing consumption and cost")
 def margins(
-    start: int = Query(alias="from", ge=0),
-    end: int = Query(alias="to", gt=0),
+    start: int | None = Query(default=None, alias="from", ge=0),
+    end: int | None = Query(default=None, alias="to", gt=0),
+    month: BillingMonth | None = None,
     group_by: Literal["model", "day", "campaign"] = "model",
     _user: User = Depends(require_permission("billing.finance")),
     server: Any = Depends(get_server),
 ) -> dict[str, Any]:
     from octop.infra.credits.finance import margin_rows
+    from octop.infra.credits.recharge import shanghai_month_bounds
 
+    if month is not None:
+        start, end = shanghai_month_bounds(month)
+    if start is None or end is None or start >= end:
+        raise MossworkError(ErrorCode.RECHARGE_STATE_INVALID, "invalid time range", status=422)
     with server.services.db.connect() as conn:
         return {"items": margin_rows(conn, start, end, group_by)}
 
@@ -1040,7 +1091,7 @@ def original_refund(
 
 @router.get(
     "/payments/reconciliation",
-    summary="Compare mock channel receipts and posted transactions for a day",
+    summary="Compare channel receipts and posted transactions for a day",
 )
 def channel_report(
     day: BillingDay,
@@ -1148,3 +1199,41 @@ def resolve_alert(
         if row is None:
             raise MossworkError(ErrorCode.NOT_FOUND, "alert not found")
         return dict(row)
+
+
+class ReceiptReference(BaseModel):
+    reference: str = Field(min_length=1, max_length=180, pattern=r"\S")
+
+
+class BatchCollection(ReceiptReference):
+    amount_cny: CnyAmount
+
+
+@router.post(
+    "/card-batches/{batch_id}/collections", summary="Record an outstanding distributor receipt once"
+)
+def collect(
+    batch_id: int,
+    body: BatchCollection,
+    user: User = Depends(require_permission("billing.finance")),
+    server: Any = Depends(get_server),
+) -> dict[str, int]:
+    from octop.infra.credits.finance import record_collection
+
+    return record_collection(
+        server.services.db, batch_id, _micro(body.amount_cny), body.reference.strip(), user.id
+    )
+
+
+@router.post(
+    "/refunds/{refund_id}/red-invoice", summary="Record an approved refund invoice reversal"
+)
+def reverse_invoice(
+    refund_id: int,
+    body: ReceiptReference,
+    user: User = Depends(require_permission("billing.finance")),
+    server: Any = Depends(get_server),
+) -> dict[str, str]:
+    from octop.infra.credits.finance import register_red_invoice
+
+    return register_red_invoice(server.services.db, refund_id, body.reference.strip(), user.id)

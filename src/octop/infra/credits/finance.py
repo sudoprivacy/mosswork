@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import json
 from typing import Any, Literal
 
@@ -45,13 +46,41 @@ def _statements(conn: Any, month: str, user_id: int | None = None) -> dict[int, 
         kind = row["kind"]
         item["movements"][kind] = item["movements"].get(kind, 0) + delta
         if kind == "consume":
+            if row["bucket"] == "paid":
+                item["paid_consumption_micro_cny"] -= delta
+            else:
+                item["marketing_micro_cny"] -= delta
             item["revenue_ppm"] += int(row["earned_ppm"])
             item["cost_micro_cny"] += int(row["cost"])
             model = str(row["model_ref"] or "")
             item["models"][model] = item["models"].get(model, 0) - delta
+    for shadow in conn.execute(
+        f"""SELECT l.user_id,SUM(l.cost_micro_cny) AS cost,
+        SUM(CASE WHEN l.cost_micro_cny IS NULL THEN 1 ELSE 0 END) AS missing
+        FROM usage_log l WHERE l.billing_status='shadow' AND l.ts>=? AND l.ts<? {scope} GROUP BY l.user_id""",
+        [start, end, *([user_id] if user_id is not None else [])],
+    ):
+        uid = int(shadow["user_id"])
+        item = result.setdefault(uid, _empty(month, uid))
+        item["shadow_cost_micro_cny"] = int(shadow["cost"] or 0)
+        item["cost_micro_cny"] += item["shadow_cost_micro_cny"]
+        item["missing_cost_count"] += int(shadow["missing"])
+    for missing in conn.execute(
+        f"""SELECT l.user_id, COUNT(*) AS n FROM credit_ledger l
+        WHERE l.kind='consume' AND l.created_at>=? AND l.created_at<? AND l.cost_micro_cny IS NULL
+        AND NOT EXISTS (SELECT 1 FROM credit_ledger x WHERE x.cost_micro_cny IS NOT NULL AND
+        ((x.hold_id=l.hold_id) OR (x.usage_log_id=l.usage_log_id))) {scope} GROUP BY l.user_id""",
+        [start, end, *([user_id] if user_id is not None else [])],
+    ):
+        result[int(missing["user_id"])]["missing_cost_count"] += int(missing["n"])
     for item in result.values():
         item["revenue_micro_cny"] = item.pop("revenue_ppm") // 1_000_000
-        item["gross_profit_micro_cny"] = item["revenue_micro_cny"] - item["cost_micro_cny"]
+        item["sales_discount_micro_cny"] = (
+            item["paid_consumption_micro_cny"] - item["revenue_micro_cny"]
+        )
+        item["gross_profit_micro_cny"] = (
+            item["revenue_micro_cny"] + item["marketing_micro_cny"] - item["cost_micro_cny"]
+        )
     return result
 
 
@@ -65,6 +94,10 @@ def _empty(month: str, uid: int) -> dict[str, Any]:
         "models": {},
         "cost_micro_cny": 0,
         "revenue_ppm": 0,
+        "marketing_micro_cny": 0,
+        "paid_consumption_micro_cny": 0,
+        "shadow_cost_micro_cny": 0,
+        "missing_cost_count": 0,
     }
 
 
@@ -121,8 +154,33 @@ def month_report(
             "revenue_micro_cny",
             "cost_micro_cny",
             "gross_profit_micro_cny",
+            "marketing_micro_cny",
+            "sales_discount_micro_cny",
+            "shadow_cost_micro_cny",
+            "missing_cost_count",
         )
         result = {k: sum(item[k] for item in rows.values()) for k in keys}
+        result["cash_in_micro_cny"] = int(
+            conn.execute(
+                """SELECT COALESCE(SUM(paid_amount_micro_cny),0)
+            FROM recharge_orders WHERE paid_at>=? AND paid_at<? AND channel<>'card'""",
+                (start, end),
+            ).fetchone()[0]
+        )
+        for key, condition in (
+            ("principal_liability", "bucket='paid'"),
+            ("gift_liability", "bucket IN ('promo','bonus','comp')"),
+        ):
+            result[key + "_micro_cny"] = int(
+                conn.execute(
+                    f"SELECT COALESCE(SUM(delta_micro_cny),0) FROM credit_ledger WHERE created_at<? AND {condition}",
+                    (end,),
+                ).fetchone()[0]
+            )
+        for key in ("refund", "expire", "debt", "debt_repay", "writeoff"):
+            result[key + "_micro_cny"] = abs(
+                sum(item["movements"].get(key, 0) for item in rows.values())
+            )
         result.update(
             month=month, accounts=len(rows), locked_at=ts if lock_by is not None else None
         )
@@ -136,6 +194,11 @@ def month_report(
                     "INSERT INTO billing_statements(user_id,month,snapshot_json) VALUES(?,?,?)",
                     (uid, month, json.dumps(statement)),
                 )
+            workbook = _month_workbook(conn, month, result)
+            conn.execute(
+                "UPDATE billing_month_closes SET export_snapshot=? WHERE month=?",
+                (base64.b64encode(workbook).decode("ascii"), month),
+            )
         return result
 
 
@@ -160,6 +223,8 @@ def register_invoice(
         ).fetchone()
         if order is None or order["status"] not in {"credited", "partially_refunded", "refunding"}:
             raise _conflict("credited_order_required")
+        if order["channel"] == "card":
+            raise _conflict("invoice_at_card_sale_only")
         orders = conn.execute(
             "SELECT mode,month,SUM(amount_micro_cny) AS total FROM credit_invoice_requests WHERE order_id=? AND status<>'rejected' GROUP BY mode,month",
             (order["id"],),
@@ -242,17 +307,71 @@ def margin_rows(conn: Any, start: int, end: int, group: str) -> list[dict[str, A
                 "margin_micro_cny": recognized + marketing - cost,
             }
         )
+    if group in ("model", "day"):
+        column = "model" if group == "model" else "CAST((ts+28800) / 86400 AS INTEGER)"
+        by_key = {item["group"]: item for item in results}
+        for usage in conn.execute(
+            f"""SELECT {column} AS dimension,SUM(input_tokens) AS inputs,
+            SUM(cache_read_tokens) AS hits,SUM(CASE WHEN billing_status='shadow' THEN cost_micro_cny ELSE 0 END) AS shadow,
+            SUM(CASE WHEN billing_status IN ('settled','shadow') AND cost_micro_cny IS NULL THEN 1 ELSE 0 END) AS missing
+            FROM usage_log WHERE ts>=? AND ts<? GROUP BY {column}""",
+            (start, end),
+        ):
+            key = usage["dimension"]
+            if group == "day":
+                from datetime import UTC, datetime
+
+                key = datetime.fromtimestamp(int(key) * 86400, UTC).date().isoformat()
+            if key not in by_key:
+                by_key[key] = {
+                    "group": key,
+                    "sale_micro_cny": 0,
+                    "revenue_micro_cny": 0,
+                    "marketing_micro_cny": 0,
+                    "cost_micro_cny": 0,
+                    "margin_micro_cny": 0,
+                }
+                results.append(by_key[key])
+            target = by_key[key]
+            target["shadow_cost_micro_cny"] = int(usage["shadow"] or 0)
+            target["cost_micro_cny"] += target["shadow_cost_micro_cny"]
+            target["margin_micro_cny"] -= target["shadow_cost_micro_cny"]
+            target["missing_cost_count"] = int(usage["missing"] or 0)
+            target["cache_hit_ppm"] = (
+                int(usage["hits"] or 0) * 1000000 // int(usage["inputs"])
+                if usage["inputs"]
+                else None
+            )
+    for item in results:
+        base = item["revenue_micro_cny"] + item["marketing_micro_cny"]
+        item["margin_ppm"] = (
+            item["margin_micro_cny"] * 1000000 // base
+            if base and not item.get("missing_cost_count")
+            else None
+        )
     return results
 
 
 def export_month(db: DatabasePool, month: str) -> bytes:
+    summary = month_report(db, month)
+    with db.transaction() as conn:
+        if db.dialect == "postgresql":
+            conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        snapshot = conn.execute(
+            "SELECT export_snapshot FROM billing_month_closes WHERE month=?", (month,)
+        ).fetchone()
+        if snapshot and snapshot["export_snapshot"]:
+            return base64.b64decode(snapshot["export_snapshot"])
+        return _month_workbook(conn, month, summary)
+
+
+def _month_workbook(conn: Any, month: str, summary: dict[str, Any]) -> bytes:
     import io
 
     from openpyxl import Workbook
     from openpyxl.cell import WriteOnlyCell
 
     start, end = shanghai_month_bounds(month)
-    summary = month_report(db, month)
     book = Workbook(write_only=True)
     overview = book.create_sheet("月结总览")
     overview.append(["month", month])
@@ -300,36 +419,128 @@ def export_month(db: DatabasePool, month: str) -> bytes:
             ["id", "user_id", "bucket", "kind", "delta_micro_cny", "created_at"],
         ),
     ]
-    with db.transaction() as conn:
-        if db.dialect == "postgresql":
-            conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
-        margin = book.create_sheet("模型毛利")
-        columns = [
-            "group",
-            "sale_micro_cny",
-            "revenue_micro_cny",
-            "marketing_micro_cny",
-            "cost_micro_cny",
-            "margin_micro_cny",
-        ]
-        margin.append(columns)
-        for row in margin_rows(conn, start, end, "model"):
-            model = WriteOnlyCell(margin, value=row["group"])
-            model.data_type = "s"
-            margin.append([model, *[row[k] for k in columns[1:]]])
-        for title, query, params, columns in queries:
-            sheet = book.create_sheet(title)
-            sheet.append(columns)
-            for row in conn.execute(query, params):
-                values = []
-                for key in columns:
-                    value = row[key]
-                    if isinstance(value, str):
-                        cell = WriteOnlyCell(sheet, value=value)
-                        cell.data_type = "s"
-                        value = cell
-                    values.append(value)
-                sheet.append(values)
+    margin = book.create_sheet("模型毛利")
+    columns = [
+        "group",
+        "sale_micro_cny",
+        "revenue_micro_cny",
+        "marketing_micro_cny",
+        "cost_micro_cny",
+        "margin_micro_cny",
+    ]
+    margin.append(columns)
+    for row in margin_rows(conn, start, end, "model"):
+        model = WriteOnlyCell(margin, value=row["group"])
+        model.data_type = "s"
+        margin.append([model, *[row[k] for k in columns[1:]]])
+    for title, query, params, columns in queries:
+        sheet = book.create_sheet(title)
+        sheet.append(columns)
+        for row in conn.execute(query, params):
+            values = []
+            for key in columns:
+                value = row[key]
+                if isinstance(value, str):
+                    cell = WriteOnlyCell(sheet, value=value)
+                    cell.data_type = "s"
+                    value = cell
+                values.append(value)
+            sheet.append(values)
     output = io.BytesIO()
     book.save(output)
     return output.getvalue()
+
+
+def record_collection(
+    db: DatabasePool, batch_id: int, amount: int, reference: str, actor: int
+) -> dict[str, int]:
+    ts = now_ts()
+    with db.transaction() as conn:
+        if db.dialect == "postgresql":
+            conn.execute(
+                "SELECT pg_advisory_xact_lock(hashtext(?))", ("card-receipt/" + reference,)
+            )
+        batch = conn.execute(
+            "SELECT * FROM prepaid_card_batches WHERE id=?" + for_update(db.dialect), (batch_id,)
+        ).fetchone()
+        if not batch:
+            raise MossworkError(ErrorCode.NOT_FOUND, "card batch missing")
+        previous = conn.execute(
+            "SELECT payload FROM audit_log WHERE action='credits.cards.collection' AND target=?",
+            (reference,),
+        ).fetchone()
+        if previous:
+            saved = json.loads(previous["payload"])
+            if saved["batch_id"] == batch_id and saved["amount"] == amount:
+                return {"received": amount}
+            raise MossworkError(ErrorCode.PAYMENT_REF_DUPLICATE, "duplicate payment", status=409)
+        stocks = conn.execute(
+            "SELECT * FROM prepaid_card_stock_outs WHERE batch_id=? ORDER BY id"
+            + for_update(db.dialect),
+            (batch_id,),
+        ).fetchall()
+        pending = amount
+        for stock in stocks:
+            applied = min(
+                pending,
+                max(
+                    0,
+                    stock["quantity"] * batch["sale_price_micro_cny"]
+                    - stock["amount_received_micro_cny"],
+                ),
+            )
+            if applied > 0:
+                conn.execute(
+                    "UPDATE prepaid_card_stock_outs SET amount_received_micro_cny=amount_received_micro_cny+? WHERE id=?",
+                    (applied, stock["id"]),
+                )
+                pending -= applied
+        if amount <= 0 or pending:
+            raise MossworkError(
+                ErrorCode.CARD_STATE_INVALID, "invalid outstanding amount", status=409
+            )
+        due = (
+            sum(
+                s["quantity"] * batch["sale_price_micro_cny"] - s["amount_received_micro_cny"]
+                for s in stocks
+            )
+            - amount
+        )
+        conn.execute(
+            "UPDATE prepaid_card_batches SET payment_status=?,updated_at=? WHERE id=?",
+            ("paid" if due == 0 else "partially_paid", ts, batch_id),
+        )
+        conn.execute(
+            "INSERT INTO audit_log(ts,actor,action,target,payload) VALUES(?,?,'credits.cards.collection',?,?)",
+            (ts, str(actor), reference, json.dumps({"batch_id": batch_id, "amount": amount})),
+        )
+        return {"received": amount}
+
+
+def register_red_invoice(
+    db: DatabasePool, refund_id: int, reference: str, actor: int
+) -> dict[str, str]:
+    with db.transaction() as conn:
+        row = conn.execute(
+            "SELECT * FROM credit_refunds WHERE id=?" + for_update(db.dialect), (refund_id,)
+        ).fetchone()
+        if not row or not row["invoice_reversal"] or row["status"] not in ("approved", "paid"):
+            raise _conflict("refund_not_approved")
+        old = conn.execute(
+            "SELECT payload FROM audit_log WHERE target=? AND action='credits.refund.red_invoice'",
+            (row["refund_no"],),
+        ).fetchone()
+        if old:
+            if json.loads(old["payload"])["reference"] != reference:
+                raise _conflict("already_registered")
+        else:
+            conn.execute(
+                "INSERT INTO audit_log(ts,actor,action,target,payload) VALUES(?,?,'credits.refund.red_invoice',?,?)",
+                (
+                    now_ts(),
+                    str(actor),
+                    row["refund_no"],
+                    json.dumps({"reference": reference, "amount": row["amount_micro_cny"]}),
+                ),
+            )
+        return {"reference": reference}

@@ -1,0 +1,14 @@
+ALTER TABLE credit_holds ADD COLUMN IF NOT EXISTS pricing_snapshot TEXT;
+ALTER TABLE credit_holds ADD COLUMN IF NOT EXISTS estimated_cost_micro_cny BIGINT;
+ALTER TABLE credit_usage_settlements ADD COLUMN IF NOT EXISTS pricing_snapshot TEXT;
+ALTER TABLE credit_plugin_operations ADD COLUMN IF NOT EXISTS pricing_snapshot TEXT;
+ALTER TABLE credit_plugin_operations ADD COLUMN IF NOT EXISTS estimated_cost_micro_cny BIGINT;
+ALTER TABLE prepaid_card_batches ADD COLUMN IF NOT EXISTS last_exported_by BIGINT REFERENCES users(id);
+ALTER TABLE billing_month_closes ADD COLUMN IF NOT EXISTS export_snapshot TEXT;
+ALTER TABLE billing_alerts ADD COLUMN IF NOT EXISTS notified_at BIGINT;
+ALTER TABLE billing_alerts ADD COLUMN IF NOT EXISTS notification_attempts BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE promo_campaigns ADD COLUMN IF NOT EXISTS default_daily_cap_micro_cny BIGINT;
+CREATE INDEX IF NOT EXISTS idx_credit_hold_budget ON credit_holds(model_ref, status);
+CREATE INDEX IF NOT EXISTS idx_credit_ledger_budget ON credit_ledger(model_ref,created_at);
+CREATE INDEX IF NOT EXISTS idx_credit_holds_usage ON credit_holds(usage_log_id);
+UPDATE _schema_version SET version = 48;

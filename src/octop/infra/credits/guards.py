@@ -12,7 +12,6 @@ from octop.infra.credits.billing import (
     PLUGIN_PREFIX,
     credit_billing_enabled,
     lookup_pricing,
-    min_balance_micro,
 )
 from octop.infra.credits.holds import place_hold, quote_model_hold
 from octop.infra.db.pool import DatabasePool
@@ -327,11 +326,16 @@ def begin_billed_stream(
         return None
     if pricing is None:
         raise MossworkError(ErrorCode.MODEL_PRICING_MISSING, "model pricing missing")
-    amount = min_balance_micro()
-    pricing_id = None
-    if pricing is not None:
-        amount = quote_model_hold(pricing, prompt_tokens, max_output_tokens)
-        pricing_id = pricing.id
+    from octop.infra.credits.billing import _cost_micro
+
+    amount = quote_model_hold(pricing, prompt_tokens, max_output_tokens)
+    estimated = _cost_micro(
+        pricing=pricing,
+        uncached_input_tokens=max(0, int(prompt_tokens * 1.1)),
+        cache_read_tokens=0,
+        cache_write_tokens=0,
+        output_tokens=max(0, max_output_tokens),
+    )
     return place_hold(
         db,
         user_id=user_id,
@@ -340,6 +344,8 @@ def begin_billed_stream(
         model_ref=model_ref or "unknown",
         amount=amount,
         turn_key=turn_key,
-        pricing_id=pricing_id,
+        pricing_id=pricing.id,
+        pricing_snapshot=pricing.snapshot(),
+        estimated_cost=estimated,
         max_slots=max_concurrent_streams(),
     )

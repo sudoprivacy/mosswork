@@ -545,6 +545,7 @@ def fefo_debit(
                 ),
             },
             now=now,
+            cost_micro_cny=cost_micro_cny,
             hold_id=hold_id,
         )
     if overflow and kind == "consume":
@@ -776,32 +777,31 @@ def _cost_micro(
     output_tokens: int,
     pricing: ModelPricingRow,
 ) -> int | None:
-    if (
-        pricing.cost_input_micro_cny_per_1m is None
-        or pricing.cost_output_micro_cny_per_1m is None
-        or pricing.cost_cache_read_micro_cny_per_1m is None
-        or pricing.cost_cache_write_micro_cny_per_1m is None
-    ):
+    rates = (
+        (uncached_input_tokens, pricing.cost_input_micro_cny_per_1m),
+        (cache_read_tokens, pricing.cost_cache_read_micro_cny_per_1m),
+        (cache_write_tokens, pricing.cost_cache_write_micro_cny_per_1m),
+        (output_tokens, pricing.cost_output_micro_cny_per_1m),
+    )
+    if any(tokens > 0 and rate is None for tokens, rate in rates):
         return None
-    cost_pricing = ModelPricingRow(
-        id=pricing.id,
-        model_ref=pricing.model_ref,
-        input_micro_cny_per_1m=pricing.cost_input_micro_cny_per_1m,
-        output_micro_cny_per_1m=pricing.cost_output_micro_cny_per_1m,
-        cache_read_micro_cny_per_1m=pricing.cost_cache_read_micro_cny_per_1m,
-        cache_write_micro_cny_per_1m=pricing.cost_cache_write_micro_cny_per_1m,
-        effective_from=pricing.effective_from,
-        enabled=pricing.enabled,
-        unit=pricing.unit,
-        unit_price_micro_cny=pricing.unit_price_micro_cny,
-    )
-    return calculate_usage_micro_cny(
-        uncached_input_tokens=uncached_input_tokens,
-        cache_read_tokens=cache_read_tokens,
-        cache_write_tokens=cache_write_tokens,
-        output_tokens=output_tokens,
-        pricing=cost_pricing,
-    )
+    return (sum(max(tokens, 0) * (rate or 0) for tokens, rate in rates) + 999_999) // 1_000_000
+
+
+def usage_snapshot(pricing: ModelPricingRow, usage: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "usage": {
+            k: int(usage.get(k) or 0)
+            for k in (
+                "uncached_input_tokens",
+                "cache_read_tokens",
+                "cache_write_tokens",
+                "output_tokens",
+                "units",
+            )
+        },
+        "rates": json.loads(pricing.snapshot()),
+    }
 
 
 def _mark_shadow(
@@ -955,6 +955,31 @@ def settle_usage(
                        WHERE usage_log_id=? AND status<>'settled'""",
                     (label, now_ts(), usage_log_id),
                 )
+                item = conn.execute(
+                    """SELECT u.* FROM usage_log u JOIN credit_usage_settlements s ON s.usage_log_id=u.id
+                    WHERE u.id=? AND s.status IN ('missing_price','pending')""",
+                    (usage_log_id,),
+                ).fetchone()
+            if item is not None and (user_id is None or user_id == int(item["user_id"])):
+                from octop.infra.credits.holds import record_legacy_failure
+
+                record_legacy_failure(
+                    db,
+                    usage_log_id=usage_log_id,
+                    user_id=int(item["user_id"]),
+                    model_ref=str(item["model"]),
+                    error=label,
+                    now=now,
+                    usage={
+                        key: int(item[key])
+                        for key in (
+                            "uncached_input_tokens",
+                            "cache_read_tokens",
+                            "cache_write_tokens",
+                            "output_tokens",
+                        )
+                    },
+                )
         except Exception:
             logger.exception(
                 "failed to record settlement attempt for usage_log_id=%s", usage_log_id
@@ -1043,15 +1068,19 @@ def _settle_usage_by_id(
         ).fetchone()
         if row["status"] == "settled":
             return 0
-        pricing = ModelPricingRow(
-            id=int(row["pricing_id"]),
-            model_ref=str(row["model_ref"]),
-            input_micro_cny_per_1m=int(row["input_rate"]),
-            cache_read_micro_cny_per_1m=int(row["cache_read_rate"]),
-            cache_write_micro_cny_per_1m=int(row["cache_write_rate"]),
-            output_micro_cny_per_1m=int(row["output_rate"]),
-            effective_from=int(entry["ts"]),
-            enabled=True,
+        pricing = (
+            ModelPricingRow.from_snapshot(row["pricing_snapshot"])
+            if row["pricing_snapshot"]
+            else ModelPricingRow(
+                id=int(row["pricing_id"]),
+                model_ref=str(row["model_ref"]),
+                input_micro_cny_per_1m=int(row["input_rate"]),
+                cache_read_micro_cny_per_1m=int(row["cache_read_rate"]),
+                cache_write_micro_cny_per_1m=int(row["cache_write_rate"]),
+                output_micro_cny_per_1m=int(row["output_rate"]),
+                effective_from=int(entry["ts"]),
+                enabled=True,
+            )
         )
         cost = calculate_usage_micro_cny(
             uncached_input_tokens=int(row["uncached_input_tokens"]),
@@ -1060,6 +1089,16 @@ def _settle_usage_by_id(
             output_tokens=int(row["output_tokens"]),
             pricing=pricing,
         )
+        measured = {
+            key: int(row[key])
+            for key in (
+                "uncached_input_tokens",
+                "cache_read_tokens",
+                "cache_write_tokens",
+                "output_tokens",
+            )
+        }
+        basis = _cost_micro(pricing=pricing, **measured)
         expire_due_grants(conn, owner, ts)
         taken = fefo_debit(
             conn,
@@ -1072,6 +1111,8 @@ def _settle_usage_by_id(
             pricing_id=pricing.id,
             allow_partial=True,
             dialect=db.dialect,
+            cost_micro_cny=basis,
+            meta=usage_snapshot(pricing, measured),
         )
         conn.execute(
             """UPDATE credit_usage_settlements SET status='settled', cost_micro_cny=?,
@@ -1079,8 +1120,13 @@ def _settle_usage_by_id(
             (cost, taken, ts, usage_log_id),
         )
         conn.execute(
-            "UPDATE usage_log SET billing_status='settled',sell_micro_cny=?,pricing_id=? WHERE id=?",
-            (cost, pricing.id, usage_log_id),
+            "UPDATE usage_log SET billing_status='settled',billing_error=NULL,sell_micro_cny=?,cost_micro_cny=?,pricing_id=? WHERE id=?",
+            (cost, basis, pricing.id, usage_log_id),
+        )
+        conn.execute(
+            """UPDATE credit_holds SET status='settled', settled_micro_cny=?, pricing_id=?, closed_at=?,last_error=NULL
+               WHERE usage_log_id=? AND kind='legacy_usage' AND status='settlement_failed'""",
+            (cost, pricing.id, ts, usage_log_id),
         )
         return taken
 
@@ -1089,8 +1135,10 @@ def retry_pending_usage(db: DatabasePool, limit: int = 200) -> int:
     """Retry captured prices; unpriced or unverifiable usage stays visible for review."""
     with db.connect() as conn:
         ids = conn.execute(
-            "SELECT usage_log_id FROM credit_usage_settlements WHERE status='pending' "
-            "ORDER BY COALESCE(last_attempt_at,0),usage_log_id LIMIT ?",
+            """SELECT s.usage_log_id FROM credit_usage_settlements s
+               WHERE s.status IN ('pending','missing_price') AND NOT EXISTS (
+                 SELECT 1 FROM credit_holds h WHERE h.usage_log_id=s.usage_log_id AND h.kind='legacy_usage')
+               ORDER BY COALESCE(s.last_attempt_at,0),s.usage_log_id LIMIT ?""",
             (limit,),
         ).fetchall()
     completed = 0
@@ -1407,6 +1455,7 @@ def upsert_pricing(
     cost_cache_write_micro: int | None = None,
     unit: str = "token_1m",
     unit_price_micro: int | None = None,
+    cost_unit_price_micro: int | None = None,
     hold_cap_micro: int | None = None,
     currency_note: str | None = None,
     version_note: str | None = None,
@@ -1419,6 +1468,8 @@ def upsert_pricing(
             "plugin:voice is split into plugin:asr and plugin:tts",
             status=409,
         )
+    if effective_to is not None and effective_to <= effective_from:
+        raise MossworkError(ErrorCode.RECHARGE_STATE_INVALID, "invalid price window", status=422)
     _reject_below_cost(
         sell=(input_micro, output_micro, cache_read_micro, cache_write_micro, unit_price_micro),
         cost=(
@@ -1426,7 +1477,7 @@ def upsert_pricing(
             cost_output_micro,
             cost_cache_read_micro,
             cost_cache_write_micro,
-            None,
+            cost_unit_price_micro,
         ),
         override_reason=override_reason,
     )
@@ -1445,13 +1496,19 @@ def upsert_pricing(
                 status=409,
             )
         if current is None:
+            next_version = conn.execute(
+                "SELECT MIN(effective_from) FROM model_pricing WHERE model_ref=? AND effective_from>?",
+                (model_ref, effective_from),
+            ).fetchone()[0]
+            if next_version is not None:
+                effective_to = min(effective_to or int(next_version), int(next_version))
             conn.execute(
                 """
                 UPDATE model_pricing
                 SET effective_to = ?
-                WHERE model_ref = ? AND effective_to IS NULL AND effective_from < ?
+                WHERE model_ref = ? AND (effective_to IS NULL OR effective_to>?) AND effective_from < ?
                 """,
-                (effective_from, model_ref, effective_from),
+                (effective_from, model_ref, effective_from, effective_from),
             )
         conn.execute(
             """
@@ -1461,8 +1518,8 @@ def upsert_pricing(
               effective_from, enabled, updated_by, created_at, updated_at,
               effective_to, cost_input_micro_cny_per_1m, cost_output_micro_cny_per_1m,
               cost_cache_read_micro_cny_per_1m, cost_cache_write_micro_cny_per_1m,
-              unit, unit_price_micro_cny, hold_cap_micro_cny, currency_note, version_note
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+              unit, unit_price_micro_cny, cost_unit_price_micro_cny, hold_cap_micro_cny, currency_note, version_note
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(model_ref, effective_from) DO UPDATE SET
               input_micro_cny_per_1m = excluded.input_micro_cny_per_1m,
               output_micro_cny_per_1m = excluded.output_micro_cny_per_1m,
@@ -1478,6 +1535,7 @@ def upsert_pricing(
               cost_cache_write_micro_cny_per_1m = excluded.cost_cache_write_micro_cny_per_1m,
               unit = excluded.unit,
               unit_price_micro_cny = excluded.unit_price_micro_cny,
+              cost_unit_price_micro_cny = excluded.cost_unit_price_micro_cny,
               hold_cap_micro_cny = excluded.hold_cap_micro_cny,
               currency_note = excluded.currency_note,
               version_note = excluded.version_note
@@ -1501,6 +1559,7 @@ def upsert_pricing(
                 cost_cache_write_micro,
                 unit,
                 unit_price_micro,
+                cost_unit_price_micro,
                 hold_cap_micro,
                 currency_note,
                 version_note or override_reason,
@@ -1529,7 +1588,7 @@ def _reject_below_cost(
     for price, basis in zip(sell, cost, strict=False):
         if price is None or basis is None:
             continue
-        if price < basis and not override_reason:
+        if price < basis and not (override_reason or "").strip():
             raise MossworkError(
                 ErrorCode.PRICING_BELOW_COST,
                 "price is below cost",
@@ -1570,12 +1629,12 @@ def list_pricing(db: DatabasePool) -> list[dict[str, Any]]:
             "locked_at": _cell(row, "locked_at"),
             "currency_note": _cell(row, "currency_note"),
             "version_note": _cell(row, "version_note"),
-            "cost_input_cny_per_1m": format_precise_cny(
-                int(_cell(row, "cost_input_micro_cny_per_1m") or 0)
-            ),
-            "cost_output_cny_per_1m": format_precise_cny(
-                int(_cell(row, "cost_output_micro_cny_per_1m") or 0)
-            ),
+            **{
+                f"cost_{name}_cny_per_1m": None
+                if row[f"cost_{name}_micro_cny_per_1m"] is None
+                else format_precise_cny(int(row[f"cost_{name}_micro_cny_per_1m"]))
+                for name in ("input", "output", "cache_read", "cache_write")
+            },
             "unit_price_cny": (
                 None
                 if _cell(row, "unit_price_micro_cny") is None
@@ -1645,6 +1704,7 @@ def ledger_page(
             {
                 "id": int(row["id"]),
                 "kind": str(row["kind"]),
+                "bucket": row["bucket"],
                 "delta_micro_cny": int(row["delta_micro_cny"]),
                 "delta_cny": format_cny(int(row["delta_micro_cny"])),
                 "balance_after_cny": format_cny(int(row["balance_after_micro_cny"])),

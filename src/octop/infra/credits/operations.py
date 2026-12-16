@@ -156,12 +156,42 @@ def scan_alerts(db: DatabasePool, *, now: int | None = None) -> None:
     ts = now if now is not None else now_ts()
     with db.transaction() as conn:
         expire_reviews(conn, ts)
+        from octop.infra.credits.finance import margin_rows
+
+        day = period_start(ts)
+        for item in margin_rows(conn, day, ts + 1, "model"):
+            model = item["group"]
+            if not model:
+                continue
+            ratio = item.get("margin_ppm")
+            hit = item.get("cache_hit_ppm")
+            kinds = []
+            if item.get("missing_cost_count"):
+                kinds.append("missing_cost")
+            if ratio is not None and ratio < 150000:
+                kinds.append("low_margin")
+            if hit is not None:
+                old = conn.execute(
+                    """SELECT SUM(cache_read_tokens),SUM(input_tokens) FROM usage_log
+                    WHERE model=? AND ts>=? AND ts<?""",
+                    (model, day - 7 * 86400, day),
+                ).fetchone()
+                if old[1] and hit * int(old[1]) < 700000 * int(old[0] or 0):
+                    kinds.append("cache_drop")
+            for kind in kinds:
+                conn.execute(
+                    """INSERT INTO billing_alerts(event_key,kind,model_ref,amount_micro_cny,created_at)
+                    VALUES(?,?,?,?,?) ON CONFLICT(event_key) DO NOTHING""",
+                    (f"{kind}/{model}/{day}", kind, model, item["cost_micro_cny"], ts),
+                )
         for row in conn.execute(
             """SELECT r.user_id,r.freeze_on_spike,SUM(-l.delta_micro_cny) AS amount
                   FROM billing_alert_rules r JOIN credit_ledger l ON r.user_id=l.user_id
                   WHERE l.kind='consume' AND l.created_at>? GROUP BY r.user_id,r.hourly_micro_cny,r.freeze_on_spike
-                  HAVING SUM(-l.delta_micro_cny)>=r.hourly_micro_cny""",
-            (ts - 3600,),
+                  HAVING SUM(-l.delta_micro_cny)>=r.hourly_micro_cny
+                    AND SUM(-l.delta_micro_cny)*168 > 3*(SELECT COALESCE(SUM(-h.delta_micro_cny),0)
+                     FROM credit_ledger h WHERE h.kind='consume' AND h.user_id=r.user_id AND h.created_at>=? AND h.created_at<=?)""",
+            (ts - 3600, ts - 169 * 3600, ts - 3600),
         ).fetchall():
             uid = int(row["user_id"])
             inserted = conn.execute(
@@ -229,19 +259,27 @@ def _notify(conn: Any, uid: int, kind: str, key: str, value: int, ts: int) -> No
     )
 
 
-def check_model_budget(conn: Any, dialect: str, ref: str, now: int, amount: int) -> None:
+def check_model_budget(conn: Any, dialect: str, ref: str, now: int, amount: int | None) -> None:
     budget = conn.execute(
         "SELECT daily_micro_cny FROM model_budgets WHERE model_ref=?" + for_update(dialect), (ref,)
     ).fetchone()
     if not budget:
         return
+    if amount is None:
+        raise MossworkError(ErrorCode.MODEL_PRICING_MISSING, "model budget requires upstream costs")
     reserved = conn.execute(
-        """SELECT COALESCE(SUM(amount_micro_cny),0) FROM credit_holds WHERE model_ref=?
+        """SELECT COALESCE(SUM(COALESCE(estimated_cost_micro_cny,amount_micro_cny)),0) FROM credit_holds WHERE model_ref=?
                AND status IN ('held','settlement_failed')""",
         (ref,),
     ).fetchone()[0]
+    if ref.startswith("plugin:"):
+        reserved += conn.execute(
+            """SELECT COALESCE(SUM(COALESCE(estimated_cost_micro_cny,amount_micro_cny)),0)
+               FROM credit_plugin_operations WHERE plugin=? AND status='reserved'""",
+            (ref[7:],),
+        ).fetchone()[0]
     spent = conn.execute(
-        "SELECT COALESCE(-SUM(delta_micro_cny),0) FROM credit_ledger WHERE model_ref=? AND kind IN ('consume','debt') AND created_at>=?",
+        "SELECT COALESCE(SUM(cost_micro_cny),0) FROM credit_ledger WHERE model_ref=? AND kind='consume' AND created_at>=?",
         (ref, period_start(now)),
     ).fetchone()[0]
     if int(spent) + int(reserved) + amount > int(budget["daily_micro_cny"]):

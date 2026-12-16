@@ -24,6 +24,14 @@ import { message } from "../../../utils/antdMessage";
 import { useServerTimezone } from "../../../hooks/useServerTimezone";
 import { formatServerDateTime } from "../../../utils/formatMessageTime";
 
+import {
+  Action,
+  CardActions,
+  FinanceReference,
+  OrderActions,
+  OrderSearch,
+} from "./BillingActions";
+import { WalletTools, type Profile } from "./BillingTools";
 import FinanceOperations from "./FinanceOperations";
 
 type BillingTab =
@@ -115,7 +123,7 @@ function WalletSelect({
   );
 }
 
-type WalletDetail = {
+type WalletDetail = Profile & {
   summary?: {
     available_cny?: string;
     reserved_micro_cny?: number;
@@ -136,6 +144,11 @@ type PriceRow = {
   model_ref: string;
   input_cny_per_1m: string;
   output_cny_per_1m: string;
+  cost_cache_read_cny_per_1m?: string | null;
+  cost_cache_write_cny_per_1m?: string | null;
+  active?: boolean;
+  locked_at?: number;
+  version_note?: string;
   cost_input_cny_per_1m?: string;
   cost_output_cny_per_1m?: string;
   cache_read_cny_per_1m?: string;
@@ -249,26 +262,43 @@ export default function AdminBillingPage() {
       );
   }
 
-  function loadOrders() {
-    void Promise.all([
-      request<{ items: Record<string, unknown>[] }>("/admin/recharge-orders"),
-      request<{ items: Record<string, unknown>[] }>("/admin/refunds"),
-      request<{ items: Record<string, unknown>[] }>("/admin/approvals"),
-    ])
-      .then(([orderPage, refundPage, approvalPage]) => {
-        setOrders(orderPage.items);
-        setRefunds(refundPage.items);
-        setApprovals(approvalPage.items);
+  const [page, setPage] = useState(1);
+  const [more, setMore] = useState(false);
+  const [filter, setFilter] = useState("");
+  const [cardQuery, setCardQuery] = useState("");
+  const latestOrders = useRef(0);
+  function loadOrders(next = page, query = filter) {
+    const seq = ++latestOrders.current;
+    setFilter(query);
+    setPage(next);
+    void request<{ items: Record<string, unknown>[]; has_more: boolean }>(
+      "/admin/recharge-orders?page=" + next + "&" + query,
+    )
+      .then((data) => {
+        if (seq === latestOrders.current) {
+          setOrders(data.items);
+          setMore(data.has_more);
+        }
       })
-      .catch((exc: unknown) => message.error(apiErrorMessage(exc, "加载失败")));
+      .catch((e) =>
+        message.error(apiErrorMessage(e, t("billingOps.error"), t)),
+      );
+    void request<{ items: Record<string, unknown>[] }>("/admin/refunds")
+      .then((data) => setRefunds(data.items))
+      .catch(() => setRefunds([]));
+    void request<{ items: Record<string, unknown>[] }>("/admin/approvals")
+      .then((data) => setApprovals(data.items))
+      .catch(() => setApprovals([]));
   }
-
-  function loadCards() {
-    void request<{ items: Record<string, unknown>[] }>("/admin/cards?q=")
-      .then((payload) => setCards(payload.items))
-      .catch(() => setCards([]));
+  function loadCards(q = cardQuery) {
+    void request<{ items: Record<string, unknown>[] }>(
+      "/admin/cards?q=" + encodeURIComponent(q.trim()),
+    )
+      .then((data) => setCards(data.items))
+      .catch((e) =>
+        message.error(apiErrorMessage(e, t("billingOps.error"), t)),
+      );
   }
-
   function loadHolds() {
     void request<{ items: Record<string, unknown>[] }>(
       "/admin/finance/unsettled-usage",
@@ -291,7 +321,7 @@ export default function AdminBillingPage() {
 
   function selectTab(key: BillingTab) {
     setTab(key);
-    if (key === "orders") loadOrders();
+    if (key === "orders") loadOrders(1, "");
     if (key === "cards") loadCards();
     if (key === "holds") loadHolds();
     if (key === "pricing") loadPrices();
@@ -452,6 +482,14 @@ export default function AdminBillingPage() {
               >
                 调账
               </Button>
+              {walletDetail && (
+                <WalletTools
+                  key={selectedUser}
+                  uid={selectedUser}
+                  profile={walletDetail}
+                  reload={() => loadWallet(selectedUser)}
+                />
+              )}
             </Card>
           ) : null}
         </Card>
@@ -474,7 +512,9 @@ export default function AdminBillingPage() {
           >
             冲红
           </Button>
+          <OrderSearch page={page} more={more} load={loadOrders} />
           <Table
+            scroll={{ x: 950 }}
             style={{ marginTop: 16 }}
             rowKey={(row) => String(row.order_no)}
             dataSource={orders}
@@ -484,55 +524,51 @@ export default function AdminBillingPage() {
               usernameColumn,
               { title: "本金", dataIndex: "principal_cny" },
               statusColumn,
-              { title: "ID", dataIndex: "id" },
+              {
+                title: t("walletUi.source.title"),
+                dataIndex: "method",
+                render: (v: string, row) =>
+                  t("merchantPayment." + v, {
+                    defaultValue: t("walletUi.source." + v, {
+                      defaultValue: t("opsUI." + row.channel),
+                    }),
+                  }),
+              },
               {
                 title: "操作",
-                render: (_value, row) =>
-                  row.status === "pending" && row.channel === "offline" ? (
-                    <Popconfirm
-                      title="确认这笔充值已到账？"
-                      onConfirm={() => {
-                        void request<{ error?: { code: string } }>(
-                          `/admin/recharge-orders/${String(
-                            row.id,
-                          )}/confirm-paid`,
-                          { method: "POST" },
-                        )
-                          .then((result) => {
-                            if (result.error?.code === "APPROVAL_REQUIRED")
-                              message.info(t("apiErrors.APPROVAL_REQUIRED"));
-                            else message.success("已确认到账");
-                            loadOrders();
-                          })
-                          .catch((exc: unknown) =>
-                            message.error(apiErrorMessage(exc, "确认失败")),
-                          );
-                      }}
-                    >
-                      <Button>确认到账</Button>
-                    </Popconfirm>
-                  ) : null,
+                render: (_value, row) => (
+                  <>
+                    <OrderActions row={row} reload={() => loadOrders()} />
+                    {row.status === "pending" && row.channel === "offline" ? (
+                      <Popconfirm
+                        title="确认这笔充值已到账？"
+                        onConfirm={() => {
+                          void request<{ error?: { code: string } }>(
+                            `/admin/recharge-orders/${String(
+                              row.id,
+                            )}/confirm-paid`,
+                            { method: "POST" },
+                          )
+                            .then((result) => {
+                              if (result.error?.code === "APPROVAL_REQUIRED")
+                                message.info(t("apiErrors.APPROVAL_REQUIRED"));
+                              else message.success("已确认到账");
+                              loadOrders();
+                            })
+                            .catch((exc: unknown) =>
+                              message.error(apiErrorMessage(exc, "确认失败")),
+                            );
+                        }}
+                      >
+                        <Button>确认到账</Button>
+                      </Popconfirm>
+                    ) : null}
+                  </>
+                ),
               },
             ]}
           />
-          <Button
-            style={{ marginTop: 16 }}
-            onClick={() => {
-              void Promise.all([
-                request<{ items: Record<string, unknown>[] }>(
-                  "/admin/recharge-orders",
-                ),
-                request<{ items: Record<string, unknown>[] }>("/admin/refunds"),
-                request<{ items: Record<string, unknown>[] }>(
-                  "/admin/approvals",
-                ),
-              ]).then(([orderPage, refundPage, approvalPage]) => {
-                setOrders(orderPage.items);
-                setRefunds(refundPage.items);
-                setApprovals(approvalPage.items);
-              });
-            }}
-          >
+          <Button style={{ marginTop: 16 }} onClick={() => loadOrders()}>
             刷新订单、退款与复核
           </Button>
           <Table
@@ -550,6 +586,16 @@ export default function AdminBillingPage() {
                 title: "操作",
                 render: (_value, row) => (
                   <>
+                    {Boolean(row.invoice_reversal) &&
+                      ["approved", "paid"].includes(String(row.status)) &&
+                      (row.red_reference ? (
+                        <span>{String(row.red_reference)}</span>
+                      ) : (
+                        <FinanceReference
+                          path={"refunds/" + row.id + "/red-invoice"}
+                          done={() => loadOrders()}
+                        />
+                      ))}
                     {row.status === "requested" && (
                       <Popconfirm
                         title="确认批准这笔退款？"
@@ -571,6 +617,15 @@ export default function AdminBillingPage() {
                       </Popconfirm>
                     )}
                     {row.status === "approved" &&
+                      row.payout_method === "original" && (
+                        <Action
+                          path={"refunds/" + row.id + "/pay-original"}
+                          done={() => loadOrders()}
+                          title={t("opsUI.original")}
+                        />
+                      )}
+                    {row.status === "approved" &&
+                      row.payout_method !== "original" &&
                       row.payout_method !== "reversal" && (
                         <Button
                           style={{ marginLeft: 8 }}
@@ -701,25 +756,21 @@ export default function AdminBillingPage() {
               </Button>
             </>
           ) : null}
-          <Button
-            style={{ marginTop: 12 }}
-            onClick={() => {
-              void request<{ items: Record<string, unknown>[] }>(
-                "/admin/cards?q=",
-              )
-                .then((payload) => setCards(payload.items))
-                .catch((exc: unknown) =>
-                  message.error(apiErrorMessage(exc, "查询失败")),
-                );
-            }}
-          >
-            刷新
-          </Button>
+          <Input.Search
+            style={{ width: "min(320px,100%)", margin: "12px 8px" }}
+            placeholder={t("opsUI.cardQuery")}
+            allowClear
+            value={cardQuery}
+            onChange={(e) => setCardQuery(e.target.value)}
+            onSearch={(q) => loadCards(q)}
+          />
+          <Button onClick={() => loadCards()}>刷新</Button>
           <Table
             style={{ marginTop: 16 }}
             rowKey={(row) => String(row.card_no)}
             dataSource={cards}
-            pagination={false}
+            scroll={{ x: 1100 }}
+            pagination={{ hideOnSinglePage: true, pageSize: 20 }}
             columns={[
               { title: "卡号", dataIndex: "card_no" },
               statusColumn,
@@ -790,6 +841,7 @@ export default function AdminBillingPage() {
                     >
                       退卡
                     </Button>
+                    <CardActions row={row} reload={() => loadCards()} />
                   </>
                 ),
               },
@@ -815,7 +867,20 @@ export default function AdminBillingPage() {
               { title: "Hold", dataIndex: "id" },
               usernameColumn,
               { title: "模型", dataIndex: "model_ref" },
+              { title: t("walletUi.amountLabel"), dataIndex: "amount_cny" },
+              { title: t("opsUI.attempts"), dataIndex: "retry_count" },
               { title: "错误", dataIndex: "last_error" },
+              {
+                title: t("opsUI.retry"),
+                render: (_, row) => (
+                  <Action
+                    path="finance/unsettled-usage/retry"
+                    body={{ hold_ids: [row.id] }}
+                    done={() => loadHolds()}
+                    title={t("opsUI.retry")}
+                  />
+                ),
+              },
             ]}
           />
         </Card>
@@ -844,6 +909,12 @@ export default function AdminBillingPage() {
                   model_ref: row.model_ref,
                   input_cny_per_1m: row.input_cny_per_1m,
                   output_cny_per_1m: row.output_cny_per_1m,
+                  cost_cache_read_cny_per_1m: row.cost_cache_read_cny_per_1m,
+                  cost_cache_write_cny_per_1m: row.cost_cache_write_cny_per_1m,
+                  cost_unit_price_cny: row.cost_unit_price_cny,
+                  version_note: row.version_note,
+                  effective_from: undefined,
+                  override_reason: undefined,
                   cost_input_cny_per_1m: row.cost_input_cny_per_1m,
                   cost_output_cny_per_1m: row.cost_output_cny_per_1m,
                   unit_price_cny: row.unit_price_cny ?? "",
@@ -916,8 +987,30 @@ export default function AdminBillingPage() {
                 render: (value: string | null) => value || "—",
               },
               {
+                title: t("opsUI.versions"),
+                render: (_, r: PriceRow) => {
+                  const below =
+                    Number(r.input_cny_per_1m) <
+                      Number(r.cost_input_cny_per_1m) ||
+                    Number(r.output_cny_per_1m) <
+                      Number(r.cost_output_cny_per_1m) ||
+                    Number(r.unit_price_cny) < Number(r.cost_unit_price_cny);
+                  return (
+                    <Typography.Text type={below ? "danger" : undefined}>
+                      {[
+                        below ? t("opsUI.below") : "",
+                        r.locked_at ? t("opsUI.locked") : "",
+                        r.version_note,
+                      ]
+                        .filter(Boolean)
+                        .join(" · ") || "—"}
+                    </Typography.Text>
+                  );
+                },
+              },
+              {
                 title: <span style={nowrap}>状态</span>,
-                dataIndex: "enabled",
+                dataIndex: "active",
                 onCell: () => ({ style: nowrap }),
                 render: (value: boolean) => (value ? "生效" : "停用"),
               },
@@ -939,6 +1032,15 @@ export default function AdminBillingPage() {
                   method: "PUT",
                   body: JSON.stringify({
                     model_ref: values.model_ref,
+                    cost_cache_read_cny_per_1m:
+                      values.cost_cache_read_cny_per_1m || null,
+                    cost_cache_write_cny_per_1m:
+                      values.cost_cache_write_cny_per_1m || null,
+                    cost_unit_price_cny: values.cost_unit_price_cny || null,
+                    effective_from: values.effective_from
+                      ? Number(values.effective_from)
+                      : null,
+                    version_note: values.version_note || null,
                     input_cny_per_1m: values.input_cny_per_1m,
                     output_cny_per_1m: values.output_cny_per_1m,
                     cost_input_cny_per_1m: values.cost_input_cny_per_1m || null,
@@ -990,6 +1092,17 @@ export default function AdminBillingPage() {
             <Form.Item name="cost_output_cny_per_1m" label="输出成本">
               <Input />
             </Form.Item>
+            {[
+              ["cost_cache_read_cny_per_1m", "cacheRead"],
+              ["cost_cache_write_cny_per_1m", "cacheWrite"],
+              ["cost_unit_price_cny", "unitCost"],
+              ["effective_from", "start"],
+              ["version_note", "versionNote"],
+            ].map(([name, key]) => (
+              <Form.Item key={name} name={name} label={t("opsUI." + key)}>
+                <Input />
+              </Form.Item>
+            ))}
             <Form.Item name="unit_price_cny" label="插件单价">
               <Input />
             </Form.Item>
@@ -1182,7 +1295,7 @@ export default function AdminBillingPage() {
                   idempotency_key: `ops-${Date.now()}`,
                 }),
               });
-              loadOrders();
+              loadOrders(1, "");
               message.success("已建单");
               setOrderOpen(false);
             } catch (exc) {
@@ -1256,6 +1369,7 @@ export default function AdminBillingPage() {
           layout="vertical"
           onFinish={async (values: {
             order_id: string;
+            payout_method?: string;
             amount_cny: string;
             reason: string;
             payee_name: string;
@@ -1272,7 +1386,7 @@ export default function AdminBillingPage() {
                     amount_cny: values.amount_cny,
                     reason: values.reason,
                     idempotency_key: `rf-${Date.now()}`,
-                    payout_method: "offline",
+                    payout_method: values.payout_method || "offline",
                     identity_verified: Boolean(values.identity_verified),
                     payee_name: values.payee_name,
                   }),
@@ -1317,6 +1431,18 @@ export default function AdminBillingPage() {
             rules={[{ required: true, message: "请填写收款人" }]}
           >
             <Input />
+          </Form.Item>
+          <Form.Item
+            name="payout_method"
+            label={t("opsUI.method")}
+            initialValue="offline"
+          >
+            <Select
+              options={[
+                { value: "offline", label: t("opsUI.offlineRefund") },
+                { value: "original", label: t("opsUI.original") },
+              ]}
+            />
           </Form.Item>
           <Form.Item name="identity_verified" valuePropName="checked">
             <Checkbox>已核验身份</Checkbox>
@@ -1388,7 +1514,7 @@ export default function AdminBillingPage() {
       >
         <Form
           layout="vertical"
-          initialValues={{}}
+          initialValues={{ sales_channel: "direct", redeem_window_days: 1095 }}
           onFinish={async (values: Record<string, string>) => {
             try {
               const created = await request<{ id: number }>(
@@ -1423,6 +1549,42 @@ export default function AdminBillingPage() {
             }
           }}
         >
+          <Alert type="info" showIcon message={t("opsUI.separate")} />
+          <Form.Item name="sales_channel" label={t("opsUI.saleChannel")}>
+            <Select
+              options={["direct", "partner", "gift"].map((value) => ({
+                value,
+                label: t("opsUI." + value),
+              }))}
+            />
+          </Form.Item>
+          <Form.Item
+            noStyle
+            shouldUpdate={(a, b) => a.sales_channel !== b.sales_channel}
+          >
+            {({ getFieldValue }) =>
+              getFieldValue("sales_channel") === "partner" && (
+                <Form.Item
+                  name="partner_id"
+                  preserve={false}
+                  rules={[{ required: true }]}
+                  label={t("opsUI.partner")}
+                >
+                  <Input inputMode="numeric" />
+                </Form.Item>
+              )
+            }
+          </Form.Item>
+          <Form.Item
+            name="redeem_window_days"
+            label={t("opsUI.window")}
+            rules={[{ required: true }]}
+          >
+            <Input type="number" min={1095} />
+          </Form.Item>
+          <Form.Item name="bonus_cny" label={t("opsUI.bonus")}>
+            <Input prefix="¥" inputMode="decimal" />
+          </Form.Item>
           <Form.Item
             name="face_value_cny"
             label="面值"

@@ -735,23 +735,24 @@ class CompanyRuntimeService:
                             *fence,
                             "completed" if succeeded else "unknown",
                         )
-                usage_id = await offload(
-                    self.services.usage_repo.record,
-                    agent_id=task["agent_id"],
-                    user_id=self.owner,
-                    thread_id=task["thread_id"],
-                    model=ref,
-                    source="company_runtime",
-                    credit_hold_id=hold_id,
-                    input_tokens=usage["input_tokens"],
-                    output_tokens=usage["output_tokens"],
-                    uncached_input_tokens=usage["uncached_input_tokens"],
-                    cache_read_tokens=usage["cache_read_tokens"],
-                    cache_write_tokens=usage["cache_write_tokens"],
-                    reasoning_tokens=usage["reasoning_tokens"],
-                    **({"execution_id": shared["run_id"]} if shared is not None else {}),
-                )
+                usage_id = None
                 try:
+                    usage_id = await offload(
+                        self.services.usage_repo.record,
+                        agent_id=task["agent_id"],
+                        user_id=self.owner,
+                        thread_id=task["thread_id"],
+                        model=ref,
+                        source="company_runtime",
+                        credit_hold_id=hold_id,
+                        input_tokens=usage["input_tokens"],
+                        output_tokens=usage["output_tokens"],
+                        uncached_input_tokens=usage["uncached_input_tokens"],
+                        cache_read_tokens=usage["cache_read_tokens"],
+                        cache_write_tokens=usage["cache_write_tokens"],
+                        reasoning_tokens=usage["reasoning_tokens"],
+                        **({"execution_id": shared["run_id"]} if shared is not None else {}),
+                    )
                     if hold_id is None:
                         await offload(settle_usage, self.services.db, usage_log_id=int(usage_id))
                     elif succeeded or usage["total_tokens"]:

@@ -39,6 +39,7 @@ from octop.infra.payments.webhook import apply_webhook
 from octop.infra.promos.service import PromoService
 from octop.infra.users.identity import User
 from octop.infra.users.model_access import ModelAccess
+from octop.infra.users.permissions import user_has_permission
 
 router = APIRouter()
 admin_router = APIRouter()
@@ -59,6 +60,8 @@ class PricingBody(BaseModel):
     cost_cache_read_cny_per_1m: str | None = None
     cost_cache_write_cny_per_1m: str | None = None
     unit_price_cny: str | None = None
+    cost_unit_price_cny: str | None = None
+    version_note: str | None = Field(default=None, max_length=500)
     hold_cap_cny: str | None = None
     effective_from: int | None = None
     effective_to: int | None = None
@@ -76,6 +79,7 @@ class PricingBody(BaseModel):
         "cost_cache_read_cny_per_1m",
         "cost_cache_write_cny_per_1m",
         "unit_price_cny",
+        "cost_unit_price_cny",
         "hold_cap_cny",
     )
     @classmethod
@@ -206,7 +210,7 @@ async def ledger(
 
 @admin_router.get("/pricing", summary="List model RMB prices")
 async def get_pricing(
-    _user: User = Depends(require_permission("promo_campaigns")),
+    _user: User = Depends(require_permission("promo_campaigns", "billing.pricing")),
     server: Any = Depends(get_server),
 ) -> dict[str, Any]:
     items = list_pricing(server.services.db)
@@ -225,7 +229,7 @@ async def get_pricing(
 @admin_router.put("/pricing", summary="Upsert a model RMB price")
 async def put_pricing(
     body: PricingBody,
-    user: User = Depends(require_admin()),
+    user: User = Depends(require_permission("billing.pricing")),
     server: Any = Depends(get_server),
 ) -> dict[str, Any]:
     cache_read_micro: int | None
@@ -244,6 +248,18 @@ async def put_pricing(
     def _optional_micro(raw: str | None) -> int | None:
         return None if raw is None else cny_to_micro(raw)
 
+    cost_fields = ("input", "output", "cache_read", "cache_write", "unit_price")
+    costs = {}
+    for field in cost_fields:
+        suffix = "" if field == "unit_price" else "_per_1m"
+        key = f"cost_{field}_cny{suffix}"
+        prior_value = getattr(prior, f"cost_{field}_micro_cny{suffix}", None)
+        requested = (
+            _optional_micro(getattr(body, key)) if key in body.model_fields_set else prior_value
+        )
+        if requested != prior_value and not user_has_permission(user, "billing.finance"):
+            raise MossworkError(ErrorCode.FORBIDDEN, "billing.finance", status=403)
+        costs[field] = requested
     upsert_pricing(
         server.services.db,
         model_ref=body.model_ref,
@@ -255,11 +271,16 @@ async def put_pricing(
         enabled=body.enabled,
         actor_id=user.id,
         effective_to=body.effective_to,
-        cost_input_micro=_optional_micro(body.cost_input_cny_per_1m),
-        cost_output_micro=_optional_micro(body.cost_output_cny_per_1m),
-        cost_cache_read_micro=_optional_micro(body.cost_cache_read_cny_per_1m),
-        cost_cache_write_micro=_optional_micro(body.cost_cache_write_cny_per_1m),
+        cost_input_micro=costs["input"],
+        cost_output_micro=costs["output"],
+        cost_cache_read_micro=costs["cache_read"],
+        cost_cache_write_micro=costs["cache_write"],
         unit_price_micro=_optional_micro(body.unit_price_cny),
+        cost_unit_price_micro=costs["unit_price"],
+        unit=("second" if body.model_ref == "plugin:video" else "call")
+        if body.model_ref.startswith("plugin:")
+        else "token_1m",
+        version_note=body.version_note,
         hold_cap_micro=_optional_micro(body.hold_cap_cny),
         currency_note=body.currency_note,
         override_reason=body.override_reason,
@@ -546,6 +567,7 @@ async def redeem_card(
 @router.get("/statements", summary="Monthly wallet statement")
 async def statements(
     month: BillingMonth,
+    page_number: int = Query(default=1, ge=1),
     user: User = Depends(current_user),
     server: Any = Depends(get_server),
 ) -> dict[str, Any]:
@@ -553,11 +575,17 @@ async def statements(
 
     start, end = shanghai_month_bounds(month)
     page = ledger_page(
-        server.services.db, user.id, page=1, page_size=50, kind="all", start=start, end=end
+        server.services.db,
+        user.id,
+        page=page_number,
+        page_size=50,
+        kind="all",
+        start=start,
+        end=end,
     )
     from octop.infra.credits.finance import month_statement
 
-    return {**month_statement(server.services.db, month, user.id), "items": page["items"]}
+    return {**month_statement(server.services.db, month, user.id), **page}
 
 
 @router.put("/preferences", summary="Wallet notification preferences")

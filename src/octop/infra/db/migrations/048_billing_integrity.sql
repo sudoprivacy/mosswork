@@ -1,0 +1,14 @@
+ALTER TABLE credit_holds ADD COLUMN pricing_snapshot TEXT;
+ALTER TABLE credit_holds ADD COLUMN estimated_cost_micro_cny INTEGER;
+ALTER TABLE credit_usage_settlements ADD COLUMN pricing_snapshot TEXT;
+ALTER TABLE credit_plugin_operations ADD COLUMN pricing_snapshot TEXT;
+ALTER TABLE credit_plugin_operations ADD COLUMN estimated_cost_micro_cny INTEGER;
+ALTER TABLE prepaid_card_batches ADD COLUMN last_exported_by INTEGER REFERENCES users(id);
+ALTER TABLE billing_month_closes ADD COLUMN export_snapshot TEXT;
+ALTER TABLE billing_alerts ADD COLUMN notified_at INTEGER;
+ALTER TABLE billing_alerts ADD COLUMN notification_attempts INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE promo_campaigns ADD COLUMN default_daily_cap_micro_cny INTEGER;
+CREATE INDEX IF NOT EXISTS idx_credit_hold_budget ON credit_holds(model_ref, status);
+CREATE INDEX IF NOT EXISTS idx_credit_ledger_budget ON credit_ledger(model_ref,created_at);
+CREATE INDEX IF NOT EXISTS idx_credit_holds_usage ON credit_holds(usage_log_id);
+UPDATE _schema_version SET version = 48;
