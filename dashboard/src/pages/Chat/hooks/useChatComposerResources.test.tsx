@@ -62,7 +62,11 @@ vi.mock("../../../api/modules/knowledgeBases", () => ({
   },
 }));
 vi.mock("../../../hooks/useCurrentUser", () => ({
-  useCurrentUser: () => ({ id: 7 }),
+  useCurrentUser: () => ({
+    id: 7,
+    role: "user",
+    permissions: ["connectors", "knowledge_bases"],
+  }),
 }));
 vi.mock("../../../context/AgentContext", () => ({
   useAgent: () => ({

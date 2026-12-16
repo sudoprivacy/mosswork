@@ -7983,14 +7983,13 @@
   "eventClaim": {
     "shubao": {
       "title": "国内外前沿模型 · 高质量持续调用",
-      "brand": "数豹智汇",
       "creditUnit": "元人民币 · TOKEN 权益",
       "duration": "注册即可领取 · 有效期 {{days}} 天",
       "progress": "领取进度",
       "stepsPhone": "填写手机号",
       "stepsVerify": "验证身份",
       "stepsResult": "权益到账",
-      "claim": "立即领取 {{amount}} Token",
+      "claim": "立即领取{{amount}}元Token",
       "privacy": "手机号仅用于身份核验与权益到账通知，不会用于其他用途。",
       "terms": "领取即表示同意服务条款",
       "credited": "{{amount}} 元额度已到账",

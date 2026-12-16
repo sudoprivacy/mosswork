@@ -56,6 +56,7 @@ from octop.api.routers.browser.harness import (
     resolve_harness_session,
 )
 from octop.infra.browser.control import profile_control
+from octop.infra.users.permissions import user_has_permission
 from octop.infra.utils.browser_media import user_browser_profile
 
 logger = logging.getLogger(__name__)
@@ -510,7 +511,7 @@ async def browser_stream_ws(
         return
     try:
         user = resolve_user_from_token(server, token)
-        if getattr(user, "promo_registered", False) or user.role == "external_event_user":
+        if not user_has_permission(user, "browser"):
             await websocket.close(code=4003, reason="permission required")
             return
     except Exception as exc:

@@ -2301,13 +2301,17 @@ class AgentManager:
         spec: dict[str, Any],
     ) -> list[Any]:
         """Load custom MCP tools once per user/server/fingerprint; share across agents."""
+        from octop.infra.backend.isolation import host_mcp
         from octop.infra.connectors.dialog import connect_tool, missing_fields
         from octop.infra.connectors.mcp_tool_cache import (
             fingerprint_mcp_spec,
             wrap_tools_for_shared_use,
         )
         from octop.infra.connectors.private_output import load_custom_tools
+        from octop.infra.credits.guards import assert_runtime_capability
 
+        if host_mcp(spec):
+            await offload(assert_runtime_capability, self._repos.db, user_id, "server_tool")
         if missing_fields(spec):
             return [connect_tool(server_name)]
         fp = fingerprint_mcp_spec(spec)
@@ -4367,7 +4371,13 @@ class AgentManager:
                 policy_repo=self._repos.user_policy_repo,
                 usage_repo=self._repos.usage_repo,
             ),
-            ExternalEventToolMiddleware(self._repos.db),
+            ExternalEventToolMiddleware(
+                self._repos.db,
+                row.user_id,
+                bool(row.is_shared),
+                lambda: self.get_agent(row.agent_id),
+                self._connector_svc,
+            ),
             ExecutionBudgetMiddleware(),
             ReasoningRequestMiddleware(),
             device_policy,

@@ -12,6 +12,7 @@ from moss_harness.backends.utils import BackendOperationNotSupportedError
 from pydantic import BaseModel
 
 from octop.api.common.agent_workspace import resolve_agent_workspace_dir
+from octop.api.common.attachments import check_attachment_read
 from octop.api.common.content_disposition import content_disposition
 from octop.api.common.workspace import (
     assert_workspace_resource_access,
@@ -389,6 +390,7 @@ async def download_file(
     outputs (Desktop, ``~/.mosswork/agents/…``, workspace tree) but denied for
     sensitive system roots (``/etc``, ``.harness-browser``, ``.moss-browser``, Windows system dirs).
     """
+    await check_attachment_read(server, user, agent_id, path, as_user)
     ws = await require_agent_workspace(agent_id, user=user, as_user=as_user, server=server)
     io_path = _workspace_io_path(path, from_workspace=from_workspace)
     await assert_workspace_resource_access(server, user, agent_id, ws, io_path)
@@ -487,6 +489,7 @@ async def preview_media(
     server: Any = Depends(get_server),
 ) -> StreamingResponse:
     """Stream an image or video inline for dashboard tool-result previews."""
+    await check_attachment_read(server, user, agent_id, source, as_user)
     path_agent = _agent_id_from_media_source(source)
     effective_agent = path_agent or agent_id
     ws = await require_running_workspace(effective_agent, user=user, as_user=as_user, server=server)

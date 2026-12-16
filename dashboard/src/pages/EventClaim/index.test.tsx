@@ -56,9 +56,12 @@ it.each([
   ).not.toBeInTheDocument();
 });
 
-it.each(["spring", "winter-campaign"])(
-  "shows the reference copy with the configured amount and validity for any campaign (%j)",
-  async (slug) => {
+it.each([
+  ["spring", "1000.00", "1000"],
+  ["winter-campaign", "86.25", "86.25"],
+])(
+  "shows the application logo and configured credit for campaign %s",
+  async (slug, amountCny, amount) => {
     const i18n = createInstance();
     await i18n.init({ lng: "zh", resources: { zh: { translation: zh } } });
     translate.mockImplementation((key, values) => i18n.t(key, values));
@@ -66,7 +69,7 @@ it.each(["spring", "winter-campaign"])(
       campaign: {
         slug,
         name: "Campaign name",
-        amount_cny: "86.25",
+        amount_cny: amountCny,
         valid_days: 17,
         status: "active",
       },
@@ -85,12 +88,14 @@ it.each(["spring", "winter-campaign"])(
         name: "国内外前沿模型 · 高质量持续调用",
       }),
     ).toBeVisible();
-    expect(screen.getByRole("img", { name: "数豹智汇" })).toBeVisible();
-    expect(screen.getByText("86.25")).toBeVisible();
+    const logo = screen.getByRole("img", { name: zh.app.productName });
+    expect(logo).toBeVisible();
+    expect(logo).toHaveAttribute("src", "/logo_vertical_dark.svg");
+    expect(screen.getByText(amount)).toBeVisible();
     expect(screen.getByText("元人民币 · TOKEN 权益")).toBeVisible();
     expect(screen.getByText("注册即可领取 · 有效期 17 天")).toBeVisible();
     expect(
-      screen.getByRole("button", { name: "立即领取 86.25 Token" }),
+      screen.getByRole("button", { name: `立即领取${amount}元Token` }),
     ).toBeVisible();
     expect(screen.getByText("权益到账", { selector: "li" })).toBeVisible();
     expect(

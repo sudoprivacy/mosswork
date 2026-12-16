@@ -3,11 +3,19 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 from urllib.parse import quote
 
+from octop.api.common.agent import agent_is_shared, require_agent_row
+from octop.infra.errors import ErrorCode, MossworkError
 from octop.infra.gateway.media.attachment_hints import is_preview_media_type
-from octop.infra.gateway.media.inbound_store import InboundFile, write_inbound
+from octop.infra.gateway.media.inbound_store import (
+    InboundFile,
+    chat_attachment_filename,
+    write_inbound,
+)
+from octop.infra.users.expert_access import ExpertAccess
+from octop.infra.utils.asyncio import offload
 
 if TYPE_CHECKING:
     from moss_harness.backends.workspace import BackendWorkspace
@@ -49,6 +57,39 @@ def dashboard_inbound_preview_url(
     return f"/api/agents/{aid}/workspace/download?path={quote(rel, safe='')}"
 
 
+async def chat_attachment_scope(
+    server: Any, user: Any, agent_id: str, as_user: int | None
+) -> int | None:
+    row = require_agent_row(agent_id, user=user, as_user=as_user, server=server)
+    await offload(ExpertAccess(server.services).assert_use, as_user or user.id, agent_id)
+    return (as_user or user.id) if agent_is_shared(row) else None
+
+
+async def check_attachment_read(
+    server: Any, user: Any, agent_id: str, path: str, as_user: int | None
+) -> None:
+    restricted = (
+        getattr(user, "role", "") == "external_event_user"
+        or getattr(user, "promo_registered", False)
+    ) and "terminal" not in (getattr(user, "permissions", None) or ())
+    if not restricted and not path.startswith("inbound/"):
+        return
+    shared_owner = await chat_attachment_scope(server, user, agent_id, as_user)
+    if not restricted and (shared_owner is None or path.count("/") == 1):
+        return
+    directory = "inbound" if shared_owner is None else f"inbound/{shared_owner}"
+    filename = chat_attachment_filename(path, directory)
+    if filename is None:
+        raise MossworkError.localized(ErrorCode.FORBIDDEN)
+    workspace = server.app_runtime.agent_registry.workspace_for_agent(agent_id)
+    if workspace is None:
+        raise MossworkError.localized(ErrorCode.AGENT_NOT_FOUND)
+    try:
+        await offload(workspace.check_subdirectory, directory, filename)
+    except PermissionError as exc:
+        raise MossworkError.localized(ErrorCode.FORBIDDEN) from exc
+
+
 async def save_attachment(
     workspace: BackendWorkspace,
     *,
@@ -57,6 +98,7 @@ async def save_attachment(
     media_type: str,
     data: bytes,
     max_bytes: int | None = None,
+    shared_owner: int | None = None,
 ) -> StoredAttachment:
     del owner_id  # access control is JWT + agent scope at download time
     inbound = await write_inbound(
@@ -65,5 +107,6 @@ async def save_attachment(
         filename=filename,
         media_type=media_type,
         max_bytes=max_bytes,
+        shared_owner=shared_owner,
     )
     return _stored_from_inbound(inbound)

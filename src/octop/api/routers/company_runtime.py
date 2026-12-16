@@ -143,6 +143,7 @@ def _connector_broker(svc: CompanyRuntimeService) -> ConnectorBroker:
         cache = {}
         svc.server._company_connector_broker_cache = cache
     return ConnectorBroker(
+        db=svc.services.db,
         credential_dialog=getattr(getattr(svc.server, "credential_broker", None), "dialog", None),
         service=ConnectorService(
             repo=svc.services.repos.connector_repo,

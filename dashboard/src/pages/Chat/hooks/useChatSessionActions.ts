@@ -1,8 +1,6 @@
 import { useCallback } from "react";
 import { useNavigate } from "react-router-dom";
 import { mossworkThreadsApi } from "../../../api/modules/mossworkThreads";
-import { useCurrentUser } from "../../../hooks/useCurrentUser";
-import { isExternalEventUser } from "../../../utils/permissions";
 import * as chatStore from "./chatStore";
 import { EMPTY_CHAT_SESSION_KEY } from "../constants";
 import { pickPreferredSession, toSession, type Session } from "./useSessions";
@@ -37,7 +35,6 @@ export function useChatSessionActions({
   markInitialNavDone,
 }: UseChatSessionActionsParams) {
   const navigate = useNavigate();
-  const eventAccount = isExternalEventUser(useCurrentUser());
 
   const handleNewChat = useCallback(() => {
     setSelectedModel(null);
@@ -84,9 +81,7 @@ export function useChatSessionActions({
       if (!agent) return;
       if (id === activeThreadId) return;
       setSelectedModel(null);
-      if (!eventAccount) {
-        void mossworkThreadsApi.rebind(agent, id).catch(() => {});
-      }
+      void mossworkThreadsApi.rebind(agent, id).catch(() => {});
       navigate(`/chat/${agent}/${id}`);
       if (isMobile) setSidebarOpen(false);
     },
@@ -97,7 +92,6 @@ export function useChatSessionActions({
       resolvedAgentId,
       setSidebarOpen,
       setSelectedModel,
-      eventAccount,
     ],
   );
 
@@ -118,11 +112,9 @@ export function useChatSessionActions({
           const preferred = pickPreferredSession(rows.map(toSession));
           if (preferred) {
             markInitialNavDone(agentId);
-            if (!eventAccount) {
-              void mossworkThreadsApi
-                .rebind(agentId, preferred.id)
-                .catch(() => {});
-            }
+            void mossworkThreadsApi
+              .rebind(agentId, preferred.id)
+              .catch(() => {});
             navigate(`/chat/${agentId}/${preferred.id}`, { replace: true });
           } else {
             markInitialNavDone(agentId);
@@ -139,7 +131,6 @@ export function useChatSessionActions({
       setSidebarOpen,
       resetNavForAgentSwitch,
       markInitialNavDone,
-      eventAccount,
     ],
   );
 

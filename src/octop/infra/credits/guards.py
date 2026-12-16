@@ -72,20 +72,6 @@ _EVENT_TOOL_MODULES = {
     "company_connector_call": "connectors",
     "load_company_skill": "skill_packages",
 }
-_DENIED_PREFIXES = (
-    "/api/admin",
-    "/api/im",
-    "/api/knowledge",
-    "/api/filesystem",
-    "/api/browser",
-    "/api/desktop",
-    "/api/mobile",
-    "/api/voice",
-    "/api/plugins",
-    "/api/cron",
-    "/api/connectors",
-    "/api/workspace",
-)
 
 
 def max_concurrent_streams() -> int:
@@ -97,15 +83,24 @@ def max_concurrent_streams() -> int:
     return min(3, max(2, value))
 
 
-def _event_module_permissions(conn: Any, user_id: int) -> set[str]:
+_CHAT_MODULES = frozenset(_EVENT_TOOL_MODULES.values())
+
+
+def chat_module_permissions(conn: Any, user_id: int) -> set[str]:
+    """Resolve the same role inheritance as UserRow for a running conversation."""
     from octop.infra.db.repos.user_roles import parse_string_list
 
     row = conn.execute(
-        "SELECT r.permissions FROM users u JOIN user_role r ON r.user_role_id=u.role "
-        "WHERE u.id=? AND (u.promo_registered=1 OR u.role=?)",
-        (user_id, EXTERNAL_EVENT_ROLE),
+        "SELECT u.role, CASE WHEN u.promo_registered=1 OR u.role=? THEN r.permissions "
+        "ELSE CAST(u.permissions AS TEXT) END AS permissions FROM users u "
+        "LEFT JOIN user_role r ON r.user_role_id=u.role WHERE u.id=? AND u.disabled=0",
+        (EXTERNAL_EVENT_ROLE, user_id),
     ).fetchone()
-    return set(parse_string_list(row["permissions"])) if row else set()
+    if row is None:
+        return set()
+    if row["role"] == "admin":
+        return set(_CHAT_MODULES)
+    return set(_CHAT_MODULES).intersection(parse_string_list(row["permissions"]))
 
 
 def is_external_event_user(conn: Any, user_id: int) -> bool:
@@ -127,48 +122,23 @@ def external_event_http_denied(
         return False
     parts = path.rstrip("/").split("/")
     module = parts[2] if len(parts) > 2 else ""
-    if module in {"filesystem", "browser", "desktop", "mobile", "workspace", "admin"}:
+    resource = parts[4] if module == "agents" and len(parts) > 4 else ""
+
+    # Direct host access and auxiliary calls without wallet settlement are
+    # separate from the module configuration pages.
+    if module == "voice" and parts[3:] in (["stt"], ["tts"]):
         return True
-    if "/terminal" in path:
+    if resource == "chat" and parts[5:] == ["polish"]:
         return True
-    module_permission = {
-        "cron": "tasks",
-        "connectors": "connectors",
-        "connector-instances": "connectors",
-        "knowledge-bases": "knowledge_bases",
-        "credentials": "credentials",
-        "credential-templates": "credentials",
-        "credential-bindings": "credentials",
-        "channels": "channels",
-        "experts": "experts",
-        "skill-packages": "skill_packages",
-        "resource-market": "resource_market",
-    }.get(module)
-    if module_permission:
-        return module_permission not in permissions
-    if module == "im":
-        return not ({"messaging", "contacts"} & set(permissions))
-    if module == "agents" and parts[4:5] == ["cron"]:
-        return "tasks" not in permissions
-    if path.rstrip("/") == "/api/agents":
-        return method.upper() not in {"GET", "HEAD"}
-    if path.startswith("/api/agents/"):
-        parts = path.rstrip("/").split("/")[4:]
-        if parts[:1] == ["chat"]:
-            return parts[1:] not in ([], ["ws"], ["welcome"], ["hitl", "resume"])
-        if parts[:1] == ["threads"]:
-            if len(parts) <= 2:
-                return False
-            return parts[2] not in {
-                "cancel",
-                "context-usage",
-                "history",
-                "read",
-                "fork",
-                "trajectory",
-            }
-        return True
-    return any(path.startswith(prefix) for prefix in _DENIED_PREFIXES)
+    if module in {"filesystem", "workspace"}:
+        return "storage_backends" not in permissions
+    if resource == "workspace" and parts[5:] != ["download"]:
+        return "terminal" not in permissions
+    if resource == "threads" and parts[6:7] == ["workspace"]:
+        return "terminal" not in permissions
+    if resource in {"settings", "acp"}:
+        return "terminal" not in permissions
+    return False
 
 
 def _tool_names(tools: Any) -> list[str]:
@@ -199,7 +169,12 @@ def is_server_tool(name: str) -> bool:
 
 def event_registration_denylist() -> frozenset[str]:
     """Builtin names to hide when an external event account's tools are registered."""
-    denied = {entry.name for entry in BUILTIN_TOOL_CATALOG if not is_event_tool_allowed(entry.name)}
+    denied = {
+        entry.name
+        for entry in BUILTIN_TOOL_CATALOG
+        if not is_event_tool_allowed(entry.name)
+        and entry.name not in {"search_knowledge", "read_file"}
+    }
     return frozenset(denied | HOST_TOOLS | _HOST_SHELL_ALIASES)
 
 
@@ -214,14 +189,16 @@ def visible_event_tools(db: DatabasePool, user_id: int, tools: Any) -> list[Any]
         return []
     with db.connect() as conn:
         external = is_external_event_user(conn, user_id)
-        modules = _event_module_permissions(conn, user_id) if external else set()
+        modules = chat_module_permissions(conn, user_id)
         paid = {
             name
             for name, plugin in _PLUGIN_TOOLS.items()
             if external and plugin_is_open(conn, plugin, now_ts())
         }
     if not external:
-        return list(tools)
+        return [
+            tool for tool in tools if _EVENT_TOOL_MODULES.get(_tool_label(tool)) in {None, *modules}
+        ]
     visible: list[Any] = []
     for tool in tools:
         if host_mcp(tool):
@@ -278,12 +255,14 @@ def event_runtime_policy(
         "web_search": "web_search",
     }
     with db.connect() as conn:
+        modules = chat_module_permissions(conn, user)
+        module_flags = {key: key in modules for key in _CHAT_MODULES}
         if not is_external_event_user(conn, user):
-            return False, capabilities
+            return False, {**capabilities, **module_flags}
         return True, {
             name: enabled and name in plugins and plugin_is_open(conn, plugins[name], now_ts())
             for name, enabled in capabilities.items()
-        }
+        } | module_flags
 
 
 def assert_plugin_allowed(db: DatabasePool, user_id: int, plugin: str) -> None:
@@ -309,9 +288,9 @@ def assert_runtime_capability(db: DatabasePool, user_id: int, capability: str) -
                 "connector": "connectors",
                 "skills": "skill_packages",
             }.get(capability)
-            if module and external and module in _event_module_permissions(conn, user_id):
+            if module and module in chat_module_permissions(conn, user_id):
                 return
-        if external:
+        if module or external:
             raise MossworkError(
                 ErrorCode.FORBIDDEN,
                 "server tool denied",

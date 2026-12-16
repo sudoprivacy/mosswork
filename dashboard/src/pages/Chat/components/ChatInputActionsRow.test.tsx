@@ -83,7 +83,7 @@ describe("ChatInputActionsRow plus menu", () => {
     expect(screen.getByTestId("composer-settings")).toBeInTheDocument();
   });
 
-  it("omits unavailable event-account services but keeps model selection and local attachments", async () => {
+  it("shows granted chat resources and uploads for an event account", async () => {
     const { rerender } = render(
       <MemoryRouter>
         <ChatInputActionsRow
@@ -95,18 +95,18 @@ describe("ChatInputActionsRow plus menu", () => {
           onKnowledgeBaseIdsChange={vi.fn()}
           availableSkills={[]}
           onInsertSkillCommand={vi.fn()}
-          onFileSelect={undefined}
+          onFileSelect={baseProps.onFileSelect}
         />
       </MemoryRouter>,
     );
     expect(screen.queryByLabelText("chat.polish.tooltip")).toBeNull();
     expect(screen.queryByLabelText("语音输入")).toBeNull();
-    expect(screen.queryByLabelText("Upload attachment")).toBeNull();
+    expect(screen.getByLabelText("Upload attachment")).toBeInTheDocument();
     fireEvent.click(screen.getByTestId("composer-plus"));
     await screen.findByText("快捷指令");
-    expect(screen.queryByText("connectors.chatPicker")).toBeNull();
-    expect(screen.queryByText("chat.knowledgePicker")).toBeNull();
-    expect(screen.queryByText("chat.skillPicker")).toBeNull();
+    expect(screen.getByText("connectors.chatPicker")).toBeInTheDocument();
+    expect(screen.getByText("chat.knowledgePicker")).toBeInTheDocument();
+    expect(screen.getByText("chat.skillPicker")).toBeInTheDocument();
     fireEvent.click(screen.getByTestId("composer-settings"));
     fireEvent.click(await screen.findByRole("button", { name: "Model" }));
     expect(await screen.findByRole("button", { name: /^Auto/ })).toBeVisible();

@@ -8,7 +8,7 @@ from fastapi import APIRouter, Depends
 from pydantic import BaseModel, Field
 
 from octop.api.common.agent import assert_agent_access, require_agent_row, user_owns_agent
-from octop.api.deps import current_user, get_server
+from octop.api.deps import current_user, get_server, require_permission
 from octop.infra.agents.experts.catalog import resolve_agent_display_task_examples
 from octop.infra.cron.task_type import (
     normalize_cron_task_type,
@@ -141,7 +141,7 @@ async def cron_examples(
 @router.get("/agents/{agent_id}/cron", summary="List cron jobs")
 async def list_cron(
     agent_id: str,
-    user: Any = Depends(current_user),
+    user: Any = Depends(require_permission("tasks")),
     server: Any = Depends(get_server),
 ) -> list[dict[str, Any]]:
     """List scheduled jobs for an agent."""
@@ -158,7 +158,7 @@ async def list_cron(
 async def create_cron(
     agent_id: str,
     body: CronCreateBody,
-    user: Any = Depends(current_user),
+    user: Any = Depends(require_permission("tasks")),
     server: Any = Depends(get_server),
 ) -> dict[str, Any]:
     """Schedule a prompt on a timer or on new mail from a visible Agent Mail instance."""
@@ -202,7 +202,7 @@ async def create_cron(
 async def get_cron(
     agent_id: str,
     cron_id: str,
-    user: Any = Depends(current_user),
+    user: Any = Depends(require_permission("tasks")),
     server: Any = Depends(get_server),
 ) -> dict[str, Any]:
     """Return one scheduled job by id."""
@@ -219,7 +219,7 @@ async def patch_cron(
     agent_id: str,
     cron_id: str,
     body: CronPatchBody,
-    user: Any = Depends(current_user),
+    user: Any = Depends(require_permission("tasks")),
     server: Any = Depends(get_server),
 ) -> dict[str, Any]:
     """Update trigger, prompt, session binding, or enabled flag."""
@@ -270,7 +270,7 @@ async def patch_cron(
 async def delete_cron(
     agent_id: str,
     cron_id: str,
-    user: Any = Depends(current_user),
+    user: Any = Depends(require_permission("tasks")),
     server: Any = Depends(get_server),
 ) -> None:
     """Remove a scheduled job."""
@@ -287,7 +287,7 @@ async def delete_cron(
 async def run_now(
     agent_id: str,
     cron_id: str,
-    user: Any = Depends(current_user),
+    user: Any = Depends(require_permission("tasks")),
     server: Any = Depends(get_server),
 ) -> None:
     """Trigger an immediate one-off run without waiting for the schedule."""

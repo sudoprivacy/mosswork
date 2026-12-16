@@ -50,7 +50,7 @@ it("hides old messages immediately on every test reset and after closing", async
   expect(result.current.messages).toEqual([]);
 });
 
-it("boots an event account without rebinding the agent session", async () => {
+it("boots an event account and rebinds it the agent session", async () => {
   mocks.create.mockResolvedValueOnce({ thread_id: "event-thread" });
   const user = {
     id: 7,
@@ -67,6 +67,6 @@ it("boots an event account without rebinding the agent session", async () => {
     ),
   });
   await waitFor(() => expect(result.current.threadId).toBe("event-thread"));
-  expect(mocks.rebind).not.toHaveBeenCalled();
+  expect(mocks.rebind).toHaveBeenCalledWith("expert", "event-thread");
   expect(mocks.create).toHaveBeenCalledWith("expert");
 });

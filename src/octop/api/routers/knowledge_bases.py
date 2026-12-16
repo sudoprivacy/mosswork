@@ -13,7 +13,7 @@ from pydantic import BaseModel, Field
 
 from octop.api.common.content_disposition import content_disposition
 from octop.api.common.upload_limit import read_upload_capped
-from octop.api.deps import current_user, get_server, require_admin, require_permission
+from octop.api.deps import get_server, require_admin, require_permission
 from octop.config import DEFAULT_MAX_UPLOAD_MB, MAX_MAX_UPLOAD_MB, upload_mb_to_bytes
 from octop.i18n import tr
 from octop.infra.agents.providers.model_flags import (
@@ -318,7 +318,7 @@ def _capability_payload(server: MossworkServer) -> dict[str, Any]:
 @router.get("/capability", summary="Get knowledge-base feature capability")
 async def capability(
     server: MossworkServer = Depends(get_server),
-    _user: User = Depends(current_user),
+    _user: User = Depends(require_permission("knowledge_bases")),
 ) -> dict[str, Any]:
     return _capability_payload(server)
 
@@ -527,7 +527,7 @@ async def test_onnx_model(
 @router.get("", summary="List visible knowledge bases")
 async def list_bases(
     server: MossworkServer = Depends(get_server),
-    user: User = Depends(current_user),
+    user: User = Depends(require_permission("knowledge_bases")),
 ) -> list[dict[str, Any]]:
     return [
         _base_payload(server, base)
@@ -564,7 +564,7 @@ async def create_base(
 @router.get("/default-open", summary="List current user's default-open knowledge-base IDs")
 async def default_open_bases(
     server: MossworkServer = Depends(get_server),
-    user: User = Depends(current_user),
+    user: User = Depends(require_permission("knowledge_bases")),
 ) -> dict[str, list[str]]:
     bases = _knowledge_service(server).list_visible_bases(
         actor_user_id=user.id, is_admin=_is_admin(user)
@@ -583,7 +583,7 @@ async def get_base(
     kb_id: str,
     request: Request,
     server: MossworkServer = Depends(get_server),
-    user: User = Depends(current_user),
+    user: User = Depends(require_permission("knowledge_bases")),
 ) -> dict[str, Any]:
     try:
         return _base_payload(
@@ -655,7 +655,7 @@ async def list_documents(
         description="When set, only immediate children of this relative folder path.",
     ),
     server: MossworkServer = Depends(get_server),
-    user: User = Depends(current_user),
+    user: User = Depends(require_permission("knowledge_bases")),
 ) -> list[dict[str, Any]]:
     try:
         return [
@@ -771,7 +771,7 @@ async def preview_document(
     doc_id: str,
     request: Request,
     server: MossworkServer = Depends(get_server),
-    user: User = Depends(current_user),
+    user: User = Depends(require_permission("knowledge_bases")),
 ) -> dict[str, Any]:
     try:
         return _knowledge_service(server).preview_document(
@@ -798,7 +798,7 @@ async def download_document_file(
         description="Content-Disposition type: attachment (download) or inline (preview).",
     ),
     server: MossworkServer = Depends(get_server),
-    user: User = Depends(current_user),
+    user: User = Depends(require_permission("knowledge_bases")),
 ) -> FileResponse:
     try:
         path, filename, content_type = _knowledge_service(server).resolve_document_file(

@@ -8,7 +8,7 @@ import json
 import logging
 import time
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator, AsyncIterator
 from contextlib import aclosing, suppress
 from importlib.metadata import version
 from typing import Any
@@ -328,7 +328,7 @@ class CompanyRuntimeService:
             "agent_id": agent_id,
             "name": definition["fields"]["name"] if definition else row.name,
             "instructions": "\n".join(instructions),
-            "skills": [] if local_only else skills,
+            "skills": skills if capabilities["skill_packages"] else [],
             **({"local_tools_only": True} if local_only else {}),
             "models": models,
             "model_profiles": {
@@ -565,7 +565,7 @@ class CompanyRuntimeService:
             async for chunk in stream:
                 yield chunk
 
-    async def admitted_model(self, task_id: str, body: dict[str, Any]) -> AsyncIterator[str]:
+    async def admitted_model(self, task_id: str, body: dict[str, Any]) -> AsyncGenerator[str]:
         task = await self.task(task_id, active=True)
         snapshot = json.loads(task["expert_json"])
         ref = body["model"]

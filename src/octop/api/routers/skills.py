@@ -70,6 +70,7 @@ from octop.infra.skills.skill_transfer import (
     copy_workspace_skill_to_package,
     copy_workspace_skill_to_workspace,
 )
+from octop.infra.users.expert_access import ExpertAccess
 from octop.infra.utils.asyncio import offload
 from octop.infra.utils.locale import Locale, resolve_request_locale
 
@@ -535,12 +536,13 @@ async def list_skills(
     agent_id: str,
     request: Request,
     as_user: int | None = None,
-    user: Any = Depends(current_user),
+    user: Any = Depends(require_permission("skill_packages")),
     server: Any = Depends(get_server),
 ) -> list[dict[str, Any]]:
     assert server.app_runtime is not None
     resources = getattr(server, "employee_resources", None)
     row = require_agent_row(agent_id, user=user, as_user=as_user, server=server)
+    await offload(ExpertAccess(server.services).assert_use, as_user or user.id, agent_id)
     if resources is not None and resources.access.repo.instance(agent_id) is not None:
         locale = resolve_request_locale(request)
         return [
@@ -591,13 +593,11 @@ async def list_skill_package_mounts(
     agent_id: str,
     request: Request,
     as_user: int | None = None,
-    user: Any = Depends(current_user),
+    user: Any = Depends(require_permission("skill_packages")),
     server: Any = Depends(get_server),
 ) -> dict[str, Any]:
-    require_agent_owner_row(agent_id, user=user, as_user=as_user, server=server)
-    from octop.infra.users.expert_access import ExpertAccess
-
-    ExpertAccess(server.services).assert_manage(agent_id)
+    require_agent_row(agent_id, user=user, as_user=as_user, server=server)
+    await offload(ExpertAccess(server.services).assert_use, as_user or user.id, agent_id)
     assert server.app_runtime is not None
     package_ids = skill_package_ids_list(server.app_runtime.agent_registry.get_config(agent_id))
     assert server.services is not None
@@ -631,7 +631,7 @@ async def replace_skill_package_mounts(
     agent_id: str,
     body: SkillPackageMountBody,
     as_user: int | None = None,
-    user: Any = Depends(current_user),
+    user: Any = Depends(require_permission("skill_packages")),
     server: Any = Depends(get_server),
 ) -> dict[str, list[str]]:
     require_agent_owner_row(agent_id, user=user, as_user=as_user, server=server)
@@ -774,10 +774,11 @@ async def get_skill(
     name: str,
     request: Request,
     as_user: int | None = None,
-    user: Any = Depends(current_user),
+    user: Any = Depends(require_permission("skill_packages")),
     server: Any = Depends(get_server),
 ) -> dict[str, Any]:
     require_agent_row(agent_id, user=user, as_user=as_user, server=server)
+    await offload(ExpertAccess(server.services).assert_use, as_user or user.id, agent_id)
     document = await agent_skill_document(server, agent_id, name)
     if document is None:
         raise MossworkError(ErrorCode.NOT_FOUND, f"skill {name!r} not found")
@@ -863,7 +864,7 @@ async def create_skill(
     agent_id: str,
     body: CreateSkillBody,
     as_user: int | None = None,
-    user: Any = Depends(current_user),
+    user: Any = Depends(require_permission("skill_packages")),
     server: Any = Depends(get_server),
 ) -> dict[str, Any]:
     ctx = await _ctx(agent_id, user=user, as_user=as_user, server=server)
@@ -910,7 +911,7 @@ async def update_skill(
     name: str,
     body: UpdateSkillBody,
     as_user: int | None = None,
-    user: Any = Depends(current_user),
+    user: Any = Depends(require_permission("skill_packages")),
     server: Any = Depends(get_server),
 ) -> dict[str, Any]:
     """Overwrite an installed workspace skill via BackendWorkspace only.
@@ -1011,7 +1012,7 @@ async def copy_skill_from_agent(
     body: CopyWorkspaceSkillBody,
     request: Request,
     as_user: int | None = None,
-    user: Any = Depends(current_user),
+    user: Any = Depends(require_permission("skill_packages")),
     server: Any = Depends(get_server),
 ) -> dict[str, Any]:
     dest = await _ctx(agent_id, user=user, as_user=as_user, server=server)
@@ -1046,7 +1047,7 @@ async def import_skill_from_url(
     body: ImportSkillBody,
     request: Request,
     as_user: int | None = None,
-    user: Any = Depends(current_user),
+    user: Any = Depends(require_permission("skill_packages")),
     server: Any = Depends(get_server),
 ) -> dict[str, Any]:
     """Import a skill bundle from a supported external URL into the agent workspace."""
@@ -1136,7 +1137,7 @@ async def delete_skill(
     agent_id: str,
     name: str,
     as_user: int | None = None,
-    user: Any = Depends(current_user),
+    user: Any = Depends(require_permission("skill_packages")),
     server: Any = Depends(get_server),
 ) -> None:
     """Soft-delete via marker — see module docstring for rationale."""
@@ -1200,7 +1201,7 @@ async def enable_skill(
     agent_id: str,
     name: str,
     as_user: int | None = None,
-    user: Any = Depends(current_user),
+    user: Any = Depends(require_permission("skill_packages")),
     server: Any = Depends(get_server),
 ) -> None:
     ctx = await _ctx(agent_id, user=user, as_user=as_user, server=server)
@@ -1216,7 +1217,7 @@ async def disable_skill(
     agent_id: str,
     name: str,
     as_user: int | None = None,
-    user: Any = Depends(current_user),
+    user: Any = Depends(require_permission("skill_packages")),
     server: Any = Depends(get_server),
 ) -> None:
     ctx = await _ctx(agent_id, user=user, as_user=as_user, server=server)

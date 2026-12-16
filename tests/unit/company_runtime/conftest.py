@@ -27,7 +27,11 @@ def company(tmp_path):
     services = build_shared_services(
         paths=PathLayout(tmp_path), config=MossworkConfig(company_runtime_enabled=True), db=db
     )
-    owner = services.user_repo.create(username="employee", role="user")
+    owner = services.user_repo.create(
+        username="employee",
+        role="user",
+        permissions=["skill_packages", "knowledge_bases", "connectors"],
+    )
     services.user_policy_repo.set(
         owner, "model_access", json.dumps({"model_refs": ["test/model"], "revision": "fixture"})
     )

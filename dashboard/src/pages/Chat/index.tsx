@@ -146,7 +146,6 @@ function ChatPageInner() {
   usePluginToolUis({
     agentId: routeAgentId ?? null,
     threadId: threadId ?? null,
-    enabled: !eventAccount,
   });
   const isMobile = useIsMobile();
   const hitlEnabled = useHitlEnabled();
@@ -280,13 +279,10 @@ function ChatPageInner() {
     visible: memoryMaintVisible,
     blocking: memoryMaintBlocking,
     connectionLost: memoryMaintConnectionLost,
-  } = useMemoryMaintenance(
-    resolvedAgentId,
-    agentChatReady && !noAgents && !eventAccount,
-  );
+  } = useMemoryMaintenance(resolvedAgentId, agentChatReady && !noAgents);
   const historyMigration = useHistoryMigration(
     resolvedAgentId,
-    agentChatReady && !noAgents && !sharedExpertViewer && !eventAccount,
+    agentChatReady && !noAgents && !sharedExpertViewer,
   );
 
   useEffect(() => {
@@ -295,13 +291,14 @@ function ChatPageInner() {
 
   const { quickCards: expertQuickCards, welcomeSuffix } =
     useExpertChatWelcome(activeAgent);
+  const canUseSkills = userCan(user, "skill_packages");
+  const canUseConnectors = userCan(user, "connectors");
   const { skills: chatSkills } = useSkills(
     chatSkillCatalogAgentId(resolvedAgentId, agentChatReady, agentsLoading),
-    { enabled: !eventAccount },
+    { enabled: canUseSkills },
   );
   const chatSubagents = useChatSubagents(
     chatSkillCatalogAgentId(resolvedAgentId, agentChatReady, agentsLoading),
-    !eventAccount,
   );
   const [trajectoryDrawerOpen, setTrajectoryDrawerOpen] = useState(false);
   const [turnRailVisible, setTurnRailVisible] = useState(false);
@@ -1478,9 +1475,7 @@ function ChatPageInner() {
       onSelectSession={(sessionId, agentId) => {
         setActiveAgent(agentId);
         if (agentId && agentId !== resolvedAgentId) {
-          if (!eventAccount) {
-            void mossworkThreadsApi.rebind(agentId, sessionId).catch(() => {});
-          }
+          void mossworkThreadsApi.rebind(agentId, sessionId).catch(() => {});
           navigate(`/chat/${agentId}/${sessionId}`);
           if (isMobile) setSidebarOpen(false);
           return;
@@ -2067,16 +2062,18 @@ function ChatPageInner() {
                 hitlEnabled ? handleComposerHitlPolicyChange : undefined
               }
               availableConnectors={
-                isTeamChat || enterpriseChat ? undefined : chatConnectors
+                isTeamChat || !canUseConnectors ? undefined : chatConnectors
               }
               selectedConnectors={isTeamChat ? [] : selectedConnectors}
               onConnectorsChange={
-                isTeamChat || enterpriseChat
+                isTeamChat || !canUseConnectors
                   ? undefined
                   : handleConnectorsChange
               }
               availableKnowledgeBases={
-                isTeamChat ? undefined : chatKnowledgeBases
+                isTeamChat || !userCan(user, "knowledge_bases")
+                  ? undefined
+                  : chatKnowledgeBases
               }
               selectedKnowledgeBaseIds={
                 isTeamChat ? [] : selectedKnowledgeBaseIds
@@ -2084,7 +2081,9 @@ function ChatPageInner() {
               onKnowledgeBaseIdsChange={
                 isTeamChat ? undefined : handleKnowledgeBaseIdsChange
               }
-              availableSkills={isTeamChat ? undefined : chatSkills}
+              availableSkills={
+                isTeamChat || !canUseSkills ? undefined : chatSkills
+              }
               availableAgents={chatAgentOptions}
               availableExperts={
                 isTeamChat ? teamExpertOptions : chatAgentOptionsPickable

@@ -40,7 +40,11 @@ async def test_web_rounds_and_desktop_http_share_admission_and_usage(
                         VALUES ('test/model',1000000,2000000,3000000,4000000,0,1,0,0)""")
     response = await acquire(client)
     assert response["expert"]["local_tools_only"]
-    assert not any(response["expert"]["capabilities"].values())
+    assert {key for key, enabled in response["expert"]["capabilities"].items() if enabled} == {
+        "connectors",
+        "skill_packages",
+        "knowledge_bases",
+    }
     monkeypatch.setenv("MOSSWORK_CREDIT_MAX_CONCURRENT_STREAMS", "2")
     web_db = SqlitePool(db.path)
     web = token_quota.TokenQuotaMiddleware(
@@ -154,3 +158,94 @@ async def test_native_access_error_envelopes(code, details, status, expected):
         assert failure == {"error": expected or "company_model_failed", "retryable": False}
     finally:
         await client.close()
+
+
+async def test_web_tool_execution_rechecks_event_role_and_selected_resources(company, monkeypatch):
+    from unittest.mock import Mock
+
+    from octop.infra.agents.middleware import external_event_tools as tools
+
+    server, _, _, owner = company
+    db = server.services.db
+    with db.transaction() as conn:
+        conn.execute(
+            "UPDATE users SET role='external_event_user',promo_registered=1 WHERE id=?", (owner,)
+        )
+        conn.execute(
+            "UPDATE user_role SET permissions=? WHERE user_role_id='external_event_user'",
+            ('["skill_packages","connectors","knowledge_bases"]',),
+        )
+    config = {"mcp_servers": ["mail"], "skills": ["summary"]}
+    monkeypatch.setattr(tools, "get_config", lambda: {"configurable": config})
+    monkeypatch.setattr(tools, "configurable_user_id", lambda: owner)
+    ws = Mock()
+    ws.skill_paths.return_value = ["skills"]
+    ws.tool_path.side_effect = lambda relative: "/" + relative
+    agent = SimpleNamespace(workspace=ws, config=SimpleNamespace(skills_dir=[], skills_disabled=[]))
+    connectors = Mock()
+    connectors.list_active_mcp_server_names.return_value = ["mail"]
+    middleware = tools.ExternalEventToolMiddleware(db, owner, True, lambda: agent, connectors)
+    manifest = "skills/summary/SKILL.md"
+
+    async def invoke(name, metadata=None, path=None):
+        request = SimpleNamespace(
+            tool=SimpleNamespace(name=name, metadata=metadata),
+            tool_call={"name": name, "args": {"file_path": path}},
+            state={"skills_metadata": [{"name": "summary", "path": manifest}]},
+        )
+
+        async def handler(_):
+            return name
+
+        return await middleware.awrap_tool_call(request, handler)
+
+    assert await invoke("read_file", path=manifest) == "read_file"
+    assert await invoke("mail_lookup", {"mcp_server": "mail"}) == "mail_lookup"
+    assert await invoke("search_knowledge") == "search_knowledge"
+    with pytest.raises(MossworkError):
+        await invoke("execute")
+    with pytest.raises(MossworkError):
+        await invoke("mail_lookup", {"mcp_server": "mail", "mcp_host": True})
+    with pytest.raises(MossworkError):
+        await invoke("read_file", path="SOUL.md")
+    with pytest.raises(MossworkError):
+        await invoke("read_file", path=f"inbound/{owner + 1}/note.txt")
+    connectors.list_active_mcp_server_names.return_value = []
+    with pytest.raises(MossworkError):
+        await invoke("mail_lookup", {"mcp_server": "mail"})
+    config["skills"] = []
+    with pytest.raises(MossworkError):
+        await invoke("read_file", path=manifest)
+    with db.transaction() as conn:
+        conn.execute(
+            "UPDATE user_role SET permissions='[]' WHERE user_role_id='external_event_user'"
+        )
+    config["skills"] = ["summary"]
+    connectors.list_active_mcp_server_names.return_value = ["mail"]
+    for name, metadata, path in (
+        ("read_file", None, manifest),
+        ("mail_lookup", {"mcp_server": "mail"}, None),
+        ("search_knowledge", None, None),
+    ):
+        with pytest.raises(MossworkError):
+            await invoke(name, metadata, path)
+    assert await invoke("read_file", path=f"inbound/{owner}/note.txt") == "read_file"
+
+
+async def test_event_connectors_cannot_discover_host_tools(company):
+    from octop.infra.company_runtime.connector_broker import ConnectorBroker
+
+    server, _, _, owner = company
+    db = server.services.db
+    with db.transaction() as conn:
+        conn.execute(
+            "UPDATE users SET role='external_event_user',promo_registered=1 WHERE id=?", (owner,)
+        )
+        conn.execute(
+            "UPDATE user_role SET permissions=? WHERE user_role_id='external_event_user'",
+            ('["connectors"]',),
+        )
+    broker = ConnectorBroker(service=None, audit_repo=None, db=db, owner=owner)
+    with pytest.raises(MossworkError) as blocked:
+        await broker._load_remote("task", "local", {"transport": "stdio"})
+    assert blocked.value.details["reason"] == "server_tool_denied"

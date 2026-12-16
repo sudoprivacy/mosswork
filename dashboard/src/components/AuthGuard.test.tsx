@@ -16,6 +16,7 @@ vi.mock("../api/modules/auth", () => ({
 vi.mock("../api/request", () => ({
   getAuthToken: vi.fn(() => null),
   clearAuthToken: vi.fn(),
+  FORBIDDEN_EVENT: "mosswork:forbidden",
   AUTH_TOKEN_CHANGED_EVENT: "mosswork:auth-token-changed",
 }));
 

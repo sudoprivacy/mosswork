@@ -1081,8 +1081,8 @@ def _seed_user_roles(db: DatabasePool) -> None:
             "SELECT id FROM user_role WHERE user_role_id = ?",
             ("user",),
         ).fetchone()
+    payload = json.dumps(sorted(BASELINE_PERMISSIONS), ensure_ascii=False)
     if user is None:
-        payload = json.dumps(sorted(BASELINE_PERMISSIONS), ensure_ascii=False)
         with db.transaction() as conn:
             conn.execute(
                 "INSERT INTO user_role("
@@ -1093,12 +1093,13 @@ def _seed_user_roles(db: DatabasePool) -> None:
     with db.transaction() as conn:
         conn.execute(
             "INSERT INTO user_role(user_role_id, user_role_name, description, permissions, "
-            "policies, created_at, updated_at) VALUES ('external_event_user', ?, ?, '[]', '[]', ?, ?) "
+            "policies, created_at, updated_at) VALUES ('external_event_user', ?, ?, ?, '[]', ?, ?) "
             "ON CONFLICT (user_role_id) DO UPDATE SET description = excluded.description "
             "WHERE user_role.description = ?",
             (
                 "活动用户",
                 "活动用户的模块权限由此角色统一管理。",
+                payload,
                 ts,
                 ts,
                 "外部活动账号，只读内置角色，不可删除。",

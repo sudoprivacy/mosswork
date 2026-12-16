@@ -2646,7 +2646,11 @@ export default function UsersListPanel() {
             <UserRoleField
               roles={
                 editTarget?.promo_registered
-                  ? userRoles.filter((role) => role.can_grant_on_claim)
+                  ? userRoles.filter(
+                      (role) =>
+                        role.system_role !== "admin" &&
+                        !role.workspace_root_dir,
+                    )
                   : userRoles
               }
               workspaceRootAllowed={workspaceRootAllowed}

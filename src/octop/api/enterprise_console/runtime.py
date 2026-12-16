@@ -524,6 +524,7 @@ async def models(body: Principal, server: Any = Depends(get_server)) -> dict[str
 def broker(server: Any, uid: int, principal: int | None = None) -> ConnectorBroker:
     services = server.services
     return ConnectorBroker(
+        db=services.db,
         service=ConnectorService(
             repo=services.repos.connector_repo,
             secret_repo=services.secret_repo,
