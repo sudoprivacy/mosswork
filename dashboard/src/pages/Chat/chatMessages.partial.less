@@ -215,7 +215,7 @@
 .messageBubble {
   .chatMsgColumns();
   align-items: start;
-  margin-bottom: 16px;
+  margin-bottom: 12px;
 }
 
 /* Grouped assistant turn: process summary + final answer as separate rows.
@@ -223,8 +223,8 @@
 .assistantTurn {
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  margin-bottom: 16px;
+  gap: 8px;
+  margin-bottom: 12px;
 
   .messageBubble {
     margin-bottom: 0;
@@ -253,7 +253,7 @@
 .assistantGroup {
   display: flex;
   flex-direction: column;
-  margin-bottom: 16px;
+  margin-bottom: 12px;
   border-radius: 12px;
   transition: background 0.2s ease;
 
@@ -422,7 +422,7 @@
 .userText {
   background: var(--fn-bg-secondary);
   color: var(--fn-text-primary);
-  padding: 14px 16px;
+  padding: 8px 14px;
   border: 1px solid var(--fn-border-primary);
   border-inline-start: 3px solid var(--fn-color-brand);
   border-radius: 6px;
@@ -446,17 +446,31 @@
 }
 
 .assistantText {
+  --markdown-font-size: 15px;
+  --markdown-line-height: 1.65;
+  --markdown-heading-margin: 18px 0 8px;
+  --markdown-paragraph-gap: 8px;
+  --markdown-list-margin: 8px 0 10px;
+  --markdown-list-item-gap: 4px;
+  --markdown-code-header-padding: 6px 12px;
+  --markdown-code-padding: 8px 16px;
+  --markdown-table-cell-padding: 7px 14px;
+
   background: transparent;
-  padding: 12px 0;
+  padding: 6px 0;
   border-radius: 0;
   border: none;
-  font-size: 16px;
-  line-height: 1.75;
+  font-size: var(--markdown-font-size);
+  line-height: var(--markdown-line-height);
   color: var(--fn-text-primary);
   word-break: break-word;
   box-shadow: none;
   position: relative;
   overflow: visible;
+
+  @media (max-width: 767px) {
+    --markdown-font-size: 16px;
+  }
 }
 
 /* Group position variants: transparent background — no visual border differences */
@@ -1267,7 +1281,7 @@
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
-  margin-top: 6px;
+  margin-top: 4px;
   padding: 0 4px;
   opacity: 0.5;
   font-size: 10px;

@@ -160,7 +160,7 @@ const plainCodeStyle: CSSProperties = {
   borderRadius: "0 0 6px 6px",
   fontSize: 13,
   lineHeight: 1.6,
-  padding: "12px 16px",
+  padding: "var(--markdown-code-padding, 12px 16px)",
   overflow: "auto",
 };
 
@@ -217,7 +217,7 @@ export function HighlightedCode({
         borderRadius: "0 0 6px 6px",
         fontSize: 13,
         lineHeight: 1.6,
-        padding: "12px 16px",
+        padding: "var(--markdown-code-padding, 12px 16px)",
       }}
     >
       {code}
