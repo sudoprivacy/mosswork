@@ -28,7 +28,15 @@ _MAX_FRAME_BYTES = 8 * 1024 * 1024
 _MAX_PAYLOAD_BYTES = 4 * 1024 * 1024
 _MAX_CALLS = 16
 _CONTROLLER_OPERATIONS = frozenset(
-    {"call", "session.open", "session.send", "session.receive", "session.close", "file.read"}
+    {
+        "call",
+        "session.open",
+        "session.send",
+        "session.receive",
+        "session.close",
+        "file.read",
+        "egress.assert",
+    }
 )
 
 ConnectAssertion = Callable[[], Awaitable[None]]
@@ -168,6 +176,7 @@ class _Error(_Frame):
         "SDK_SESSION_FAILED",
         "SDK_READ_FAILED",
         "LIMIT_REACHED",
+        "EGRESS_NOT_READY",
         "RESULT_UNAVAILABLE",
     ]
     isOutcomeUncertain: bool
@@ -534,10 +543,22 @@ class ControllerSdkConnection:
                 return await dispatch()
         return await dispatch()
 
+    async def assert_egress_policy(self, model_mount: str, policy: dict[str, object]) -> None:
+        """Check the configured model mount's policy on the same delegated host."""
+        if "egress.assert" not in self._supported_operations:
+            raise ControllerSdkError("OPERATION_UNAVAILABLE", is_outcome_uncertain=False)
+        _required_strings(model_mount)
+        payload = json.dumps(policy, ensure_ascii=False, allow_nan=False)
+        result = await self._request(
+            "egress", "modelMount", model_mount, payload, "controller.egress.assert"
+        )
+        if result != "":
+            raise HostUnavailable("Invalid runtime egress admission")
+
     async def _request(
         self,
-        frame_type: Literal["call", "session", "read"],
-        operation_key: Literal["method", "operation", "path"],
+        frame_type: Literal["call", "session", "read", "egress"],
+        operation_key: Literal["method", "operation", "path", "modelMount"],
         operation: str,
         payload: str,
         assertion_method: str,

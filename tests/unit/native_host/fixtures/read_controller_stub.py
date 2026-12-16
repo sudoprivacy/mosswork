@@ -17,6 +17,7 @@ operations = [
     "session.receive",
     "session.close",
     "file.read",
+    "egress.assert",
 ]
 
 
@@ -35,6 +36,19 @@ def emit(value):
 
 
 def respond(request):
+    if request["type"] == "egress":
+        if scenario == "egress-refused":
+            emit(
+                {
+                    "type": "error",
+                    "id": request["id"],
+                    "code": "EGRESS_NOT_READY",
+                    "isOutcomeUncertain": True,
+                }
+            )
+        else:
+            emit({"type": "result", "id": request["id"], "payload": ""})
+        return
     if request["type"] == "session":
         emit(
             {

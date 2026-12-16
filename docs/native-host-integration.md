@@ -743,6 +743,22 @@ again after the probe and Ready. This metadata does not establish native Ready
 or grant access to a file. Select the exact PR151 component by digest; the
 same-version PR147/148/150 components cannot substitute for the Read surface.
 
+### Managed child resume and applied egress policy
+
+`prepare_managed_resume` selects the original durable ID through the fixed
+native launch profile on the owner-delegated controller. The caller serializes
+the allocation and verifies current grants and prior writer retirement before
+it prepares a child. The returned host has an authenticated, prepared load
+target. Use its exact endpoint and workspace with the existing mailbox and ACP
+attach adapters. A failed or interrupted preparation retains any acknowledged
+allocation for reconciliation. It cannot authorize another allocation.
+
+`ManagedEgressAdmission` brackets the read of applied runtime policy with
+the current desired-policy reader. The controller checks the configured model
+mount through the same delegated connection. Require `egress.assert` at SDK
+capability negotiation. The desired policy reader and model mount come from
+the trusted deployment, and the native gate remains the effect-time enforcer.
+
 `await sdk.read_file(original_trusted_path)` uses the same owner SDK connection
 and checks current dispatch authority after capacity/lock waits and after I/O.
 The provider must resolve that unchanged path from the original runtime and

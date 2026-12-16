@@ -12,7 +12,10 @@ import pytest
 from octop.infra.native_host.cohost import (
     CohostRuntimeHost,
     CohostSessionEndpoint,
+    ManagedResumeCancelled,
+    ManagedResumeUnconfirmed,
     PublishedCohostExecution,
+    prepare_managed_resume,
 )
 from octop.infra.native_host.context import (
     CohostSessionBinding,
@@ -22,6 +25,7 @@ from octop.infra.native_host.context import (
     ResolvedHost,
     resolve_trusted_host,
 )
+from octop.infra.native_host.egress import ManagedEgressAdmission
 
 
 class Harness:
@@ -99,6 +103,124 @@ class Harness:
             await self.admission_release.wait()
         if self.admission_error is not None:
             raise self.admission_error
+
+
+class ResumeHarness(Harness):
+    def __init__(self) -> None:
+        super().__init__()
+        self.execution = replace(
+            self.execution, endpoint=replace(self.execution.endpoint, agent="native-agent")
+        )
+        self.snapshot["session_endpoint"]["agent"] = self.execution.endpoint.agent
+        self.snapshot.update(
+            state="warming_up",
+            durable_session_id=None,
+            prepared_resume_session_id=self.binding.native.durable_session_id,
+        )
+        self.start = {
+            "session_id": self.execution.process_id,
+            "session_endpoint": self.snapshot["session_endpoint"].copy(),
+            "workspace_path": self.execution.workspace_path,
+        }
+        self.may_start = True
+
+    async def call(self, method: str, payload: str, auth_token: str) -> str:
+        if method == "managed_agent.start_session_v1":
+            self.calls.append((method, payload, auth_token))
+            return json.dumps(self.start)
+        return await super().call(method, payload, auth_token)
+
+    async def authorize_start(self, binding: HostBinding) -> None:
+        if binding != self.binding or not self.may_start:
+            raise PermissionError
+
+    async def resume(self) -> CohostRuntimeHost:
+        return await prepare_managed_resume(
+            self.binding,
+            self,
+            model="model-profile",
+            authorize_start=self.authorize_start,
+            assert_current_execution=self.proof,
+            assert_admission=self.admission,
+        )
+
+
+@pytest.mark.asyncio
+async def test_managed_resume_selects_only_the_fixed_profile_and_original_transcript() -> None:
+    f = ResumeHarness()
+    host = await f.resume()
+    assert host.execution == f.execution
+    method, body, token = f.calls[0]
+    assert method == "managed_agent.start_session_v1" and token == ""
+    assert json.loads(body) == {
+        "agent_id": f.binding.native.agent_id,
+        "model": "model-profile",
+        "managed_child": True,
+        "resume_session_id": f.binding.native.durable_session_id,
+    }
+    assert [call[0] for call in f.calls[1:]] == ["managed_agent.get_session_v1"] * 2
+    with pytest.raises(HostUnavailable):
+        await host.check_current(f.binding)
+    f.snapshot.update(state="ready", durable_session_id=f.binding.native.durable_session_id)
+    await host.check_current(f.binding)
+
+
+@pytest.mark.asyncio
+async def test_managed_resume_refuses_without_current_start_authority() -> None:
+    f = ResumeHarness()
+    f.may_start = False
+    with pytest.raises(PermissionError):
+        await f.resume()
+    assert f.calls == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mismatch", ["binding", "owner", "ready", "admission"])
+async def test_managed_resume_does_not_replace_an_unconfirmed_child(mismatch: str) -> None:
+    f = ResumeHarness()
+    if mismatch == "binding":
+        f.snapshot["prepared_resume_session_id"] = "other durable session"
+    elif mismatch == "owner":
+        f.snapshot["owner_id"] = "other-owner"
+    elif mismatch == "ready":
+        f.snapshot.update(state="ready", durable_session_id=f.binding.native.durable_session_id)
+    else:
+        f.admission_error = PermissionError()
+    with pytest.raises(ManagedResumeUnconfirmed) as raised:
+        await f.resume()
+    assert raised.value.execution == f.execution
+    assert [call[0] for call in f.calls].count("managed_agent.start_session_v1") == 1
+
+
+@pytest.mark.asyncio
+async def test_managed_resume_cancellation_keeps_the_acknowledged_allocation() -> None:
+    f = ResumeHarness()
+    f.rpc_entered = asyncio.Event()
+    f.rpc_release = asyncio.Event()
+    task = asyncio.create_task(f.resume())
+    await asyncio.wait_for(f.rpc_entered.wait(), timeout=2)
+    task.cancel()
+    with pytest.raises(ManagedResumeCancelled) as raised:
+        await task
+    assert raised.value.execution == f.execution
+
+
+@pytest.mark.asyncio
+async def test_managed_egress_admission_refuses_a_policy_changed_during_the_probe() -> None:
+    f = ResumeHarness()
+    desired: dict[str, object] = {"revision": 8}
+
+    class Controller:
+        async def assert_egress_policy(self, model_mount: str, policy: dict[str, object]) -> None:
+            assert model_mount == "/model" and policy["revision"] == 8
+            desired["revision"] = 9
+
+    async def read_policy() -> dict[str, object]:
+        return desired
+
+    admission = ManagedEgressAdmission(f.binding, Controller(), "/model", read_policy)
+    with pytest.raises(HostUnavailable, match="policy changed"):
+        await admission(f.binding, f.execution)
 
 
 @pytest.mark.asyncio

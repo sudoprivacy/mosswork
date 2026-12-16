@@ -131,6 +131,40 @@ async def test_read_requires_selected_probe_even_on_ready_legacy_carrier(tmp_pat
         await sdk.close()
 
 
+@pytest.mark.parametrize("scenario", ["echo", "egress-refused"])
+async def test_egress_admission_uses_the_original_private_controller(tmp_path, scenario):
+    actions = []
+
+    async def current(operation, payload):
+        actions.append((operation, json.loads(payload)))
+
+    sdk = await ControllerSdkConnection.connect(
+        command(tmp_path, scenario),
+        config(tmp_path),
+        before_connect=allowed,
+        before_dispatch=current,
+        required_operations=frozenset({"egress.assert"}),
+    )
+    try:
+        desired = {"revision": 7, "enabled": True}
+        if scenario == "egress-refused":
+            with pytest.raises(ControllerSdkError, match="EGRESS_NOT_READY"):
+                await sdk.assert_egress_policy("/model", desired)
+        else:
+            await sdk.assert_egress_policy("/model", desired)
+        assert actions == [("controller.egress.assert", desired)]
+        observed = frames(tmp_path)
+        assert len(observed) == 3
+        assert observed[2] == {
+            "type": "egress",
+            "id": 1,
+            "modelMount": "/model",
+            "payload": json.dumps(desired),
+        }
+    finally:
+        await sdk.close()
+
+
 @pytest.mark.parametrize(
     "scenario",
     ["read-failed", "too-large", "lost", "bad-base64", "noncanonical", "foreign-id", "oversize"],
