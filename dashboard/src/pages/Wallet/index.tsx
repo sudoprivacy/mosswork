@@ -12,6 +12,7 @@ import { apiErrorMessage } from "../../utils/apiError";
 import { message } from "../../utils/antdMessage";
 
 type Summary = {
+  billing_enabled?: boolean;
   available_cny: string;
   display_cny?: string;
   account_status?: string;
@@ -43,6 +44,9 @@ type CaptchaConfig = { provider: string; site_key?: string; mock?: boolean };
 export default function WalletPage() {
   const { t } = useTranslation();
   const timeZone = useServerTimezone();
+  const [notices, setNotices] = useState<
+    { id: number; kind: string; amount_micro_cny: number; created_at: number }[]
+  >([]);
   const [cardForm] = Form.useForm();
   const [showReminder, setShowReminder] = useState(false);
   const [orders, setOrders] = useState<OrderItem[]>([]);
@@ -119,6 +123,50 @@ export default function WalletPage() {
     },
   ];
   const [summary, setSummary] = useState<Summary | null>(null);
+  const [ledgerPage, setLedgerPage] = useState(1);
+  const [ledgerTotal, setLedgerTotal] = useState(0);
+  const [monthly, setMonthly] = useState<{
+    month: string;
+    total: number;
+    opening_micro_cny: number;
+    closing_micro_cny: number;
+    models: Record<string, number>;
+  }>();
+  const [statementPage, setStatementPage] = useState(1);
+  async function changePage(p: number) {
+    try {
+      const data = await request<{ items: LedgerItem[]; total: number }>(
+        "/credits/ledger?page=" + p + "&page_size=10",
+      );
+      setLedger(data.items);
+      setLedgerTotal(data.total);
+      setLedgerPage(p);
+    } catch (e) {
+      message.error(apiErrorMessage(e, t("billingOps.error"), t));
+    }
+  }
+  async function viewMonth(month: string, p = 1) {
+    try {
+      const data = await request<{
+        items: LedgerItem[];
+        month: string;
+        total: number;
+        opening_micro_cny: number;
+        closing_micro_cny: number;
+        models: Record<string, number>;
+      }>(
+        "/credits/statements?month=" +
+          encodeURIComponent(month) +
+          "&page_number=" +
+          p,
+      );
+      setStatement(data.items);
+      setMonthly(data);
+      setStatementPage(p);
+    } catch (e) {
+      message.error(apiErrorMessage(e, t("walletUi.statementFailed"), t));
+    }
+  }
   const [ledger, setLedger] = useState<LedgerItem[]>([]);
   const [statement, setStatement] = useState<LedgerItem[]>([]);
   const [captcha, setCaptcha] = useState<CaptchaConfig>({
@@ -129,15 +177,22 @@ export default function WalletPage() {
   const reload = useCallback(async () => {
     const [wallet, page, recharge] = await Promise.all([
       request<Summary>("/credits/summary"),
-      request<{ items: LedgerItem[] }>("/credits/ledger?page=1&page_size=20"),
+      request<{ items: LedgerItem[]; total: number }>(
+        "/credits/ledger?page=1&page_size=10",
+      ),
       request<{ items: OrderItem[] }>("/credits/recharge-orders"),
     ]);
     setSummary(wallet);
     setLedger(page.items);
+    setLedgerPage(1);
+    setLedgerTotal(page.total ?? page.items.length);
     setOrders(recharge.items);
   }, []);
 
   useEffect(() => {
+    void request<{ items: typeof notices }>("/credits/notifications")
+      .then((r) => setNotices(r.items ?? []))
+      .catch(() => setNotices([]));
     void reload().catch(() => setSummary(null));
     void request<CaptchaConfig>("/auth/phone/captcha")
       .then(setCaptcha)
@@ -183,6 +238,9 @@ export default function WalletPage() {
       }
     >
       <div className={styles.wallet}>
+        {summary?.billing_enabled === false && (
+          <Alert showIcon type="info" message={t("opsUI.freeMode")} />
+        )}
         {summary?.account_status === "frozen" && (
           <Alert type="warning" showIcon message={t("walletUi.frozen")} />
         )}
@@ -329,7 +387,14 @@ export default function WalletPage() {
                   className={styles.ledger}
                   rowKey="id"
                   dataSource={ledger}
-                  pagination={{ pageSize: 10, hideOnSinglePage: true }}
+                  pagination={{
+                    pageSize: 10,
+                    current: ledgerPage,
+                    total: ledgerTotal,
+                    hideOnSinglePage: true,
+                    showSizeChanger: false,
+                    onChange: (p) => void changePage(p),
+                  }}
                   columns={ledgerColumns}
                 />
               ),
@@ -378,20 +443,9 @@ export default function WalletPage() {
                   <Form
                     layout="inline"
                     className={styles.query}
-                    onFinish={async (values: { month: string }) => {
-                      try {
-                        const payload = await request<{ items: LedgerItem[] }>(
-                          `/credits/statements?month=${encodeURIComponent(
-                            values.month,
-                          )}`,
-                        );
-                        setStatement(payload.items);
-                      } catch (exc) {
-                        message.error(
-                          apiErrorMessage(exc, t("walletUi.statementFailed")),
-                        );
-                      }
-                    }}
+                    onFinish={(values: { month: string }) =>
+                      viewMonth(values.month)
+                    }
                   >
                     <Form.Item
                       name="month"
@@ -401,12 +455,36 @@ export default function WalletPage() {
                     </Form.Item>
                     <Button htmlType="submit">{t("billingOps.preview")}</Button>
                   </Form>
+                  {monthly && (
+                    <div style={{ marginTop: 12 }}>
+                      {monthly.month} · {t("billingOps.opening")} ¥
+                      {(monthly.opening_micro_cny / 1e6).toFixed(2)} ·{" "}
+                      {t("billingOps.closing")} ¥
+                      {(monthly.closing_micro_cny / 1e6).toFixed(2)}
+                      {Object.entries(monthly.models || {}).map(
+                        ([model, amount]) => (
+                          <div key={model}>
+                            {model} · ¥{(amount / 1e6).toFixed(6)}
+                          </div>
+                        ),
+                      )}
+                    </div>
+                  )}
                   <Table
                     style={{ marginTop: 16 }}
                     rowKey="id"
                     className={styles.ledger}
                     dataSource={statement}
-                    pagination={{ pageSize: 10, hideOnSinglePage: true }}
+                    pagination={{
+                      pageSize: 50,
+                      current: statementPage,
+                      total: monthly?.total,
+                      hideOnSinglePage: true,
+                      showSizeChanger: false,
+                      onChange: (p) => {
+                        if (monthly) void viewMonth(monthly.month, p);
+                      },
+                    }}
                     columns={ledgerColumns}
                   />
                 </>
@@ -517,6 +595,21 @@ export default function WalletPage() {
           width={400}
           title={t("walletUi.reminder")}
         >
+          {notices.length > 0 && (
+            <>
+              <h4>{t("opsUI.notice")}</h4>
+              {notices.slice(0, 5).map((n) => (
+                <p key={n.id}>
+                  {formatServerDateTime(n.created_at, timeZone)} ·{" "}
+                  {t(
+                    n.kind === "debt" ? "billingOps.debt" : "opsUI." + n.kind,
+                    { defaultValue: n.kind },
+                  )}{" "}
+                  ¥{(n.amount_micro_cny / 1e6).toFixed(2)}
+                </p>
+              ))}
+            </>
+          )}
           <Form
             layout="vertical"
             requiredMark={false}

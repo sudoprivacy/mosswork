@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 from typing import Any
 
 from langchain.agents.middleware import AgentMiddleware
@@ -181,7 +182,7 @@ class TokenQuotaMiddleware(AgentMiddleware[Any, Any]):
                 await offload(settle_hold, db, hold_id, counts, usage_id)
             except Exception as exc:
                 await offload(mark_settlement_failed, db, hold_id, usage=counts, error=str(exc))
-                raise
+                logging.getLogger(__name__).exception("deferred model settlement hold=%s", hold_id)
             return response
 
 

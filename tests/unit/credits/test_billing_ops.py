@@ -107,7 +107,7 @@ def _price(pool: SqlitePool, admin: int, ref: str = "demo/m", **kwargs: int) -> 
     )
 
 
-def test_schema_reaches_051_and_keeps_grant_rows(tmp_path: Path) -> None:
+def test_schema_reaches_052_and_keeps_grant_rows(tmp_path: Path) -> None:
     pool, admin = _db(tmp_path)
     with pool.transaction() as conn:
         grant_credit(
@@ -125,7 +125,7 @@ def test_schema_reaches_051_and_keeps_grant_rows(tmp_path: Path) -> None:
         version = conn.execute("SELECT version FROM _schema_version").fetchone()[0]
         fk = conn.execute("PRAGMA foreign_key_check").fetchall()
         bucket = conn.execute("SELECT bucket FROM credit_grants").fetchone()[0]
-    assert version == 51
+    assert version == 52
     assert fk == []
     assert bucket == "promo"
 
@@ -541,6 +541,17 @@ def test_card_window_pin_and_single_redeem(tmp_path: Path, monkeypatch: pytest.M
     assert luhn_check_digit(number[:-1]) == number[-1]
     exported = _export_cards(cards, int(created["id"]), actor_id=admin)
     assert exported["pins"]
+    with pytest.raises(MossworkError) as same_exporter:
+        cards.stock_out(
+            int(created["id"]),
+            card_no_from=exported["pins"][0]["card_no"],
+            card_no_to=exported["pins"][0]["card_no"],
+            receiver="qa",
+            amount_received_micro=1,
+            actor_id=admin,
+            approver_id=user_id,
+        )
+    assert same_exporter.value.code == ErrorCode.FORBIDDEN
     pin = exported["pins"][0]["pin"]
     again_export = _export_cards(cards, int(created["id"]), actor_id=admin, approver_id=user_id)
     assert again_export["pins"] == []
@@ -550,7 +561,7 @@ def test_card_window_pin_and_single_redeem(tmp_path: Path, monkeypatch: pytest.M
         card_no_to=number,
         receiver="desk",
         amount_received_micro=900_000,
-        actor_id=admin,
+        actor_id=_user(pool, "stock_operator"),
         approver_id=user_id,
     )
     with pytest.raises(MossworkError) as bad:
@@ -954,7 +965,7 @@ def test_card_pin_failures_freeze_and_loss_keeps_balance(tmp_path: Path) -> None
         card_no_to=max(numbers),
         receiver="desk",
         amount_received_micro=0,
-        actor_id=admin,
+        actor_id=_user(pool, "stock_operator"),
         approver_id=None,
     )
     for index in range(5):
@@ -1461,7 +1472,7 @@ def test_invoice_statement_and_card_void(tmp_path: Path) -> None:
         card_no_to=number,
         receiver="desk",
         amount_received_micro=0,
-        actor_id=admin,
+        actor_id=_user(pool, "stock_operator"),
         approver_id=None,
     )
     voided = cards.set_status(number, "voided", actor_id=admin)
@@ -1652,7 +1663,7 @@ def test_named_card_loss_replace_and_return(tmp_path: Path) -> None:
         card_no_to=number,
         receiver="desk",
         amount_received_micro=0,
-        actor_id=admin,
+        actor_id=_user(pool, "stock_operator"),
         approver_id=None,
     )
     cards.redeem(user_id=owner, card_no=number, pin=pin, client_ip="10.2.2.2")
@@ -1662,14 +1673,30 @@ def test_named_card_loss_replace_and_return(tmp_path: Path) -> None:
     replaced = cards.replace_card(number, actor_id=admin)
     assert replaced["pin"]
     assert replaced["pin"] != pin
-    returned = cards.register_return(
-        card_no=replaced["card_no"],
-        actor_id=admin,
-        identity_verified=True,
-        payee_name="甲",
-        payout_method="original",
+    replay = cards.redeem(
+        user_id=owner, card_no=replaced["card_no"], pin=replaced["pin"], client_ip="10.2.2.2"
     )
-    assert returned["invoice_reversal"] is True
+    assert (
+        replay["replayed"]
+        and replay["order_no"]
+        == next(iter(RechargeService(pool).list_user_orders(owner)))["order_no"]
+    )
+    with pytest.raises(MossworkError):
+        cards.redeem(
+            user_id=admin, card_no=replaced["card_no"], pin=replaced["pin"], client_ip="10.2.2.2"
+        )
+    assert wallet_summary(pool, owner)["total_remaining_micro_cny"] == before
+    assert wallet_summary(pool, owner)["account_status"] == "active"
+    with pytest.raises(MossworkError) as nonrefundable:
+        cards.register_return(
+            card_no=replaced["card_no"],
+            actor_id=admin,
+            identity_verified=True,
+            payee_name="named",
+            payout_method="original",
+        )
+    assert nonrefundable.value.code == ErrorCode.REFUND_EXCEEDS_REFUNDABLE
+    assert wallet_summary(pool, owner)["total_remaining_micro_cny"] == before
 
 
 def test_phone_claim_savepoint_keeps_one_user(tmp_path: Path) -> None:
@@ -1747,7 +1774,7 @@ def test_a31_redeemed_return_requires_the_account_name(tmp_path: Path) -> None:
         card_no_to=number,
         receiver="desk",
         amount_received_micro=800_000,
-        actor_id=admin,
+        actor_id=_user(pool, "stock_operator"),
         approver_id=None,
     )
     cards.redeem(user_id=owner, card_no=number, pin=pin, client_ip="10.9.9.9")
@@ -1842,7 +1869,7 @@ def test_a24_card_revenue_splits_discount_and_recognition(tmp_path: Path) -> Non
         card_no_to=numbers[1],
         receiver="desk",
         amount_received_micro=1_600_000,
-        actor_id=admin,
+        actor_id=_user(pool, "stock_operator"),
         approver_id=None,
     )
     cards.redeem(user_id=owner, card_no=first["card_no"], pin=first["pin"], client_ip="10.1.1.9")
@@ -2081,7 +2108,7 @@ def test_a36_concurrent_redeem_credits_once(tmp_path: Path) -> None:
         card_no_to=number,
         receiver="desk",
         amount_received_micro=0,
-        actor_id=admin,
+        actor_id=_user(pool, "stock_operator"),
         approver_id=None,
     )
 

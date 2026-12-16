@@ -801,6 +801,11 @@ class RechargeService:
                 """,
                 (actor_id, ts, claw, refund_id),
             )
+            conn.execute(
+                """UPDATE credit_refunds SET invoice_reversal=1 WHERE id=? AND EXISTS (
+                SELECT 1 FROM credit_invoice_requests WHERE order_id=? AND status IN ('issued','mailed'))""",
+                (refund_id, order["id"]),
+            )
             _audit(
                 conn,
                 ts,
@@ -933,13 +938,36 @@ class RechargeService:
             "available_micro_cny": available,
         }
 
-    def list_orders(self, *, limit: int = 50) -> list[dict[str, Any]]:
+    def list_orders(
+        self,
+        *,
+        limit: int = 50,
+        offset: int = 0,
+        query: str = "",
+        status: str = "",
+        channel: str = "",
+    ) -> list[dict[str, Any]]:
+        filters = []
+        params: list[Any] = []
+        if query.strip():
+            q = query.strip()
+            literal = q.replace("!", "!!").replace("%", "!%").replace("_", "!_")
+            filters.append(
+                "(LOWER(u.username) LIKE LOWER(?) ESCAPE '!' OR o.order_no=? OR o.payment_ref=?)"
+            )
+            params.extend([f"%{literal}%", q, q])
+        if status:
+            filters.append("o.status=?")
+            params.append(status)
+        if channel:
+            filters.append("o.channel=?")
+            params.append(channel)
+        where = " AND ".join(filters) if filters else "1=1"
         with self._db.connect() as conn:
             rows = conn.execute(
-                """SELECT o.*, u.username FROM recharge_orders o
-                   LEFT JOIN users u ON u.id = o.user_id
-                   ORDER BY o.created_at DESC, o.id DESC LIMIT ?""",
-                (limit,),
+                f"""SELECT o.*,u.username FROM recharge_orders o LEFT JOIN users u ON u.id=o.user_id
+                WHERE {where} ORDER BY o.created_at DESC,o.id DESC LIMIT ? OFFSET ?""",
+                (*params, limit, offset),
             ).fetchall()
         return [{**_order_dict(row), "username": row["username"]} for row in rows]
 
@@ -947,7 +975,8 @@ class RechargeService:
         with self._db.connect() as conn:
             rows = conn.execute(
                 """
-                SELECT r.*, u.username AS requester_name, owner.username
+                SELECT r.*, u.username AS requester_name, owner.username,
+                    (SELECT payload FROM audit_log a WHERE a.action='credits.refund.red_invoice' AND a.target=r.refund_no LIMIT 1) AS red_record
                 FROM credit_refunds r
                 LEFT JOIN users u ON u.id = r.requested_by
                 LEFT JOIN recharge_orders o ON o.id = r.order_id
@@ -970,6 +999,10 @@ class RechargeService:
                 "requested_by": int(row["requested_by"]),
                 "approved_by": None if row["approved_by"] is None else int(row["approved_by"]),
                 "payout_method": str(row["payout_method"]),
+                "invoice_reversal": bool(row["invoice_reversal"]),
+                "red_reference": json.loads(row["red_record"])["reference"]
+                if row["red_record"]
+                else None,
             }
             for row in rows
         ]

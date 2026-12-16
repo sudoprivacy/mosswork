@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from typing import Any
 
 POLICY_CREDIT_BILLING = "credit_billing"
@@ -36,6 +36,13 @@ class ModelPricingRow:
     cost_cache_write_micro_cny_per_1m: int | None = None
     cost_unit_price_micro_cny: int | None = None
     legacy_voice: bool = False
+
+    def snapshot(self) -> str:
+        return json.dumps(asdict(self), separators=(",", ":"))
+
+    @classmethod
+    def from_snapshot(cls, data: str) -> ModelPricingRow:
+        return cls(**json.loads(data))
 
     @classmethod
     def from_row(cls, row: Any, *, legacy_voice: bool = False) -> ModelPricingRow:
@@ -93,7 +100,9 @@ def lookup_pricing(conn: Any, model_ref: str, now: int) -> ModelPricingRow | Non
     # Bare names occur in historical usage and provider responses. Count distinct
     # providers, including known providers with no price or a disabled price.
     rows = conn.execute(
-        "SELECT DISTINCT model_ref FROM model_pricing WHERE effective_from <= ?", (now,)
+        """SELECT DISTINCT model_ref FROM model_pricing WHERE effective_from <= ?
+        AND (effective_to IS NULL OR effective_to>?)""",
+        (now, now),
     ).fetchall()
     qualified = {r["model_ref"] for r in rows if r["model_ref"].partition("/")[2] == ref}
     for provider in conn.execute(
@@ -129,12 +138,12 @@ def capture_usage_price(
     conn.execute(
         """
         INSERT INTO credit_usage_settlements(
-          usage_log_id,status,model_ref,pricing_id,input_rate,cache_read_rate,cache_write_rate,output_rate
-        ) VALUES (?,?,?,?,?,?,?,?)
+          usage_log_id,status,model_ref,pricing_id,input_rate,cache_read_rate,cache_write_rate,output_rate,pricing_snapshot
+        ) VALUES (?,?,?,?,?,?,?,?,?)
         ON CONFLICT (usage_log_id) DO UPDATE SET
           status=excluded.status,model_ref=excluded.model_ref,pricing_id=excluded.pricing_id,
           input_rate=excluded.input_rate,cache_read_rate=excluded.cache_read_rate,
-          cache_write_rate=excluded.cache_write_rate,output_rate=excluded.output_rate
+          cache_write_rate=excluded.cache_write_rate,output_rate=excluded.output_rate,pricing_snapshot=excluded.pricing_snapshot
         WHERE credit_usage_settlements.pricing_id IS NULL AND credit_usage_settlements.status <> 'settled'
         """,
         (
@@ -142,5 +151,6 @@ def capture_usage_price(
             "missing_price" if price is None else "pending",
             model_ref if price is None else price.model_ref,
             *values,
+            price.snapshot() if price else None,
         ),
     )

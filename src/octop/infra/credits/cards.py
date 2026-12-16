@@ -295,12 +295,13 @@ class CardService:
                 """
                 UPDATE prepaid_card_batches
                 SET export_count = export_count + 1,
+                    last_exported_by = COALESCE(last_exported_by, ?),
                     status = 'exported',
                     exported_at = COALESCE(exported_at, ?),
                     updated_at = ?
                 WHERE id = ?
                 """,
-                (ts, ts, batch_id),
+                (actor_id, ts, ts, batch_id),
             )
             conn.execute(
                 """
@@ -343,6 +344,18 @@ class CardService:
             ).fetchone()
             if batch is None:
                 raise MossworkError(ErrorCode.NOT_FOUND, "card batch not found")
+            if (
+                batch["last_exported_by"] == actor_id
+                or conn.execute(
+                    """SELECT 1 FROM audit_log WHERE action='credits.cards.export' AND actor=? AND target=? LIMIT 1""",
+                    (str(actor_id), str(batch["batch_no"])),
+                ).fetchone()
+            ):
+                raise MossworkError(
+                    ErrorCode.FORBIDDEN,
+                    "card export and activation require separate operators",
+                    status=403,
+                )
             if (
                 str(batch["sales_channel"]) == "direct"
                 and str(batch["payment_status"]) not in {"paid"}
@@ -577,7 +590,8 @@ class CardService:
             )
         with self._db.transaction() as conn:
             card = conn.execute(
-                "SELECT * FROM prepaid_cards WHERE card_no = ?", (card_no,)
+                "SELECT * FROM prepaid_cards WHERE card_no = ?" + for_update(self._db.dialect),
+                (card_no,),
             ).fetchone()
             if card is None:
                 raise MossworkError(ErrorCode.NOT_FOUND, "card not found")
@@ -592,6 +606,12 @@ class CardService:
                     ErrorCode.CARD_STATE_INVALID, "cash return is limited to 100 CNY", status=400
                 )
             account_name = ""
+            if status == "frozen" and order_id is not None:
+                raise MossworkError(
+                    ErrorCode.CARD_STATE_INVALID,
+                    "verify the holder before returning a lost card",
+                    status=409,
+                )
             if status in {"draft", "inactive", "active", "expired", "frozen"}:
                 conn.execute(
                     "UPDATE prepaid_cards SET status = 'voided', updated_at = ? WHERE id = ?",
@@ -663,7 +683,8 @@ class CardService:
         ts = now if now is not None else now_ts()
         with self._db.transaction() as conn:
             card = conn.execute(
-                "SELECT * FROM prepaid_cards WHERE card_no = ?", (card_no,)
+                "SELECT * FROM prepaid_cards WHERE card_no = ?" + for_update(self._db.dialect),
+                (card_no,),
             ).fetchone()
             if card is None:
                 raise MossworkError(ErrorCode.NOT_FOUND, "card not found")
@@ -686,7 +707,7 @@ class CardService:
                     """
                     UPDATE credit_accounts
                     SET status = 'frozen', frozen_reason = ?, frozen_at = ?, updated_at = ?
-                    WHERE user_id = ?
+                    WHERE user_id = ? AND status='active'
                     """,
                     (f"card_loss:{card_no}", ts, ts, int(owner)),
                 )
@@ -734,7 +755,8 @@ class CardService:
         ts = now if now is not None else now_ts()
         with self._db.transaction() as conn:
             card = conn.execute(
-                "SELECT * FROM prepaid_cards WHERE card_no = ?", (card_no,)
+                "SELECT * FROM prepaid_cards WHERE card_no = ?" + for_update(self._db.dialect),
+                (card_no,),
             ).fetchone()
             if card is None:
                 raise MossworkError(ErrorCode.NOT_FOUND, "card not found")
@@ -754,6 +776,8 @@ class CardService:
                     "UPDATE prepaid_cards SET status = ?, updated_at = ? WHERE id = ?",
                     (restore, ts, int(card["id"])),
                 )
+                if restore == "redeemed":
+                    self._release_loss(conn, card, ts)
                 status = restore
             elif status == "active" and current == "expired":
                 conn.execute(
@@ -788,13 +812,29 @@ class CardService:
             _audit(conn, ts, str(actor_id), "credits.cards.status", card_no, {"status": status})
         return {"card_no": card_no, "status": status}
 
+    @staticmethod
+    def _release_loss(conn: Any, card: Any, ts: int) -> None:
+        conn.execute(
+            """UPDATE credit_accounts SET status='active',frozen_reason=NULL,frozen_at=NULL,updated_at=?
+            WHERE user_id=? AND status='frozen' AND frozen_reason=? AND NOT EXISTS (
+            SELECT 1 FROM prepaid_cards WHERE redeemed_by_user_id=? AND status='frozen' AND id<>?)""",
+            (
+                ts,
+                card["redeemed_by_user_id"],
+                "card_loss:" + str(card["card_no"]),
+                card["redeemed_by_user_id"],
+                card["id"],
+            ),
+        )
+
     def replace_card(
         self, card_no: str, *, actor_id: int, now: int | None = None
     ) -> dict[str, str]:
         ts = now if now is not None else now_ts()
         with self._db.transaction() as conn:
             card = conn.execute(
-                "SELECT * FROM prepaid_cards WHERE card_no = ?", (card_no,)
+                "SELECT * FROM prepaid_cards WHERE card_no = ?" + for_update(self._db.dialect),
+                (card_no,),
             ).fetchone()
             if card is None or str(card["status"]) not in {"expired", "frozen", "active"}:
                 raise MossworkError(
@@ -829,11 +869,35 @@ class CardService:
             conn.execute(
                 """
                 UPDATE prepaid_cards
-                SET status = 'voided', replaced_by_card_id = ?, updated_at = ?
+                SET status = 'voided', replaced_by_card_id = ?, stock_out_id=NULL,recharge_order_id=NULL, updated_at = ?
                 WHERE id = ?
                 """,
                 (new_id, ts, int(card["id"])),
             )
+            state = (
+                "redeemed"
+                if card["recharge_order_id"] is not None
+                else ("active" if card["stock_out_id"] else "inactive")
+            )
+            conn.execute(
+                """UPDATE prepaid_cards SET status=?,stock_out_id=?,activated_at=?,redeemed_by_user_id=?,
+                redeemed_at=?,recharge_order_id=? WHERE id=?""",
+                (
+                    state,
+                    card["stock_out_id"],
+                    card["activated_at"],
+                    card["redeemed_by_user_id"],
+                    card["redeemed_at"],
+                    card["recharge_order_id"],
+                    new_id,
+                ),
+            )
+            if state == "redeemed":
+                conn.execute(
+                    "UPDATE recharge_orders SET card_id=? WHERE id=?",
+                    (new_id, card["recharge_order_id"]),
+                )
+                self._release_loss(conn, card, ts)
             _audit(
                 conn, ts, str(actor_id), "credits.cards.replace", card_no, {"replacement": new_no}
             )

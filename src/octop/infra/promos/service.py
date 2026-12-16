@@ -155,6 +155,11 @@ class PromoService:
                 ),
             ).fetchone()
             assert row is not None
+            if body.get("default_daily_cap_micro_cny") is not None:
+                conn.execute(
+                    "UPDATE promo_campaigns SET default_daily_cap_micro_cny=? WHERE id=?",
+                    (body["default_daily_cap_micro_cny"], row["id"]),
+                )
             _audit(conn, ts, str(actor_id), "promo.campaign.create", slug, {"id": int(row["id"])})
         return self.campaign_detail(int(row["id"]), now=ts)
 
@@ -179,6 +184,7 @@ class PromoService:
             "starts_at": "starts_at",
             "ends_at": "ends_at",
             "grant_role_id": "grant_role_id",
+            "default_daily_cap_micro_cny": "default_daily_cap_micro_cny",
         }
         for key, column in mapping.items():
             if key in body:
@@ -757,6 +763,12 @@ class PromoService:
             voucher_id=voucher_id,
             meta={"voucher_id": voucher_id},
         )
+        cap = campaign["default_daily_cap_micro_cny"]
+        if cap is not None:
+            conn.execute(
+                "UPDATE credit_accounts SET daily_cap_micro_cny=? WHERE user_id=? AND daily_cap_micro_cny IS NULL",
+                (cap, user_id),
+            )
         if int(campaign["require_credit_billing"]):
             _upsert_policy(conn, user_id, "credit_billing", "1", now)
         refs = json.loads(campaign["grant_model_refs_json"] or "[]")
@@ -1000,6 +1012,7 @@ def _campaign_json(row: Any) -> dict[str, Any]:
         "max_claims_per_user": int(row["max_claims_per_user"]),
         "auto_redeem_on_claim": bool(row["auto_redeem_on_claim"]),
         "require_credit_billing": bool(row["require_credit_billing"]),
+        "default_daily_cap_micro_cny": row["default_daily_cap_micro_cny"],
         "status": str(row["status"]),
         "starts_at": row["starts_at"],
         "ends_at": row["ends_at"],

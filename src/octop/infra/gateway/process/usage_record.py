@@ -331,16 +331,19 @@ def record_turn_usage(
                 (turn_key, user_id),
             ).fetchall()
     rows = []
-    for index, call in enumerate(calls):
-        # The middleware already persisted per-call usage and settled its hold.
-        # Aggregated or replayed stream messages cannot create a second debit.
-        if held_calls and (
-            index < len(held_calls)
-            or any(
-                call.get("gateway_call_id") and call["gateway_call_id"] == h["gateway_call_id"]
-                for h in held_calls
-            )
-        ):
+    linked = {h["gateway_call_id"] for h in held_calls if h["gateway_call_id"]}
+    unmatched = len(held_calls) - len(
+        linked.intersection(call.get("gateway_call_id") for call in calls)
+    )
+    unidentified = sum(not h["gateway_call_id"] for h in held_calls)
+    for call in calls:
+        call_id = call.get("gateway_call_id")
+        if call_id and call_id in linked:
+            continue
+        if unmatched and (not call_id or unidentified):
+            unmatched -= 1
+            if unidentified:
+                unidentified -= 1
             continue
         counts = normalize_usage(call)
         counts.pop("total_tokens")

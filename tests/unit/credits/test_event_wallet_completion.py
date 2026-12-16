@@ -682,10 +682,33 @@ def test_upgrade_039_keeps_users_and_identifies_only_previously_billable_usage(
             )
             conn.execute("""INSERT INTO model_pricing(model_ref,input_micro_cny_per_1m,output_micro_cny_per_1m,
                          effective_from,enabled,created_at,updated_at) VALUES('a/m',1000000,0,0,1,1,1)""")
-        migrate.run_migrations(db)
-        migrate.run_migrations(db)
+        for version in range(42, 49):
+            with monkeypatch.context() as patch:
+                patch.setattr(
+                    migrate,
+                    "_discover",
+                    lambda d, ceiling=version: [r for r in discover(d) if r[0] <= ceiling],
+                )
+                migrate.run_migrations(db)
+                migrate.run_migrations(db)
+            with db.connect() as conn:
+                assert conn.execute("SELECT version FROM _schema_version").fetchone()[0] == version
+                assert (
+                    conn.execute(
+                        "SELECT remaining_micro_cny FROM credit_grants WHERE id=?", (grant,)
+                    ).fetchone()[0]
+                    == 500
+                )
+                assert (
+                    conn.execute(
+                        "SELECT SUM(delta_micro_cny) FROM credit_ledger WHERE user_id=?", (uid,)
+                    ).fetchone()[0]
+                    == 500
+                )
+                if dialect == "sqlite":
+                    assert not conn.execute("PRAGMA foreign_key_check").fetchall()
         with db.connect() as conn:
-            assert conn.execute("SELECT version FROM _schema_version").fetchone()[0] == 51
+            assert conn.execute("SELECT version FROM _schema_version").fetchone()[0] == 52
             member = conn.execute(
                 "SELECT promo_registered, permissions FROM users WHERE id=?", (old_member,)
             ).fetchone()

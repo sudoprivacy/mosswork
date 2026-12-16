@@ -10,6 +10,8 @@ import {
   Table,
 } from "antd";
 import { useTranslation } from "react-i18next";
+import { FinanceTools } from "./BillingTools";
+import { yuan } from "./BillingActions";
 import { ChannelReconciliation } from "./ChannelReconciliation";
 import { saveDownload } from "../../../api/nativeFileSave";
 import { request, requestBlob } from "../../../api/request";
@@ -18,6 +20,11 @@ import { message } from "../../../utils/antdMessage";
 
 type Close = {
   month: string;
+  marketing_micro_cny: number;
+  shadow_cost_micro_cny: number;
+  sales_discount_micro_cny: number;
+  missing_cost_count: number;
+  cash_in_micro_cny: number;
   accounts: number;
   opening_micro_cny: number;
   closing_micro_cny: number;
@@ -211,6 +218,20 @@ export default function FinanceOperations() {
           />
         )}
       </Card>
+      {report && (
+        <Space wrap>
+          {t("opsUI.cash")} {yuan(report.cash_in_micro_cny)} ·{" "}
+          {t("opsUI.marketing")} {yuan(report.marketing_micro_cny)} ·{" "}
+          {t("opsUI.discount")} {yuan(report.sales_discount_micro_cny)} ·{" "}
+          {t("opsUI.shadow")} {yuan(report.shadow_cost_micro_cny)}
+          {report.missing_cost_count > 0 && (
+            <strong>
+              {t("opsUI.missingCosts")} {report.missing_cost_count}
+            </strong>
+          )}
+        </Space>
+      )}
+      <FinanceTools />
     </Space>
   );
 }

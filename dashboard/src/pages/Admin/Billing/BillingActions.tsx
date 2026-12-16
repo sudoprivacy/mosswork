@@ -1,0 +1,434 @@
+import { useState } from "react";
+import { useTranslation } from "react-i18next";
+import {
+  Button,
+  Descriptions,
+  Form,
+  Input,
+  Modal,
+  Popconfirm,
+  Select,
+  Space,
+  Table,
+  Typography,
+} from "antd";
+import { ChevronLeft, ChevronRight, RefreshCw, Search } from "lucide-react";
+import { request } from "../../../api/request";
+import { message } from "../../../utils/antdMessage";
+import { apiErrorMessage } from "../../../utils/apiError";
+import { useServerTimezone } from "../../../hooks/useServerTimezone";
+import { formatServerDateTime } from "../../../utils/formatMessageTime";
+
+type Row = Record<string, unknown>;
+export const yuan = (v: unknown) =>
+  v == null ? "—" : "¥" + (Number(v) / 1e6).toFixed(2);
+
+export function Action({
+  path,
+  title,
+  confirm,
+  body,
+  done,
+  danger = false,
+}: {
+  path: string;
+  title: string;
+  confirm?: string;
+  body?: unknown;
+  done: (row: Row) => void;
+  danger?: boolean;
+}) {
+  const { t } = useTranslation();
+  const [busy, setBusy] = useState(false);
+  return (
+    <Popconfirm
+      title={confirm ?? t("opsUI.confirm")}
+      onConfirm={async () => {
+        if (busy) return;
+        setBusy(true);
+        try {
+          const res = await request<Row>("/admin/" + path, {
+            method: "POST",
+            body: body ? JSON.stringify(body) : undefined,
+          });
+          done(res);
+          if (res.retried === 0) message.warning(t("opsUI.retryFailed"));
+          else message.success(t("opsUI.recovered"));
+        } catch (e) {
+          message.error(apiErrorMessage(e, t("billingOps.error"), t));
+        } finally {
+          setBusy(false);
+        }
+      }}
+    >
+      <Button size="small" danger={danger} loading={busy}>
+        {title}
+      </Button>
+    </Popconfirm>
+  );
+}
+
+export function OrderSearch({
+  load,
+  page,
+  more,
+}: {
+  load: (page: number, filter?: string) => void;
+  page: number;
+  more: boolean;
+}) {
+  const { t } = useTranslation();
+  const [query, setQuery] = useState("");
+  const [channel, setChannel] = useState<string>();
+  const [status, setStatus] = useState<string>();
+  const search = () =>
+    load(
+      1,
+      new URLSearchParams({
+        q: query.trim(),
+        channel: channel || "",
+        status: status || "",
+      }).toString(),
+    );
+  return (
+    <Space wrap style={{ display: "flex", marginTop: 16 }}>
+      <Input
+        style={{ width: 250 }}
+        placeholder={t("opsUI.orderQuery")}
+        allowClear
+        value={query}
+        onChange={(e) => setQuery(e.target.value)}
+        onPressEnter={search}
+      />
+      <Select
+        style={{ width: 145 }}
+        allowClear
+        placeholder={t("opsUI.allChannels")}
+        value={channel}
+        onChange={setChannel}
+        options={["online", "offline", "card", "corporate_batch"].map(
+          (value) => ({ value, label: t("opsUI." + value) }),
+        )}
+      />
+      <Select
+        style={{ width: 145 }}
+        allowClear
+        placeholder={t("opsUI.allStatus")}
+        value={status}
+        onChange={setStatus}
+        options={[
+          "pending",
+          "paid",
+          "credited",
+          "partially_refunded",
+          "refunded",
+          "refunding",
+          "closed",
+          "voided",
+        ].map((value) => ({ value, label: t("walletUi.status." + value) }))}
+      />
+      <Button icon={<Search size={15} />} onClick={search}>
+        {t("opsUI.search")}
+      </Button>
+      {(page > 1 || more) && (
+        <>
+          <Button
+            aria-label={t("opsUI.previous")}
+            disabled={page === 1}
+            icon={<ChevronLeft size={16} />}
+            onClick={() => load(page - 1)}
+          />
+          {page}
+          <Button
+            aria-label={t("opsUI.next")}
+            disabled={!more}
+            icon={<ChevronRight size={16} />}
+            onClick={() => load(page + 1)}
+          />
+        </>
+      )}
+    </Space>
+  );
+}
+export function Events({ items }: { items: Row[] }) {
+  const { t } = useTranslation();
+  const zone = useServerTimezone();
+  return (
+    <Table
+      size="small"
+      scroll={{ x: 550 }}
+      dataSource={items}
+      rowKey={(r) => String(r.provider) + "/" + r.event_id}
+      pagination={{ pageSize: 8, hideOnSinglePage: true }}
+      columns={[
+        {
+          title: t("opsUI.time"),
+          dataIndex: "received_at",
+          render: (ts: number) => formatServerDateTime(ts, zone),
+        },
+        {
+          title: t("opsUI.provider"),
+          dataIndex: "provider",
+          render: (v: string) => t("merchantPayment." + v, { defaultValue: v }),
+        },
+        { title: t("walletUi.orderNo"), dataIndex: "order_no" },
+        { title: t("opsUI.event"), dataIndex: "event_id" },
+        { title: t("opsUI.result"), dataIndex: "result" },
+      ]}
+    />
+  );
+}
+export function OrderActions({
+  row,
+  reload,
+}: {
+  row: Row;
+  reload: () => void;
+}) {
+  const { t } = useTranslation();
+  const [detail, setDetail] = useState<Row>();
+  const path = "recharge-orders/" + row.id;
+  return (
+    <Space wrap>
+      <Button
+        size="small"
+        onClick={() =>
+          void request<Row>("/admin/" + path + "/detail")
+            .then(setDetail)
+            .catch((e) =>
+              message.error(apiErrorMessage(e, t("billingOps.error"), t)),
+            )
+        }
+      >
+        {t("opsUI.detail")}
+      </Button>
+      {row.channel === "online" && row.status === "pending" && (
+        <Action path={path + "/sync"} title={t("opsUI.sync")} done={reload} />
+      )}
+      {row.status === "pending" && row.channel === "offline" && (
+        <Action
+          danger
+          path={path + "/void"}
+          title={t("opsUI.void")}
+          done={reload}
+        />
+      )}
+      {detail && (
+        <Modal
+          width={760}
+          open
+          title={String(detail.order_no)}
+          footer={null}
+          onCancel={() => setDetail(undefined)}
+        >
+          <Descriptions size="small" column={{ xs: 1, sm: 2 }}>
+            {[
+              [t("walletUi.walletUser"), detail.username],
+              [
+                t("opsUI.provider"),
+                t("merchantPayment." + detail.method, {
+                  defaultValue: t("walletUi.source." + detail.method, {
+                    defaultValue: t("opsUI." + detail.channel),
+                  }),
+                }),
+              ],
+              [t("opsUI.paid"), yuan(detail.paid_amount_micro_cny)],
+              [t("opsUI.bonus"), yuan(detail.bonus_micro_cny)],
+              [t("opsUI.returned"), yuan(detail.refunded_micro_cny)],
+              [t("billingOps.ref"), detail.payment_ref],
+              [t("opsUI.payer"), detail.payer_name],
+              [t("opsUI.note"), detail.note],
+              [
+                t("opsUI.receipts"),
+                (detail.proof_file_ids as string[] | undefined)?.join(", "),
+              ],
+            ].map(([k, v]) => (
+              <Descriptions.Item key={String(k)} label={String(k)}>
+                {String(v || "—")}
+              </Descriptions.Item>
+            ))}
+          </Descriptions>
+          {Array.isArray(detail.events) && detail.events.length > 0 && (
+            <Events items={detail.events} />
+          )}
+        </Modal>
+      )}
+    </Space>
+  );
+}
+export function CardActions({ row, reload }: { row: Row; reload: () => void }) {
+  const { t } = useTranslation();
+  const [report, setReport] = useState<Row>();
+  const [replacement, setReplacement] = useState<Row>();
+  const path = "cards/" + row.card_no + "/";
+  return (
+    <Space wrap>
+      {["active", "inactive"].includes(String(row.status)) && (
+        <Action
+          path={path + "freeze"}
+          title={t("opsUI.freeze")}
+          done={reload}
+        />
+      )}
+      {["frozen", "expired"].includes(String(row.status)) && (
+        <>
+          <Action
+            path={path + "unfreeze"}
+            title={t(
+              row.status === "expired" ? "opsUI.activate" : "opsUI.unfreeze",
+            )}
+            done={reload}
+          />
+          <Action
+            danger
+            path={path + "replace"}
+            title={t("opsUI.replace")}
+            confirm={t("opsUI.replaceWarning")}
+            done={(value) => {
+              setReplacement(value);
+              reload();
+            }}
+          />
+        </>
+      )}
+      <Button
+        size="small"
+        icon={<RefreshCw size={13} />}
+        onClick={() =>
+          void request<Row>(
+            "/admin/card-batches/" + row.batch_id + "/reconciliation",
+          )
+            .then(setReport)
+            .catch((e) =>
+              message.error(apiErrorMessage(e, t("billingOps.error"), t)),
+            )
+        }
+      >
+        {t("opsUI.batchReport")}
+      </Button>
+      {report && (
+        <Modal
+          open
+          title={String(report.batch_no)}
+          onCancel={() => setReport(undefined)}
+          footer={null}
+        >
+          <Descriptions column={2}>
+            <Descriptions.Item label={t("opsUI.paid")}>
+              {yuan(report.received_micro_cny)}
+            </Descriptions.Item>
+            <Descriptions.Item label={t("opsUI.outstanding")}>
+              {yuan(report.outstanding_micro_cny)}
+            </Descriptions.Item>
+            {Object.entries(report.counts as Record<string, number>).map(
+              ([key, n]) => (
+                <Descriptions.Item
+                  key={key}
+                  label={t("walletUi.status." + key, { defaultValue: key })}
+                >
+                  {n}
+                </Descriptions.Item>
+              ),
+            )}
+          </Descriptions>
+          {Number(report.outstanding_micro_cny) > 0 && (
+            <FinanceReference
+              collection
+              path={"card-batches/" + row.batch_id + "/collections"}
+              done={() => {
+                setReport(undefined);
+                reload();
+              }}
+            />
+          )}
+        </Modal>
+      )}
+      {replacement && (
+        <Modal
+          open
+          maskClosable={false}
+          title={t("opsUI.replace")}
+          onCancel={() => setReplacement(undefined)}
+          footer={null}
+        >
+          <Typography.Paragraph copyable>
+            {String(replacement.card_no)}
+          </Typography.Paragraph>
+          <Typography.Paragraph copyable>
+            {String(replacement.pin)}
+          </Typography.Paragraph>
+        </Modal>
+      )}
+    </Space>
+  );
+}
+
+export function FinanceReference({
+  path,
+  collection = false,
+  done,
+}: {
+  path: string;
+  collection?: boolean;
+  done: () => void;
+}) {
+  const { t } = useTranslation();
+  const [open, setOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const label = t(collection ? "opsUI.collection" : "opsUI.redInvoice");
+  return (
+    <>
+      <Button size="small" onClick={() => setOpen(true)}>
+        {label}
+      </Button>
+      <Modal
+        open={open}
+        title={label}
+        destroyOnClose
+        onCancel={() => setOpen(false)}
+        footer={null}
+      >
+        <Form
+          layout="vertical"
+          onFinish={async (v) => {
+            if (busy) return;
+            setBusy(true);
+            try {
+              await request("/admin/" + path, {
+                method: "POST",
+                body: JSON.stringify(v),
+              });
+              message.success(t("opsUI.recovered"));
+              setOpen(false);
+              done();
+            } catch (e) {
+              message.error(apiErrorMessage(e, t("billingOps.error"), t));
+            } finally {
+              setBusy(false);
+            }
+          }}
+        >
+          {collection && (
+            <Form.Item
+              name="amount_cny"
+              label={t("walletUi.amountLabel")}
+              rules={[{ required: true, pattern: /^\d+(\.\d{1,2})?$/ }]}
+            >
+              <Input prefix="¥" inputMode="decimal" />
+            </Form.Item>
+          )}
+          <Form.Item
+            name="reference"
+            label={t(collection ? "billingOps.ref" : "opsUI.redInvoiceNo")}
+            rules={[{ required: true, whitespace: true }]}
+          >
+            <Input maxLength={180} />
+          </Form.Item>
+          <Button loading={busy} htmlType="submit" type="primary">
+            {label}
+          </Button>
+        </Form>
+      </Modal>
+    </>
+  );
+}
