@@ -1,8 +1,8 @@
 .markdownBody {
   font-family: var(--fn-font-family);
-  line-height: 1.8;
+  line-height: var(--markdown-line-height, 1.8);
   word-break: break-word;
-  font-size: 16px;
+  font-size: var(--markdown-font-size, 16px);
   color: var(--fn-text-primary);
 
   > :first-child {
@@ -19,7 +19,7 @@
   h4,
   h5,
   h6 {
-    margin: 24px 0 12px;
+    margin: var(--markdown-heading-margin, 24px 0 12px);
     font-weight: 650;
     line-height: 1.4;
     color: var(--fn-text-primary);
@@ -41,25 +41,25 @@
   }
 
   p {
-    margin: 0 0 14px;
+    margin: 0 0 var(--markdown-paragraph-gap, 14px);
   }
 
   ul,
   ol {
     padding-left: 24px;
-    margin: 12px 0 16px;
+    margin: var(--markdown-list-margin, 12px 0 16px);
   }
 
   li {
     padding-left: 2px;
-    margin: 6px 0;
+    margin: var(--markdown-list-item-gap, 6px) 0;
 
     > p {
       margin: 4px 0;
     }
     > ul,
     > ol {
-      margin: 6px 0;
+      margin: var(--markdown-list-item-gap, 6px) 0;
     }
 
     input[type="checkbox"] {
@@ -127,7 +127,7 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 8px 12px;
+  padding: var(--markdown-code-header-padding, 8px 12px);
   background: var(--fn-bg-tertiary, rgba(0, 0, 0, 0.04));
   border-bottom: 1px solid var(--fn-border-primary);
   font-size: 12px;
@@ -190,7 +190,7 @@
 
 .codeBlock {
   margin: 0.75em 0;
-  padding: 12px 16px;
+  padding: var(--markdown-code-padding, 12px 16px);
   border-radius: 6px;
   background: var(--fn-bg-secondary);
   border: 1px solid var(--fn-border-primary);
@@ -235,7 +235,7 @@
 
     th,
     td {
-      padding: 10px 14px;
+      padding: var(--markdown-table-cell-padding, 10px 14px);
       text-align: left;
       border-bottom: 1px solid var(--fn-border-primary);
     }
