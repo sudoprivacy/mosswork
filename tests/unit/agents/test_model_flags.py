@@ -165,3 +165,18 @@ def test_list_resolved_models_skips_embedding() -> None:
     assert resolved[0]["max_input_tokens"] == 120_000
     assert resolved[0]["max_output_tokens"] == 16_384
     assert resolved[0]["max_tokens"] == 16_384
+
+
+def test_list_resolved_models_fills_missing_windows_from_the_bundled_catalog() -> None:
+    provider = SimpleNamespace(
+        id=1,
+        name="Custom",
+        kind="openai",
+        enabled=True,
+        api_key="sk-test",
+        base_url="https://provider.invalid/v1",
+        get_models=lambda: [{"id": "gpt-4.1"}, {"id": "unknown-chat-model"}],
+    )
+    models = list_resolved_models([provider])
+    assert models[0]["context_window"] == 1_048_576
+    assert models[1]["context_window"] is None

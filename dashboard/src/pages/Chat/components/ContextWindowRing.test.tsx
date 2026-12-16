@@ -51,6 +51,29 @@ const detailed: ContextUsageBreakdown = {
 const label = (segment: string) => `chat.contextWindow.segments.${segment}`;
 afterEach(() => vi.clearAllMocks());
 
+it("uses the discovered window even when a usage snapshot has a smaller budget", () => {
+  render(
+    <ContextWindowRing
+      usedTokens={50000}
+      maxTokens={1000000}
+      liveBreakdown={detailed}
+    />,
+  );
+  expect(screen.getByRole("progressbar")).toHaveAttribute("aria-valuenow", "5");
+});
+
+it("shows input tokens alone while model capacity is unknown", () => {
+  render(
+    <ContextWindowRing
+      usedTokens={200000}
+      maxTokens={0}
+      liveBreakdown={detailed}
+    />,
+  );
+  expect(screen.getByRole("img")).toHaveTextContent("200K");
+  expect(screen.queryByRole("progressbar")).not.toBeInTheDocument();
+});
+
 it("shows live tool composition without waiting for company history synchronization", () => {
   render(
     <ContextWindowRing

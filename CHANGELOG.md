@@ -16,6 +16,7 @@
 
 ### Fixed
 
+- Detect model context capacity for chat usage from the provider and model catalogs, and show token counts when the capacity is unknown.
 - Keep chat sidebar controls clear of the conversation timeline and provide visible buttons to hide or show the sidebars.
 - Resume enterprise desktop tasks after an interrupted model response by retrying the current model step and clearing its incomplete output.
 - Show a compact back-to-bottom button beside the chat text column once the reader scrolls more than one viewport away from the bottom.

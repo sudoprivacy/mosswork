@@ -11,7 +11,6 @@ import { contextUsedPercent } from "../hooks/useChatContextWindow";
 import { formatTokenCount } from "../../../utils/formatTokenCount";
 import styles from "../index.module.less";
 
-const DEFAULT_MAX = 128_000;
 const BREAKDOWN_CACHE_TTL_MS = 30_000;
 const EMPTY_CONNECTORS: string[] = [];
 
@@ -60,7 +59,7 @@ export default function ContextWindowRing({
   const hintUsedRef = useRef(usedTokens ?? 0);
   hintUsedRef.current = usedTokens ?? 0;
 
-  const max = maxTokens > 0 ? maxTokens : DEFAULT_MAX;
+  const max = Math.max(maxTokens, 0);
   const hintUsed = usedTokens ?? 0;
 
   const cacheKey = useMemo(
@@ -105,7 +104,7 @@ export default function ContextWindowRing({
           (hint <= 0 ||
             cached.data.used_tokens === Math.min(hint, cached.data.max_tokens));
         const data = await mossworkThreadsApi.contextUsage(agentId, threadId, {
-          maxTokens: max,
+          maxTokens: max > 0 ? max : undefined,
           inputTokens: !haveSegments && hint > 0 ? hint : undefined,
           mcpServers: selectedConnectors,
         });
@@ -164,26 +163,11 @@ export default function ContextWindowRing({
       : null;
   const activeBreakdown = liveBreakdown ?? matchingBreakdown;
 
-  const ringUsed = useMemo(() => {
-    if (hintUsed > 0) return Math.min(hintUsed, max);
-    if (activeBreakdown && activeBreakdown.used_tokens > 0) {
-      const breakdownMax =
-        activeBreakdown.max_tokens > 0 ? activeBreakdown.max_tokens : max;
-      return Math.min(activeBreakdown.used_tokens, breakdownMax);
-    }
-    // Until prefetch returns, show last-call hint (capped so a stale
-    // turn-sum cannot flash a full ring).
-    return 0;
-  }, [activeBreakdown, hintUsed, max]);
-
-  const ringMax =
-    activeBreakdown && activeBreakdown.max_tokens > 0
-      ? activeBreakdown.max_tokens
-      : max;
+  const ringUsed = hintUsed || activeBreakdown?.used_tokens || 0;
 
   const { usedPct, strokeColor, dashOffset, circumference } = useMemo(() => {
-    const usedRatio = ringMax > 0 ? Math.min(ringUsed / ringMax, 1) : 0;
-    const usedPercent = contextUsedPercent(ringUsed, ringMax);
+    const usedRatio = max > 0 ? Math.min(ringUsed / max, 1) : 0;
+    const usedPercent = contextUsedPercent(ringUsed, max);
     const r = 13;
     const circ = 2 * Math.PI * r;
     let color = "var(--fn-color-success, #22c55e)";
@@ -198,34 +182,27 @@ export default function ContextWindowRing({
       dashOffset: circ * (1 - usedRatio),
       circumference: circ,
     };
-  }, [ringUsed, ringMax]);
+  }, [ringUsed, max]);
 
-  const tooltip = t("chat.contextWindow.tooltip", {
-    used: formatTokenCount(ringUsed),
-    max: formatTokenCount(ringMax),
-    percent: usedPct,
-  });
+  const usedLabel = formatTokenCount(ringUsed);
+  const tooltip =
+    max > 0
+      ? t("chat.contextWindow.tooltip", {
+          used: usedLabel,
+          max: formatTokenCount(max),
+          percent: usedPct,
+        })
+      : t("chat.contextWindow.tokensUsed", { used: usedLabel });
 
   const handleOpenChange = (next: boolean) => {
     setOpen(next);
   };
 
-  const display = activeBreakdown ?? {
-    max_tokens: ringMax,
-    used_tokens: ringUsed,
-    segments: [] as ContextUsageBreakdown["segments"],
-  };
-  const displayUsed = display.used_tokens > 0 ? display.used_tokens : ringUsed;
-  const displayMax = display.max_tokens > 0 ? display.max_tokens : ringMax;
-  const displayPct = contextUsedPercent(displayUsed, displayMax);
-  const segments =
-    display.segments.length > 0
-      ? display.segments
-      : displayUsed > 0
-      ? ([
-          { key: "unclassified", tokens: displayUsed },
-        ] as ContextUsageBreakdown["segments"])
-      : display.segments;
+  const displayUsed = max > 0 ? Math.min(ringUsed, max) : ringUsed;
+  let segments = activeBreakdown?.segments ?? [];
+  if (segments.length === 0 && displayUsed > 0) {
+    segments = [{ key: "unclassified", tokens: displayUsed }];
+  }
   const segmentTotal = segments.reduce((sum, item) => sum + item.tokens, 0);
 
   const popoverContent = (
@@ -234,7 +211,9 @@ export default function ContextWindowRing({
         {t("chat.contextWindow.breakdownTitle")}
       </div>
       <div className={styles.contextUsageSubtitle}>
-        {t("chat.contextWindow.breakdownPercent", { percent: displayPct })}
+        {max > 0
+          ? t("chat.contextWindow.breakdownPercent", { percent: usedPct })
+          : tooltip}
       </div>
       <div className={styles.contextUsageHint}>
         {t(
@@ -278,7 +257,7 @@ export default function ContextWindowRing({
             )}
             <span
               className={styles.contextUsageBarRemainder}
-              style={{ flexGrow: Math.max(displayMax - displayUsed, 0) }}
+              style={{ flexGrow: Math.max(max - displayUsed, 0) }}
             />
           </div>
           <ul className={styles.contextUsageLegend}>
@@ -334,17 +313,19 @@ export default function ContextWindowRing({
           transform="rotate(-90 16 16)"
         />
       </svg>
-      <span className={styles.contextRingLabel}>{usedPct}</span>
+      <span className={styles.contextRingLabel}>
+        {max > 0 ? usedPct : usedLabel}
+      </span>
     </>
   );
 
   const ring = (
     <div
       className={styles.contextRingBtn}
-      role="progressbar"
-      aria-valuenow={usedPct}
-      aria-valuemin={0}
-      aria-valuemax={100}
+      role={max > 0 ? "progressbar" : "img"}
+      aria-valuenow={max > 0 ? usedPct : undefined}
+      aria-valuemin={max > 0 ? 0 : undefined}
+      aria-valuemax={max > 0 ? 100 : undefined}
       aria-label={tooltip}
     >
       {ringInner}

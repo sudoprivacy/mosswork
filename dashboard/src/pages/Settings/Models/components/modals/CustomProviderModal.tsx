@@ -127,6 +127,8 @@ export function CustomProviderModal({
       const remote: ProviderModel[] = (result.models ?? []).map((m) => ({
         id: m.id,
         name: m.name || m.id,
+        context_window: m.context_window,
+        max_input_tokens: m.max_input_tokens,
         enabled: false,
         input: ["text"],
         thinking: null,
@@ -170,6 +172,8 @@ export function CustomProviderModal({
         };
         if (m.max_tokens != null) entry.max_tokens = m.max_tokens;
         if (m.context_window != null) entry.context_window = m.context_window;
+        if (m.max_input_tokens != null)
+          entry.max_input_tokens = m.max_input_tokens;
         if (m.reasoning) entry.reasoning = true;
         if (isEmbeddingModel(m)) {
           entry.embedding = true;

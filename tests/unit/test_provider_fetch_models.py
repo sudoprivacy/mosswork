@@ -20,7 +20,13 @@ def _mock_response(status: int, payload: Any) -> httpx.Response:
 async def test_fetch_models_parses_openai_list() -> None:
     response = _mock_response(
         200,
-        {"data": [{"id": "gpt-4o"}, {"id": "gpt-4o-mini", "owned_by": "system"}]},
+        {
+            "data": [
+                {"id": "gpt-4o", "context_window": True},
+                {"id": "gpt-4o-mini", "context_length": 1_000_000, "max_input_tokens": 990_000},
+                {"id": "local-model", "max_model_len": 262_144},
+            ]
+        },
     )
     mock_client = AsyncMock()
     mock_client.get = AsyncMock(return_value=response)
@@ -36,7 +42,13 @@ async def test_fetch_models_parses_openai_list() -> None:
     assert result["ok"] is True
     assert result["models"] == [
         {"id": "gpt-4o", "name": "gpt-4o"},
-        {"id": "gpt-4o-mini", "name": "gpt-4o-mini"},
+        {
+            "id": "gpt-4o-mini",
+            "name": "gpt-4o-mini",
+            "context_window": 1_000_000,
+            "max_input_tokens": 990_000,
+        },
+        {"id": "local-model", "name": "local-model", "context_window": 262_144},
     ]
     mock_client.get.assert_awaited_once()
     args, kwargs = mock_client.get.await_args

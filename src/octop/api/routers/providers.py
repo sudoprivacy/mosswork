@@ -36,6 +36,7 @@ from octop.infra.agents.providers.probe import (
     provider_headers,
 )
 from octop.infra.agents.providers.reasoning import reasoning_capability
+from octop.infra.agents.providers.resolved import discover_context_windows
 from octop.infra.agents.providers.resolved import list_resolved_models as _list_resolved_models
 from octop.infra.agents.providers.store import (
     clear_stale_pins_for_provider,
@@ -203,7 +204,7 @@ async def list_provider_presets(
     return load_provider_presets()
 
 
-@router.get("/resolved")
+@router.get("/resolved", summary="List available chat models and their token limits")
 async def list_resolved_models(
     user: Any = Depends(current_user),
     server: Any = Depends(get_server),
@@ -213,16 +214,18 @@ async def list_resolved_models(
     Used by the Agent model selector to show available candidates.
     """
 
-    def visible() -> list[dict[str, Any]]:
-        models = _list_resolved_models(server.services.provider_repo.list_all())
+    def visible() -> tuple[list[dict[str, Any]], list[Any]]:
+        providers = server.services.provider_repo.list_all()
+        models = _list_resolved_models(providers)
         allowed = set(
             ModelAccess(server.services).filter_refs(
                 user.id, [f"{m['provider_name']}/{m['model']}" for m in models]
             )
         )
-        return [m for m in models if f"{m['provider_name']}/{m['model']}" in allowed]
+        return [m for m in models if f"{m['provider_name']}/{m['model']}" in allowed], providers
 
-    return await management_read(server, visible)
+    models, providers = await management_read(server, visible)
+    return await discover_context_windows(models, providers)
 
 
 class ActiveModelBody(BaseModel):
@@ -412,7 +415,7 @@ async def admin_fetch_provider_models(
     request: Request,
     _: Any = Depends(require_permission("providers")),
 ) -> dict[str, Any]:
-    """Fetch remote model ids via OpenAI-compatible ``GET /models`` (openai kind only)."""
+    """Fetch model IDs and advertised token limits via OpenAI-compatible ``GET /models``."""
     if body.kind != "openai":
         return {
             "ok": False,

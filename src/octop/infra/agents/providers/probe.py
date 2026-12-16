@@ -324,7 +324,7 @@ async def fetch_openai_compatible_models(
             "error": "response is not OpenAI-compatible (expected {data: [{id, …}]})",
         }
 
-    models: list[dict[str, str]] = []
+    models: list[dict[str, Any]] = []
     seen: set[str] = set()
     for item in data:
         if not isinstance(item, dict):
@@ -336,6 +336,16 @@ async def fetch_openai_compatible_models(
         if mid in seen:
             continue
         seen.add(mid)
-        models.append({"id": mid, "name": mid})
+        model: dict[str, Any] = {"id": mid, "name": mid}
+        for target, keys in (
+            ("context_window", ("context_window", "context_length", "max_model_len")),
+            ("max_input_tokens", ("max_input_tokens",)),
+        ):
+            for key in keys:
+                value = item.get(key)
+                if type(value) is int and value > 0:
+                    model[target] = value
+                    break
+        models.append(model)
     models.sort(key=lambda m: m["id"])
     return {"ok": True, "models": models}

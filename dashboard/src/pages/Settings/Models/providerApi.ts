@@ -44,6 +44,8 @@ export interface FetchProviderModelsParams {
 export interface FetchedProviderModel {
   id: string;
   name: string;
+  context_window?: number;
+  max_input_tokens?: number;
 }
 
 export interface FetchProviderModelsResult {

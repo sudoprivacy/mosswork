@@ -75,11 +75,26 @@ async def test_model_assignment_admin_only_validates_and_notifies(models_api):
     assert spec["paths"]["/api/users/{user_id}/models"]["put"]["summary"]
 
 
-async def test_employee_model_picker_and_default_expose_only_grants(models_api):
+async def test_employee_model_picker_and_default_expose_only_grants(models_api, monkeypatch):
     e, client, actor, _ = models_api
-    assert len((await client.get("/api/providers/resolved")).json()) == 3
+    fetch = AsyncMock(return_value={"models": [{"id": "chat", "context_window": 1_000_000}]})
+    monkeypatch.setattr(
+        "octop.infra.agents.providers.resolved.fetch_openai_compatible_models", fetch
+    )
+    catalog = AsyncMock(
+        return_value={
+            "chat": {"context_window": 32_000},
+            "vision": {
+                "context_window": 262_144,
+                "max_input_tokens": 250_000,
+                "max_output_tokens": 12_144,
+            },
+        }
+    )
+    monkeypatch.setattr("octop.infra.agents.providers.resolved.public_model_limits", catalog)
     actor["user"] = User(e.employee, "employee", "user", None)
     assert (await client.get("/api/providers/resolved")).json() == []
+    fetch.assert_not_awaited()
     assert (await client.get("/api/providers/active-model")).json() == {
         "provider_name": "",
         "model": "",
@@ -87,6 +102,20 @@ async def test_employee_model_picker_and_default_expose_only_grants(models_api):
     e.access.set(e.employee, ["beta/chat"], "0", actor="admin")
     listed = (await client.get("/api/providers/resolved")).json()
     assert [(row["provider_name"], row["model"]) for row in listed] == [("beta", "chat")]
+    assert listed[0]["context_window"] == 1_000_000
+    fetch.assert_awaited_once()
+    assert fetch.await_args.kwargs["provider_name"] == "beta"
+    catalog.assert_not_awaited()
+    actor["user"] = User(e.admin, "admin", "admin", None)
+    all_models = (await client.get("/api/providers/resolved")).json()
+    assert len(all_models) == 3
+    assert {row["context_window"] for row in all_models if row["model"] == "chat"} == {1_000_000}
+    vision = next(row for row in all_models if row["model"] == "vision")
+    assert vision["context_window"] == 262_144
+    assert vision["max_input_tokens"] == 250_000
+    assert vision["max_tokens"] == vision["max_output_tokens"] == 12_144
+    catalog.assert_awaited_once()
+    actor["user"] = User(e.employee, "employee", "user", None)
     assert (await client.get("/api/providers/active-model")).json() == {
         "provider_name": "beta",
         "model": "chat",

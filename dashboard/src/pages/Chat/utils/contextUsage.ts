@@ -49,10 +49,10 @@ export function readContextBreakdown(
   })).filter((entry) => entry.tokens > 0);
   const input = count(raw.input_tokens) || count(raw.used_tokens);
   if (!input || entries.length === 0) return null;
-  const max = count(maxTokens) || count(raw.max_tokens) || 128000;
+  const max = count(maxTokens ?? raw.max_tokens);
   return {
     max_tokens: max,
-    used_tokens: Math.min(input, max),
+    used_tokens: max > 0 ? Math.min(input, max) : input,
     segments: entries,
   };
 }

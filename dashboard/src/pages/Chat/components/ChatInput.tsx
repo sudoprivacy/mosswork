@@ -205,7 +205,7 @@ const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
       threadId,
       defaultModel,
       contextUsedTokens = null,
-      contextMaxTokens = 128_000,
+      contextMaxTokens = 0,
       contextBreakdown = null,
       sessionUsageLabel = null,
     },
