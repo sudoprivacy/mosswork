@@ -1,4 +1,6 @@
 import { lazy } from "react";
+import { useCurrentUser } from "../hooks/useCurrentUser";
+import { isExternalEventUser } from "../utils/permissions";
 import { Navigate, useLocation } from "react-router-dom";
 
 const ContactsPage = lazy(() => import("../pages/Contacts"));
@@ -40,6 +42,16 @@ const ResourceMonitoringPage = lazy(
 );
 const AgentEvalPage = lazy(() => import("../pages/Admin/AgentEval"));
 const AdminBillingPage = lazy(() => import("../pages/Admin/Billing"));
+const AdminPricingPage = lazy(() => import("../pages/Admin/Pricing"));
+function EventWalletRoute() {
+  const user = useCurrentUser();
+  if (!user) return null;
+  return isExternalEventUser(user) ? (
+    <WalletPage />
+  ) : (
+    <Navigate replace to="/chat" />
+  );
+}
 const WalletPage = lazy(() => import("../pages/Wallet"));
 const AgentConfigPage = lazy(() => import("../pages/Agent/Config"));
 
@@ -110,6 +122,7 @@ export const pathToKey: Record<string, string> = {
   "/admin/backend": "admin-storage",
   "/admin/plugins": "admin-plugins",
   "/admin/promos": "admin-promos",
+  "/admin/pricing": "admin-pricing",
   "/admin/billing": "admin-billing",
   "/wallet": "wallet",
   "/admin/advanced": "admin-advanced",
@@ -275,7 +288,8 @@ export const routeConfigs: RouteConfig[] = [
   { path: "/admin/plugins", element: <AdminPluginsPage /> },
   { path: "/admin/promos", element: <AdminPromosPage /> },
   { path: "/admin/billing", element: <AdminBillingPage /> },
-  { path: "/wallet", element: <WalletPage /> },
+  { path: "/admin/pricing", element: <AdminPricingPage /> },
+  { path: "/wallet", element: <EventWalletRoute /> },
   { path: "/admin/advanced", element: <AdvancedSettingsPage /> },
   { path: "/admin/resource-monitoring", element: <ResourceMonitoringPage /> },
   { path: "/admin/agent-eval", element: <AgentEvalPage /> },

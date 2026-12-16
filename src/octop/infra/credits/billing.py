@@ -804,47 +804,6 @@ def usage_snapshot(pricing: ModelPricingRow, usage: dict[str, Any]) -> dict[str,
     }
 
 
-def _mark_shadow(
-    conn: Any,
-    *,
-    usage_log_id: int,
-    model_ref: str,
-    now: int,
-    uncached_input_tokens: int,
-    cache_read_tokens: int,
-    cache_write_tokens: int,
-    output_tokens: int,
-) -> None:
-    pricing = lookup_pricing(conn, model_ref, now)
-    sell = 0
-    cost = None
-    pricing_id = None
-    if pricing is not None:
-        pricing_id = pricing.id
-        sell = calculate_usage_micro_cny(
-            uncached_input_tokens=uncached_input_tokens,
-            cache_read_tokens=cache_read_tokens,
-            cache_write_tokens=cache_write_tokens,
-            output_tokens=output_tokens,
-            pricing=pricing,
-        )
-        cost = _cost_micro(
-            uncached_input_tokens=uncached_input_tokens,
-            cache_read_tokens=cache_read_tokens,
-            cache_write_tokens=cache_write_tokens,
-            output_tokens=output_tokens,
-            pricing=pricing,
-        )
-    conn.execute(
-        """
-        UPDATE usage_log
-        SET billing_status = 'shadow', sell_micro_cny = ?, cost_micro_cny = ?, pricing_id = ?
-        WHERE id = ?
-        """,
-        (sell, cost, pricing_id, usage_log_id),
-    )
-
-
 def settle_measured_usage(
     db: DatabasePool,
     *,
@@ -861,16 +820,6 @@ def settle_measured_usage(
     ts = now if now is not None else now_ts()
     with db.transaction() as conn:
         if not credit_billing_enabled(conn, user_id):
-            _mark_shadow(
-                conn,
-                usage_log_id=usage_log_id,
-                model_ref=model_ref,
-                now=ts,
-                uncached_input_tokens=uncached_input_tokens,
-                cache_read_tokens=cache_read_tokens,
-                cache_write_tokens=cache_write_tokens,
-                output_tokens=output_tokens,
-            )
             return 0
         if conn.execute(
             "SELECT 1 FROM credit_ledger WHERE usage_log_id = ? AND kind = 'consume' LIMIT 1",
@@ -1003,24 +952,7 @@ def _settle_usage_by_id(
     if user_id is not None and owner != user_id:
         raise MossworkError(ErrorCode.FORBIDDEN, "usage owner mismatch")
     if entry["status"] is None:
-        if entry["billing_status"] is None:
-            with db.transaction() as conn:
-                if (
-                    not credit_billing_enabled(conn, owner)
-                    and not conn.execute(
-                        "SELECT 1 FROM credit_holds WHERE usage_log_id=?", (usage_log_id,)
-                    ).fetchone()
-                ):
-                    _mark_shadow(
-                        conn,
-                        usage_log_id=usage_log_id,
-                        model_ref=entry["model"],
-                        now=int(entry["ts"]),
-                        uncached_input_tokens=entry["uncached_input_tokens"],
-                        cache_read_tokens=entry["cache_read_tokens"],
-                        cache_write_tokens=entry["cache_write_tokens"],
-                        output_tokens=entry["output_tokens"],
-                    )
+        # Provider-managed usage belongs to the enterprise token quota.
         return 0
     if entry["status"] == "settled":
         return 0

@@ -4,6 +4,7 @@ import { useTranslation } from "react-i18next";
 import { Alert, Button, Drawer, Input, Modal, Table, Tag } from "antd";
 import { useLocation } from "react-router-dom";
 import { useCurrentUser } from "../hooks/useCurrentUser";
+import { isExternalEventUser } from "../utils/permissions";
 import { Wallet } from "lucide-react";
 import { request } from "../api/request";
 import { apiErrorMessage } from "../utils/apiError";
@@ -66,7 +67,9 @@ function kindColor(kind: string): string {
 
 export default function CreditBadge() {
   const user = useCurrentUser();
-  return user ? <WalletBadge key={user.id} userId={user.id} /> : null;
+  return user && isExternalEventUser(user) ? (
+    <WalletBadge key={user.id} userId={user.id} />
+  ) : null;
 }
 
 function WalletBadge({ userId }: { userId: number }) {

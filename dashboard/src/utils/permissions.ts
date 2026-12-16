@@ -36,11 +36,11 @@ export const PERM = {
   experts: ["experts"],
   tasks: ["tasks"],
   tokenUsage: ["token_usage"],
+  pricing: ["billing.pricing"],
   billing: [
     "billing.view",
     "billing.operate",
     "billing.finance",
-    "billing.pricing",
     "billing.cards",
     "billing.approve",
   ],
@@ -49,6 +49,7 @@ export const PERM = {
 /** Sidebar item key → permission keys. Shared with path guards. */
 export const NAV_PERMISSIONS = {
   "admin-billing": PERM.billing,
+  "admin-pricing": PERM.pricing,
   messages: PERM.messaging,
   contacts: PERM.contacts,
   experts: PERM.experts,
@@ -123,6 +124,7 @@ export function userCan(
 ): boolean {
   if (!user) return false;
   if (user.role === "admin") return true;
+  if (isExternalEventUser(user) && key.startsWith("billing.")) return false;
   if (key === "experts" && user.expert_access_mode === "assigned_only")
     return false;
   return (user.permissions ?? []).includes(key);
@@ -213,6 +215,7 @@ export function pathPermissionKeys(pathname: string): PermissionKeys | null {
   if (pathname === "/admin/resource-monitoring")
     return NAV_PERMISSIONS["resource-monitoring"];
   if (pathname === "/admin/agent-eval") return NAV_PERMISSIONS["agent-eval"];
+  if (pathname === "/admin/pricing") return PERM.pricing;
   if (pathname === "/admin/billing") return PERM.billing;
   if (pathname.startsWith("/admin/")) {
     return "admin";
@@ -304,6 +307,7 @@ export function canAccessPath(
   user: PermissionHolder | null | undefined,
   pathname: string,
 ): boolean {
+  if (pathname === "/wallet") return isExternalEventUser(user);
   const req = pathPermissionKeys(pathname);
   if (req === null) return true;
   return canAccessKeys(user, req);

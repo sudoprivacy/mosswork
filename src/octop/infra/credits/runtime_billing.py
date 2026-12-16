@@ -190,13 +190,15 @@ def uses_plugin_wallet(db: DatabasePool, user_id: int) -> bool:
 
 
 def _reserve(
-    db: DatabasePool, user: int, plugin: str, key: str, digest: str, units: int = 1
+    db: DatabasePool, user: int, plugin: str, key: str, digest: str, duration: int | None = None
 ) -> tuple[str | None, dict[str, Any] | None]:
+    from octop.infra.credits.holds import assert_video_units
+
     ts = now_ts()
     with db.transaction() as conn:
-        external = is_external_event_user(conn, user)
-        if not external and not billing.credit_billing_enabled(conn, user):
+        if not is_external_event_user(conn, user):
             return None, None
+        units = assert_video_units(duration) if plugin == "video" else 1
         billing.lock_wallet(conn, user)
         billing.expire_due_grants(conn, user, ts)
         old = conn.execute(
@@ -219,8 +221,6 @@ def _reserve(
                 )
         price = billing.lookup_pricing(conn, "plugin:" + plugin, ts)
         if price is None or billing.plugin_unit_micro(price) <= 0:
-            if not external:
-                return None, None
             raise MossworkError(
                 ErrorCode.FORBIDDEN,
                 "plugin disabled",
@@ -414,10 +414,7 @@ async def paid_company_call(
     # Older desktop versions omitted operation IDs for search and transcription.
     key = f"{task}/{action}/{body.get('operation_id') or digest}"
     with CancelScope(shield=True):
-        from octop.infra.credits.holds import assert_video_units
-
-        units = assert_video_units(body.get("duration")) if plugin == "video" else 1
-        guard, cached = await offload(_reserve, db, user, plugin, key, digest, units)
+        guard, cached = await offload(_reserve, db, user, plugin, key, digest, body.get("duration"))
     if cached is not None:
         return cached
     if guard is None:

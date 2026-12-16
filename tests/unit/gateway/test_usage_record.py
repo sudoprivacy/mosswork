@@ -211,7 +211,8 @@ def test_billing_keeps_provider_prices_and_skips_replayed_calls(tmp_path):
 
     db = SqlitePool(tmp_path / "calls.sqlite")
     run_migrations(db)
-    uid = UserRepo(db).create(username="operator", password_hash="x", role="admin")
+    admin = UserRepo(db).create(username="operator", password_hash="x", role="admin")
+    uid = UserRepo(db).create(username="payer", password_hash="x", role="external_event_user")
     with db.transaction() as conn:
         conn.execute(
             "INSERT INTO agents(agent_id,user_id,name,enabled,created_at,updated_at) "
@@ -238,7 +239,7 @@ def test_billing_keeps_provider_prices_and_skips_replayed_calls(tmp_path):
             cache_write_micro=3_000_000,
             effective_from=1,
             enabled=True,
-            actor_id=uid,
+            actor_id=admin,
         )
         reported = SimpleNamespace(
             type="ai",

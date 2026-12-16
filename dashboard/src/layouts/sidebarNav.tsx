@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { Ticket, Wallet } from "lucide-react";
+import { Coins, Ticket, Wallet } from "lucide-react";
 import {
   Monitor,
   Bot,
@@ -25,7 +25,7 @@ import {
   PanelsTopLeft,
 } from "lucide-react";
 import type { MossworkUser } from "../api/modules/auth";
-import { navAllowed, userCan } from "../utils/permissions";
+import { isExternalEventUser, navAllowed, userCan } from "../utils/permissions";
 
 export const EXPANDED_WIDTH = 220;
 export const COLLAPSED_WIDTH = 56;
@@ -80,6 +80,7 @@ export const SIDEBAR_NAV_KEYS = [
   "admin-plugins",
   "admin-promos",
   "admin-billing",
+  "admin-pricing",
   "admin-security",
   "admin-advanced",
   "resource-monitoring",
@@ -140,6 +141,7 @@ export const SIDEBAR_GROUPED_NAV_KEYS = [
   "admin-plugins",
   "admin-promos",
   "admin-billing",
+  "admin-pricing",
   "admin-security",
   "admin-advanced",
   "resource-monitoring",
@@ -179,12 +181,13 @@ export function buildNavSections(
     icon: <Bot size={iconSize} strokeWidth={iconStroke} />,
     labelKey: "nav.chat",
   });
-  topItems.push({
-    key: "wallet",
-    path: "/wallet",
-    icon: <Wallet size={iconSize} strokeWidth={iconStroke} />,
-    labelKey: "nav.wallet",
-  });
+  if (isExternalEventUser(user))
+    topItems.push({
+      key: "wallet",
+      path: "/wallet",
+      icon: <Wallet size={iconSize} strokeWidth={iconStroke} />,
+      labelKey: "nav.wallet",
+    });
   if (navAllowed(user, "experts")) {
     topItems.push({
       key: "experts",
@@ -368,6 +371,14 @@ export function buildNavSections(
       path: "/admin/promos",
       icon: <Ticket size={iconSize} strokeWidth={iconStroke} />,
       labelKey: "nav.adminPromos",
+    });
+  }
+  if (navAllowed(user, "admin-pricing")) {
+    adminItems.push({
+      key: "admin-pricing",
+      path: "/admin/pricing",
+      icon: <Coins size={iconSize} strokeWidth={iconStroke} />,
+      labelKey: "pricingAdmin.title",
     });
   }
   if (navAllowed(user, "admin-billing")) {

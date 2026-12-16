@@ -40,6 +40,12 @@ def _add(totals: dict[str, int], kind: str, delta: int) -> None:
         totals["expired"] -= delta
 
 
+def reconciliation_campaigns(db: DatabasePool) -> list[dict[str, Any]]:
+    with db.connect() as conn:
+        rows = conn.execute("SELECT id, name, slug FROM promo_campaigns ORDER BY id DESC")
+        return [dict(row) for row in rows.fetchall()]
+
+
 def _report(
     db: DatabasePool,
     campaign_id: int | None,
@@ -51,6 +57,10 @@ def _report(
     expire_all_due(db, as_of)
     scope, bounds = _window(campaign_id, None, None)
     window, params = _window(campaign_id, start, end)
+    if campaign_id is None:
+        # Personal wallet funds share the ledger but have no campaign.
+        scope += " AND campaign_id IS NOT NULL"
+        window += " AND campaign_id IS NOT NULL"
     with db.transaction() as conn:
         # Every sheet and both sides of the conservation equation must observe
         # the same commit, including when workers are charging wallets.
@@ -126,7 +136,8 @@ def _report(
         # Pending usage has no funding grant yet. Account association makes it
         # discoverable in each relevant campaign without assigning money to it.
         issue_scope = (
-            ""
+            """AND EXISTS (SELECT 1 FROM credit_grants g
+                           WHERE g.user_id=u.user_id AND g.campaign_id IS NOT NULL)"""
             if campaign_id is None
             else """
             AND (EXISTS (SELECT 1 FROM credit_ledger l WHERE l.usage_log_id=u.id AND l.campaign_id=?)
@@ -162,7 +173,8 @@ def _report(
     remaining = sum(int(b["remaining"]) for b in balances)
     reserved = sum(int(b["reserved"]) for b in balances)
     issued = totals["redeemed"] + totals["positive_adjust"]
-    delta = issued - totals["negative_adjust"] - totals["expired"] - totals["consumed"]
+    # Include grant-side debt repayments, whose offset belongs to the wallet.
+    delta = sum(int(row["delta"]) for row in history)
     overview = {
         "campaign_id": campaign_id,
         "campaign_slug": "" if campaign is None else str(campaign["slug"]),
@@ -516,8 +528,12 @@ def reconciliation_overview(
     start: int | None,
     end: int | None,
     ledger_limit: int = 80,
+    include_phone: bool = True,
 ) -> dict[str, Any]:
     overview, _, _, ledger = _report(db, campaign_id, start, end, ledger_limit)
+    if not include_phone:
+        for row in ledger:
+            row.pop("user_phone", None)
     return {
         **overview,
         "ledger": [

@@ -2,6 +2,7 @@ import { useState } from "react";
 import {
   Button,
   Card,
+  DatePicker,
   Descriptions,
   Form,
   Input,
@@ -9,6 +10,7 @@ import {
   Space,
   Table,
 } from "antd";
+import type { Dayjs } from "dayjs";
 import { useTranslation } from "react-i18next";
 import { FinanceTools } from "./BillingTools";
 import { yuan } from "./BillingActions";
@@ -42,13 +44,20 @@ type ImportResult = {
 
 export default function FinanceOperations() {
   const { t } = useTranslation();
-  const [month, setMonth] = useState("");
+  const [period, setPeriod] = useState<Dayjs | null>(null);
+  const month = period?.format("YYYY-MM") ?? "";
   const [report, setReport] = useState<Close>();
   const [batch, setBatch] = useState("");
   const [csv, setCsv] = useState("");
   const [validation, setValidation] = useState<ImportResult>();
   const [busy, setBusy] = useState(false);
   async function loadMonth(lock: boolean) {
+    if (
+      !month ||
+      busy ||
+      (lock && (report?.month !== month || report.locked_at))
+    )
+      return;
     setBusy(true);
     try {
       setReport(
@@ -87,12 +96,16 @@ export default function FinanceOperations() {
     <Space direction="vertical" style={{ width: "100%" }}>
       <Card title={t("billingOps.monthEnd")}>
         <Space wrap>
-          <Input
-            aria-label={t("billingOps.month")}
-            type="month"
-            value={month}
-            onChange={(e) => {
-              setMonth(e.target.value);
+          <DatePicker
+            aria-label={t("billingOps.monthEnd")}
+            placeholder={t("billingOps.month")}
+            picker="month"
+            format="YYYY-MM"
+            inputReadOnly
+            disabled={busy}
+            value={period}
+            onChange={(value) => {
+              setPeriod(value);
               setReport(undefined);
             }}
           />
@@ -119,7 +132,9 @@ export default function FinanceOperations() {
             {t("billingOps.export")}
           </Button>
           <Popconfirm
-            title={t("billingOps.confirmLock")}
+            key={month}
+            title={month + " · " + t("billingOps.confirmLock")}
+            disabled={busy || !report || !!report.locked_at}
             onConfirm={() => loadMonth(true)}
           >
             <Button disabled={busy || !report || !!report.locked_at}>
