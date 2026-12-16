@@ -183,6 +183,19 @@ def validate_template_fields(kind: str, fields: list[TemplateField]) -> list[Tem
     return fields
 
 
+def auth_key(fields: list[TemplateField], role: str) -> str | None:
+    explicit = next((f.key for f in fields if f.auth_role == role), None)
+    return explicit or next((f.key for f in fields if f.key == role and not f.auth_role), None)
+
+
+def require_auth_fields(kind: str, fields: list[TemplateField]) -> None:
+    missing = [
+        role for role in REQUIRED_AUTH_ROLES_BY_KIND.get(kind, ()) if not auth_key(fields, role)
+    ]
+    if missing:
+        raise _invalid(", ".join(missing), issue="missing_auth_fields")
+
+
 def missing_auth_roles(kind: str, fields: list[TemplateField]) -> list[str]:
     """Roles of *kind* no field carries — non-fatal, for warnings/denials."""
     carried = {f.auth_role for f in fields if f.auth_role}

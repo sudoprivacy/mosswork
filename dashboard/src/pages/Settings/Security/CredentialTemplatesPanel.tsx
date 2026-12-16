@@ -3,6 +3,8 @@ import {
   Alert,
   Button,
   Drawer,
+  Descriptions,
+  Tooltip,
   Form,
   Input,
   InputNumber,
@@ -13,8 +15,18 @@ import {
   type FormInstance,
 } from "antd";
 import { useTranslation } from "react-i18next";
+import { useServerTimezone } from "@/hooks/useServerTimezone";
+import { formatServerDateTime } from "@/utils/formatMessageTime";
 import { copyText } from "@/utils/copyText";
-import { Copy, KeyRound, Pencil, Plus, ShieldBan } from "lucide-react";
+import {
+  ShieldCheck,
+  Trash2,
+  Copy,
+  KeyRound,
+  Pencil,
+  Plus,
+  ShieldBan,
+} from "lucide-react";
 import { message } from "@/utils/antdMessage";
 import {
   credentialAdminApi,
@@ -67,7 +79,8 @@ function templateToValues(tpl: CredentialTemplate): TemplateFormValues {
     authorization_url: tpl.target_policy?.authorization_url ?? undefined,
     token_url: tpl.target_policy?.token_url ?? undefined,
     test_method:
-      tpl.test_operation?.method ?? defaultTestMethod(tpl.target_policy?.allowed_methods ?? ["GET"]),
+      tpl.test_operation?.method ??
+      defaultTestMethod(tpl.target_policy?.allowed_methods ?? ["GET"]),
     test_path: tpl.test_operation?.path,
     remind_after_days: tpl.rotation_policy?.remind_after_days ?? undefined,
     expires_after_days: tpl.rotation_policy?.expires_after_days ?? undefined,
@@ -87,6 +100,13 @@ function applyKindDefaults(kind: CredentialKind, form: FormInstance): void {
 
 export default function CredentialTemplatesPanel() {
   const { t, i18n } = useTranslation();
+  const zone = useServerTimezone();
+  const statusText = (status: string) =>
+    t(
+      status === "active"
+        ? "credentials.templateActive"
+        : "credentials.status_" + status,
+    );
   const locale = i18n.language.startsWith("zh") ? "zh" : "en";
   const [form] = Form.useForm();
   const [templates, setTemplates] = useState<CredentialTemplate[]>([]);
@@ -99,12 +119,16 @@ export default function CredentialTemplatesPanel() {
     }[]
   >([]);
   const [loading, setLoading] = useState(false);
+  const [detail, setDetail] = useState<CredentialTemplate | null>(null);
   const [editing, setEditing] = useState<CredentialTemplate | null>(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const kind = Form.useWatch("kind", form) as CredentialKind | undefined;
-  const methods = (Form.useWatch("allowed_methods", form) as string[] | undefined) ?? [];
-  const networkScope = (Form.useWatch("network_scope", form) as string | undefined) ?? "public_https";
+  const methods =
+    (Form.useWatch("allowed_methods", form) as string[] | undefined) ?? [];
+  const networkScope =
+    (Form.useWatch("network_scope", form) as string | undefined) ??
+    "public_https";
 
   const reload = useCallback(async () => {
     setLoading(true);
@@ -140,6 +164,24 @@ export default function CredentialTemplatesPanel() {
     setDrawerOpen(true);
   };
 
+  const reason = (tpl: CredentialTemplate) =>
+    Object.entries(tpl.dependencies ?? {})
+      .map(
+        ([key, n]) =>
+          t("credentials.dep_" + key) +
+          (key === "unknown" || key === "system" ? "" : " × " + n),
+      )
+      .join(" · ");
+  const locked = Object.keys(editing?.dependencies ?? {}).length > 0;
+  const show = async (row: CredentialTemplate, edit = false) => {
+    try {
+      const tpl = await credentialAdminApi.getTemplate(row.template_id);
+      if (edit) openEdit(tpl);
+      else setDetail(tpl);
+    } catch {
+      message.error(t("credentials.loadFailed"));
+    }
+  };
   const openEdit = (tpl: CredentialTemplate) => {
     setEditing(tpl);
     form.resetFields();
@@ -150,26 +192,26 @@ export default function CredentialTemplatesPanel() {
   const handleSave = async () => {
     let values: TemplateFormValues;
     try {
-      values = await form.validateFields();
+      values = locked
+        ? await form.validateFields(["templateName", "description"])
+        : await form.validateFields();
     } catch {
       return;
     }
-    const fieldError = validateTemplateFields(values.kind, values.fields ?? []);
+    const fieldError =
+      !locked && validateTemplateFields(values.kind, values.fields ?? []);
     if (fieldError) {
       message.error(fieldError);
       return;
     }
-    // Presets are convenience only — removing all fields for a role is the
-    // admin's call; warn (non-blocking) that calls will fail until re-added.
-    const missingRoles = missingAuthRoles(values.kind, values.fields ?? []);
-    if (missingRoles.length) {
-      message.warning(
-        t("credentials.missingRolesWarn", {
-          defaultValue:
-            "注意：该模板缺少认证用途字段（{roles}），凭证调用时会失败",
-          roles: missingRoles.join("、"),
-        }),
+    const missing = locked
+      ? []
+      : missingAuthRoles(values.kind, values.fields ?? []);
+    if (!locked && editing?.status !== "disabled" && missing.length) {
+      message.error(
+        t("credentials.missingRequired") + " · " + missing.join(", "),
       );
+      return;
     }
     const prefixes = (values.allowed_path_prefixes ?? "")
       .split("\n")
@@ -178,11 +220,14 @@ export default function CredentialTemplatesPanel() {
     const path = values.test_path?.trim();
     const body: Record<string, unknown> = {
       name: editing
-        ? values.templateName === editing.name ? undefined : { [locale]: values.templateName }
+        ? values.templateName === editing.name
+          ? undefined
+          : { [locale]: values.templateName }
         : { zh: values.templateName, en: values.templateName },
-      description: editing && (values.description ?? "") === (editing.description ?? "")
-        ? undefined
-        : { [locale]: values.description ?? "" },
+      description:
+        editing && (values.description ?? "") === (editing.description ?? "")
+          ? undefined
+          : { [locale]: values.description ?? "" },
       fields: values.fields,
       target_policy: {
         base_url: values.base_url ?? "",
@@ -202,7 +247,36 @@ export default function CredentialTemplatesPanel() {
     setSaving(true);
     try {
       if (editing) {
-        await credentialAdminApi.patchTemplate(editing.template_id, body);
+        const original = templateToValues(editing);
+        const changed = (...keys: (keyof TemplateFormValues)[]) =>
+          keys.some(
+            (k) => JSON.stringify(values[k]) !== JSON.stringify(original[k]),
+          );
+        const patch: Record<string, unknown> = {
+          name: body.name,
+          description: body.description,
+          revision: editing.revision,
+        };
+        if (!locked) {
+          if (changed("fields")) patch.fields = body.fields;
+          if (
+            changed(
+              "base_url",
+              "network_scope",
+              "allowed_methods",
+              "allowed_path_prefixes",
+              "header_name",
+              "authorization_url",
+              "token_url",
+            )
+          )
+            patch.target_policy = body.target_policy;
+          if (changed("test_method", "test_path"))
+            patch.test_operation = body.test_operation;
+          if (changed("remind_after_days", "expires_after_days"))
+            patch.rotation_policy = body.rotation_policy;
+        }
+        await credentialAdminApi.patchTemplate(editing.template_id, patch);
       } else {
         await credentialAdminApi.createTemplate({
           ...body,
@@ -226,18 +300,132 @@ export default function CredentialTemplatesPanel() {
     }
   };
 
-  const handleDisable = async (tpl: CredentialTemplate) => {
+  const changeStatus = async (
+    tpl: CredentialTemplate,
+    action: "disable" | "enable" | "delete",
+  ) => {
     try {
-      await credentialAdminApi.disableTemplate(tpl.template_id);
-      message.success(t("credentials.templateDisabled", "模板已停用"));
+      if (action === "delete") await credentialAdminApi.deleteTemplate(tpl);
+      else if (action === "enable")
+        await credentialAdminApi.patchTemplate(tpl.template_id, {
+          status: "active",
+          revision: tpl.revision,
+        });
+      else
+        await credentialAdminApi.disableTemplate(tpl.template_id, tpl.revision);
+      message.success(
+        t(
+          action === "delete"
+            ? "credentials.deleted"
+            : "credentials.templateSaved",
+        ),
+      );
+      setDetail(null);
+    } catch (error) {
+      message.error(
+        error instanceof Error
+          ? error.message
+          : t("credentials.templateSaveFailed"),
+      );
+      void show(tpl);
+    } finally {
       void reload();
-    } catch {
-      message.error(t("credentials.templateDisableFailed", "停用失败"));
     }
   };
 
+  const templateId = (tpl: CredentialTemplate) => (
+    <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+      <span style={{ overflowWrap: "anywhere" }}>{tpl.template_id}</span>
+      <Tooltip trigger={["hover", "focus"]} title={t("credentials.copyId")}>
+        <Button
+          type="text"
+          size="small"
+          aria-label={t("credentials.copyId")}
+          icon={<Copy size={15} />}
+          onClick={async () => {
+            if (await copyText(tpl.template_id))
+              message.success(t("common.copied"));
+            else message.error(t("common.copyFailed"));
+          }}
+        />
+      </Tooltip>
+    </div>
+  );
+  const info = (key: string, value: React.ReactNode) => (
+    <Descriptions.Item key={key} label={t("credentials." + key)}>
+      {value || "—"}
+    </Descriptions.Item>
+  );
+
   return (
     <div>
+      <Drawer
+        title={t("credentials.templateDetails")}
+        open={!!detail}
+        onClose={() => setDetail(null)}
+        width={520}
+      >
+        {detail && (
+          <Descriptions
+            column={1}
+            size="small"
+            contentStyle={{ overflowWrap: "anywhere" }}
+          >
+            {info("templateName", detail.name)}
+            {info("templateId", templateId(detail))}
+            {info("templateDesc", detail.description)}
+            {info("colStatus", statusText(detail.status))}
+            {info("colVersion", detail.version)}
+            {info("colOwnerType", t("credentials.scope_" + detail.owner_type))}
+            {info("colKind", detail.kind)}
+            {info(
+              "userFields",
+              <div>
+                {detail.fields.map((f) => (
+                  <div key={f.key}>
+                    {f.label?.[locale] || f.key} · {f.key} · {f.input_type} ·{" "}
+                    {t(
+                      f.required
+                        ? "credentials.fieldRequired"
+                        : "credentials.fieldOptional",
+                    )}
+                    {f.secret ? " · " + t("credentials.secretField") : ""}
+                    {f.auth_role ? " · " + f.auth_role : ""}
+                  </div>
+                ))}
+              </div>,
+            )}
+            {info("baseUrl", detail.target_policy.base_url)}
+            {info(
+              "pathPrefixes",
+              detail.target_policy.allowed_path_prefixes?.join(", "),
+            )}
+            {info(
+              "allowedMethods",
+              detail.target_policy.allowed_methods?.join(", "),
+            )}
+            {info("networkScope", detail.target_policy.network_scope)}
+            {info("consumers", detail.consumer_types.join(", "))}
+            {detail.target_policy.header_name &&
+              info("headerName", detail.target_policy.header_name)}
+            {detail.target_policy.authorization_url &&
+              info("authorizationUrl", detail.target_policy.authorization_url)}
+            {detail.target_policy.token_url &&
+              info("tokenUrl", detail.target_policy.token_url)}
+            {info(
+              "testPath",
+              detail.test_operation &&
+                detail.test_operation.method + " " + detail.test_operation.path,
+            )}
+            {info("remindAfterDays", detail.rotation_policy.remind_after_days)}
+            {info(
+              "expiresAfterDays",
+              detail.rotation_policy.expires_after_days,
+            )}
+            {info("dependencies", reason(detail) || t("credentials.usageNone"))}
+          </Descriptions>
+        )}
+      </Drawer>
       <div
         style={{
           display: "flex",
@@ -268,6 +456,15 @@ export default function CredentialTemplatesPanel() {
           {
             title: t("credentials.templateName"),
             dataIndex: "name",
+            render: (name: string, tpl: CredentialTemplate) => (
+              <Button
+                type="link"
+                style={{ padding: 0, maxWidth: "100%" }}
+                onClick={() => void show(tpl)}
+              >
+                {name || tpl.template_id}
+              </Button>
+            ),
             ellipsis: true,
           },
           {
@@ -306,38 +503,87 @@ export default function CredentialTemplatesPanel() {
             dataIndex: "status",
             width: 90,
             render: (v: string) => (
-              <Tag color={v === "active" ? "green" : "default"}>{v}</Tag>
+              <Tag color={v === "active" ? "green" : "default"}>
+                {statusText(v)}
+              </Tag>
             ),
           },
           {
             title: t("credentials.colActions", "操作"),
-            width: 110,
-            render: (_: unknown, tpl: CredentialTemplate) => (
-              <div style={{ display: "flex", gap: 4 }}>
-                <Button
-                  type="text"
-                  size="small"
-                  icon={<Pencil size={13} />}
-                  onClick={() => openEdit(tpl)}
-                />
-                <Popconfirm
-                  title={t(
-                    "credentials.disableConfirm",
-                    "停用后不可新建凭证与绑定，已有使用不受影响",
+            width: 130,
+            render: (_: unknown, tpl: CredentialTemplate) => {
+              const system = tpl.template_id === "connector-legacy";
+              const active = tpl.status === "active";
+              const action = active ? "disable" : "enable";
+              const label = t("credentials." + action);
+              const hint = system ? t("credentials.dep_system") : "";
+              return (
+                <div style={{ display: "flex", gap: 4 }}>
+                  <Tooltip
+                    trigger={["hover", "focus"]}
+                    title={hint || t("credentials.editTemplate")}
+                  >
+                    <span tabIndex={system ? 0 : undefined}>
+                      <Button
+                        size="small"
+                        type="text"
+                        disabled={system}
+                        aria-label={t("credentials.editTemplate")}
+                        icon={<Pencil size={14} />}
+                        onClick={() => void show(tpl, true)}
+                      />
+                    </span>
+                  </Tooltip>
+                  <Tooltip trigger={["hover", "focus"]} title={hint || label}>
+                    <span tabIndex={system ? 0 : undefined}>
+                      <Popconfirm
+                        disabled={system}
+                        title={active ? t("credentials.stopConfirm") : label}
+                        onConfirm={() => changeStatus(tpl, action)}
+                      >
+                        <Button
+                          type="text"
+                          size="small"
+                          danger={active}
+                          disabled={system}
+                          aria-label={label}
+                          icon={
+                            active ? (
+                              <ShieldBan size={14} />
+                            ) : (
+                              <ShieldCheck size={14} />
+                            )
+                          }
+                        />
+                      </Popconfirm>
+                    </span>
+                  </Tooltip>
+                  {tpl.status === "disabled" && (
+                    <Tooltip
+                      trigger={["hover", "focus"]}
+                      title={hint || t("credentials.deleteTemplate")}
+                    >
+                      <span tabIndex={system ? 0 : undefined}>
+                        <Popconfirm
+                          disabled={system}
+                          title={t("credentials.deleteTemplateConfirm")}
+                          onConfirm={() => changeStatus(tpl, "delete")}
+                        >
+                          <Button
+                            type="text"
+                            size="small"
+                            danger
+                            disabled={system}
+                            aria-label={t("credentials.deleteTemplate")}
+                            icon={<Trash2 size={14} />}
+                          />
+                        </Popconfirm>
+                      </span>
+                    </Tooltip>
                   )}
-                  onConfirm={() => handleDisable(tpl)}
-                  disabled={tpl.status !== "active"}
-                >
-                  <Button
-                    type="text"
-                    size="small"
-                    danger
-                    icon={<ShieldBan size={13} />}
-                    disabled={tpl.status !== "active"}
-                  />
-                </Popconfirm>
-              </div>
-            ),
+                </div>
+              );
+            },
           },
         ]}
       />
@@ -355,7 +601,7 @@ export default function CredentialTemplatesPanel() {
             title: t("credentials.colTime", "时间"),
             dataIndex: "ts",
             width: 180,
-            render: (v: number) => new Date(v * 1000).toLocaleString(),
+            render: (v: number) => formatServerDateTime(v, zone),
           },
           {
             title: t("credentials.colActor", "操作者"),
@@ -395,17 +641,7 @@ export default function CredentialTemplatesPanel() {
         <Form form={form} layout="vertical">
           {editing && (
             <Form.Item label={t("credentials.templateId")}>
-              <div style={{ display: "flex", gap: 8 }}>
-                <Input readOnly value={editing.template_id} />
-                <Button
-                  title={t("common.copy")}
-                  icon={<Copy size={16} />}
-                  onClick={async () => {
-                    if (await copyText(editing.template_id)) message.success(t("common.copied"));
-                    else message.error(t("common.copyFailed"));
-                  }}
-                />
-              </div>
+              {templateId(editing)}
             </Form.Item>
           )}
           <Form.Item
@@ -441,10 +677,32 @@ export default function CredentialTemplatesPanel() {
               onChange={(v: CredentialKind) => applyKindDefaults(v, form)}
             />
           </Form.Item>
-          <Form.Item name="description" label={t("credentials.templateDesc", "说明")}>
+          <Form.Item
+            name="description"
+            label={t("credentials.templateDesc", "说明")}
+          >
             <Input.TextArea rows={2} />
           </Form.Item>
 
+          {locked && editing && (
+            <Alert
+              type="warning"
+              showIcon
+              message={t("credentials.locked")}
+              description={reason(editing)}
+            />
+          )}
+          <fieldset
+            disabled={locked}
+            style={{
+              border: 0,
+              margin: 0,
+              padding: 0,
+              minWidth: 0,
+              pointerEvents: locked ? "none" : undefined,
+              opacity: locked ? 0.65 : 1,
+            }}
+          >
           <Form.Item
             name="fields"
             label={t("credentials.userFields", "用户字段")}
@@ -598,16 +856,8 @@ export default function CredentialTemplatesPanel() {
               <InputNumber min={1} style={{ width: "100%" }} />
             </Form.Item>
           </div>
+          </fieldset>
         </Form>
-        <Alert
-          type="info"
-          showIcon
-          message={t(
-            "credentials.policyChangeHint",
-            "修改目标策略后，基于该模板的现有绑定需要用户重新确认",
-          )}
-          style={{ marginTop: 8 }}
-        />
       </Drawer>
     </div>
   );

@@ -6,6 +6,7 @@ import json
 import logging
 import shutil
 import sqlite3
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Any
 
@@ -14,6 +15,7 @@ try:
 except ImportError:  # pragma: no cover - optional PostgreSQL driver
     pg_errors = None  # type: ignore[assignment]
 
+from octop.infra.credentials.declaration_guard import guard_declarations
 from octop.infra.credentials.script_services import SERVICE_FILE
 from octop.infra.db.repos.resource_market import ResourceMarketRepo
 from octop.infra.db.repos.skill_packages import SkillPackageRepo, SkillPackageRow
@@ -245,7 +247,12 @@ class SkillPackageStore:
             raise MossworkError(ErrorCode.SLASH_BAD_ARGS, str(exc)) from exc
         skill_dir = self.package_skills_dir(pack_id) / safe_slug
 
-        with package_lock(self.lock_root, pack_id):
+        guard = (
+            guard_declarations(self.root, self.repo, [normalized_files])
+            if self.lock_root == self.root
+            else nullcontext()
+        )
+        with package_lock(self.lock_root, pack_id), guard:
             if self.lock_root == self.root and self.repo.get(pack_id) is None:
                 raise MossworkError.localized(ErrorCode.SKILL_PACKAGE_NOT_FOUND)
             if not overwrite and (skill_dir / "SKILL.md").is_file():

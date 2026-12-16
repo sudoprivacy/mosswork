@@ -12,6 +12,7 @@ import json
 import logging
 import time
 from collections.abc import Awaitable, Callable, Mapping
+from dataclasses import replace
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -19,7 +20,7 @@ import httpx
 from pydantic import BaseModel
 
 from octop.infra.credentials.dialog import CredentialDialog, credential_scope, valid_scope
-from octop.infra.credentials.fields import path_allowed, validate_test_operation
+from octop.infra.credentials.fields import auth_key, path_allowed, validate_test_operation
 from octop.infra.credentials.models import TargetPolicy, TemplateField, TestOperation
 from octop.infra.credentials.oauth2 import (
     OAuth2Flow,
@@ -35,6 +36,7 @@ from octop.infra.credentials.requirements import (
     skill_requirement_info,
 )
 from octop.infra.credentials.script_services import ScriptService
+from octop.infra.credentials.service import checked_write
 from octop.infra.credentials.ssrf_guard import (
     UnsafeBrokerUrlError,
     validate_brokered_url,
@@ -168,7 +170,27 @@ class CredentialBroker:
         row = self._templates.get(template_id)
         if row is None:
             raise MossworkError(ErrorCode.CREDENTIAL_TEMPLATE_NOT_FOUND, "template missing")
+        if row.status == "disabled":
+            raise MossworkError.localized(
+                ErrorCode.CREDENTIAL_TEMPLATE_INVALID,
+                reason="disabled",
+                details={"issue": "template_not_active"},
+            )
         return row
+
+    def _unchanged(self, template: CredentialTemplateRow) -> bool:
+        current = self._templates.get(template.template_id)
+        return (
+            current is not None
+            and replace(
+                current,
+                name_json=template.name_json,
+                description_json=template.description_json,
+                updated_at=template.updated_at,
+                revision=template.revision,
+            )
+            == template
+        )
 
     @staticmethod
     def _policy(template: CredentialTemplateRow) -> TargetPolicy:
@@ -192,11 +214,13 @@ class CredentialBroker:
             make_vault_ref(version.credential_version_id), credential.id
         )
 
-    def _persist_payload(self, credential: CredentialRow, payload: dict[str, Any]) -> None:
+    def _persist_payload(
+        self, credential: CredentialRow, template: CredentialTemplateRow, payload: dict[str, Any]
+    ) -> None:
         """Store a refreshed token payload as the next version (rotation-safe)."""
         new_version = credential.current_version + 1
-        self._vault.put_version(credential.id, new_version, payload)
-        self._creds.set_current_version(credential.id, new_version)
+        with checked_write():
+            self._vault.put_version(credential.id, new_version, payload, advance=template)
 
     # ---------------------------------------------------------- entry point
     async def script_grants(self, agent_id: str, user_id: int, slug: str) -> list[ScriptGrant]:
@@ -471,7 +495,7 @@ class CredentialBroker:
             if (
                 not valid_scope(binding, credential_scope.get())
                 or fresh_binding != binding
-                or self._templates.get(credential.template_id) != template
+                or not self._unchanged(template)
                 or fresh.current_version != credential.current_version
                 and template.kind != "oauth2"
             ):
@@ -593,9 +617,7 @@ class CredentialBroker:
     ) -> str:
         """Auth material by ``auth_role`` (falls back to legacy key == role)."""
         fields = self._template_auth_fields(template)
-        key: str | None = next((f.key for f in fields if f.auth_role == role), None)
-        if key is None and any(f.key == role for f in fields):
-            key = role  # templates created before auth_role existed
+        key = auth_key(fields, role)
         if key is None:
             raise self._deny(
                 ErrorCode.CREDENTIAL_BROKER_DENIED,
@@ -695,7 +717,9 @@ class CredentialBroker:
         merged = dict(payload)
         merged.update(tokens)
         merged["acquired_at"] = time.time()
-        self._persist_payload(credential, merged)
+        if not self._unchanged(template):
+            raise MossworkError.localized(ErrorCode.CREDENTIAL_BROKER_DENIED)
+        self._persist_payload(credential, template, merged)
         self._audit.system_event("credential.oauth2.refresh", target=credential.credential_id)
         return str(tokens["access_token"]), merged
 
@@ -786,6 +810,8 @@ class CredentialBroker:
             async with httpx.AsyncClient(
                 trust_env=False, follow_redirects=False, timeout=HTTP_TIMEOUT
             ) as client:
+                if not self._unchanged(template):
+                    raise BrokerDenied(ErrorCode.CREDENTIAL_BROKER_DENIED, "template changed")
                 response = await client.request(operation.method, url, headers=headers)
         except BrokerDenied as exc:
             if exc.issue == "token_network":
@@ -863,7 +889,7 @@ class CredentialBroker:
         merged = dict(payload)
         merged.update(tokens)
         merged["acquired_at"] = time.time()
-        self._persist_payload(credential, merged)
+        self._persist_payload(credential, template, merged)
         self._audit.system_event(
             "credential.oauth2.callback",
             target=credential.credential_id,

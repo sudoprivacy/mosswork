@@ -444,8 +444,7 @@ async def admin_get_template(
     _: Any = Depends(require_permission("credential_templates")),
 ) -> dict[str, Any]:
     svc = _svc(server)
-    row = svc._require_template(template_id)
-    return svc.template_out(row, resolve_request_locale(request))
+    return await svc.template_detail(template_id, resolve_request_locale(request))
 
 
 @admin_router.patch("/credential-templates/{template_id}", summary="Versioned template update")
@@ -456,7 +455,7 @@ async def admin_patch_template(
     server: Any = Depends(get_server),
     _: Any = Depends(require_permission("credential_templates")),
 ) -> dict[str, Any]:
-    return _svc(server).patch_template(template_id, body, user.username)
+    return await _svc(server).patch_template(template_id, body, user.username)
 
 
 @admin_router.post("/credential-templates/{template_id}/disable", summary="Disable a template")
@@ -465,8 +464,37 @@ async def admin_disable_template(
     user: Any = Depends(current_user),
     server: Any = Depends(get_server),
     _: Any = Depends(require_permission("credential_templates")),
+    revision: int | None = Query(default=None),
 ) -> dict[str, Any]:
-    return _svc(server).disable_template(template_id)
+    return await _svc(server).disable_template(template_id, revision)
+
+
+@admin_router.delete(
+    "/credential-templates/{template_id}", summary="Delete a disabled, unreferenced template"
+)
+async def admin_delete_template(
+    template_id: str,
+    server: Any = Depends(get_server),
+    _: Any = Depends(require_permission("credential_templates")),
+    revision: int | None = Query(default=None),
+) -> dict[str, bool]:
+    await _svc(server).delete_template(template_id, revision)
+    return {"ok": True}
+
+
+@admin_router.get(
+    "/credentials/{credential_id}", summary="Department or company credential metadata"
+)
+async def admin_get_credential(
+    request: Request,
+    credential_id: str,
+    user: Any = Depends(current_user),
+    server: Any = Depends(get_server),
+    _: Any = Depends(require_permission("credential_templates")),
+) -> dict[str, Any]:
+    return await offload(
+        _svc(server).admin_detail, user.id, resolve_request_locale(request), credential_id
+    )
 
 
 @admin_router.post("/credentials", status_code=201, summary="Create department/company credential")

@@ -140,10 +140,19 @@ async def test_template_round_trip_and_test_policy(
         assert exc.value.status == 502 and "private" not in exc.value.localized_message("en")
 
     cleared = await c.patch(url, headers=admin, json={"test_operation": None})
+    assert cleared.status_code == 409
+    assert (await c.get("/api/credentials", headers=alice)).json()[0]["testable"]
+    assert (await c.delete(test_url.removesuffix("/test"), headers=alice)).status_code == 200
+    cleared = await c.patch(url, headers=admin, json={"test_operation": None})
     assert cleared.json()["test_operation"] is None
-    assert not (await c.get("/api/credentials", headers=alice)).json()[0]["testable"]
+    other = await _create_user_credential(c, alice, tid, "no-test")
+    assert not other["testable"]
     for locale in ("zh", "en"):
-        result = await c.post(test_url, headers={**alice, "Accept-Language": locale}, json={})
+        result = await c.post(
+            f"/api/credentials/{other['credential_id']}/test",
+            headers={**alice, "Accept-Language": locale},
+            json={},
+        )
         assert result.status_code == 422
         assert "{reason}" not in result.json()["error"]["message"]
 
@@ -252,16 +261,13 @@ async def test_template_listing_scoped_by_permission(env: Any) -> None:
     assert r.status_code == 403
 
 
-async def test_template_allows_removing_preset_field(env: Any) -> None:
-    # Presets are convenience only (requirement: fully editable, no enforcement);
-    # dropping a preset field must succeed — the gap surfaces as an explicit
-    # broker denial at call time instead of a template rejection.
+async def test_template_requires_auth_fields(env: Any) -> None:
     c, _srv, _a, _b, _aid = env
     admin = await _admin_auth(c)
     body = _template_body("t-bad", "user")
     body["fields"] = [body["fields"][0]]  # drop password
     r = await c.post("/api/admin/credential-templates", headers=admin, json=body)
-    assert r.status_code == 201
+    assert r.status_code == 422
 
 
 async def test_template_422_message_is_localized(env: Any) -> None:
@@ -280,7 +286,7 @@ async def test_template_422_message_is_localized(env: Any) -> None:
     assert "must be an https:// origin" not in err["message"]
 
 
-async def test_template_patch_bumps_version_and_disables(env: Any) -> None:
+async def test_template_rename_preserves_version_and_disables(env: Any) -> None:
     c, _srv, _a, _b, _aid = env
     admin = await _admin_auth(c)
     created = await _create_template(c, admin, "t-patch", "user")
@@ -290,9 +296,186 @@ async def test_template_patch_bumps_version_and_disables(env: Any) -> None:
         json={"name": {"zh": "改名", "en": "Renamed"}},
     )
     assert r.status_code == 200
-    assert r.json()["version"] == created["version"] + 1
+    assert r.json()["version"] == created["version"]
     r = await c.post("/api/admin/credential-templates/t-patch/disable", headers=admin)
     assert r.status_code == 200 and r.json()["status"] == "disabled"
+
+
+async def test_template_lifecycle(env: Any) -> None:
+    c, _, alice, _, _ = env
+    admin = await _admin_auth(c)
+    key = "lifecycle"
+    path = f"/api/admin/credential-templates/{key}"
+    tpl = await _create_template(c, admin, key, "user")
+    assert (await c.delete(path, headers=admin)).status_code == 409
+    cred = await _create_user_credential(c, alice, key, "demo")
+    assert (await c.post(path + "/disable", headers=admin)).status_code == 409
+    assert (await c.patch(path, headers=admin, json={"fields": []})).status_code == 409
+    assert (await c.patch(path, headers=admin, json={"name": {"en": "new"}})).status_code == 200
+    assert (
+        await c.delete("/api/credentials/" + cred["credential_id"], headers=alice)
+    ).status_code == 200
+    assert (await c.post(path + "/disable", headers=admin)).status_code == 200
+    assert (await c.patch(path, headers=admin, json={"fields": []})).json()["status"] == "disabled"
+    assert (await c.patch(path, headers=admin, json={"status": "active"})).status_code == 422
+    assert (await c.patch(path, headers=admin, json={"fields": tpl["fields"]})).json()[
+        "status"
+    ] == "disabled"
+    assert (await c.patch(path, headers=admin, json={"status": "active"})).json()[
+        "status"
+    ] == "active"
+    assert (await c.post(path + "/disable", headers=admin)).status_code == 200
+    assert (await c.delete(path, headers=alice)).status_code == 403
+    assert (await c.delete(path, headers=admin)).status_code == 200
+    assert (await c.get(path, headers=admin)).status_code == 404
+    assert (await c.patch(path, headers=admin, json={"status": "active"})).status_code == 404
+    assert (
+        await c.post(
+            "/api/admin/credential-templates", headers=admin, json=_template_body(key, "user")
+        )
+    ).status_code == 422
+
+
+async def test_disable_during_department_lookup(env: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    import asyncio
+
+    from octop.infra.credentials.service import CredentialService
+
+    c, srv, _, _, _ = env
+    admin = await _admin_auth(c)
+    key = "race-department"
+    await _create_template(c, admin, key, "department")
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def departments(self: Any, user_id: int) -> set[str]:
+        entered.set()
+        await release.wait()
+        return {"dept-a"}
+
+    monkeypatch.setattr(CredentialService, "organization_department_ids", departments)
+    pending = asyncio.create_task(
+        c.post(
+            "/api/admin/credentials",
+            headers=admin,
+            json={
+                "template_id": key,
+                "display_name": "race",
+                "department_ids": ["dept-a"],
+                "field_values": {"username": "u", "password": "p"},
+            },
+        )
+    )
+    try:
+        await asyncio.wait_for(entered.wait(), 10)
+        response = await c.post(f"/api/admin/credential-templates/{key}/disable", headers=admin)
+        assert response.status_code == 200
+    finally:
+        release.set()
+        created = await pending
+    assert created.status_code == 409
+    assert srv.services.credential_repo.list_by_template(key) == []
+
+
+async def test_installed_skill_service_prevents_disable(env: Any, tmp_path: Any) -> None:
+    import shutil
+    from pathlib import Path
+
+    from octop.infra.market import packaged_skills
+    from octop.infra.market.skill_installation import LocalSkillMarket
+
+    c, srv, _, _, _ = env
+    archive = Path(packaged_skills.__file__).with_name("bundled_skills") / "shareone-1.9.3.zip"
+    archives = tmp_path / "archives"
+    archives.mkdir()
+    shutil.copyfile(archive, archives / archive.name)
+    packaged_skills.seed_packaged_skills(srv.services, archives)
+    release = srv.services.resource_market_repo.versions("mosswork-skill-shareone")[0]
+    owner = srv.user_manager.get_by_id(srv.services.user_repo.get_by_username("alice").id)
+    LocalSkillMarket(srv.services).install(owner, release["version_id"], "ShareOne")
+    admin = await _admin_auth(c)
+    await _create_template(c, admin, "shareone-api", "user")
+    path = "/api/admin/credential-templates/shareone-api"
+    assert (await c.get(path, headers=admin)).json()["dependencies"] == {"skills": 1}
+    assert (await c.post(path + "/disable", headers=admin)).status_code == 409
+
+
+async def test_skill_write_and_lifecycle_conflict(
+    env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from octop.infra.credentials import dependencies
+    from octop.infra.credentials.declaration_guard import async_guard
+    from octop.infra.errors import MossworkError
+    from octop.infra.skills.skill_package_store import SkillPackageStore
+
+    c, srv, _, _, _ = env
+    admin = await _admin_auth(c)
+    key = "race-skill"
+    path = f"/api/admin/credential-templates/{key}"
+    await _create_template(c, admin, key, "user")
+    store = SkillPackageStore(
+        repo=srv.services.skill_package_repo, root=srv.paths.skill_packages_dir
+    )
+    package = store.create(name="race", description="", created_by="alice")
+    original = b"---\nname: demo\n---\nOriginal"
+    store.write_skill(package.id, "demo", [("SKILL.md", original)])
+    files = [
+        ("SKILL.md", original),
+        ("mosswork-services.json", b'[{"id":"DEMO_API_URL","template_ref":"race-skill"}]'),
+    ]
+
+    async with async_guard(store.root, store.repo, [files]):
+        assert (await c.post(path + "/disable", headers=admin)).status_code == 409
+
+    def rejected_write() -> None:
+        with pytest.raises(MossworkError) as err:
+            store.write_skill(package.id, "demo", files)
+        assert err.value.status == 409
+        assert "service_metadata" not in store.skill_document(package.id, "demo")
+
+    scan = dependencies.count_references
+
+    async def concurrent_write(server: Any, key: str) -> int:
+        count = await scan(server, key)
+        rejected_write()
+        return count
+
+    monkeypatch.setattr(dependencies, "count_references", concurrent_write)
+    assert (await c.post(path + "/disable", headers=admin)).status_code == 200
+    rejected_write()
+    assert (await c.delete(path, headers=admin)).status_code == 200
+    rejected_write()
+
+
+async def test_disabled_history_detail_and_rotation(env: Any) -> None:
+    c, srv, alice, bob, _ = env
+    admin = await _admin_auth(c)
+    key = "disabled-history"
+    path = "/api/admin/credential-templates/" + key
+    await _create_template(c, admin, key, "user")
+    cred = await _create_user_credential(c, alice, key, "my-credential")
+    cid = cred["credential_id"]
+    url = "/api/credentials/" + cid
+    srv.services.credential_template_repo.set_status(key, "disabled")
+    item = (await c.get(url, headers=alice)).json()
+    assert item["template_status"] == "disabled"
+    assert all(f["configured"] and set(f) == {"key", "label", "configured"} for f in item["fields"])
+    assert (await c.get(url, headers=bob)).status_code == 404
+    assert (await c.get("/api/admin/credentials/" + cid, headers=admin)).status_code == 404
+    assert all(
+        row["credential_id"] != cid
+        for row in (await c.get("/api/admin/credentials", headers=admin)).json()
+    )
+    assert (
+        await c.post(
+            url + "/rotate",
+            headers=alice,
+            json={"field_values": {"username": "other", "password": "different"}},
+        )
+    ).status_code == 409
+    assert (await c.post(url + "/test", headers=alice, json={})).status_code >= 400
+    assert (await c.delete(path, headers=admin)).status_code == 409
+    assert (await c.delete(url, headers=alice)).status_code == 200
+    assert (await c.delete(path, headers=admin)).status_code == 200
 
 
 async def test_template_test_path_can_be_set_preserved_and_cleared(env: Any) -> None:

@@ -14,6 +14,7 @@ from octop.infra.credentials.requirements import skill_requirement_info
 from octop.infra.credentials.vault import CREDENTIAL_FERNET_KEY
 from octop.infra.db.repos._base import now_ts
 from octop.infra.db.repos.credential_requests import CredentialRequestRepo
+from octop.infra.db.repos.credentials import TemplateChanged
 from octop.infra.errors import ErrorCode, MossworkError
 from octop.infra.utils.asyncio import offload
 
@@ -93,9 +94,12 @@ class CredentialDialog:
             elif credential.scope_type == "user" and credential.owner_user_id != uid:
                 continue
             return None
-        return await offload(
-            self.repo.open, identity, template.template_id, template.version, digest
-        )
+        try:
+            return await offload(
+                self.repo.open, identity, template.template_id, template.version, digest
+            )
+        except TemplateChanged:
+            raise MossworkError.localized(ErrorCode.CREDENTIAL_REQUIREMENT_CHANGED) from None
 
     async def checked(self, row: dict[str, Any]) -> Any:
         if self.connectors and row["consumer_id"].startswith("mcp:"):

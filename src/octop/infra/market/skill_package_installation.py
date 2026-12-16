@@ -11,6 +11,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from octop.infra.credentials.declaration_guard import guard_declarations
 from octop.infra.errors import ErrorCode, MossworkError
 from octop.infra.market.expert_installation import LocalExpertMarket
 from octop.infra.skills.package_lock import package_lock
@@ -229,9 +230,12 @@ class PackageSkillInstaller:
                 raise MossworkError.localized(ErrorCode.MARKET_INSTALL_CHANGED)
             source = plan["source"]
             root = self.store.root / package_id
-            with tempfile.TemporaryDirectory(
-                prefix=".market-install-", dir=self.store.root
-            ) as temporary:
+            with (
+                guard_declarations(self.store.root, self.store.repo, grouped.values()),
+                tempfile.TemporaryDirectory(
+                    prefix=".market-install-", dir=self.store.root
+                ) as temporary,
+            ):
                 staging = Path(temporary) / "new"
                 backup = Path(temporary) / "old"
                 shutil.copytree(root, staging)

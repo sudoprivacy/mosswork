@@ -88,7 +88,8 @@ class TemplateCreateBody(BaseModel):
     rotation_policy: RotationPolicy = Field(default_factory=RotationPolicy)
 
 
-class TemplatePatchBody(BaseModel):
+class TemplatePatchBody(BaseModel, extra="forbid"):
+    revision: int | None = None
     name: LocalizedText | None = None
     description: LocalizedText | None = None
     fields: list[TemplateField] | None = None

@@ -1,5 +1,16 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Alert, Button, Modal, Popconfirm, Select, Table, Tag } from "antd";
+import {
+  Descriptions,
+  Drawer,
+  Tooltip,
+  Alert,
+  Button,
+  Modal,
+  Popconfirm,
+  Select,
+  Table,
+  Tag,
+} from "antd";
 import { useTranslation } from "react-i18next";
 import {
   KeyRound,
@@ -10,6 +21,8 @@ import {
   Zap,
 } from "lucide-react";
 import { message } from "@/utils/antdMessage";
+import { useServerTimezone } from "@/hooks/useServerTimezone";
+import { formatServerDateTime } from "@/utils/formatMessageTime";
 import PageShell from "../../../layouts/PageShell";
 import { MossworkEmptyMascot } from "../../../components/EmptyState/MossworkEmptyMascot";
 import { useCurrentUser } from "../../../hooks/useCurrentUser";
@@ -18,6 +31,7 @@ import { userCan } from "../../../utils/permissions";
 import {
   credentialAdminApi,
   credentialApi,
+  type CredentialDetail,
   type CredentialRow,
   type CredentialTemplate,
   type OwnerType,
@@ -28,11 +42,6 @@ import {
 } from "./components/NewCredentialDrawer";
 
 const DAY = 86400_000;
-
-function formatTime(unix: number | null | undefined): string {
-  if (!unix) return "-";
-  return new Date(unix * 1000).toLocaleString();
-}
 
 /** Status label + tag colour; expiry is computed live, never stored. */
 function statusOf(row: CredentialRow): { key: string; color: string } {
@@ -48,6 +57,26 @@ function statusOf(row: CredentialRow): { key: string; color: string } {
 export default function CredentialsPage() {
   const { t } = useTranslation();
   const user = useCurrentUser();
+  const zone = useServerTimezone();
+  const formatTime = (v: number | null) =>
+    v ? formatServerDateTime(v, zone) : "—";
+  const [detail, setDetail] = useState<CredentialDetail | null>(null);
+  const showDetail = async (row: CredentialRow) => {
+    try {
+      const api =
+        row.scope_type === "user" || !manageOrg
+          ? credentialApi
+          : credentialAdminApi;
+      setDetail(await api.getCredential(row.credential_id));
+    } catch {
+      message.error(t("credentials.loadFailed"));
+    }
+  };
+  const info = (key: string, value: React.ReactNode) => (
+    <Descriptions.Item key={key} label={t("credentials." + key)}>
+      {value || "—"}
+    </Descriptions.Item>
+  );
   const manageOrg = userCan(user, "credential_templates");
 
   const [loading, setLoading] = useState(true);
@@ -115,8 +144,12 @@ export default function CredentialsPage() {
 
   const needsRotation = (row: CredentialRow) =>
     row.owner_user_id === user?.id && row.rotation_due;
-  const dueCount = userRows.filter(needsRotation).length +
-    (manageOrg ? companyRows.filter(needsRotation).length + departmentRows.filter(needsRotation).length : 0);
+  const dueCount =
+    userRows.filter(needsRotation).length +
+    (manageOrg
+      ? companyRows.filter(needsRotation).length +
+        departmentRows.filter(needsRotation).length
+      : 0);
 
   const openCreate = (scope: OwnerType) => {
     const tplId =
@@ -211,10 +244,7 @@ export default function CredentialsPage() {
     }
   };
 
-  const renderSection = (
-    scope: OwnerType,
-    rows: CredentialRow[],
-  ) => {
+  const renderSection = (scope: OwnerType, rows: CredentialRow[]) => {
     const scopeTemplates = templatesFor(scope);
     const titleKey: Record<OwnerType, string> = {
       company: "credentials.sectionCompany",
@@ -320,6 +350,15 @@ export default function CredentialsPage() {
             {
               title: t("credentials.colName", "名称"),
               dataIndex: "display_name",
+              render: (name: string, row: CredentialRow) => (
+                <Button
+                  type="link"
+                  style={{ padding: 0, maxWidth: "100%" }}
+                  onClick={() => void showDetail(row)}
+                >
+                  {name || row.credential_id}
+                </Button>
+              ),
               ellipsis: true,
             },
             {
@@ -334,9 +373,25 @@ export default function CredentialsPage() {
               render: (_: unknown, row: CredentialRow) => {
                 const s = statusOf(row);
                 return (
-                  <span style={{ display: "inline-flex", flexWrap: "wrap", gap: 4, alignItems: "center" }}>
-                    <Tag color={s.color}>{t(`credentials.status_${s.key}`)}</Tag>
-                    {needsRotation(row) && <Tag color="orange">{t("credentials.rotationDue")}</Tag>}
+                  <span
+                    style={{
+                      display: "inline-flex",
+                      flexWrap: "wrap",
+                      gap: 4,
+                      alignItems: "center",
+                    }}
+                  >
+                    <Tag color={s.color}>
+                      {t(`credentials.status_${s.key}`)}
+                    </Tag>
+                    {row.template_status === "disabled" && (
+                      <Tag color="orange">
+                        {t("credentials.disabledTemplate")}
+                      </Tag>
+                    )}
+                    {needsRotation(row) && (
+                      <Tag color="orange">{t("credentials.rotationDue")}</Tag>
+                    )}
                     {row.kind === "oauth2" ? (
                       <Tag color={row.oauth2_authorized ? "green" : "orange"}>
                         {row.oauth2_authorized
@@ -372,83 +427,110 @@ export default function CredentialsPage() {
                 const mayManage =
                   row.scope_type === "user" ||
                   (manageOrg && row.owner_user_id === user?.id);
-                const mayRotate =
-                  row.status === "active" && template && mayManage;
-                const mayOperate = row.status === "active" && mayManage;
-                return (
-                  <div style={{ display: "flex", gap: 4 }}>
-                    {row.status === "active" && row.testable ? (
-                      <Button
-                        type="text"
-                        size="small"
-                        disabled={!mayOperate}
-                        icon={<Zap size={13} />}
-                        title={t("credentials.testAction", "测试连接")}
-                        onClick={() => void handleTest(row)}
-                      />
-                    ) : null}
-                    {row.kind === "oauth2" &&
-                    row.status === "active" &&
-                    !row.oauth2_authorized ? (
-                      <Button
-                        type="text"
-                        size="small"
-                        disabled={!mayOperate}
-                        icon={<LogIn size={13} />}
-                        title={t("credentials.authorizeAction", "去授权")}
-                        onClick={() => void handleAuthorize(row)}
-                      />
-                    ) : null}
+                const denied = !mayManage ? t("credentials.noManage") : "";
+                const inactive =
+                  denied ||
+                  (row.status !== "active" ? t("credentials.inactive") : "");
+                const blocked =
+                  inactive ||
+                  (row.template_status && row.template_status !== "active"
+                    ? t(
+                        row.template_status === "disabled"
+                          ? "credentials.disabledTemplate"
+                          : "credentials.status_deprecated",
+                      )
+                    : "");
+                const action = (
+                  key: string,
+                  icon: React.ReactNode,
+                  reason: string,
+                  run: () => void,
+                  confirm?: string,
+                ) => {
+                  const label = t("credentials." + key);
+                  const button = (
                     <Button
                       type="text"
                       size="small"
-                      disabled={!mayRotate}
-                      icon={<RefreshCw size={13} />}
-                      onClick={() =>
+                      aria-label={label}
+                      icon={icon}
+                      disabled={!!reason}
+                      danger={!!confirm}
+                      onClick={confirm ? undefined : run}
+                    />
+                  );
+                  return (
+                    <Tooltip
+                      trigger={["hover", "focus"]}
+                      title={reason || label}
+                    >
+                      <span tabIndex={reason ? 0 : undefined}>
+                        {confirm ? (
+                          <Popconfirm
+                            title={confirm}
+                            disabled={!!reason}
+                            onConfirm={run}
+                          >
+                            {button}
+                          </Popconfirm>
+                        ) : (
+                          button
+                        )}
+                      </span>
+                    </Tooltip>
+                  );
+                };
+                return (
+                  <div style={{ display: "flex", gap: 4 }}>
+                    {row.status === "active" &&
+                      row.testable &&
+                      action(
+                        "testAction",
+                        <Zap size={13} />,
+                        blocked,
+                        () => void handleTest(row),
+                      )}
+                    {row.kind === "oauth2" &&
+                      row.status === "active" &&
+                      !row.oauth2_authorized &&
+                      action(
+                        "authorizeAction",
+                        <LogIn size={13} />,
+                        blocked,
+                        () => void handleAuthorize(row),
+                      )}
+                    {action(
+                      "rotateAction",
+                      <RefreshCw size={13} />,
+                      blocked ||
+                        (!template ? t("credentials.noTemplateAccess") : ""),
+                      () =>
                         template &&
                         setDrawer({
                           kind: "rotate",
                           scope: row.scope_type,
                           template,
                           credential: row,
-                        })
-                      }
-                    />
-                    <Popconfirm
-                      title={t(
-                        "credentials.revokeConfirm",
-                        "撤销后使用该凭证的调用将立即失败",
-                      )}
-                      onConfirm={() => handleRevoke(row)}
-                      disabled={row.status !== "active"}
-                    >
-                      <Button
-                        type="text"
-                        size="small"
-                        danger
-                        disabled={row.status !== "active" || !mayManage}
-                        icon={<ShieldOff size={13} />}
-                      />
-                    </Popconfirm>
-                    <Popconfirm
-                      title={
+                        }),
+                    )}
+                    {action(
+                      "revokeAction",
+                      <ShieldOff size={13} />,
+                      inactive,
+                      () => void handleRevoke(row),
+                      t("credentials.revokeConfirm"),
+                    )}
+                    {action(
+                      "deleteAction",
+                      <Trash2 size={13} />,
+                      denied,
+                      () => void handleDelete(row, row.binding_count > 0),
+                      t(
                         row.binding_count > 0
-                          ? t(
-                              "credentials.deleteForceConfirm",
-                              "该凭证仍在使用中，删除将级联撤销所有绑定",
-                            )
-                          : t("credentials.deleteConfirm", "确认删除该凭证？")
-                      }
-                      onConfirm={() => handleDelete(row, row.binding_count > 0)}
-                    >
-                      <Button
-                        type="text"
-                        size="small"
-                        danger
-                        disabled={!mayManage}
-                        icon={<Trash2 size={13} />}
-                      />
-                    </Popconfirm>
+                          ? "credentials.deleteForceConfirm"
+                          : "credentials.deleteConfirm",
+                      ),
+                    )}
                   </div>
                 );
               },
@@ -468,7 +550,11 @@ export default function CredentialsPage() {
       )}
     >
       {dueCount > 0 && (
-        <Alert type="warning" showIcon message={t("credentials.rotationBanner", { count: dueCount })} />
+        <Alert
+          type="warning"
+          showIcon
+          message={t("credentials.rotationBanner", { count: dueCount })}
+        />
       )}
       {manageOrg ? (
         <>
@@ -477,6 +563,74 @@ export default function CredentialsPage() {
         </>
       ) : null}
       {renderSection("user", userRows)}
+      <Drawer
+        open={!!detail}
+        width={480}
+        title={t("credentials.credentialDetails")}
+        onClose={() => setDetail(null)}
+      >
+        {detail && (
+          <Descriptions
+            column={1}
+            size="small"
+            contentStyle={{ overflowWrap: "anywhere" }}
+          >
+            {info("colName", detail.display_name)}
+            {info("colTemplate", detail.template_name)}
+            {info("colOwnerType", t("credentials.scope_" + detail.scope_type))}
+            {info("colKind", detail.kind)}
+            {info("colStatus", t("credentials.status_" + statusOf(detail).key))}
+            {info(
+              "templateStatus",
+              t(
+                detail.template_status === "active"
+                  ? "credentials.templateActive"
+                  : "credentials.status_" + detail.template_status,
+              ),
+            )}
+            {detail.department_ids?.length
+              ? info("departmentIds", detail.department_ids.join(", "))
+              : null}
+            {info("colCreated", formatTime(detail.created_at))}
+            {info("rotatedAt", formatTime(detail.rotated_at))}
+            {info("expiresAt", formatTime(detail.expires_at))}
+            {info(
+              "userFields",
+              detail.fields.length ? (
+                <div>
+                  {detail.fields.map((f) => (
+                    <div key={f.key}>
+                      {f.label} ·{" "}
+                      {t(
+                        f.configured == null
+                          ? "credentials.unknown"
+                          : f.configured
+                          ? "credentials.configured"
+                          : "credentials.unset",
+                      )}
+                    </div>
+                  ))}
+                </div>
+              ) : null,
+            )}
+            {info(
+              "colUsage",
+              detail.bindings.length ? (
+                <div>
+                  {detail.bindings.map((b) => (
+                    <div key={b.binding_id}>
+                      {b.consumer_type} · {b.consumer_id} · {b.binding_alias} ·{" "}
+                      {t("credentials.status_" + b.status)}
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                t("credentials.usageNone")
+              ),
+            )}
+          </Descriptions>
+        )}
+      </Drawer>
       <NewCredentialDrawer
         mode={drawer}
         onClose={() => setDrawer(null)}

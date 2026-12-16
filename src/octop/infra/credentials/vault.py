@@ -15,6 +15,11 @@ from typing import Any, Literal, Protocol
 from octop.infra.credentials.crypto import decrypt_payload, encrypt_payload
 from octop.infra.db.pool import DatabasePool
 from octop.infra.db.repos._base import now_ts
+from octop.infra.db.repos.credentials import (
+    CredentialTemplateRow,
+    TemplateChanged,
+    require_active_template,
+)
 from octop.infra.db.repos.secrets import SecretRepo
 from octop.infra.errors import ErrorCode, MossworkError
 from octop.infra.utils.ulid import new_ulid
@@ -27,7 +32,13 @@ _VAULT_REF_PREFIX = "local:"
 
 class CredentialVault(Protocol):
     def put_version(
-        self, credential_db_id: int, version: int, secret_payload: dict[str, Any]
+        self,
+        credential_db_id: int,
+        version: int,
+        secret_payload: dict[str, Any],
+        *,
+        advance: CredentialTemplateRow | None = None,
+        manual: bool = False,
     ) -> str: ...
 
     def resolve_for_broker(
@@ -35,6 +46,10 @@ class CredentialVault(Protocol):
     ) -> dict[str, Any]: ...
 
     def retire_version(self, vault_ref: str) -> None: ...
+
+    def field_status(
+        self, credential_db_id: int, version: int, keys: list[str]
+    ) -> dict[str, bool | None]: ...
 
     def has_oauth2_token(self, credential_db_id: int, version: int) -> bool | None: ...
 
@@ -66,12 +81,38 @@ class LocalEncryptedAdapter:
         self._secrets = secret_repo
 
     def put_version(
-        self, credential_db_id: int, version: int, secret_payload: dict[str, Any]
+        self,
+        credential_db_id: int,
+        version: int,
+        secret_payload: dict[str, Any],
+        *,
+        advance: CredentialTemplateRow | None = None,
+        manual: bool = False,
     ) -> str:
         credential_version_id = new_ulid()
         try:
             blob = encrypt_payload(self._secrets, CREDENTIAL_FERNET_KEY, secret_payload)
             with self._db.transaction() as conn:
+                if advance is not None:
+                    require_active_template(self._db, conn, advance.template_id, advance.version)
+                    now = now_ts()
+                    changed = conn.execute(
+                        "UPDATE credentials SET current_version=?, rotated_at=?,"
+                        " manual_rotated_at=CASE WHEN ? THEN ? ELSE manual_rotated_at END,"
+                        " updated_at=? WHERE id=? AND template_id=? AND current_version=? AND status='active'",
+                        (
+                            version,
+                            now,
+                            manual,
+                            now,
+                            now,
+                            credential_db_id,
+                            advance.template_id,
+                            version - 1,
+                        ),
+                    )
+                    if changed.rowcount != 1:
+                        raise TemplateChanged
                 conn.execute(
                     "INSERT INTO credential_versions"
                     " (credential_version_id, credential_id, version, secret_blob,"
@@ -87,7 +128,7 @@ class LocalEncryptedAdapter:
                         now_ts(),
                     ),
                 )
-        except MossworkError:
+        except (MossworkError, TemplateChanged):
             raise
         except Exception as exc:  # fail closed on any storage/crypto failure
             raise _vault_error("put_version", exc) from None
@@ -123,11 +164,11 @@ class LocalEncryptedAdapter:
             raise _vault_error("retire", exc) from None
 
     def has_oauth2_token(self, credential_db_id: int, version: int) -> bool | None:
-        """Boolean-only peek for UI status: does this version carry an access_token?
+        return self.field_status(credential_db_id, version, ["access_token"])["access_token"]
 
-        Never returns payload material. ``None`` means "unknown" (storage or
-        crypto failure) — a status label must not break list endpoints.
-        """
+    def field_status(
+        self, credential_db_id: int, version: int, keys: list[str]
+    ) -> dict[str, bool | None]:
         try:
             with self._db.connect() as conn:
                 row = conn.execute(
@@ -136,14 +177,14 @@ class LocalEncryptedAdapter:
                     (credential_db_id, version),
                 ).fetchone()
             if row is None:
-                return False
+                return dict.fromkeys(keys)
             payload = decrypt_payload(
                 self._secrets, CREDENTIAL_FERNET_KEY, bytes(row["secret_blob"])
             )
         except Exception as exc:
-            logger.warning("credential vault peek failed: %s: %s", type(exc).__name__, exc)
-            return None
-        return bool(payload.get("access_token"))
+            logger.warning("credential vault peek failed: %s", type(exc).__name__)
+            return dict.fromkeys(keys)
+        return {key: bool(payload.get(key)) for key in keys}
 
     def health(self) -> Literal["ready", "unavailable"]:
         try:

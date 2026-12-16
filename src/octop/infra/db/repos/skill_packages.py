@@ -45,6 +45,16 @@ class SkillPackageRepo:
     def __init__(self, db: DatabasePool) -> None:
         self._db = db
 
+    def template_status(self, key: str) -> str | None:
+        with self._db.connect() as conn:
+            row = conn.execute(
+                "SELECT status, deleted_at FROM credential_templates WHERE template_id=?",
+                (key,),
+            ).fetchone()
+        if row is None:
+            return None
+        return "deleted" if row["deleted_at"] is not None else str(row["status"])
+
     def list_all(self) -> list[SkillPackageRow]:
         with self._db.connect() as conn:
             rows = conn.execute("SELECT * FROM skill_packages ORDER BY name").fetchall()
