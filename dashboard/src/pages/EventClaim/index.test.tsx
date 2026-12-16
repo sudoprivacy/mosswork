@@ -91,7 +91,7 @@ it.each([
     const logo = screen.getByRole("img", { name: zh.app.productName });
     expect(logo).toBeVisible();
     expect(logo).toHaveAttribute("src", "/logo_vertical_dark.svg");
-    expect(screen.getByText(amount)).toBeVisible();
+    expect(await screen.findByText(amount)).toBeVisible();
     expect(screen.getByText("元人民币 · TOKEN 权益")).toBeVisible();
     expect(screen.getByText("注册即可领取 · 有效期 17 天")).toBeVisible();
     expect(
