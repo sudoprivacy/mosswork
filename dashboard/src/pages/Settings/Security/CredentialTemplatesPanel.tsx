@@ -3,7 +3,6 @@ import {
   Alert,
   Button,
   Drawer,
-  Descriptions,
   Tooltip,
   Form,
   Input,
@@ -28,6 +27,8 @@ import {
   ShieldBan,
 } from "lucide-react";
 import { message } from "@/utils/antdMessage";
+import configStyles from "@/components/ConfigurationDrawer.module.less";
+import styles from "./CredentialTemplatesPanel.module.less";
 import {
   credentialAdminApi,
   DEFAULT_FIELDS_BY_KIND,
@@ -42,6 +43,18 @@ import {
   type OwnerType,
   type TemplateField,
 } from "../../../api/modules/credentials";
+
+const roleLabels = new Map(
+  Object.values(DEFAULT_FIELDS_BY_KIND)
+    .flat()
+    .map((field) => [field.auth_role, field.label]),
+);
+
+const consumerLabels = new Map([
+  ["agent_skill", "nav.skills"],
+  ["cron_job", "nav.cronJobs"],
+  ["connector_instance", "nav.connectors"],
+]);
 
 interface TemplateFormValues {
   owner_type: OwnerType;
@@ -351,79 +364,163 @@ export default function CredentialTemplatesPanel() {
       </Tooltip>
     </div>
   );
-  const info = (key: string, value: React.ReactNode) => (
-    <Descriptions.Item key={key} label={t("credentials." + key)}>
-      {value || "—"}
-    </Descriptions.Item>
+  const detailScope = detail?.target_policy.network_scope;
+  const info = (key: string, value: React.ReactNode, className?: string) => (
+    <div className={className}>
+      <dt>{t("credentials." + key)}</dt>
+      <dd>{value || "—"}</dd>
+    </div>
   );
 
   return (
     <div>
       <Drawer
+        rootClassName={configStyles.drawer}
+        styles={{ body: { background: "var(--fn-bg-primary)" } }}
         title={t("credentials.templateDetails")}
         open={!!detail}
         onClose={() => setDetail(null)}
         width={520}
       >
         {detail && (
-          <Descriptions
-            column={1}
-            size="small"
-            contentStyle={{ overflowWrap: "anywhere" }}
-          >
-            {info("templateName", detail.name)}
-            {info("templateId", templateId(detail))}
-            {info("templateDesc", detail.description)}
-            {info("colStatus", statusText(detail.status))}
-            {info("colVersion", detail.version)}
-            {info("colOwnerType", t("credentials.scope_" + detail.owner_type))}
-            {info("colKind", detail.kind)}
-            {info(
-              "userFields",
-              <div>
-                {detail.fields.map((f) => (
-                  <div key={f.key}>
-                    {f.label?.[locale] || f.key} · {f.key} · {f.input_type} ·{" "}
-                    {t(
-                      f.required
-                        ? "credentials.fieldRequired"
-                        : "credentials.fieldOptional",
-                    )}
-                    {f.secret ? " · " + t("credentials.secretField") : ""}
-                    {f.auth_role ? " · " + f.auth_role : ""}
-                  </div>
-                ))}
-              </div>,
-            )}
-            {info("baseUrl", detail.target_policy.base_url)}
-            {info(
-              "pathPrefixes",
-              detail.target_policy.allowed_path_prefixes?.join(", "),
-            )}
-            {info(
-              "allowedMethods",
-              detail.target_policy.allowed_methods?.join(", "),
-            )}
-            {info("networkScope", detail.target_policy.network_scope)}
-            {info("consumers", detail.consumer_types.join(", "))}
-            {detail.target_policy.header_name &&
-              info("headerName", detail.target_policy.header_name)}
-            {detail.target_policy.authorization_url &&
-              info("authorizationUrl", detail.target_policy.authorization_url)}
-            {detail.target_policy.token_url &&
-              info("tokenUrl", detail.target_policy.token_url)}
-            {info(
-              "testPath",
-              detail.test_operation &&
-                detail.test_operation.method + " " + detail.test_operation.path,
-            )}
-            {info("remindAfterDays", detail.rotation_policy.remind_after_days)}
-            {info(
-              "expiresAfterDays",
-              detail.rotation_policy.expires_after_days,
-            )}
-            {info("dependencies", reason(detail) || t("credentials.usageNone"))}
-          </Descriptions>
+          <div className={styles.detail}>
+            <dl className={styles.summary}>
+              {info("templateName", detail.name, styles.identity)}
+              {info(
+                "colStatus",
+                <span
+                  className={
+                    detail.status === "active" ? styles.active : undefined
+                  }
+                >
+                  {statusText(detail.status)}
+                </span>,
+                styles.status,
+              )}
+              {info("templateId", templateId(detail), styles.id)}
+              {info("templateDesc", detail.description, styles.description)}
+            </dl>
+            <dl className={styles.meta}>
+              {info("colVersion", detail.version)}
+              {info(
+                "colOwnerType",
+                t("credentials.scope_" + detail.owner_type),
+              )}
+              {info(
+                "colKind",
+                locale === "en" && detail.kind === "http_basic"
+                  ? "HTTP Basic"
+                  : KIND_OPTIONS.find((option) => option.value === detail.kind)
+                      ?.label ?? detail.kind,
+              )}
+            </dl>
+            <section>
+              <h3>{t("credentials.userFields")}</h3>
+              {detail.fields.length > 0 && (
+                <table className={styles.fields}>
+                  <thead>
+                    <tr>
+                      <th scope="col">{t("credentials.fieldLabel")}</th>
+                      <th scope="col">{t("credentials.colFieldKey")}</th>
+                      <th scope="col">{t("credentials.colFieldType")}</th>
+                      <th scope="col">{t("credentials.authRole")}</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {detail.fields.map((f) => (
+                      <tr key={f.key}>
+                        <th scope="row">
+                          <strong>{f.label?.[locale] || f.label?.zh || f.key}</strong>
+                          <span>
+                            {t(
+                              f.required
+                                ? "credentials.fieldRequired"
+                                : "credentials.fieldOptional",
+                            )}
+                          </span>
+                          {f.secret && <span>{t("credentials.secretField")}</span>}
+                        </th>
+                        <td>
+                          <code>{f.key}</code>
+                        </td>
+                        <td>
+                          {f.input_type === "text"
+                            ? t("credentials.inputText")
+                            : f.input_type === "password"
+                            ? t("credentials.inputPassword")
+                            : f.input_type}
+                        </td>
+                        <td>
+                          {f.auth_role &&
+                            (roleLabels.get(f.auth_role)?.[locale] ?? f.auth_role)}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+            </section>
+            <dl className={styles.policy}>
+              {info("baseUrl", detail.target_policy.base_url, styles.endpoint)}
+              {info(
+                "pathPrefixes",
+                detail.target_policy.allowed_path_prefixes?.join(", "),
+                styles.code,
+              )}
+              {info(
+                "allowedMethods",
+                detail.target_policy.allowed_methods?.join(", "),
+                styles.code,
+              )}
+              {info(
+                "networkScope",
+                detailScope === "public_https"
+                  ? t("credentials.scopePublicHttps")
+                  : detailScope === "loopback_test"
+                  ? t("credentials.scopeLoopbackTest")
+                  : detailScope,
+              )}
+              {info(
+                "consumers",
+                detail.consumer_types
+                  .map((type) => {
+                    const key = consumerLabels.get(type);
+                    return key ? t(key) : type;
+                  })
+                  .join(locale === "zh" ? "、" : ", "),
+              )}
+              {detail.target_policy.header_name &&
+                info("headerName", detail.target_policy.header_name, styles.code)}
+              {detail.target_policy.authorization_url &&
+                info(
+                  "authorizationUrl",
+                  detail.target_policy.authorization_url,
+                  styles.code,
+                )}
+              {detail.target_policy.token_url &&
+                info("tokenUrl", detail.target_policy.token_url, styles.code)}
+            </dl>
+            <dl className={styles.lifecycle}>
+              {info(
+                "testPath",
+                detail.test_operation &&
+                  detail.test_operation.method + " " + detail.test_operation.path,
+                styles.endpoint,
+              )}
+              {info(
+                "remindAfterDays",
+                detail.rotation_policy.remind_after_days,
+              )}
+              {info(
+                "expiresAfterDays",
+                detail.rotation_policy.expires_after_days,
+              )}
+              {info(
+                "dependencies",
+                reason(detail) || t("credentials.usageNone"),
+              )}
+            </dl>
+          </div>
         )}
       </Drawer>
       <div
