@@ -21,6 +21,7 @@ export interface ProviderModel {
   reasoning?: boolean;
   reasoning_config?: ResolvedModel["reasoning_config"];
   context_window?: number;
+  max_input_tokens?: number;
   max_tokens?: number;
   /** Embedding-only: excluded from chat picker and auto-route. */
   embedding?: boolean;

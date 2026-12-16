@@ -38,8 +38,6 @@ const MAX_TOKENS_PRESETS = [
   4_000, 8_000, 16_000, 32_000, 64_000, 128_000,
 ] as const;
 
-const DEFAULT_CONTEXT_WINDOW = 128_000;
-
 export interface LocalModelDownloadControl {
   /** Model ids already present on disk / in the local runtime. */
   downloadedIds: ReadonlySet<string> | readonly string[];
@@ -318,6 +316,9 @@ export function ModelListEditor({
       const existing = models.find((m) => m.id === editingModelId);
       if (existing) {
         entry.enabled = existing.enabled;
+        if (entry.id === existing.id) {
+          entry.max_input_tokens = existing.max_input_tokens;
+        }
       }
       onModelsChange(models.map((m) => (m.id === editingModelId ? entry : m)));
       message.success(t("models.modelUpdated", { name: entry.name }));
@@ -369,7 +370,6 @@ export function ModelListEditor({
     setShowReasoningProtocol(false);
     form.setFieldsValue({
       purpose: "chat",
-      context_window: DEFAULT_CONTEXT_WINDOW,
       input: ["text"],
     });
   };
@@ -616,7 +616,6 @@ export function ModelListEditor({
                     name="context_window"
                     label={t("models.contextWindow")}
                     extra={t("models.contextWindowHint")}
-                    initialValue={DEFAULT_CONTEXT_WINDOW}
                     style={{ flex: 1, marginBottom: 12 }}
                   >
                     <TokenCountInput

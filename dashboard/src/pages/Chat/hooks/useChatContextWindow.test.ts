@@ -62,6 +62,21 @@ describe("useChatContextWindow", () => {
     expect(result.current.contextMaxTokens).toBe(1_000_000);
   });
 
+  it("leaves a selected model's unknown window unset", () => {
+    const unknown = { ...models[0], model: "custom", context_window: null };
+    const { result } = renderHook(() =>
+      useChatContextWindow(
+        [],
+        null,
+        "Tencent Cloud HAI/custom",
+        [...models, unknown],
+        null,
+        "Tencent Cloud HAI/MiniMax-M2.7",
+      ),
+    );
+    expect(result.current.contextMaxTokens).toBe(0);
+  });
+
   it("uses last history input_tokens when stream usage is empty", () => {
     const { result } = renderHook(() =>
       useChatContextWindow(
