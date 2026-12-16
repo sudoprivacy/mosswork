@@ -570,7 +570,7 @@ async def test_built_desktop_chat_reconnect_and_cancel(
                 await expect(new_replies).to_be_visible()
 
             await scroller.hover()
-            await page.mouse.wheel(0, -600)
+            await page.mouse.wheel(0, -round(initial_geometry["height"] * 1.5))
             await expect(back_to_bottom).to_be_visible()
             await append_while_reading("wheel")
             await page.set_viewport_size({"width": 1440, "height": 760})
