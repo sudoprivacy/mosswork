@@ -1169,7 +1169,7 @@ class EnterpriseRuntime:
                     *([] if local_only else [CompanyMemoryMiddleware(client, task_id)]),
                     EmittingModelRetryMiddleware(
                         max_retries=3,
-                        initial_delay=1.0,
+                        initial_delay=5.0,
                         max_delay=10.0,
                         retry_on=lambda exc: isinstance(exc, CompanyModelError) and exc.retryable,
                         on_failure="error",
