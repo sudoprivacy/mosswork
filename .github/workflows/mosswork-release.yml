@@ -629,6 +629,20 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  dev-cos:
+    name: Deliver the branch installer to COS
+    needs: [source, image]
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      (github.ref == 'refs/heads/feature/event-prd-complete' || github.ref == 'refs/heads/codex/dev-cos-bundle') &&
+      !inputs.offline_bundle_only && !inputs.qualify_clients_only
+    uses: ./.github/workflows/mosswork-cos-publish.yml
+    with:
+      dev_bundle_tag: ${{ needs.source.outputs.tag }}
+    secrets:
+      TENCENT_SECRET_ID: ${{ secrets.TENCENT_SECRET_ID }}
+      TENCENT_SECRET_KEY: ${{ secrets.TENCENT_SECRET_KEY }}
+
   publish:
     if: ${{ github.ref_type == 'tag' && !inputs.qualify_clients_only && !inputs.offline_bundle_only }}
     name: Publish server bundles and downloadable clients
