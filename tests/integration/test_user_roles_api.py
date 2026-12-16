@@ -372,12 +372,20 @@ async def test_event_role_edits_only_module_permissions(env):
         client, admin, username="ops", permissions=["promo_roles", "credentials"]
     )
     employee = await create_user(client, admin, username="employee", permissions=[])
+    from octop.infra.users.permissions import ALL_PERMISSION_KEYS, BASELINE_PERMISSIONS
+
+    templates = (await client.get("/api/users/roles", headers=admin)).json()
+    event = next(r for r in templates if r["user_role_id"] == role_id)
+    assert set(event["permissions"]) == BASELINE_PERMISSIONS
+    assert set(event["editable_permission_keys"]) == ALL_PERMISSION_KEYS
+    (await client.patch(path, headers=admin, json={"permissions": []})).raise_for_status()
     roles = (await client.get("/api/users/roles", headers=ops)).json()
     assert role_id in {role["user_role_id"] for role in roles}
-    for forbidden in ("users", "monitoring_view", "terminal", "browser", "desktop", "mobile"):
+    for granted in ("users", "monitoring_view", "terminal", "browser", "desktop", "mobile"):
         assert (
-            await client.patch(path, headers=admin, json={"permissions": [forbidden]})
-        ).status_code == 400
+            await client.patch(path, headers=admin, json={"permissions": [granted]})
+        ).status_code == 200
+    (await client.patch(path, headers=admin, json={"permissions": []})).raise_for_status()
     for field in (
         {"description": "x"},
         {"avatar_icon": None},
@@ -399,6 +407,11 @@ async def test_event_role_edits_only_module_permissions(env):
     ).status_code == 403
     guest = await create_user(client, admin, username="legacy", role=role_id, permissions=[])
     assert (await client.get("/api/credentials", headers=guest)).status_code == 403
+    for permissions, status in (([], 403), (["browser"], 200), ([], 403)):
+        (
+            await client.patch(path, headers=admin, json={"permissions": permissions})
+        ).raise_for_status()
+        assert (await client.get("/api/browser/env-status", headers=guest)).status_code == status
     (
         await client.patch(path, headers=ops, json={"permissions": ["credentials"]})
     ).raise_for_status()

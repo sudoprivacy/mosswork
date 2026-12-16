@@ -26,7 +26,7 @@ from octop.infra.errors import ErrorCode, MossworkError
 from octop.infra.users.email import normalize_email, parse_optional_email
 from octop.infra.users.identity import Role, User
 from octop.infra.users.password import hash_password, validate_password_policy, verify_password
-from octop.infra.users.permissions import CAMPAIGN_PERMISSION_KEYS, validate_permission_keys
+from octop.infra.users.permissions import ALL_PERMISSION_KEYS, validate_permission_keys
 from octop.infra.users.preferences import (
     ModelReasoningPreference,
     RemoteBrowserBookmark,
@@ -42,9 +42,17 @@ _USERNAME_ALLOWED = re.compile(r"[^a-zA-Z0-9_.-]")
 _MAX_USERNAME_LENGTH = 64
 
 
-def assign_user_role(repo: UserRepo, user_id: int, role: str) -> None:
+def assign_user_role(
+    repo: UserRepo, user_id: int, role: str, *, allowed_permissions: set[str] | None = None
+) -> None:
     try:
-        repo.set_role(user_id, role, grantable_permissions=CAMPAIGN_PERMISSION_KEYS)
+        repo.set_role(
+            user_id,
+            role,
+            grantable_permissions=ALL_PERMISSION_KEYS
+            if allowed_permissions is None
+            else allowed_permissions,
+        )
     except InvalidPromoRole as exc:
         raise MossworkError.localized(ErrorCode.PROMO_ROLE_INVALID) from exc
 
@@ -636,12 +644,16 @@ class UserManager:
     async def set_max_agents(self, username: str, max_agents: int | None) -> None:
         await self.set_resource_policy(username, max_agents=max_agents)
 
-    async def set_role(self, username: str, role: Role | str) -> None:
+    async def set_role(
+        self, username: str, role: Role | str, *, allowed_permissions: set[str] | None = None
+    ) -> None:
         row = self._services.user_repo.get_by_username(username)
         if row is None:
             raise MossworkError(ErrorCode.NOT_FOUND, "user not found")
         role_id = str(role)
-        assign_user_role(self._services.user_repo, row.id, role_id)
+        assign_user_role(
+            self._services.user_repo, row.id, role_id, allowed_permissions=allowed_permissions
+        )
         async with self._lock:
             if username in self._users:
                 self.get_by_id(row.id)

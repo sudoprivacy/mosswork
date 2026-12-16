@@ -2,8 +2,6 @@ import { useEffect, useLayoutEffect, useRef } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { mossworkThreadsApi } from "../../../api/modules/mossworkThreads";
 import { mossworkAgentsApi } from "../../../api/modules/mossworkAgents";
-import { useCurrentUser } from "../../../hooks/useCurrentUser";
-import { isExternalEventUser } from "../../../utils/permissions";
 import * as chatStore from "./chatStore";
 import {
   pickPreferredSession,
@@ -47,7 +45,6 @@ export function useChatNavigation({
   refreshAgents,
 }: UseChatNavigationParams) {
   const pageVisible = useConversationPageVisible();
-  const eventAccount = isExternalEventUser(useCurrentUser());
   const navigate = useNavigate();
   const location = useLocation();
   // One-shot blank-chat intent from minimal nav "+" on non-chat routes.
@@ -85,14 +82,14 @@ export function useChatNavigation({
       markedAgentReadRef.current = null;
       return;
     }
-    if (!resolvedAgentId || eventAccount) return;
+    if (!resolvedAgentId) return;
     if (markedAgentReadRef.current === resolvedAgentId) return;
     markedAgentReadRef.current = resolvedAgentId;
     void mossworkAgentsApi
       .markRead(resolvedAgentId)
       .then(() => refreshAgents({ silent: true }))
       .catch(() => {});
-  }, [resolvedAgentId, refreshAgents, pageVisible, eventAccount]);
+  }, [resolvedAgentId, refreshAgents, pageVisible]);
 
   useEffect(() => {
     if (!pageVisible) return;
@@ -184,9 +181,7 @@ export function useChatNavigation({
     if (sessions.length > 0) {
       const preferred = pickPreferredSession(sessions);
       if (preferred) {
-        if (!eventAccount) {
-          void mossworkThreadsApi.rebind(agent, preferred.id).catch(() => {});
-        }
+        void mossworkThreadsApi.rebind(agent, preferred.id).catch(() => {});
         navigate(`/chat/${agent}/${preferred.id}`, { replace: true });
       }
     } else if (!routeAgentId) {
@@ -201,7 +196,6 @@ export function useChatNavigation({
     navigate,
     prefillInputRef,
     pageVisible,
-    eventAccount,
   ]);
 
   const ensureThreadAttemptRef = useRef<string | null>(null);
@@ -237,11 +231,9 @@ export function useChatNavigation({
       if (result !== "missing") return;
       const preferred = pickPreferredSession(sessions);
       if (preferred) {
-        if (!eventAccount) {
-          void mossworkThreadsApi
-            .rebind(resolvedAgentId, preferred.id)
-            .catch(() => {});
-        }
+        void mossworkThreadsApi
+          .rebind(resolvedAgentId, preferred.id)
+          .catch(() => {});
         navigate(`/chat/${resolvedAgentId}/${preferred.id}`, { replace: true });
       } else {
         navigate(`/chat/${resolvedAgentId}`, { replace: true });
@@ -261,7 +253,6 @@ export function useChatNavigation({
     navigate,
     ensureThreadInList,
     pageVisible,
-    eventAccount,
   ]);
 
   const resetNavForAgentSwitch = () => {

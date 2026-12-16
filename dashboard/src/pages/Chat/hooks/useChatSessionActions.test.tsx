@@ -93,7 +93,7 @@ describe("navigateToAgent", () => {
     expect(getSnapshot(THREAD).messages).toHaveLength(1);
   });
 
-  it("selects another session for an event account without rebinding", () => {
+  it("selects another session for an event account and rebinds it", () => {
     const user = {
       id: 7,
       username: "guest",
@@ -129,6 +129,6 @@ describe("navigateToAgent", () => {
       result.current.handleSelectSession("thr_other");
     });
     expect(navigateMock).toHaveBeenCalledWith("/chat/agent-a/thr_other");
-    expect(mossworkThreadsApi.rebind).not.toHaveBeenCalled();
+    expect(mossworkThreadsApi.rebind).toHaveBeenCalledWith("agent-a", "thr_other");
   });
 });

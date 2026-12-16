@@ -16,7 +16,7 @@ from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field, model_validator
 
 from octop.api.common.public_base import resolve_public_base
-from octop.api.deps import current_user, get_server, require_permission
+from octop.api.deps import get_server, require_permission
 from octop.i18n import tr
 from octop.infra.auth.sso.redirect_after import sanitize_redirect_after
 from octop.infra.connectors.builder import (
@@ -550,7 +550,7 @@ def _is_public_http_uri(uri: str) -> bool:
 @router.get("/connectors/catalog", summary="Connector catalog")
 async def get_catalog(
     request: Request,
-    user: Any = Depends(current_user),
+    user: Any = Depends(require_permission("connectors")),
     server: Any = Depends(get_server),
 ) -> list[dict[str, Any]]:
     """List supported connector kinds and whether OAuth is configured for each."""
@@ -573,7 +573,7 @@ async def get_catalog(
 
 @router.get("/connectors/weknora/detect-local", summary="Detect local WeKnora")
 async def detect_weknora_on_mosswork_host(
-    user: Any = Depends(current_user),
+    user: Any = Depends(require_permission("connectors")),
 ) -> dict[str, Any]:
     """Check WeKnora's fixed default loopback health endpoint (no persistence)."""
     del user
@@ -582,7 +582,7 @@ async def detect_weknora_on_mosswork_host(
 
 @router.get("/connector-instances", summary="List connector instances")
 async def list_instances(
-    user: Any = Depends(current_user),
+    user: Any = Depends(require_permission("connectors")),
     server: Any = Depends(get_server),
 ) -> list[dict[str, Any]]:
     """List the current user's connected accounts (custom MCP expanded per server)."""
@@ -604,9 +604,8 @@ async def list_instances(
 )
 async def migrate_connector_credential(
     instance_id: str,
-    user: Any = Depends(current_user),
+    user: Any = Depends(require_permission("connectors")),
     server: Any = Depends(get_server),
-    _: Any = Depends(require_permission("connectors")),
 ) -> dict[str, Any]:
     """Explicit, idempotent, auditable E-pathway migration (plan §10).
 
@@ -656,7 +655,7 @@ async def migrate_connector_credential(
 
 @router.get("/connectors/custom-mcp", summary="Get custom MCP servers")
 async def get_custom_mcp(
-    user: Any = Depends(current_user),
+    user: Any = Depends(require_permission("connectors")),
     server: Any = Depends(get_server),
 ) -> dict[str, Any]:
     """Return the user's custom MCP server map (langchain-mcp-adapters shape)."""
@@ -667,7 +666,7 @@ async def get_custom_mcp(
 @router.put("/connectors/custom-mcp", summary="Save custom MCP servers")
 async def put_custom_mcp(
     body: CustomMcpPutBody,
-    user: Any = Depends(current_user),
+    user: Any = Depends(require_permission("connectors")),
     server: Any = Depends(get_server),
 ) -> dict[str, Any]:
     """Replace the user's custom MCP servers document and reload agents."""
@@ -703,7 +702,7 @@ async def put_custom_mcp(
 async def patch_custom_mcp_server(
     server_name: str,
     body: CustomMcpServerPatchBody,
-    user: Any = Depends(current_user),
+    user: Any = Depends(require_permission("connectors")),
     server: Any = Depends(get_server),
 ) -> dict[str, Any]:
     """Update ``enabled`` and/or ``default_open`` for one custom MCP server."""
@@ -731,7 +730,7 @@ async def patch_custom_mcp_server(
 @router.post("/connectors/custom-mcp/test", summary="Probe a custom MCP server")
 async def test_custom_mcp(
     body: CustomMcpTestBody,
-    user: Any = Depends(current_user),
+    user: Any = Depends(require_permission("connectors")),
     server: Any = Depends(get_server),
 ) -> dict[str, Any]:
     """Probe connectivity for one custom MCP server (saved name or inline spec)."""
@@ -776,7 +775,7 @@ async def test_custom_mcp(
 @router.get("/connector-instances/{instance_id}", summary="Get connector instance")
 async def get_instance(
     instance_id: str,
-    user: Any = Depends(current_user),
+    user: Any = Depends(require_permission("connectors")),
     server: Any = Depends(get_server),
 ) -> dict[str, Any]:
     """Return one connector instance with config and a redacted credentials preview."""
@@ -811,7 +810,7 @@ async def get_instance(
 @router.post("/connector-instances", status_code=201, summary="Create connector instance")
 async def create_instance(
     body: CreateInstanceBody,
-    user: Any = Depends(current_user),
+    user: Any = Depends(require_permission("connectors")),
     server: Any = Depends(get_server),
 ) -> dict[str, Any]:
     """Connect a third-party account as a new named instance."""
@@ -890,7 +889,7 @@ async def create_instance(
 async def patch_instance(
     instance_id: str,
     body: PatchInstanceBody,
-    user: Any = Depends(current_user),
+    user: Any = Depends(require_permission("connectors")),
     server: Any = Depends(get_server),
 ) -> dict[str, Any]:
     """Edit a connector instance without replacing its identity."""
@@ -1026,7 +1025,7 @@ async def patch_instance(
 async def delete_instance(
     instance_id: str,
     request: Request,
-    user: Any = Depends(current_user),
+    user: Any = Depends(require_permission("connectors")),
     server: Any = Depends(get_server),
 ) -> None:
     """Disconnect and delete stored credentials for a connector instance."""
@@ -1103,7 +1102,7 @@ async def delete_instance(
 async def test_instance(
     instance_id: str,
     request: Request,
-    user: Any = Depends(current_user),
+    user: Any = Depends(require_permission("connectors")),
     server: Any = Depends(get_server),
 ) -> dict[str, Any]:
     """Probe the connector with stored credentials and return success or error details."""
@@ -1152,7 +1151,7 @@ async def test_instance(
 async def test_credentials(
     body: TestCredentialsBody,
     request: Request,
-    user: Any = Depends(current_user),
+    user: Any = Depends(require_permission("connectors")),
     server: Any = Depends(get_server),
 ) -> dict[str, Any]:
     """Validate credentials before creating an instance (no persistence)."""
@@ -1194,7 +1193,7 @@ async def test_credentials(
 )
 async def connector_cli_status(
     kind: str,
-    user: Any = Depends(current_user),
+    user: Any = Depends(require_permission("connectors")),
 ) -> dict[str, Any]:
     """Report whether the host binary is on PATH (no side effects)."""
     del user
@@ -1236,7 +1235,7 @@ async def connector_install_cli(
 )
 async def feishu_cli_user_auth_start(
     body: FeishuUserAuthStartBody,
-    user: Any = Depends(current_user),
+    user: Any = Depends(require_permission("connectors")),
     server: Any = Depends(get_server),
 ) -> dict[str, Any]:
     """Begin OAuth device-code login (no local HTTPS callback required)."""
@@ -1263,7 +1262,7 @@ async def feishu_cli_user_auth_start(
 )
 async def feishu_cli_user_auth_complete(
     body: FeishuUserAuthCompleteBody,
-    user: Any = Depends(current_user),
+    user: Any = Depends(require_permission("connectors")),
     server: Any = Depends(get_server),
 ) -> dict[str, Any]:
     """Finish device-code login and switch default identity to user."""
@@ -1298,7 +1297,7 @@ class FeishuUserAuthInstanceCompleteBody(BaseModel):
 async def agently_auth_start(
     instance_id: str,
     request: Request,
-    user: Any = Depends(current_user),
+    user: Any = Depends(require_permission("connectors")),
     server: Any = Depends(get_server),
 ) -> AgentlyAuthResponse:
     result = await _connector_service(server).agently_auth_for_instance(
@@ -1316,7 +1315,7 @@ async def agently_auth_start(
 async def agently_auth_status(
     instance_id: str,
     request: Request,
-    user: Any = Depends(current_user),
+    user: Any = Depends(require_permission("connectors")),
     server: Any = Depends(get_server),
 ) -> AgentlyAuthResponse:
     result = await _connector_service(server).agently_auth_for_instance(
@@ -1337,7 +1336,7 @@ async def agently_auth_status(
 async def agently_auth_logout(
     instance_id: str,
     request: Request,
-    user: Any = Depends(current_user),
+    user: Any = Depends(require_permission("connectors")),
     server: Any = Depends(get_server),
 ) -> AgentlyAuthResponse:
     result = await _connector_service(server).agently_auth_for_instance(
@@ -1357,7 +1356,7 @@ async def agently_auth_logout(
 async def agently_auth_refresh(
     instance_id: str,
     request: Request,
-    user: Any = Depends(current_user),
+    user: Any = Depends(require_permission("connectors")),
     server: Any = Depends(get_server),
 ) -> AgentlyAuthResponse:
     result = await _connector_service(server).agently_auth_for_instance(
@@ -1372,7 +1371,7 @@ async def agently_auth_refresh(
 )
 async def feishu_cli_user_auth_start_instance(
     instance_id: str,
-    user: Any = Depends(current_user),
+    user: Any = Depends(require_permission("connectors")),
     server: Any = Depends(get_server),
 ) -> dict[str, Any]:
     """Same as start, but App Secret is read from the stored instance."""
@@ -1394,7 +1393,7 @@ async def feishu_cli_user_auth_start_instance(
 async def feishu_cli_user_auth_complete_instance(
     instance_id: str,
     body: FeishuUserAuthInstanceCompleteBody,
-    user: Any = Depends(current_user),
+    user: Any = Depends(require_permission("connectors")),
     server: Any = Depends(get_server),
 ) -> dict[str, Any]:
     svc = _connector_service(server)
@@ -1418,7 +1417,7 @@ async def feishu_cli_user_auth_complete_instance(
 @router.post("/connector-instances/{instance_id}/refresh", summary="Refresh OAuth tokens")
 async def refresh_instance(
     instance_id: str,
-    user: Any = Depends(current_user),
+    user: Any = Depends(require_permission("connectors")),
     server: Any = Depends(get_server),
 ) -> dict[str, Any]:
     """Refresh expiring OAuth tokens for a connector instance."""
@@ -1439,7 +1438,7 @@ async def refresh_instance(
 async def auth_info(
     kind: str,
     request: Request,
-    user: Any = Depends(current_user),
+    user: Any = Depends(require_permission("connectors")),
     server: Any = Depends(get_server),
 ) -> dict[str, str | None]:
     """Return auth flow metadata (OAuth URLs, required fields) for a connector kind."""
@@ -1455,7 +1454,7 @@ async def auth_info(
 @router.get("/connectors/auth/{kind}/authorize-url", summary="OAuth authorize URL")
 async def auth_authorize_url(
     kind: str,
-    user: Any = Depends(current_user),
+    user: Any = Depends(require_permission("connectors")),
     server: Any = Depends(get_server),
 ) -> dict[str, str | None]:
     """Build the provider authorization URL for manual or embedded OAuth."""
@@ -1470,7 +1469,7 @@ async def auth_authorize_url(
 async def auth_exchange_code(
     kind: str,
     body: ExchangeAuthCodeBody,
-    user: Any = Depends(current_user),
+    user: Any = Depends(require_permission("connectors")),
     server: Any = Depends(get_server),
 ) -> dict[str, Any]:
     """Exchange a pasted authorization code for connector credentials (device/OOB flow)."""
@@ -1501,7 +1500,7 @@ async def auth_exchange_code(
 async def oauth_start_unified(
     body: OAuthStartBody,
     request: Request,
-    user: Any = Depends(current_user),
+    user: Any = Depends(require_permission("connectors")),
     server: Any = Depends(get_server),
 ) -> dict[str, Any]:
     """Begin browser OAuth for a catalog connector or custom MCP server."""
@@ -1521,7 +1520,7 @@ async def oauth_start_legacy(
     kind: str,
     body: OAuthStartLegacyBody,
     request: Request,
-    user: Any = Depends(current_user),
+    user: Any = Depends(require_permission("connectors")),
     server: Any = Depends(get_server),
 ) -> dict[str, Any]:
     """Legacy catalog-only alias for :func:`oauth_start_unified`."""
@@ -1679,7 +1678,7 @@ async def oauth_callback(
 @router.get("/connectors/oauth/pending/{state_id}", summary="Poll OAuth result")
 async def oauth_pending(
     state_id: str,
-    user: Any = Depends(current_user),
+    user: Any = Depends(require_permission("connectors")),
     server: Any = Depends(get_server),
 ) -> dict[str, Any]:
     """Poll after OAuth redirect until credentials are ready for instance creation."""

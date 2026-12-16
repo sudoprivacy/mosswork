@@ -68,9 +68,10 @@ async def chat_attachment_scope(
 async def check_attachment_read(
     server: Any, user: Any, agent_id: str, path: str, as_user: int | None
 ) -> None:
-    restricted = getattr(user, "role", "") == "external_event_user" or getattr(
-        user, "promo_registered", False
-    )
+    restricted = (
+        getattr(user, "role", "") == "external_event_user"
+        or getattr(user, "promo_registered", False)
+    ) and "terminal" not in (getattr(user, "permissions", None) or ())
     if not restricted and not path.startswith("inbound/"):
         return
     shared_owner = await chat_attachment_scope(server, user, agent_id, as_user)

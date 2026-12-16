@@ -1,3 +1,5 @@
+import { useCurrentUser } from "../../../hooks/useCurrentUser";
+import { navAllowed } from "../../../utils/permissions";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useNavigate } from "react-router-dom";
@@ -205,6 +207,7 @@ export default function ChatInputActionsRow({
   onCancel,
   onSubmit,
 }: ChatInputActionsRowProps) {
+  const canManageModels = navAllowed(useCurrentUser(), "models");
   const { t } = useTranslation();
   const navigate = useNavigate();
   const remoteManaged = Boolean(agentId?.startsWith("bridge:"));
@@ -527,7 +530,7 @@ export default function ChatInputActionsRow({
               );
             })}
           </div>
-          {!eventAccount && (
+          {canManageModels && (
             <>
               <div className={styles.modelMenuDivider} />
               <button

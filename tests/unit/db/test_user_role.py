@@ -41,7 +41,7 @@ def test_seeded_roles_leave_existing_users_unchanged(tmp_path: Path) -> None:
     event = roles.get("external_event_user")
     assert event is not None
     assert event.user_role_name == "活动用户"
-    assert event.permissions == []
+    assert event.permissions == user.permissions
     published = public_role(event)
     assert published["deletable"] is False
     assert published["immutable"] is False

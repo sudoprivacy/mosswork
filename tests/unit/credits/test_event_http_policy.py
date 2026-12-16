@@ -1,4 +1,4 @@
-"""Agent-session writes stay outside the external event HTTP allowlist."""
+"""Role-neutral agent endpoints reach the route's own authorization checks."""
 
 from __future__ import annotations
 
@@ -7,9 +7,9 @@ from octop.infra.credits.guards import external_event_http_denied
 _ROLE = "external_event_user"
 
 
-def test_event_user_cannot_mark_agent_read_or_rebind_session() -> None:
-    assert external_event_http_denied(_ROLE, "/api/agents/agt_1/read", "POST")
-    assert external_event_http_denied(_ROLE, "/api/agents/agt_1/session", "PATCH")
+def test_event_user_can_mark_own_agent_read_and_rebind_session() -> None:
+    assert not external_event_http_denied(_ROLE, "/api/agents/agt_1/read", "POST")
+    assert not external_event_http_denied(_ROLE, "/api/agents/agt_1/session", "PATCH")
 
 
 def test_event_user_chat_and_own_thread_routes_stay_open() -> None:

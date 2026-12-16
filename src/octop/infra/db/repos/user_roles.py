@@ -303,10 +303,8 @@ class UserRoleRepo:
                     permissions=locked.permissions if permissions is None else permissions,
                     policies=locked.policies if policies is None else policies,
                 )
-                if not after.can_grant_on_claim(grantable_permissions) and (
-                    locked.is_event_role
-                    or locked.promo_managed
-                    or any(self.promo_references(conn, user_role_id).values())
+                if require_current_grantable and not after.can_grant_on_claim(
+                    grantable_permissions
                 ):
                     raise InvalidPromoRole
                 conn.execute(

@@ -10,6 +10,7 @@ import httpx
 import pytest
 
 from octop.infra.server import MossworkServer
+from octop.infra.users.permissions import BASELINE_PERMISSIONS
 from tests.support.app import mosswork_client
 from tests.support.auth import (
     TEST_PASSWORD,
@@ -41,14 +42,12 @@ async def test_external_event_user_cannot_open_server_admin_paths(
     guest = await auth_header(client, username="event-guest", password=TEST_PASSWORD)
     for path in (
         "/api/filesystem/defaults",
-        "/api/cron/jobs",
-        "/api/connectors",
-        "/api/workspace",
+        "/api/browser/env-status",
+        "/api/desktop/status",
         "/api/admin/promos/campaigns",
     ):
         response = await client.get(path, headers=guest)
         assert response.status_code == 403, path
-        assert response.json()["error"]["details"]["reason"] == "server_tool_denied"
     chat = await client.get("/api/agents", headers=guest)
     assert chat.status_code != 403
 
@@ -80,7 +79,7 @@ async def _exercise_campaign_flow(client, server, admin, monkeypatch, primary_ro
         client,
         admin,
         username="campaign_operator",
-        permissions=["promo_campaigns", "promo_roles", "credentials"],
+        permissions=["promo_campaigns", "promo_roles", *sorted(BASELINE_PERMISSIONS)],
     )
     roles = "/api/users/roles"
     for role in ("alpha", "beta"):
@@ -94,7 +93,7 @@ async def _exercise_campaign_flow(client, server, admin, monkeypatch, primary_ro
     ).status_code == 403
     base = "/api/admin/promos"
     choices = (await client.get(base + "/grant-roles", headers=ops)).json()
-    assert {r["value"] for r in choices} == {"external_event_user", "alpha", "beta"}
+    assert {r["value"] for r in choices} == {"external_event_user", "user", "alpha", "beta"}
     created = await client.post(
         base + "/campaigns",
         headers=ops,
@@ -203,9 +202,12 @@ async def _exercise_campaign_flow(client, server, admin, monkeypatch, primary_ro
         if later:
             assert (await client.get("/api/credentials", headers=later)).status_code == expected
     assert (await client.get("/api/filesystem/defaults", headers=alice)).status_code == 403
-    assert (
+    (
         await client.patch(role_url, headers=admin, json={"permissions": ["users"]})
-    ).status_code == 400
+    ).raise_for_status()
+    assert (await client.get("/api/users/page", headers=alice)).status_code == 200
+    (await client.patch(role_url, headers=admin, json={"permissions": []})).raise_for_status()
+    assert (await client.get("/api/users/page", headers=alice)).status_code == 403
     rows = (await client.get(path + "/vouchers", headers=ops)).json()["items"]
     assert {(r["user_name"], r["user_phone"]) for r in rows} == {
         ("Alice", "13800001001"),
@@ -225,6 +227,10 @@ async def _exercise_campaign_flow(client, server, admin, monkeypatch, primary_ro
     assert grant["expires_at"] == issued["created_at"] + 7 * 86400
     agent_list = (await client.get("/api/agents", headers=alice)).json()
     agent_path = "/api/agents/" + agent_list[0]["agent_id"]
+
+    for resource in ("tool-settings", "subagents"):
+        (await client.get(f"{agent_path}/{resource}", headers=alice)).raise_for_status()
+        assert (await client.get(f"{agent_path}/{resource}", headers=bob)).status_code == 403
 
     for name, data, media in (
         ("note.txt", b"hello", "text/plain"),
@@ -268,7 +274,18 @@ async def _exercise_campaign_flow(client, server, admin, monkeypatch, primary_ro
     (
         await client.patch(f"/api/users/{uid}", headers=admin, json={"role": "beta"})
     ).raise_for_status()
+    (
+        await client.patch(
+            roles + "/beta",
+            headers=admin,
+            json={"permissions": ["skill_packages", "monitoring_view"]},
+        )
+    ).raise_for_status()
+    (
+        await client.patch(f"/api/users/{uid}", headers=admin, json={"role": "beta"})
+    ).raise_for_status()
     switched = (await client.get("/api/auth/me", headers=alice)).json()
+    assert "monitoring_view" in switched["permissions"]
     assert switched["promo_registered"] and switched["role"] == "beta"
     assert (await client.get(agent_path + "/skill-packages", headers=alice)).status_code == 200
     assert (await client.get("/api/connector-instances", headers=alice)).status_code == 403
@@ -343,4 +360,12 @@ async def test_event_chat_and_personalization_in_browser(tmp_mosswork_home, monk
             ) as response:
                 await packages.click(timeout=10000)
             assert (await response.value).status == 200
+            for tab, resource in (("tools", "tool-settings"), ("subagents", "subagents")):
+                async with page.expect_response(
+                    lambda r, endpoint=f"/agents/{aid}/{resource}": r.url.split("?")[0].endswith(
+                        endpoint
+                    )
+                ) as load:
+                    await page.goto(f"{origin}/personalization/{tab}")
+                assert (await load.value).status == 200
             await browser.close()

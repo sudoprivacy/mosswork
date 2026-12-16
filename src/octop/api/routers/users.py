@@ -715,7 +715,11 @@ async def patch_user(
         _require_admin_to_grant_admin(actor, role_id)
         if body.permissions is None:
             _assert_can_assign(actor, template_perms, previous=list(row.permissions or []))
-        await server.user_manager.set_role(row.username, role_id)
+        await server.user_manager.set_role(
+            row.username,
+            role_id,
+            allowed_permissions=None if actor.is_admin else set(actor.permissions),
+        )
         if "role_name" not in body.model_fields_set:
             server.services.user_repo.set_role_name(user_id, template_name)
         if body.permissions is None and not inherits_permissions:

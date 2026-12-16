@@ -480,14 +480,14 @@ describe("useChatNavigation event account", () => {
     );
   }
 
-  it("opens the preferred thread without agent read or session rebind", async () => {
+  it("opens the preferred thread and updates the user session", async () => {
     openChat();
     await waitFor(() => {
       expect(navigateMock).toHaveBeenCalledWith("/chat/agent-a/thr_ok", {
         replace: true,
       });
     });
-    expect(rebindMock).not.toHaveBeenCalled();
-    expect(markReadMock).not.toHaveBeenCalled();
+    expect(rebindMock).toHaveBeenCalledWith("agent-a", "thr_ok");
+    expect(markReadMock).toHaveBeenCalledWith("agent-a");
   });
 });

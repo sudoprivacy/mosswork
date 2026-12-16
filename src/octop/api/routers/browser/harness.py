@@ -13,7 +13,7 @@ from ai_dev_browser.remote.control import ControlError
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel, Field
 
-from octop.api.deps import current_user, get_server
+from octop.api.deps import get_server, require_permission
 from octop.infra.browser.control import profile_control
 from octop.infra.errors import ErrorCode, MossworkError
 from octop.infra.utils.browser_media import user_browser_profile
@@ -339,7 +339,7 @@ async def harness_sessions_payload(
     response_model=HarnessSessionsResponse,
 )
 async def list_harness_sessions(
-    user: Any = Depends(current_user),
+    user: Any = Depends(require_permission("browser")),
     server: Any = Depends(get_server),
 ) -> dict[str, Any]:
     """List the current user's live moss-browser profile."""
@@ -359,7 +359,7 @@ async def list_harness_sessions(
 async def handoff(
     session_id: str,
     body: HandoffBody,
-    user: Any = Depends(current_user),
+    user: Any = Depends(require_permission("browser")),
     server: Any = Depends(get_server),
 ) -> dict[str, Any]:
     """Switch control of a browser session between the agent and the user.
@@ -417,7 +417,7 @@ async def handoff(
     response_model=BrowserShutdownResponse,
 )
 async def shutdown_browser(
-    user: Any = Depends(current_user),
+    user: Any = Depends(require_permission("browser")),
     server: Any = Depends(get_server),
 ) -> dict[str, Any]:
     """Terminate the current user's mosswork-managed Chrome. Cookies stay on disk."""
