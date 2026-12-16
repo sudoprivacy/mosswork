@@ -1,8 +1,9 @@
 import { useEffect, useState } from "react";
 import type { PluggableList } from "unified";
+import { remarkLatexDelimiters } from "./remarkLatexDelimiters";
 
 const MATH_PATTERN =
-  /\$\$[\s\S]+?\$\$|\\\[[\s\S]+?\\\]|\\\([\s\S]+?\\\)|(?:^|[^\w$\\])\$[^\n$]+\$(?:$|[^\w$])/m;
+  /\$\$[\s\S]+?\$\$|\$[^$\r\n]+\$|\\\[[\s\S]+?\\\]|\\\([\s\S]+?\\\)/;
 
 export function contentHasMath(content: string): boolean {
   return MATH_PATTERN.test(content);
@@ -39,7 +40,7 @@ function loadMathPlugins(): Promise<MathPlugins> {
     ]).then(([remarkMath, rehypeKatex]) => {
       ensureKatexCss();
       cachedMathPlugins = {
-        remarkPlugins: [remarkMath.default],
+        remarkPlugins: [remarkMath.default, remarkLatexDelimiters],
         rehypePlugins: [rehypeKatex.default],
       };
       return cachedMathPlugins;
