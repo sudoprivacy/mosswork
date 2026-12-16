@@ -146,7 +146,6 @@ function ChatPageInner() {
   usePluginToolUis({
     agentId: routeAgentId ?? null,
     threadId: threadId ?? null,
-    enabled: !eventAccount,
   });
   const isMobile = useIsMobile();
   const hitlEnabled = useHitlEnabled();
@@ -280,13 +279,10 @@ function ChatPageInner() {
     visible: memoryMaintVisible,
     blocking: memoryMaintBlocking,
     connectionLost: memoryMaintConnectionLost,
-  } = useMemoryMaintenance(
-    resolvedAgentId,
-    agentChatReady && !noAgents && !eventAccount,
-  );
+  } = useMemoryMaintenance(resolvedAgentId, agentChatReady && !noAgents);
   const historyMigration = useHistoryMigration(
     resolvedAgentId,
-    agentChatReady && !noAgents && !sharedExpertViewer && !eventAccount,
+    agentChatReady && !noAgents && !sharedExpertViewer,
   );
 
   useEffect(() => {
@@ -303,7 +299,6 @@ function ChatPageInner() {
   );
   const chatSubagents = useChatSubagents(
     chatSkillCatalogAgentId(resolvedAgentId, agentChatReady, agentsLoading),
-    !eventAccount,
   );
   const [trajectoryDrawerOpen, setTrajectoryDrawerOpen] = useState(false);
   const [turnRailVisible, setTurnRailVisible] = useState(false);
@@ -1480,9 +1475,7 @@ function ChatPageInner() {
       onSelectSession={(sessionId, agentId) => {
         setActiveAgent(agentId);
         if (agentId && agentId !== resolvedAgentId) {
-          if (!eventAccount) {
-            void mossworkThreadsApi.rebind(agentId, sessionId).catch(() => {});
-          }
+          void mossworkThreadsApi.rebind(agentId, sessionId).catch(() => {});
           navigate(`/chat/${agentId}/${sessionId}`);
           if (isMobile) setSidebarOpen(false);
           return;

@@ -135,7 +135,7 @@ def test_external_chat_routes_exclude_company_execution_and_polish():
         "/api/agents/a/chat/polish",
         "/api/agents/a/threads/t/workspace",
         "/api/agents/a/settings/chat",
-        "/api/browser/sessions",
+        "/api/voice/tts",
     ):
         assert external_event_http_denied("external_event_user", path, "POST")
         assert not external_event_http_denied("user", path, "POST")

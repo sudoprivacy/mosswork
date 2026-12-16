@@ -80,11 +80,16 @@ def test_builtin_event_role_permissions_persist_and_sync_existing_members(wallet
         UserRoleRepo,
         parse_string_list,
     )
-    from octop.infra.users.permissions import EVENT_ROLE_PERMISSION_KEYS
+    from octop.infra.users.permissions import BASELINE_PERMISSIONS
 
     db, uid = wallet
     roles = UserRoleRepo(db)
     users = UserRepo(db)
+    assert (
+        roles.get("user").permissions
+        == roles.get(EXTERNAL_EVENT_USER_ROLE_ID).permissions
+        == sorted(BASELINE_PERMISSIONS)
+    )
     keys = ["knowledge_bases", "messaging"]
     with db.transaction() as conn:
         conn.execute(
@@ -96,7 +101,6 @@ def test_builtin_event_role_permissions_persist_and_sync_existing_members(wallet
         roles.update(
             EXTERNAL_EVENT_USER_ROLE_ID,
             permissions=permissions,
-            grantable_permissions=EVENT_ROLE_PERMISSION_KEYS,
         )
         run_migrations(db)
         role = roles.get(EXTERNAL_EVENT_USER_ROLE_ID)

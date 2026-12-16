@@ -27,7 +27,6 @@ from octop.infra.users.identity import User
 from octop.infra.users.permissions import (
     ALL_PERMISSION_KEYS,
     CAMPAIGN_PERMISSION_KEYS,
-    EVENT_ROLE_PERMISSION_KEYS,
     validate_permission_keys,
 )
 from octop.infra.users.resource_policy import (
@@ -83,10 +82,10 @@ def _repo(server: Any) -> UserRoleRepo:
     return UserRoleRepo(server.services.db)
 
 
-def _public(server: Any, row: UserRoleRow) -> dict[str, Any]:
+def _public(server: Any, row: UserRoleRow, actor: User | None = None) -> dict[str, Any]:
     from octop.infra.users.profile_avatar import profile_avatar_url
 
-    return public_role(
+    result = public_role(
         row,
         avatar_url=profile_avatar_url(
             server.services.paths.role_avatars_dir,
@@ -94,6 +93,12 @@ def _public(server: Any, row: UserRoleRow) -> dict[str, Any]:
             f"/api/users/roles/{row.user_role_id}/avatar",
         ),
     )
+
+    if row.is_event_role and actor is not None and _delegated(actor):
+        result["editable_permission_keys"] = sorted(
+            CAMPAIGN_PERMISSION_KEYS.intersection(actor.permissions)
+        )
+    return result
 
 
 _ROLE_ID_RE = re.compile(r"^[A-Za-z_]+$")
@@ -204,9 +209,7 @@ def public_role(row: UserRoleRow, *, avatar_url: str | None = None) -> dict[str,
         "policies": policies,
         "deletable": row.user_role_id not in BUILTIN_USER_ROLE_IDS,
         "immutable": row.is_admin,
-        "editable_permission_keys": sorted(EVENT_ROLE_PERMISSION_KEYS)
-        if row.is_event_role
-        else None,
+        "editable_permission_keys": sorted(ALL_PERMISSION_KEYS) if row.is_event_role else None,
         "can_grant_on_claim": row.can_grant_on_claim(CAMPAIGN_PERMISSION_KEYS),
         "workspace_root_dir": workspace_root_dir,
         "token_quota": token_quota,
@@ -241,7 +244,7 @@ def _can_manage_role(actor: User, role: UserRoleRow) -> bool:
 
 def list_role_templates(server: Any, actor: User | None = None) -> list[dict[str, Any]]:
     return [
-        _public(server, row)
+        _public(server, row, actor)
         for row in _repo(server).list_all()
         if actor is None or _can_manage_role(actor, row)
     ]
@@ -281,7 +284,7 @@ async def create_user_role(
         action="user_role.create",
         target=row.user_role_name,
     )
-    return _public(server, row)
+    return _public(server, row, actor)
 
 
 @router.patch(
@@ -302,7 +305,7 @@ async def patch_user_role(
         raise MossworkError.localized(ErrorCode.FORBIDDEN)
     fields = body.model_fields_set
     if not fields:
-        return _public(server, current)
+        return _public(server, current, actor)
     if current.is_admin or (current.is_event_role and fields - {"permissions"}):
         raise MossworkError.localized(ErrorCode.ROLE_IMMUTABLE, status=403)
     name = _clean_name(body.user_role_name) if body.user_role_name is not None else None
@@ -323,7 +326,6 @@ async def patch_user_role(
         except ValueError as exc:
             raise MossworkError(ErrorCode.FORBIDDEN, str(exc), status=400) from exc
         _assert_can_assign(actor, permissions, previous=list(current.permissions or []))
-    grantable = EVENT_ROLE_PERMISSION_KEYS if current.is_event_role else CAMPAIGN_PERMISSION_KEYS
     delegated = _delegated(actor)
     try:
         updated = _repo(server).update(
@@ -333,9 +335,7 @@ async def patch_user_role(
             permissions=permissions,
             policies=_policies_for_write(body),
             avatar_icon=avatar_icon,
-            grantable_permissions=grantable.intersection(actor.permissions)
-            if delegated
-            else grantable,
+            grantable_permissions=CAMPAIGN_PERMISSION_KEYS.intersection(actor.permissions),
             require_current_grantable=delegated,
         )
     except InvalidPromoRole as exc:
@@ -349,7 +349,7 @@ async def patch_user_role(
         action="user_role.update",
         target=updated.user_role_name,
     )
-    return _public(server, updated)
+    return _public(server, updated, actor)
 
 
 @router.delete("/{user_role_id}", status_code=204, summary="Delete a role template")
@@ -411,7 +411,7 @@ async def upload_role_avatar(
         user_role_id,
         await file.read(),
     )
-    return {"avatar_url": _public(server, row)["avatar_url"]}
+    return {"avatar_url": _public(server, row, actor)["avatar_url"]}
 
 
 @router.get("/{user_role_id}/avatar")

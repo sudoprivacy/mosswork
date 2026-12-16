@@ -482,7 +482,11 @@ async def test_catalog_weknora_dify_last(env):
     assert kinds[-2:] == ["weknora", "dify"]
 
 
-async def test_install_cli_forbidden_for_non_admin(env):
+async def test_install_cli_forbidden_for_non_admin(env, monkeypatch):
+    def unexpected_install(_kind):
+        pytest.fail("CLI installation must require the connectors permission")
+
+    monkeypatch.setattr("octop.api.routers.connectors.install_connector_cli", unexpected_install)
     c, _, admin_auth, _ = env
     user_auth = await create_user(c, admin_auth, username="cli_user", permissions=[])
     r = await c.post("/api/connectors/feishu-cli/install-cli", headers=user_auth)

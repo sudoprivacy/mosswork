@@ -112,11 +112,6 @@ export function userCan(
 ): boolean {
   if (!user) return false;
   if (user.role === "admin") return true;
-  if (
-    isExternalEventUser(user) &&
-    ["terminal", "browser", "mobile", "desktop"].includes(key)
-  )
-    return false;
   if (key === "experts" && user.expert_access_mode === "assigned_only")
     return false;
   return (user.permissions ?? []).includes(key);

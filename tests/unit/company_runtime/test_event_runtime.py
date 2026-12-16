@@ -40,7 +40,11 @@ async def test_web_rounds_and_desktop_http_share_admission_and_usage(
                         VALUES ('test/model',1000000,2000000,3000000,4000000,0,1,0,0)""")
     response = await acquire(client)
     assert response["expert"]["local_tools_only"]
-    assert not any(response["expert"]["capabilities"].values())
+    assert {key for key, enabled in response["expert"]["capabilities"].items() if enabled} == {
+        "connectors",
+        "skill_packages",
+        "knowledge_bases",
+    }
     monkeypatch.setenv("MOSSWORK_CREDIT_MAX_CONCURRENT_STREAMS", "2")
     web_db = SqlitePool(db.path)
     web = token_quota.TokenQuotaMiddleware(

@@ -72,20 +72,6 @@ _EVENT_TOOL_MODULES = {
     "company_connector_call": "connectors",
     "load_company_skill": "skill_packages",
 }
-_DENIED_PREFIXES = (
-    "/api/admin",
-    "/api/im",
-    "/api/knowledge",
-    "/api/filesystem",
-    "/api/browser",
-    "/api/desktop",
-    "/api/mobile",
-    "/api/voice",
-    "/api/plugins",
-    "/api/cron",
-    "/api/connectors",
-    "/api/workspace",
-)
 
 
 def max_concurrent_streams() -> int:
@@ -106,7 +92,7 @@ def chat_module_permissions(conn: Any, user_id: int) -> set[str]:
 
     row = conn.execute(
         "SELECT u.role, CASE WHEN u.promo_registered=1 OR u.role=? THEN r.permissions "
-        "ELSE u.permissions END AS permissions FROM users u "
+        "ELSE CAST(u.permissions AS TEXT) END AS permissions FROM users u "
         "LEFT JOIN user_role r ON r.user_role_id=u.role WHERE u.id=? AND u.disabled=0",
         (EXTERNAL_EVENT_ROLE, user_id),
     ).fetchone()
@@ -136,57 +122,23 @@ def external_event_http_denied(
         return False
     parts = path.rstrip("/").split("/")
     module = parts[2] if len(parts) > 2 else ""
-    if module in {"filesystem", "browser", "desktop", "mobile", "workspace", "admin"}:
+    resource = parts[4] if module == "agents" and len(parts) > 4 else ""
+
+    # Direct host access and auxiliary calls without wallet settlement are
+    # separate from the module configuration pages.
+    if module == "voice" and parts[3:] in (["stt"], ["tts"]):
         return True
-    if "/terminal" in path:
+    if resource == "chat" and parts[5:] == ["polish"]:
         return True
-    module_permission = {
-        "cron": "tasks",
-        "connectors": "connectors",
-        "connector-instances": "connectors",
-        "knowledge-bases": "knowledge_bases",
-        "credentials": "credentials",
-        "credential-templates": "credentials",
-        "credential-bindings": "credentials",
-        "channels": "channels",
-        "experts": "experts",
-        "skill-packages": "skill_packages",
-        "resource-market": "resource_market",
-    }.get(module)
-    if module_permission:
-        return module_permission not in permissions
-    if module == "im":
-        return not ({"messaging", "contacts"} & set(permissions))
-    if module == "agents" and parts[4:5] == ["cron"]:
-        return "tasks" not in permissions
-    if path.rstrip("/") == "/api/agents":
-        return method.upper() not in {"GET", "HEAD"}
-    if path.startswith("/api/agents/"):
-        parts = path.rstrip("/").split("/")[4:]
-        if parts == ["upload"]:
-            return method.upper() != "POST"
-        if parts in (["media", "preview"], ["workspace", "download"]):
-            # Both handlers restrict event users to their chat attachments.
-            return method.upper() != "GET"
-        if parts[:1] == ["skills"] and len(parts) <= 2 and method.upper() == "GET":
-            return "skill_packages" not in permissions
-        if parts[:1] == ["skill-packages"]:
-            return "skill_packages" not in permissions
-        if parts[:1] == ["chat"]:
-            return parts[1:] not in ([], ["ws"], ["welcome"], ["hitl", "resume"])
-        if parts[:1] == ["threads"]:
-            if len(parts) <= 2:
-                return False
-            return parts[2] not in {
-                "cancel",
-                "context-usage",
-                "history",
-                "read",
-                "fork",
-                "trajectory",
-            }
-        return True
-    return any(path.startswith(prefix) for prefix in _DENIED_PREFIXES)
+    if module in {"filesystem", "workspace"}:
+        return "storage_backends" not in permissions
+    if resource == "workspace" and parts[5:] != ["download"]:
+        return "terminal" not in permissions
+    if resource == "threads" and parts[6:7] == ["workspace"]:
+        return "terminal" not in permissions
+    if resource in {"settings", "acp"}:
+        return "terminal" not in permissions
+    return False
 
 
 def _tool_names(tools: Any) -> list[str]:
