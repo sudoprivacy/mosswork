@@ -71,6 +71,7 @@ def build_gateway_langchain_tools(
         lc_name = sanitize_plugin_tool_name(f"{mcp_server_name}_{name}", used=used_names)
         out.append(
             StructuredTool.from_function(
+                metadata={"mcp_server": mcp_server_name},
                 func=_tool_fn(entry.kind, name),
                 name=lc_name,
                 description=str(tool_def.get("description") or name),

@@ -14,6 +14,7 @@ import { useTranslation } from "react-i18next";
 import { canonicalIdentityApi } from "../api/modules/canonicalIdentity";
 import {
   AUTH_TOKEN_CHANGED_EVENT,
+  FORBIDDEN_EVENT,
   clearAuthToken,
   getAuthToken,
 } from "../api/request";
@@ -211,6 +212,37 @@ export function StandaloneAuthGuard({ children }: AuthGuardProps) {
       cancelled = true;
     };
   }, [retryKey, identity]);
+
+  useEffect(() => {
+    if (!authed) return;
+    let cancelled = false;
+    let inFlight = false;
+    const refresh = async () => {
+      if (inFlight || document.visibilityState === "hidden") return;
+      inFlight = true;
+      try {
+        const me = await authApi.me();
+        if (!cancelled && tokenSessionIdentity(getAuthToken()) === identity) {
+          setUser((previous) =>
+            JSON.stringify(previous) === JSON.stringify(me) ? previous : me,
+          );
+        }
+      } catch {
+        // The API handles expired sessions. Retry on the next focus.
+      } finally {
+        inFlight = false;
+      }
+    };
+    window.addEventListener("focus", refresh);
+    window.addEventListener(FORBIDDEN_EVENT, refresh);
+    document.addEventListener("visibilitychange", refresh);
+    return () => {
+      cancelled = true;
+      window.removeEventListener("focus", refresh);
+      window.removeEventListener(FORBIDDEN_EVENT, refresh);
+      document.removeEventListener("visibilitychange", refresh);
+    };
+  }, [authed, identity]);
 
   if (offline) {
     return (

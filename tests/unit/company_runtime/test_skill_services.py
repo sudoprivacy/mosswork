@@ -319,3 +319,28 @@ async def test_imported_script_resumes_with_task_scoped_service(bound, tmp_path)
     assert upstream.count_at("/api/header") == 1
     assert upstream.auth_of("/api/header")["x_api_key"] == "e2e-key"
     assert "e2e-key" not in str(final)
+
+
+async def test_event_role_can_load_mounted_skill_until_revoked(bound):
+    instance, client, _, owner, _, _, _ = bound
+    db = instance.services.db
+    with db.transaction() as conn:
+        conn.execute(
+            "UPDATE users SET role='external_event_user',promo_registered=1 WHERE id=?", (owner,)
+        )
+        conn.execute(
+            "UPDATE user_role SET permissions=? WHERE user_role_id='external_event_user'",
+            ('["skill_packages"]',),
+        )
+    expert = (await acquire(client))["expert"]
+    assert expert["local_tools_only"] and expert["capabilities"]["skill_packages"]
+    assert not expert["capabilities"]["connectors"]
+    manifest = next(item for item in expert["skills"] if item["path"] == f"skills/{SLUG}/SKILL.md")
+    path = f"tasks/task1/skills/{manifest['sha256']}"
+    response = await client.http.get(path)
+    assert response.status_code == 200 and response.content
+    with db.transaction() as conn:
+        conn.execute(
+            "UPDATE user_role SET permissions='[]' WHERE user_role_id='external_event_user'"
+        )
+    assert (await client.http.get(path)).status_code == 403

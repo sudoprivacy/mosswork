@@ -8,6 +8,7 @@ from typing import Any, cast
 
 import httpx
 
+from octop.infra.backend.isolation import host_mcp
 from octop.infra.company_runtime.connector_side_effects import (
     CREDENTIAL_CHANGE,
     ToolSideEffect,
@@ -22,6 +23,8 @@ from octop.infra.connectors.custom_mcp import (
 )
 from octop.infra.connectors.gateway.registry import call_gateway_tool, mcp_tools_for_kind
 from octop.infra.connectors.mcp_tool_cache import fingerprint_mcp_spec
+from octop.infra.credits.guards import assert_runtime_capability
+from octop.infra.db.pool import DatabasePool
 from octop.infra.errors import ErrorCode, MossworkError
 from octop.infra.utils.asyncio import offload
 
@@ -33,12 +36,14 @@ class ConnectorBroker:
         self,
         *,
         service: Any,
+        db: DatabasePool | None = None,
         audit_repo: Any,
         credential_dialog: Any = None,
         owner: int | None = None,
         actor: str | None = None,
         cache: dict[str, Any] | None = None,
     ) -> None:
+        self.db = db
         self.service = service
         self.audit_repo = audit_repo
         self.credential_dialog = credential_dialog
@@ -151,6 +156,10 @@ class ConnectorBroker:
     async def _load_remote(
         self, task_id: str, server_name: str, spec: dict[str, Any], *, custom: bool = False
     ) -> tuple[list[dict[str, Any]], str | None]:
+        if host_mcp(spec):
+            if self.db is None:
+                raise MossworkError.localized(ErrorCode.FORBIDDEN)
+            await offload(assert_runtime_capability, self.db, self.owner, "server_tool")
         key = (task_id, self.owner, server_name, fingerprint_mcp_spec(spec))
         tools_cache = self._cache.setdefault("tools", {})
         if key in tools_cache:
