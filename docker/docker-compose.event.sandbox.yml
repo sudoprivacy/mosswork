@@ -1,0 +1,10 @@
+# Add to docker-compose.event.yml after staging the existing workspaces.
+services:
+  mosswork:
+    environment:
+      MOSSWORK_AGENT_ISOLATION: docker
+      MOSSWORK_SANDBOX_IMAGE: ${MOSSWORK_SANDBOX_IMAGE:-${MOSSWORK_IMAGE:-mosswork:latest}}
+      MOSSWORK_SANDBOX_HOST_DATA_DIR: ${MOSSWORK_EVENT_DATA_DIR:?Set an absolute path to the event data directory}
+    volumes:
+      - ${MOSSWORK_EVENT_DATA_DIR:?Set an absolute path to the event data directory}:/data/.mosswork
+      - ${MOSSWORK_DOCKER_SOCKET:-/var/run/docker.sock}:/var/run/docker.sock

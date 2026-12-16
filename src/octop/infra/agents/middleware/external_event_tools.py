@@ -11,13 +11,16 @@ from langgraph.config import get_config
 from moss_harness.skills.catalog import skill_identity_keys
 
 from octop.infra.agents.middleware.token_quota import configurable_user_id
+from octop.infra.backend.isolation import HOST_TOOLS, isolation_enabled
 from octop.infra.credits.guards import (
     chat_module_permissions,
     is_event_tool_allowed,
     is_external_event_user,
+    needs_event_tool_fallback,
 )
 from octop.infra.errors import ErrorCode, MossworkError
 from octop.infra.gateway.media.inbound_store import chat_attachment_filename
+from octop.infra.users.capabilities import TOOL_CAPABILITIES
 from octop.infra.utils.asyncio import offload
 
 
@@ -51,9 +54,14 @@ class ExternalEventToolMiddleware(AgentMiddleware[Any, Any]):
         self._agent = agent
         self._connectors = connectors
 
-    def _policy(self, user_id: int) -> tuple[bool, set[str]]:
+    def _policy(self, user_id: int) -> tuple[bool, bool, set[str]]:
         with self._db.connect() as conn:
-            return is_external_event_user(conn, user_id), chat_module_permissions(conn, user_id)
+            external = is_external_event_user(conn, user_id)
+            return (
+                external,
+                needs_event_tool_fallback(external),
+                chat_module_permissions(conn, user_id),
+            )
 
     def _connector_names(self, user_id: int) -> set[str]:
         cfg = get_config().get("configurable") or {}
@@ -68,14 +76,18 @@ class ExternalEventToolMiddleware(AgentMiddleware[Any, Any]):
 
     @staticmethod
     def _allowed(
-        tool: Any, name: str, restricted: bool, modules: set[str], servers: set[str]
+        tool: Any, name: str, external: bool, restricted: bool, modules: set[str], servers: set[str]
     ) -> bool:
         metadata = getattr(tool, "metadata", None) or {}
         server = metadata.get("custom_mcp_server") or metadata.get("mcp_server")
+        isolated = isolation_enabled()
+        if (isolated or restricted) and (name in HOST_TOOLS or metadata.get("mcp_host")):
+            return False
+        # Web tool handlers call providers directly and do not settle with the wallet.
+        if external and name in TOOL_CAPABILITIES:
+            return False
         if server:
-            return "connectors" in modules and (
-                not restricted or (server in servers and not metadata.get("mcp_host"))
-            )
+            return "connectors" in modules and (not (restricted or isolated) or server in servers)
         if name == "search_knowledge":
             return "knowledge_bases" in modules
         return not restricted or name == "read_file" or is_event_tool_allowed(name)
@@ -117,12 +129,14 @@ class ExternalEventToolMiddleware(AgentMiddleware[Any, Any]):
         name = _tool_name(request)
         if user_id is None or not name:
             return
-        restricted, modules = self._policy(user_id)
+        external, restricted, modules = self._policy(user_id)
         tool = getattr(request, "tool", None)
         servers = (
-            self._connector_names(user_id) if restricted and "connectors" in modules else set()
+            self._connector_names(user_id)
+            if (restricted or isolation_enabled()) and "connectors" in modules
+            else set()
         )
-        if self._allowed(tool, name, restricted, modules, servers) and (
+        if self._allowed(tool, name, external, restricted, modules, servers) and (
             not restricted or name != "read_file" or self._read_allowed(request, user_id, modules)
         ):
             return
@@ -136,16 +150,18 @@ class ExternalEventToolMiddleware(AgentMiddleware[Any, Any]):
         user_id = configurable_user_id() or self._owner
         if user_id is None:
             return request
-        restricted, modules = self._policy(user_id)
+        external, restricted, modules = self._policy(user_id)
         if "skill_packages" not in modules and request.state.get("skills_metadata"):
             request = request.override(state={**request.state, "skills_metadata": []})
         servers = (
-            self._connector_names(user_id) if restricted and "connectors" in modules else set()
+            self._connector_names(user_id)
+            if (restricted or isolation_enabled()) and "connectors" in modules
+            else set()
         )
         allowed = [
             tool
             for tool in request.tools
-            if self._allowed(tool, _catalog_name(tool), restricted, modules, servers)
+            if self._allowed(tool, _catalog_name(tool), external, restricted, modules, servers)
         ]
         return request if len(allowed) == len(request.tools) else request.override(tools=allowed)
 

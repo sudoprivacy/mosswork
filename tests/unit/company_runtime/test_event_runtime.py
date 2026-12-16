@@ -231,6 +231,27 @@ async def test_web_tool_execution_rechecks_event_role_and_selected_resources(com
             await invoke(name, metadata, path)
     assert await invoke("read_file", path=f"inbound/{owner}/note.txt") == "read_file"
 
+    from octop.infra.credits.guards import assert_runtime_capability, event_runtime_policy
+
+    monkeypatch.setenv("MOSSWORK_AGENT_ISOLATION", "docker")
+    for registered in (False, True):
+        with db.transaction() as conn:
+            conn.execute(
+                "UPDATE users SET role='user', promo_registered=?, permissions='[]' WHERE id=?",
+                (int(registered), owner),
+            )
+        assert await invoke("read_file", path="SOUL.md") == "read_file"
+        assert await invoke("write_file", path="USER.md") == "write_file"
+        assert await invoke("execute") == "execute"
+        assert not event_runtime_policy(db, owner, {})[0]
+        assert_runtime_capability(db, owner, "memory")
+        with pytest.raises(MossworkError):
+            await invoke("read_env_file")
+        with pytest.raises(MossworkError):
+            await invoke("mail_lookup", {"mcp_server": "mail", "mcp_host": True})
+        with pytest.raises(MossworkError):
+            assert_runtime_capability(db, owner, "server_tool")
+
 
 async def test_event_connectors_cannot_discover_host_tools(company):
     from octop.infra.company_runtime.connector_broker import ConnectorBroker

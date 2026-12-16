@@ -27,6 +27,18 @@ docker compose --env-file docker/event.env -f docker/docker-compose.event.yml up
 
 `MOSSWORK_PG_USER`、`MOSSWORK_PG_PASSWORD`、`MOSSWORK_PG_DB` 必须显式填写，Compose 不再内置默认口令。应用端口只绑定 `127.0.0.1`。公网流量走 edge（Nginx）或 tunnel（`cloudflared:2026.12.0`）。容器内的 Nginx / cloudflared 属于受信代理：设置 `TRUSTED_PROXY_CIDRS`（事件 Compose 默认包含 Docker 私网网段）后，限流读取 `CF-Connecting-IP`，否则读取最右侧的 `X-Forwarded-For`。
 
+## 为活动账号启用隔离工作区
+
+需要在 Web 使用工作区文件和命令工具时，在测试环境为活动 Compose 叠加 `docker/docker-compose.event.sandbox.yml`。设置 `MOSSWORK_EVENT_DATA_DIR` 为 Docker 主机上的活动数据绝对路径。执行主机需要支持 Docker 内存和 swap 限额，应用容器需要能访问 Docker socket。工作区容器使用独立卷，只挂载该工作区和已配置的只读技能包。
+
+```bash
+docker compose --env-file docker/event.env -f docker/docker-compose.event.yml -f docker/docker-compose.event.sandbox.yml up -d --build
+```
+
+从 named volume 切换前，先备份数据并核对绑定目录里的配置和数据库连接。旧工作区文件不会自动迁移到独立工作区卷。请在测试环境先导出、导入并核对已有工作区文件，再切换正式环境。
+
+启用隔离后，使用同角色、同资源授权的扫码账号和内部账号分别验证 Web 和桌面工具。确认两者都能访问自己的工作区，且普通账号无法访问其他工作区、服务进程凭据或主机终端。缺少沙箱镜像或无法启动沙箱时，服务端工作区工具应失败。未启用隔离时，活动账号继续使用原有的受限工具集。活动额度及按次计费服务继续按原有规则结算。
+
 ## Nginx 与 Cloudflare Tunnel
 
 同一域名承载内置 H5 `/e/:qrToken` 时启用 edge profile。Nginx 把 `/` 反代到 mosswork，并加上 `Referrer-Policy: no-referrer`。

@@ -41,7 +41,7 @@ PostgreSQL 领券、兑换在事务内 `SELECT … FOR UPDATE`。SQLite 单连�
 | --- | --- | --- |
 | 扫码领券与激活 | 同码并发只有一个领取人。本人验证后可找回。默认自动到账，手动活动在用户确认后到账。二维码 ZIP 只包含每份凭证的 PNG | `tests/unit/promos/`、`dashboard/src/pages/EventClaim/index.test.tsx`、`dashboard/src/pages/Login/PhoneLoginTab.test.tsx` |
 | Web 与桌面消费 | 同一用户共享余额。每次模型调用有独立用量和扣款，重放调用只扣一次。低余额、未定价及超并发在调用前阻断 | `tests/unit/company_runtime/test_event_runtime.py`、`tests/unit/gateway/test_usage_record.py` |
-| 工具和插件 | 外部账号访问服务端执行工具时被拒绝。已定价的按次插件先预留额度，成功后扣款，供应商拒绝时释放预留 | `tests/unit/credits/test_event_http_policy.py`、`tests/unit/credits/test_runtime_payments.py` |
+| 工具和插件 | 未启用独立工作区时，活动账号的服务端执行工具调用被拒绝。启用后，同角色同资源授权的账号可在各自工作区执行，主机工具仍不可用。已定价的按次插件先预留额度，成功后扣款，供应商拒绝时释放预留 | `tests/unit/credits/test_event_http_policy.py`、`tests/unit/credits/test_runtime_payments.py` |
 | 钱包与财务对账 | 四类用量按供应商、模型与调用时单价结算。按活动及时间窗核对四张表，资金守恒差额为 0 微元 | `tests/unit/credits/test_event_wallet_completion.py` |
 | 数据库升级 | SQLite 和 PostgreSQL 均能从空库初始化，也能从 039 保留原有用户升级到 042 | `tests/unit/credits/test_event_wallet_completion.py`、`tests/unit/db/test_sms_status_migration.py` |
 

@@ -895,6 +895,21 @@ def test_build_harness_config_enables_bootstrap_for_expert_template(manager: Age
     assert cfg.bootstrap_enabled is True
 
 
+def test_default_assistant_answers_without_onboarding(manager: AgentManager) -> None:
+    from dataclasses import replace
+
+    cfg = manager._build_harness_config(
+        replace(
+            _row(agent_id="AGT001"),
+            template_name="general-assistant",
+            system_prompt="Answer directly",
+        ),
+    )
+    assert cfg.bootstrap_enabled is False
+    assert cfg.system_prompt == "Answer directly"
+    assert cfg.memory is None
+
+
 def test_build_harness_config_disables_bootstrap_for_team_host(manager: AgentManager) -> None:
     from dataclasses import replace
 

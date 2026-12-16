@@ -21,6 +21,7 @@ from moss_harness.teams.inbox import InboxMessage
 from moss_harness.teams.processor import ReplyEvent
 from moss_harness.teams.util import PeerCall, PeerSession
 
+from octop.i18n import tool_display_name, tr
 from octop.i18n.domains.stream import format_stream_error, public_stream_error
 from octop.infra.agents.providers.reasoning import reasoning_request_parameters
 from octop.infra.agents.settings.profile import parse_config_json
@@ -32,7 +33,7 @@ from octop.infra.agents.teams.team_manager import (
     stamp_team_host_chunk as _maybe_stamp_team_host,
 )
 from octop.infra.credits import is_credit_admission_error
-from octop.infra.errors import MossworkError
+from octop.infra.errors import ErrorCode, MossworkError
 from octop.infra.gateway.cli.events import message_event_to_cli_chunks
 from octop.infra.gateway.hitl.coordinator import (
     HitlAnswerOutcome,
@@ -108,6 +109,14 @@ def _stream_error(
     exc: Exception, locale: str, *, output_started: bool | None = None
 ) -> tuple[str, str | None]:
     if isinstance(exc, MossworkError):
+        if exc.code == ErrorCode.FORBIDDEN and exc.details.get("reason") == "server_tool_denied":
+            tools = exc.details.get("tools")
+            if isinstance(tools, list) and tools and isinstance(tools[0], str):
+                label = tool_display_name(tools[0], locale)
+                return tr(
+                    "stream_errors.named_tool_forbidden", locale, tool=label
+                ), "server_tool_denied_with_name"
+            return exc.localized_message(locale), "SERVER_TOOL_DENIED"
         return exc.localized_message(locale), exc.code.value
     if output_started is not None:
         return public_stream_error(exc, locale, output_started=output_started)

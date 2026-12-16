@@ -3365,6 +3365,7 @@ class AgentManager:
             from octop.infra.credits.guards import (
                 EXTERNAL_EVENT_ROLE,
                 event_registration_denylist,
+                needs_event_tool_fallback,
             )
 
             if isolation_enabled():
@@ -3375,8 +3376,8 @@ class AgentManager:
                 if row is not None and row.user_id is not None
                 else None
             )
-            if owner is not None and (
-                owner.role == EXTERNAL_EVENT_ROLE or getattr(owner, "promo_registered", False)
+            if owner is not None and needs_event_tool_fallback(
+                owner.role == EXTERNAL_EVENT_ROLE or owner.promo_registered
             ):
                 disabled = set(disabled) | event_registration_denylist()
             setter(disabled)
@@ -4419,9 +4420,12 @@ class AgentManager:
             )
             acp_config = ACPConfig.from_dict({"runners": runners_dict})
 
+        from octop.infra.agents.experts.default_agent import DEFAULT_EXPERT_ID
+
+        onboarding = not team_host and row.template_name != DEFAULT_EXPERT_ID
         system_prompt = row.system_prompt
         memory: tuple[str, ...] | None = None
-        if not team_host and not bootstrap_marker_exists(ws):
+        if onboarding and not bootstrap_marker_exists(ws):
             system_prompt = None
             memory = ()
 
@@ -4560,7 +4564,7 @@ class AgentManager:
             mcp_server_configs=mcp_server_configs,
             tools=merged_tools or None,
             middleware=agent_middleware or None,
-            bootstrap_enabled=not team_host,
+            bootstrap_enabled=onboarding,
             acp_runners=acp_config.runners,
             acp_delegate_enabled=bool(acp_raw.get("tool_enabled", False)),
             skills_disabled=frozenset(skills_disabled_set(cfg) | plugin_skills_disabled),
@@ -4593,21 +4597,23 @@ class AgentManager:
             from octop.infra.credits.guards import (
                 EXTERNAL_EVENT_ROLE,
                 event_registration_denylist,
+                needs_event_tool_fallback,
             )
 
             owner = self._repos.user_repo.get(row.user_id) if row.user_id is not None else None
-            external_owner = owner is not None and (
-                owner.role == EXTERNAL_EVENT_ROLE or getattr(owner, "promo_registered", False)
+            fallback = owner is not None and needs_event_tool_fallback(
+                owner.role == EXTERNAL_EVENT_ROLE or owner.promo_registered
             )
-            if isolation_enabled():
+            isolated = isolation_enabled()
+            if isolated:
                 disabled = set(disabled) | HOST_TOOLS
                 harness_cfg.acp_runners = {}
                 harness_cfg.acp_delegate_enabled = False
-            if isolation_enabled() or external_owner:
+            if isolated or fallback:
                 harness_cfg.mcp_server_configs = {
                     key: value for key, value in mcp_server_configs.items() if not host_mcp(value)
                 }
-            if external_owner:
+            if fallback:
                 disabled = set(disabled) | event_registration_denylist()
             harness_cfg.tools_disabled = frozenset(disabled)
         applied = policy.apply_to_config(harness_cfg)

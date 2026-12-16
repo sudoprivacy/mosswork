@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Any
 from urllib.parse import quote
 
 from octop.api.common.agent import agent_is_shared, require_agent_row
+from octop.infra.credits.guards import EXTERNAL_EVENT_ROLE, needs_event_tool_fallback
 from octop.infra.errors import ErrorCode, MossworkError
 from octop.infra.gateway.media.attachment_hints import is_preview_media_type
 from octop.infra.gateway.media.inbound_store import (
@@ -68,10 +69,12 @@ async def chat_attachment_scope(
 async def check_attachment_read(
     server: Any, user: Any, agent_id: str, path: str, as_user: int | None
 ) -> None:
-    restricted = (
-        getattr(user, "role", "") == "external_event_user"
-        or getattr(user, "promo_registered", False)
-    ) and "terminal" not in (getattr(user, "permissions", None) or ())
+    external = getattr(user, "role", "") == EXTERNAL_EVENT_ROLE or getattr(
+        user, "promo_registered", False
+    )
+    restricted = needs_event_tool_fallback(external) and "terminal" not in (
+        getattr(user, "permissions", None) or ()
+    )
     if not restricted and not path.startswith("inbound/"):
         return
     shared_owner = await chat_attachment_scope(server, user, agent_id, as_user)

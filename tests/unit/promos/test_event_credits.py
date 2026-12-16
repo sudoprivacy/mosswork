@@ -510,7 +510,7 @@ def test_server_tool_guard_rejects_external_shell_without_sandbox(
     assert {"execute", "ls", "glob", "grep", "browser_use", "desktop_screenshot"} <= hidden
 
 
-def test_server_sandbox_and_host_tools_denied(
+def test_sandbox_workspace_tools_allowed_and_host_tools_denied(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("MOSSWORK_AGENT_ISOLATION", "docker")
@@ -526,8 +526,9 @@ def test_server_sandbox_and_host_tools_denied(
         "read_file",
         "write_file",
         "edit_file",
-        *_HOST_DENIED,
     ):
+        assert_server_tools(pool, guest, [{"name": name}])
+    for name in _HOST_DENIED:
         with pytest.raises(MossworkError) as denied:
             assert_server_tools(pool, guest, [{"name": name}])
         assert denied.value.status == 403

@@ -119,7 +119,10 @@ export function classifyChatStreamError(
   const lower = msg.toLowerCase();
   const compact = lower.replace(/[_\s]/g, "");
 
-  if (lower.includes("credit_exhausted") || lower.includes("token credit exhausted")) {
+  if (
+    lower.includes("credit_exhausted") ||
+    lower.includes("token credit exhausted")
+  ) {
     return "stream_errors.credit_exhausted";
   }
   if (
@@ -272,7 +275,11 @@ export function formatChatStreamError(
   const code = failure?.code;
   const key = classifyChatStreamError(message, code);
   if (!message) return key ? t(key) : "";
-  if (code === "execution_result_unknown") return message;
+  if (
+    code === "execution_result_unknown" ||
+    code === "server_tool_denied_with_name"
+  )
+    return message;
   if (typeof code === "string") {
     if (code.startsWith("stream_errors."))
       return t(code, { defaultValue: message });

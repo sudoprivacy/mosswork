@@ -24,7 +24,7 @@ from octop.api.deps import (
     is_jwt_exempt_request,
     maybe_sliding_renew_token,
 )
-from octop.infra.credits.guards import external_event_http_denied
+from octop.infra.credits.guards import runtime_http_denied
 from octop.infra.errors import ErrorCode, MossworkError
 from octop.infra.utils.bounded_io import BoundedIO
 
@@ -69,7 +69,7 @@ def install(app: Any, server: Any) -> None:
             return JSONResponse(status_code=exc.status, content=exc.to_envelope())
 
         user = request.state.mosswork_user
-        if external_event_http_denied(
+        if runtime_http_denied(
             getattr(user, "role", ""),
             path,
             request.method,

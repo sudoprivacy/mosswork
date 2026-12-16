@@ -6,7 +6,7 @@ import os
 from typing import Any
 
 from octop.infra.agents.settings.tool_catalog import BUILTIN_TOOL_CATALOG
-from octop.infra.backend.isolation import HOST_TOOLS, host_mcp
+from octop.infra.backend.isolation import HOST_TOOLS, host_mcp, isolation_enabled
 from octop.infra.credits.billing import (
     PLUGIN_PREFIX,
     lookup_pricing,
@@ -110,7 +110,12 @@ def is_external_event_user(conn: Any, user_id: int) -> bool:
     return row is not None and (row["role"] == EXTERNAL_EVENT_ROLE or bool(row["promo_registered"]))
 
 
-def external_event_http_denied(
+def needs_event_tool_fallback(external: bool) -> bool:
+    """Keep the conversation-only policy on deployments without managed workspaces."""
+    return external and not isolation_enabled()
+
+
+def runtime_http_denied(
     role: str,
     path: str,
     method: str = "GET",
@@ -118,25 +123,30 @@ def external_event_http_denied(
     promo_registered: bool = False,
     permissions: tuple[str, ...] = (),
 ) -> bool:
-    if role != EXTERNAL_EVENT_ROLE and not promo_registered:
+    external = role == EXTERNAL_EVENT_ROLE or promo_registered
+    isolated = isolation_enabled()
+    if not external and not isolated:
         return False
     parts = path.rstrip("/").split("/")
     module = parts[2] if len(parts) > 2 else ""
     resource = parts[4] if module == "agents" and len(parts) > 4 else ""
 
-    # Direct host access and auxiliary calls without wallet settlement are
-    # separate from the module configuration pages.
-    if module == "voice" and parts[3:] in (["stt"], ["tts"]):
+    # These helpers do not settle charges through the wallet.
+    if external and (
+        (module == "voice" and parts[3:] in (["stt"], ["tts"]))
+        or (resource == "chat" and parts[5:] == ["polish"])
+    ):
         return True
-    if resource == "chat" and parts[5:] == ["polish"]:
-        return True
+    # Direct host operations do not go through the agent's workspace sandbox.
     if module in {"filesystem", "workspace"}:
-        return "storage_backends" not in permissions
+        return role != "admin" and "storage_backends" not in permissions
+    if resource in {"settings", "acp"}:
+        return role != "admin" and "terminal" not in permissions
+    if isolated:
+        return False
     if resource == "workspace" and parts[5:] != ["download"]:
         return "terminal" not in permissions
     if resource == "threads" and parts[6:7] == ["workspace"]:
-        return "terminal" not in permissions
-    if resource in {"settings", "acp"}:
         return "terminal" not in permissions
     return False
 
@@ -183,7 +193,7 @@ def visible_event_tools(db: DatabasePool, user_id: int, tools: Any) -> list[Any]
 
     External event accounts keep desktop-local tools (they run on the client)
     and conversation tools. Host tools and host stdio MCP stay off the catalog.
-    Other roles keep the original list. This does not authorize server execution.
+    Managed deployments apply the same host-tool boundary to every catalog.
     """
     if not isinstance(tools, list):
         return []
@@ -195,9 +205,16 @@ def visible_event_tools(db: DatabasePool, user_id: int, tools: Any) -> list[Any]
             for name, plugin in _PLUGIN_TOOLS.items()
             if external and plugin_is_open(conn, plugin, now_ts())
         }
-    if not external:
+    if not needs_event_tool_fallback(external):
         return [
-            tool for tool in tools if _EVENT_TOOL_MODULES.get(_tool_label(tool)) in {None, *modules}
+            tool
+            for tool in tools
+            if _EVENT_TOOL_MODULES.get(label := _tool_label(tool)) in {None, *modules}
+            and (not external or label not in _PLUGIN_TOOLS or label in paid)
+            and (
+                not isolation_enabled()
+                or (label not in HOST_TOOLS | _HOST_SHELL_ALIASES and not host_mcp(tool))
+            )
         ]
     visible: list[Any] = []
     for tool in tools:
@@ -227,9 +244,13 @@ def assert_server_tools(db: DatabasePool, user_id: int, tools: Any) -> None:
     if not names:
         return
     with db.connect() as conn:
-        if not is_external_event_user(conn, user_id):
-            return
-    denied = [name for name in names if is_server_tool(name)]
+        external = is_external_event_user(conn, user_id)
+    if needs_event_tool_fallback(external):
+        denied = [name for name in names if is_server_tool(name)]
+    elif isolation_enabled():
+        denied = [name for name in names if name in HOST_TOOLS | _HOST_SHELL_ALIASES]
+    else:
+        return
     if denied:
         raise MossworkError(
             ErrorCode.FORBIDDEN,
@@ -259,10 +280,14 @@ def event_runtime_policy(
         module_flags = {key: key in modules for key in _CHAT_MODULES}
         if not is_external_event_user(conn, user):
             return False, {**capabilities, **module_flags}
-        return True, {
-            name: enabled and name in plugins and plugin_is_open(conn, plugins[name], now_ts())
-            for name, enabled in capabilities.items()
-        } | module_flags
+        fallback = needs_event_tool_fallback(True)
+        flags = {
+            name: enabled and plugin_is_open(conn, plugin, now_ts())
+            for name, plugin in plugins.items()
+            if (enabled := capabilities.get(name)) is not None
+        }
+        base = dict.fromkeys(capabilities, False) if fallback else capabilities
+        return fallback, {**base, **flags, **module_flags}
 
 
 def assert_plugin_allowed(db: DatabasePool, user_id: int, plugin: str) -> None:
@@ -290,7 +315,8 @@ def assert_runtime_capability(db: DatabasePool, user_id: int, capability: str) -
             }.get(capability)
             if module and module in chat_module_permissions(conn, user_id):
                 return
-        if module or external:
+        host_denied = capability == "server_tool" and (external or isolation_enabled())
+        if module or host_denied or needs_event_tool_fallback(external):
             raise MossworkError(
                 ErrorCode.FORBIDDEN,
                 "server tool denied",

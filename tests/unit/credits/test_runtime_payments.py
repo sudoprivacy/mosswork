@@ -129,7 +129,7 @@ def test_crashed_plugin_releases_funds_without_repeating_the_unknown_call(tmp_pa
 
 
 def test_external_chat_routes_exclude_company_execution_and_polish():
-    from octop.infra.credits.guards import external_event_http_denied
+    from octop.infra.credits.guards import runtime_http_denied
 
     for path in (
         "/api/agents/a/chat/polish",
@@ -137,5 +137,5 @@ def test_external_chat_routes_exclude_company_execution_and_polish():
         "/api/agents/a/settings/chat",
         "/api/voice/tts",
     ):
-        assert external_event_http_denied("external_event_user", path, "POST")
-        assert not external_event_http_denied("user", path, "POST")
+        assert runtime_http_denied("external_event_user", path, "POST")
+        assert not runtime_http_denied("user", path, "POST")

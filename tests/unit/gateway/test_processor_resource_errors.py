@@ -31,6 +31,18 @@ def test_stream_error_preserves_resource_error_code() -> None:
     assert "12/10" in message
 
 
+def test_stream_error_explains_which_tool_was_denied() -> None:
+    error = MossworkError(
+        ErrorCode.FORBIDDEN,
+        "server tool denied",
+        details={"reason": "server_tool_denied", "tools": ["read_file"]},
+    )
+    message, code = _stream_error(error, "zh")
+    assert code == "server_tool_denied_with_name"
+    assert "执行环境" in message
+    assert "读取文件" in message
+
+
 def _processor_with_stream(
     stream: Callable[..., AsyncIterator[dict[str, Any]]],
 ) -> tuple[GlobalProcessor, InboundMessage, list[list[Any]]]:

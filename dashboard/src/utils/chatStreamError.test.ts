@@ -17,14 +17,26 @@ describe("classifyChatStreamError", () => {
     ["server_tool_denied", "stream_errors.tool_forbidden"],
     ["CREDIT_STREAM_LIMIT", "apiErrors.CREDIT_STREAM_LIMIT"],
     ["MODEL_PRICING_MISSING", "apiErrors.MODEL_PRICING_MISSING"],
-  ])("uses the structured %s for notices, messages and actions", (code, key) => {
-    const message = "HTTP 403: the company declined this request";
-    expect(classifyChatStreamError(message, code)).toBe(key);
-    expect(formatChatStreamError(message, t, { code })).toBe(
-      `translated:${key}`,
-    );
-    expect(formatChatStreamError("", t, { code })).toBe(`translated:${key}`);
-    expect(chatStreamErrorAction(message, code)).toBeNull();
+  ])(
+    "uses the structured %s for notices, messages and actions",
+    (code, key) => {
+      const message = "HTTP 403: the company declined this request";
+      expect(classifyChatStreamError(message, code)).toBe(key);
+      expect(formatChatStreamError(message, t, { code })).toBe(
+        `translated:${key}`,
+      );
+      expect(formatChatStreamError("", t, { code })).toBe(`translated:${key}`);
+      expect(chatStreamErrorAction(message, code)).toBeNull();
+    },
+  );
+
+  it("preserves the server's localized tool name in a permission error", () => {
+    const message = "当前角色或执行环境不允许使用「读取文件」。";
+    expect(
+      formatChatStreamError(message, t, {
+        code: "server_tool_denied_with_name",
+      }),
+    ).toBe(message);
   });
 
   it("classifies StreamChunkTimeoutError retry text as stream_stall", () => {
