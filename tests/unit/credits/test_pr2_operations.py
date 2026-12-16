@@ -471,3 +471,191 @@ def test_operator_order_references_and_invoice_response(ops_db: Any) -> None:
             == 404
         )
         assert wallet_summary(db, creator)["available_micro_cny"] == 0
+
+
+def test_locked_workbook_and_cost_are_stable(ops_db: Any) -> None:
+    from octop.infra.credits.billing import grant_credit, upsert_pricing
+    from octop.infra.credits.finance import export_month, month_report
+    from octop.infra.credits.holds import place_hold, settle_hold
+
+    db, uid, actor = ops_db
+    start, end = shanghai_month_bounds("2026-01")
+    with db.transaction() as c:
+        c.execute(
+            "INSERT INTO user_policies(policy_id,user_id,name,enabled,value,created_at,updated_at) VALUES ('closed-test',?,'credit_billing',1,'1',1,1)",
+            (uid,),
+        )
+        grant_credit(
+            c,
+            user_id=uid,
+            amount=1000000,
+            expires_at=end + 86400,
+            source="topup",
+            kind="topup",
+            now=start + 1,
+            bucket="paid",
+            dialect=db.dialect,
+        )
+    upsert_pricing(
+        db,
+        model_ref="qa/test",
+        input_micro=1000000,
+        output_micro=1000000,
+        cache_read_micro=5000,
+        cache_write_micro=5000,
+        cost_output_micro=500000,
+        enabled=True,
+        effective_from=1,
+        actor_id=actor,
+    )
+    hold = place_hold(
+        db,
+        user_id=uid,
+        request_id="lock",
+        kind="model",
+        model_ref="qa/test",
+        amount=100000,
+        now=start + 2,
+    )
+    assert hold is not None
+    settle_hold(db, hold, {"output_tokens": 100000}, now=start + 3)
+    report = month_report(db, "2026-01", lock_by=actor, now=end + 1)
+    assert report["gross_profit_micro_cny"] == 50000
+    book = export_month(db, "2026-01")
+    with db.transaction() as c:
+        grant_credit(
+            c,
+            user_id=uid,
+            amount=234567,
+            expires_at=end + 86400,
+            source="topup",
+            kind="topup",
+            now=start + 4,
+            bucket="paid",
+            dialect=db.dialect,
+        )
+    assert month_report(db, "2026-01") == report
+    assert export_month(db, "2026-01") == book
+
+
+def test_alert_dispatch_is_local_and_idempotent(
+    ops_db: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import httpx
+
+    from octop.infra.credits.alert_delivery import deliver_alerts
+
+    db, _, _ = ops_db
+    seen = []
+
+    def send(request: httpx.Request) -> httpx.Response:
+        seen.append(request.url.host)
+        return httpx.Response(200, json={"code": 0})
+
+    transport = httpx.MockTransport(send)
+    with db.transaction() as conn:
+        conn.execute(
+            "INSERT INTO billing_alerts(event_key,kind,amount_micro_cny,created_at) VALUES('probe','spike',1000000,1)"
+        )
+    monkeypatch.setenv("MOSSWORK_BILLING_ALERT_WEBHOOK", "https://example.invalid/hook")
+    assert deliver_alerts(db, transport=transport) == 0 and not seen
+    monkeypatch.setenv(
+        "MOSSWORK_BILLING_ALERT_WEBHOOK",
+        "https://open.feishu.cn/open-apis/bot/v2/hook/local-fixture",
+    )
+    assert deliver_alerts(db, transport=transport) == 1
+    assert deliver_alerts(db, transport=transport) == 0
+    assert seen == ["open.feishu.cn"]
+
+
+def test_batch_outstanding_and_collection_replay(ops_db: Any) -> None:
+    from octop.infra.credits.cards import CardService
+    from octop.infra.credits.finance import record_collection
+
+    db, admin, reviewer = ops_db
+    with db.transaction() as conn:
+        partner = conn.execute("""INSERT INTO channel_partners(name,settlement,discount_ppm,credit_limit_micro_cny,created_at,updated_at)
+            VALUES('agency','net_terms',900000,100000000,1,1) RETURNING id""").fetchone()[0]
+    cards = CardService(db, pepper=b"qa")
+    batch = cards.create_batch(
+        face_value_micro=10000000,
+        sale_price_micro=9000000,
+        quantity=1,
+        brand_code="1111",
+        sales_channel="partner",
+        partner_id=partner,
+        actor_id=admin,
+    )
+    bid = batch["id"]
+    cards.export_batch(bid, actor_id=admin)
+    with db.connect() as conn:
+        number = conn.execute(
+            "SELECT card_no FROM prepaid_cards WHERE batch_id=?", (bid,)
+        ).fetchone()[0]
+    cards.stock_out(
+        bid,
+        card_no_from=number,
+        card_no_to=number,
+        receiver="agency",
+        amount_received_micro=0,
+        actor_id=reviewer,
+        approver_id=None,
+    )
+    for _ in range(2):
+        assert record_collection(db, bid, 9000000, "test-ref", admin) == {"received": 9000000}
+    with pytest.raises(MossworkError):
+        record_collection(db, bid, 1, "extra", admin)
+    with db.connect() as conn:
+        assert (
+            conn.execute(
+                "SELECT SUM(amount_received_micro_cny) FROM prepaid_card_stock_outs WHERE batch_id=?",
+                (bid,),
+            ).fetchone()[0]
+            == 9000000
+        )
+
+
+def test_red_invoice_is_one_per_refund(ops_db: Any) -> None:
+    from octop.infra.credits.finance import register_red_invoice, review_invoice
+
+    db, admin, reviewer = ops_db
+    service = RechargeService(db)
+    order = service.create_offline(
+        user_id=admin,
+        principal_micro=10000000,
+        paid_micro=10000000,
+        method="bank_transfer",
+        payment_ref="invoice-receipt",
+        payer_name="buyer",
+        proof_file_ids=["proof"],
+        actor_id=admin,
+        idempotency_key="invoice-order",
+    )
+    service.confirm_paid(order["id"], actor_id=reviewer)
+    invoice = register_invoice(
+        db,
+        user_id=admin,
+        order_no=order["order_no"],
+        title="QA",
+        tax_id="QA",
+        mode="A",
+        month=None,
+        amount=10000000,
+    )
+    review_invoice(db, invoice["id"], reviewer=reviewer, status="issued", reference="invoice")
+    refund = service.request_refund(
+        order["id"],
+        amount_micro=10000000,
+        reason="return payment",
+        actor_id=admin,
+        idempotency_key="return1",
+        payout_method="offline",
+    )
+    with pytest.raises(MossworkError):
+        register_red_invoice(db, refund["id"], "red", admin)
+    service.approve_refund(refund["id"], actor_id=reviewer)
+    for _ in range(2):
+        register_red_invoice(db, refund["id"], "red", reviewer)
+    with pytest.raises(MossworkError):
+        register_red_invoice(db, refund["id"], "other", reviewer)
+    assert service.list_refunds()[0]["red_reference"] == "red"

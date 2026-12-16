@@ -93,4 +93,4 @@ CREATE TABLE IF NOT EXISTS credit_refunds (
   paid_at                  BIGINT
 );
 
-UPDATE _schema_version SET version = 53;
+UPDATE _schema_version SET version = 54;

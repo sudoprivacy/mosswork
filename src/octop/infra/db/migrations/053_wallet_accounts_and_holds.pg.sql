@@ -150,4 +150,4 @@ SELECT
 FROM credit_ledger
 WHERE kind = 'debt' AND meta_json LIKE '%historical_overflow%';
 
-UPDATE _schema_version SET version = 52;
+UPDATE _schema_version SET version = 53;

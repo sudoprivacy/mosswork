@@ -85,4 +85,4 @@ CREATE INDEX IF NOT EXISTS idx_card_attempts_user
 CREATE INDEX IF NOT EXISTS idx_card_attempts_ip
   ON prepaid_card_redeem_attempts(client_ip, created_at DESC);
 
-UPDATE _schema_version SET version = 54;
+UPDATE _schema_version SET version = 55;

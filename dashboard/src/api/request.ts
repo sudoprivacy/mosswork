@@ -1,3 +1,4 @@
+import { notifyCreditFailure } from "../utils/creditEvents";
 import { createOperationId } from "../utils/operationId";
 import {
   captureRequestCaller,
@@ -467,6 +468,7 @@ export async function request<T = unknown>(
       );
     }
     const text = await response.text().catch(() => "");
+    notifyCreditFailure(text);
     throw diagnosticHttpError(response, text);
   }
 
@@ -517,6 +519,7 @@ export async function requestBlob(
 
   if (!response.ok) {
     const text = await response.text().catch(() => "");
+    notifyCreditFailure(text);
     throw diagnosticHttpError(response, text);
   }
 
@@ -572,6 +575,7 @@ export async function probeAuthResource(
 
   if (!response.ok) {
     const text = await response.text().catch(() => "");
+    notifyCreditFailure(text);
     throw diagnosticHttpError(response, text);
   }
 
@@ -612,6 +616,7 @@ export async function requestStream(
 
   if (!response.ok) {
     const text = await response.text().catch(() => "");
+    notifyCreditFailure(text);
     throw diagnosticHttpError(response, text);
   }
 

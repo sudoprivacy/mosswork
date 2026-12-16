@@ -36,10 +36,19 @@ export const PERM = {
   experts: ["experts"],
   tasks: ["tasks"],
   tokenUsage: ["token_usage"],
+  billing: [
+    "billing.view",
+    "billing.operate",
+    "billing.finance",
+    "billing.pricing",
+    "billing.cards",
+    "billing.approve",
+  ],
 } as const satisfies Record<string, readonly string[]>;
 
 /** Sidebar item key → permission keys. Shared with path guards. */
 export const NAV_PERMISSIONS = {
+  "admin-billing": PERM.billing,
   messages: PERM.messaging,
   contacts: PERM.contacts,
   experts: PERM.experts,
@@ -204,6 +213,7 @@ export function pathPermissionKeys(pathname: string): PermissionKeys | null {
   if (pathname === "/admin/resource-monitoring")
     return NAV_PERMISSIONS["resource-monitoring"];
   if (pathname === "/admin/agent-eval") return NAV_PERMISSIONS["agent-eval"];
+  if (pathname === "/admin/billing") return PERM.billing;
   if (pathname.startsWith("/admin/")) {
     return "admin";
   }

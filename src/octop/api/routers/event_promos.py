@@ -86,6 +86,7 @@ class ClaimBody(BaseModel):
 
 
 class CampaignBody(BaseModel):
+    default_daily_cap_micro_cny: int | None = Field(None, ge=0, le=2**63 - 1)
     slug: str = Field(min_length=1, max_length=80)
     name: str = Field(min_length=1, max_length=120)
     subtitle: str | None = None
@@ -112,6 +113,7 @@ class CampaignBody(BaseModel):
 
 
 class CampaignPatch(BaseModel):
+    default_daily_cap_micro_cny: int | None = Field(None, ge=0, le=2**63 - 1)
     name: str | None = None
     subtitle: str | None = None
     status: Literal["draft", "active", "paused", "ended"] | None = None

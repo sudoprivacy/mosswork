@@ -91,4 +91,4 @@ CREATE TABLE IF NOT EXISTS credit_approval_requests (
   resolved_at   INTEGER
 );
 
-UPDATE _schema_version SET version = 55;
+UPDATE _schema_version SET version = 56;

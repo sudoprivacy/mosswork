@@ -2228,9 +2228,9 @@ def _run_migrations(db: DatabasePool) -> None:
             _ensure_canonical_product_projection_schema(db)
             _ensure_retained_session_projection_schema(db)
         # A restored older watermark can coexist with the complete wallet schema.
-        # v52 is atomic and owns credit_holds. Rebuilding again would discard
+        # v53 is atomic and owns credit_holds. Rebuilding again would discard
         # recharge links on grants and repeat historical debt entries.
-        if version == 52 and _table_exists(db, "credit_holds"):
+        if version == 53 and _table_exists(db, "credit_holds"):
             with db.transaction() as conn:
                 conn.execute("UPDATE _schema_version SET version = ?", (version,))
             continue

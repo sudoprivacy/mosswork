@@ -233,7 +233,11 @@ def _reserve(
         if balance < amount:
             raise MossworkError(ErrorCode.CREDIT_EXHAUSTED, "insufficient credit")
         from octop.infra.credits.holds import _check_caps
+        from octop.infra.credits.operations import check_model_budget
 
+        estimate = price.cost_unit_price_micro_cny
+        estimate = None if estimate is None else estimate * units
+        check_model_budget(conn, db.dialect, "plugin:" + plugin, ts, estimate)
         _check_caps(conn, user, ts, amount)
         grants = billing.available_grants(conn, user, ts)
         if sum(row["available_micro_cny"] for row in grants) < max(
@@ -243,11 +247,24 @@ def _reserve(
         guard = uuid4().hex
         conn.execute(
             """INSERT INTO credit_plugin_operations
-            (user_id,operation_key,guard_token,plugin,request_hash,status,pricing_id,amount_micro_cny,created_at,expires_at)
-            VALUES (?,?,?,?,?,'reserved',?,?,?,?) ON CONFLICT(user_id,operation_key) DO UPDATE SET
+            (user_id,operation_key,guard_token,plugin,request_hash,status,pricing_id,amount_micro_cny,created_at,expires_at,pricing_snapshot,estimated_cost_micro_cny)
+            VALUES (?,?,?,?,?,'reserved',?,?,?,?,?,?) ON CONFLICT(user_id,operation_key) DO UPDATE SET
             guard_token=excluded.guard_token,status='reserved',pricing_id=excluded.pricing_id,
-            amount_micro_cny=excluded.amount_micro_cny,created_at=excluded.created_at,expires_at=excluded.expires_at""",
-            (user, key, guard, plugin, digest, price.id, amount, ts, ts + LEASE_SECONDS),
+            amount_micro_cny=excluded.amount_micro_cny,created_at=excluded.created_at,expires_at=excluded.expires_at,
+            pricing_snapshot=excluded.pricing_snapshot,estimated_cost_micro_cny=excluded.estimated_cost_micro_cny""",
+            (
+                user,
+                key,
+                guard,
+                plugin,
+                digest,
+                price.id,
+                amount,
+                ts,
+                ts + LEASE_SECONDS,
+                price.snapshot(),
+                estimate,
+            ),
         )
         if old:
             conn.execute(
@@ -318,11 +335,27 @@ def _finish(
             pricing = conn.execute(
                 "SELECT * FROM model_pricing WHERE id=?", (op["pricing_id"],)
             ).fetchone()
-            unit = billing.plugin_unit_micro(billing.ModelPricingRow.from_row(pricing))
+            frozen = (
+                billing.ModelPricingRow.from_snapshot(op["pricing_snapshot"])
+                if op["pricing_snapshot"]
+                else billing.ModelPricingRow.from_row(pricing)
+            )
+            unit = billing.plugin_unit_micro(frozen)
             actual = (
                 unit * max(0, int(result.get("duration", int(op["amount_micro_cny"]) // unit)))
                 if op["plugin"] == "video"
                 else int(op["amount_micro_cny"])
+            )
+            meta = {
+                "operation_key": key,
+                "plugin": op["plugin"],
+                "per_call": True,
+                **billing.usage_snapshot(frozen, {"units": actual // unit}),
+            }
+            basis = (
+                None
+                if frozen.cost_unit_price_micro_cny is None
+                else frozen.cost_unit_price_micro_cny * (actual // unit)
             )
             for row in rows:
                 amount = min(actual, int(row["amount_micro_cny"]))
@@ -345,7 +378,8 @@ def _finish(
                     bucket=row["bucket"],
                     model_ref="plugin:" + op["plugin"],
                     pricing_id=op["pricing_id"],
-                    meta={"operation_key": key, "plugin": op["plugin"], "per_call": True},
+                    meta=meta,
+                    cost_micro_cny=basis if actual == 0 else None,
                     now=ts,
                 )
             if actual:
@@ -357,6 +391,9 @@ def _finish(
                     now=ts,
                     model_ref="plugin:" + op["plugin"],
                     pricing_id=op["pricing_id"],
+                    meta=meta,
+                    cost_micro_cny=basis,
+                    allow_partial=True,
                     dialect=db.dialect,
                 )
         billing.expire_due_grants(conn, user, ts)

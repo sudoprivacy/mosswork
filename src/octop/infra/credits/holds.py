@@ -24,6 +24,7 @@ from octop.infra.credits.billing import (
     plugin_unit_micro,
     settle_usage,
     spendable_micro,
+    usage_snapshot,
 )
 from octop.infra.credits.policy import (
     DEFAULT_HOLD_CAP_MICRO,
@@ -144,6 +145,8 @@ def place_hold(
     amount: int,
     turn_key: str | None = None,
     pricing_id: int | None = None,
+    pricing_snapshot: str | None = None,
+    estimated_cost: int | None = None,
     max_slots: int | None = None,
     now: int | None = None,
 ) -> int | None:
@@ -190,7 +193,11 @@ def place_hold(
             )
         from octop.infra.credits.operations import check_model_budget
 
-        check_model_budget(conn, db.dialect, model_ref, ts, amount)
+        if pricing_id and not pricing_snapshot:
+            saved = conn.execute("SELECT * FROM model_pricing WHERE id=?", (pricing_id,)).fetchone()
+            if saved is not None:
+                pricing_snapshot = ModelPricingRow.from_row(saved).snapshot()
+        check_model_budget(conn, db.dialect, model_ref, ts, estimated_cost)
         _check_caps(conn, user_id, ts, amount)
         if kind == "legacy_usage":
             amount = 0
@@ -201,11 +208,23 @@ def place_hold(
             """
             INSERT INTO credit_holds(
               user_id, request_id, kind, model_ref, pricing_id, amount_micro_cny,
-              turn_key, status, created_at, expires_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, 'held', ?, ?)
+              turn_key, status, created_at, expires_at, pricing_snapshot, estimated_cost_micro_cny
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, 'held', ?, ?, ?, ?)
             RETURNING id
             """,
-            (user_id, request_id, kind, model_ref, pricing_id, amount, turn_key, ts, expires),
+            (
+                user_id,
+                request_id,
+                kind,
+                model_ref,
+                pricing_id,
+                amount,
+                turn_key,
+                ts,
+                expires,
+                pricing_snapshot,
+                estimated_cost,
+            ),
         ).fetchone()
         if row is None:
             raise MossworkError(ErrorCode.INTERNAL_ERROR, "hold insert failed")
@@ -301,13 +320,18 @@ def record_legacy_failure(
     ts = now if now is not None else now_ts()
     request_id = f"legacy:{usage_log_id}"
     with db.transaction() as conn:
+        lock_account(conn, user_id, ts, db.dialect)
+        settled = conn.execute(
+            "SELECT status FROM credit_usage_settlements WHERE usage_log_id=?", (usage_log_id,)
+        ).fetchone()
+        if settled and settled["status"] == "settled":
+            return 0
         existing = conn.execute(
             "SELECT id FROM credit_holds WHERE request_id = ?",
             (request_id,),
         ).fetchone()
         if existing is not None:
             return int(existing["id"])
-        lock_account(conn, user_id, ts, db.dialect)
         row = conn.execute(
             """
             INSERT INTO credit_holds(
@@ -375,8 +399,12 @@ def _alert_missing_usage(db: DatabasePool, hold_id: int, *, now: int) -> None:
 
 
 def _hold_cost(conn: Any, hold: Any, usage: dict[str, Any], now: int) -> tuple[Any, int]:
-    pricing = None
-    if hold["pricing_id"] is not None:
+    pricing = (
+        ModelPricingRow.from_snapshot(hold["pricing_snapshot"])
+        if hold["pricing_snapshot"]
+        else None
+    )
+    if pricing is None and hold["pricing_id"] is not None:
         row = conn.execute(
             "SELECT * FROM model_pricing WHERE id = ?", (int(hold["pricing_id"]),)
         ).fetchone()
@@ -415,6 +443,15 @@ def settle_hold(
     """Settle one hold. A second call is a no-op."""
     ts = now if now is not None else now_ts()
     payload = dict(usage or {})
+    with db.connect() as conn:
+        legacy = conn.execute(
+            """SELECT s.usage_log_id FROM credit_holds h
+          JOIN credit_usage_settlements s ON s.usage_log_id=h.usage_log_id
+          WHERE h.id=? AND h.kind='legacy_usage' AND h.status='settlement_failed'""",
+            (hold_id,),
+        ).fetchone()
+    if legacy is not None:
+        return settle_usage(db, usage_log_id=int(legacy["usage_log_id"]), now=ts)
     missing_usage = False
     settled_cost = 0
     with db.transaction() as conn:
@@ -511,7 +548,7 @@ def _apply_settlement(
             dialect=db.dialect,
             hold_id=hold_id,
             cost_micro_cny=_settlement_cost(pricing, hold, payload),
-            meta={"hold_id": hold_id},
+            meta={"hold_id": hold_id, **usage_snapshot(pricing, payload)},
         )
     amount = int(hold["amount_micro_cny"])
     if str(hold["kind"]) != "legacy_usage" and amount:
@@ -533,15 +570,15 @@ def _apply_settlement(
     return cost
 
 
-def _settlement_cost(pricing: Any, hold: Any, payload: dict[str, Any]) -> int:
-    """Cost of this hold from the pricing row's cost columns. Never leaves the ledger NULL."""
+def _settlement_cost(pricing: Any, hold: Any, payload: dict[str, Any]) -> int | None:
+    """Missing upstream rates must not be mistaken for free usage."""
     plugin = str(hold["kind"]) == "plugin" or str(pricing.model_ref).startswith("plugin:")
     if plugin:
         unit = pricing.cost_unit_price_micro_cny
         if unit is None:
             unit = pricing.cost_input_micro_cny_per_1m
         count = int(payload.get("units") or 1)
-        return 0 if unit is None else int(unit) * max(0, count)
+        return None if unit is None else int(unit) * max(0, count)
     priced = _cost_micro(
         uncached_input_tokens=int(payload.get("uncached_input_tokens") or 0),
         cache_read_tokens=int(payload.get("cache_read_tokens") or 0),
@@ -549,7 +586,7 @@ def _settlement_cost(pricing: Any, hold: Any, payload: dict[str, Any]) -> int:
         output_tokens=int(payload.get("output_tokens") or 0),
         pricing=pricing,
     )
-    return 0 if priced is None else int(priced)
+    return priced
 
 
 def _sync_usage_log(conn: Any, usage_log_id: int) -> None:
@@ -569,7 +606,7 @@ def _sync_usage_log(conn: Any, usage_log_id: int) -> None:
     ids = [int(row["id"]) for row in rows]
     placeholders = ", ".join("?" for _ in ids)
     cost_row = conn.execute(
-        f"SELECT COALESCE(SUM(cost_micro_cny), 0) AS total FROM credit_ledger WHERE hold_id IN ({placeholders})",
+        f"SELECT SUM(cost_micro_cny) AS total FROM credit_ledger WHERE hold_id IN ({placeholders})",
         ids,
     ).fetchone()
     pricing_id = next((row["pricing_id"] for row in rows if row["pricing_id"] is not None), None)
@@ -594,7 +631,7 @@ def _sync_usage_log(conn: Any, usage_log_id: int) -> None:
             billing_error = NULL
         WHERE id = ?
         """,
-        (status, sell, int(cost_row["total"]), pricing_id, usage_log_id),
+        (status, sell, cost_row["total"], pricing_id, usage_log_id),
     )
 
 
@@ -615,8 +652,8 @@ def settle_turn(
     with db.transaction() as conn:
         if turn_key:
             holds = conn.execute(
-                "SELECT id, status FROM credit_holds WHERE turn_key = ?",
-                (turn_key,),
+                "SELECT id, status FROM credit_holds WHERE turn_key = ? AND user_id=? AND kind='model'",
+                (turn_key, user_id),
             ).fetchall()
         else:
             holds = conn.execute(
@@ -751,7 +788,7 @@ def retry_failed_holds(db: DatabasePool, *, limit: int = 50, now: int | None = N
             """
             SELECT id, actual_usage_json FROM credit_holds
             WHERE status = 'settlement_failed' AND retry_count < 3
-            ORDER BY created_at ASC
+            ORDER BY COALESCE(last_retry_at, created_at),id
             LIMIT ?
             """,
             (limit,),
@@ -766,16 +803,22 @@ def retry_failed_holds(db: DatabasePool, *, limit: int = 50, now: int | None = N
                     usage = parsed
             except json.JSONDecodeError:
                 usage = {}
-        if not usage_has_measure(usage):
-            _alert_missing_usage(db, int(row["id"]), now=ts)
-            continue
         try:
+            if not usage_has_measure(usage):
+                _alert_missing_usage(db, int(row["id"]), now=ts)
+                raise MossworkError(ErrorCode.SETTLEMENT_USAGE_MISSING, "missing usage")
             settle_hold(db, int(row["id"]), usage, now=ts)
             done += 1
-        except MossworkError as exc:
-            if exc.code is ErrorCode.SETTLEMENT_USAGE_MISSING:
-                continue
+        except Exception as exc:
             mark_settlement_failed(db, int(row["id"]), usage=usage, error=str(exc), now=ts)
+            with db.transaction() as conn:
+                conn.execute(
+                    """INSERT INTO billing_alerts(event_key,kind,user_id,model_ref,amount_micro_cny,created_at)
+                   SELECT ?, 'unsettled',user_id,model_ref,amount_micro_cny,? FROM credit_holds
+                   WHERE id=? AND status='settlement_failed' AND retry_count>=3
+                   ON CONFLICT(event_key) DO NOTHING""",
+                    (f"unsettled/{row['id']}", ts, row["id"]),
+                )
     return done
 
 
@@ -826,6 +869,14 @@ def writeoff_hold(
                 json.dumps({"reason": reason}),
             ),
         )
+        if hold["usage_log_id"] is not None:
+            if hold["kind"] == "legacy_usage":
+                conn.execute(
+                    """UPDATE credit_usage_settlements SET status='settled',cost_micro_cny=0,charged_micro_cny=0,settled_at=?
+                    WHERE usage_log_id=? AND status<>'settled'""",
+                    (ts, hold["usage_log_id"]),
+                )
+            _sync_usage_log(conn, int(hold["usage_log_id"]))
     return {"settled_micro_cny": 0}
 
 

@@ -369,6 +369,8 @@ export function buildNavSections(
       icon: <Ticket size={iconSize} strokeWidth={iconStroke} />,
       labelKey: "nav.adminPromos",
     });
+  }
+  if (navAllowed(user, "admin-billing")) {
     adminItems.push({
       key: "admin-billing",
       path: "/admin/billing",
