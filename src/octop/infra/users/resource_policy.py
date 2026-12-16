@@ -180,7 +180,9 @@ def raise_if_backend_outside_user_root(policy_repo: Any, user_id: int, backend: 
         raise MossworkError(code, str(exc)) from exc
 
 
-def assert_credit_precheck_available(policy_repo: Any, user_id: int, model_ref: str | None = None) -> None:
+def assert_credit_precheck_available(
+    policy_repo: Any, user_id: int, model_ref: str | None = None
+) -> None:
     """Balance floor for credit-billed accounts. No-op when billing is off."""
     db = getattr(policy_repo, "_db", None)
     if db is None:
@@ -193,6 +195,13 @@ def assert_token_quota_available(policy_repo: Any, usage_repo: Any, user_id: int
     quota = token_quota_of(policy_repo.get(user_id, POLICY_TOKEN_QUOTA))
     if quota is None:
         return
+    db = getattr(policy_repo, "_db", None)
+    if db is not None:
+        from octop.infra.db.repos.credit_usage import is_external_event_user
+
+        with db.connect() as conn:
+            if is_external_event_user(conn, user_id):
+                return
     used = int(usage_repo.total_tokens_for_user(user_id))
     if used >= quota:
         raise MossworkError(

@@ -68,14 +68,35 @@ class ModelPricingRow:
         )
 
 
-def credit_billing_enabled(conn: Any, user_id: int) -> bool:
+def is_event_account(role: str, promo_registered: bool = False) -> bool:
+    """A campaign can assign a custom role while retaining event membership."""
+    return role == "external_event_user" or promo_registered
+
+
+def is_external_event_user(conn: Any, user_id: int) -> bool:
     row = conn.execute(
-        "SELECT enabled, value FROM user_policies WHERE user_id = ? AND name = ?",
-        (user_id, POLICY_CREDIT_BILLING),
+        "SELECT role, promo_registered FROM users WHERE id = ?", (user_id,)
     ).fetchone()
-    if row is None or not row["enabled"]:
-        return False
-    return str(row["value"]).strip() == "1"
+    return row is not None and is_event_account(str(row["role"]), bool(row["promo_registered"]))
+
+
+def credit_billing_enabled(conn: Any, user_id: int) -> bool:
+    # A legacy policy alone must never switch an employee to prepaid billing.
+    return is_external_event_user(conn, user_id)
+
+
+def active_model_refs(conn: Any, now: int) -> set[str]:
+    rows = conn.execute(
+        """SELECT model_ref, enabled FROM model_pricing
+           WHERE effective_from <= ? AND (effective_to IS NULL OR effective_to > ?)
+             AND model_ref NOT LIKE ?
+           ORDER BY effective_from DESC, id DESC""",
+        (now, now, "plugin:%"),
+    )
+    latest: dict[str, bool] = {}
+    for row in rows:
+        latest.setdefault(row["model_ref"], bool(row["enabled"]))
+    return {ref for ref, enabled in latest.items() if enabled}
 
 
 def lookup_exact_pricing(conn: Any, model_ref: str, now: int) -> ModelPricingRow | None:

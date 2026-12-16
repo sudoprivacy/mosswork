@@ -1,4 +1,6 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { useSearchParams } from "react-router-dom";
+import CampaignReconciliation from "./CampaignReconciliation";
 import { useTranslation } from "react-i18next";
 import {
   Alert,
@@ -10,19 +12,18 @@ import {
   Input,
   Modal,
   Popconfirm,
+  Segmented,
   Select,
   Table,
   Typography,
 } from "antd";
-import { Clock, Coins, CreditCard, Receipt, Scale, Wallet } from "lucide-react";
+import { Clock, CreditCard, Receipt, Scale, Wallet } from "lucide-react";
 import PageShell from "../../../layouts/PageShell";
 import TabBar, { type TabBarItem } from "../../../components/TabLabel/TabBar";
 import { saveDownload } from "../../../api/nativeFileSave";
 import { request, requestBlob } from "../../../api/request";
 import { apiErrorMessage } from "../../../utils/apiError";
 import { message } from "../../../utils/antdMessage";
-import { useServerTimezone } from "../../../hooks/useServerTimezone";
-import { formatServerDateTime } from "../../../utils/formatMessageTime";
 
 import {
   Action,
@@ -40,7 +41,6 @@ type BillingTab =
   | "orders"
   | "cards"
   | "holds"
-  | "pricing"
   | "reconcile";
 
 const TABS: TabBarItem<BillingTab>[] = [
@@ -48,7 +48,6 @@ const TABS: TabBarItem<BillingTab>[] = [
   { key: "orders", labelKey: "billingAdmin.tabs.orders", icon: Receipt },
   { key: "cards", labelKey: "billingAdmin.tabs.cards", icon: CreditCard },
   { key: "holds", labelKey: "billingAdmin.tabs.holds", icon: Clock },
-  { key: "pricing", labelKey: "billingAdmin.tabs.pricing", icon: Coins },
   { key: "finance", labelKey: "billingOps.title", icon: Receipt },
   { key: "reconcile", labelKey: "billingAdmin.tabs.reconcile", icon: Scale },
 ];
@@ -139,27 +138,6 @@ type WalletDetail = Profile & {
   }[];
 };
 
-type PriceRow = {
-  id: number;
-  model_ref: string;
-  input_cny_per_1m: string;
-  output_cny_per_1m: string;
-  cost_cache_read_cny_per_1m?: string | null;
-  cost_cache_write_cny_per_1m?: string | null;
-  active?: boolean;
-  locked_at?: number;
-  version_note?: string;
-  cost_input_cny_per_1m?: string;
-  cost_output_cny_per_1m?: string;
-  cache_read_cny_per_1m?: string;
-  cache_write_cny_per_1m?: string;
-  hold_cap_cny?: string | null;
-  unit_price_cny?: string | null;
-  cost_unit_price_cny?: string | null;
-  enabled: boolean;
-  effective_from: number;
-};
-
 type ReconcileBucket = {
   ledger_micro_cny: number;
   remaining_micro_cny: number;
@@ -205,11 +183,13 @@ function accountStatusLabel(status: string | undefined): string {
   return "未知";
 }
 
-const nowrap = { whiteSpace: "nowrap" as const };
-
 export default function AdminBillingPage() {
   const { t } = useTranslation();
-  const [tab, setTab] = useState<BillingTab>("wallets");
+  const [params, setParams] = useSearchParams();
+  const [currentTab, setTab] = useState<BillingTab>("wallets");
+  const tab = params.get("tab") === "reconcile" ? "reconcile" : currentTab;
+  const campaigns = params.get("scope") === "campaigns";
+  const campaignId = Number(params.get("campaign_id"));
   const [wallets, setWallets] = useState<WalletHit[]>([]);
   const walletRequest = useRef(0);
   const [selectedUser, setSelectedUser] = useState<number | null>(null);
@@ -225,8 +205,6 @@ export default function AdminBillingPage() {
   const [reconcile, setReconcile] = useState<ReconcileReport | null>(null);
   const [refunds, setRefunds] = useState<Record<string, unknown>[]>([]);
   const [approvals, setApprovals] = useState<Record<string, unknown>[]>([]);
-  const [prices, setPrices] = useState<PriceRow[]>([]);
-  const [pricingForm] = Form.useForm();
   const [payoutTarget, setPayoutTarget] = useState<string | null>(null);
   const [payoutRef, setPayoutRef] = useState("");
   const [rejectTarget, setRejectTarget] = useState<string | null>(null);
@@ -247,7 +225,6 @@ export default function AdminBillingPage() {
   );
   const [returnCard, setReturnCard] = useState<string | null>(null);
   const [writeoffOpen, setWriteoffOpen] = useState(false);
-  const timeZone = useServerTimezone();
 
   function loadWallet(id: number) {
     const seq = ++walletRequest.current;
@@ -307,25 +284,26 @@ export default function AdminBillingPage() {
       .catch(() => setHolds([]));
   }
 
-  function loadPrices() {
-    void request<{ items: PriceRow[] }>("/admin/pricing")
-      .then((payload) => setPrices(payload.items))
-      .catch(() => setPrices([]));
-  }
-
   function loadReconcile() {
     void request<ReconcileReport>("/admin/finance/reconciliation")
       .then((payload) => setReconcile(payload))
       .catch((exc: unknown) => message.error(apiErrorMessage(exc, "对账失败")));
   }
 
+  useEffect(() => {
+    if (tab === "reconcile" && !campaigns) loadReconcile();
+  }, [tab, campaigns]);
+
   function selectTab(key: BillingTab) {
+    if (key === "reconcile") {
+      setParams({ tab: key }, { replace: true });
+      return;
+    }
+    if (tab === "reconcile") setParams({}, { replace: true });
     setTab(key);
     if (key === "orders") loadOrders(1, "");
     if (key === "cards") loadCards();
     if (key === "holds") loadHolds();
-    if (key === "pricing") loadPrices();
-    if (key === "reconcile") loadReconcile();
   }
 
   const statusColumn = {
@@ -887,379 +865,173 @@ export default function AdminBillingPage() {
       ),
     },
     {
-      key: "pricing",
-      label: "计价",
-      children: (
-        <Card>
-          <Alert
-            type="info"
-            showIcon
-            style={{ marginBottom: 16 }}
-            message={t("billingAdmin.pricingHint")}
-          />
-          <Table
-            style={{ marginBottom: 16 }}
-            rowKey="id"
-            dataSource={prices}
-            pagination={false}
-            scroll={{ x: "max-content" }}
-            onRow={(row) => ({
-              onClick: () => {
-                pricingForm.setFieldsValue({
-                  model_ref: row.model_ref,
-                  input_cny_per_1m: row.input_cny_per_1m,
-                  output_cny_per_1m: row.output_cny_per_1m,
-                  cost_cache_read_cny_per_1m: row.cost_cache_read_cny_per_1m,
-                  cost_cache_write_cny_per_1m: row.cost_cache_write_cny_per_1m,
-                  cost_unit_price_cny: row.cost_unit_price_cny,
-                  version_note: row.version_note,
-                  effective_from: undefined,
-                  override_reason: undefined,
-                  cost_input_cny_per_1m: row.cost_input_cny_per_1m,
-                  cost_output_cny_per_1m: row.cost_output_cny_per_1m,
-                  unit_price_cny: row.unit_price_cny ?? "",
-                  hold_cap_cny: row.hold_cap_cny ?? "",
-                  cache_read_cny_per_1m: row.cache_read_cny_per_1m ?? "",
-                  cache_write_cny_per_1m: row.cache_write_cny_per_1m ?? "",
-                });
-              },
-              style: { cursor: "pointer" },
-            })}
-            columns={[
-              {
-                title: <span style={nowrap}>类型</span>,
-                dataIndex: "model_ref",
-                onCell: () => ({ style: nowrap }),
-                render: (value: string) =>
-                  value.startsWith("plugin:") ? "插件" : "模型",
-              },
-              {
-                title: <span style={nowrap}>模型 / 插件</span>,
-                dataIndex: "model_ref",
-                onCell: () => ({ style: nowrap }),
-              },
-              {
-                title: <span style={nowrap}>输入售价</span>,
-                dataIndex: "input_cny_per_1m",
-                onCell: () => ({ style: nowrap }),
-              },
-              {
-                title: <span style={nowrap}>输出售价</span>,
-                dataIndex: "output_cny_per_1m",
-                onCell: () => ({ style: nowrap }),
-              },
-              {
-                title: <span style={nowrap}>输入成本</span>,
-                dataIndex: "cost_input_cny_per_1m",
-                onCell: () => ({ style: nowrap }),
-              },
-              {
-                title: <span style={nowrap}>输出成本</span>,
-                dataIndex: "cost_output_cny_per_1m",
-                onCell: () => ({ style: nowrap }),
-              },
-              {
-                title: <span style={nowrap}>缓存读售价</span>,
-                dataIndex: "cache_read_cny_per_1m",
-                onCell: () => ({ style: nowrap }),
-              },
-              {
-                title: <span style={nowrap}>缓存写售价</span>,
-                dataIndex: "cache_write_cny_per_1m",
-                onCell: () => ({ style: nowrap }),
-              },
-              {
-                title: <span style={nowrap}>插件单价</span>,
-                dataIndex: "unit_price_cny",
-                onCell: () => ({ style: nowrap }),
-                render: (value: string | null) => value || "—",
-              },
-              {
-                title: <span style={nowrap}>插件成本</span>,
-                dataIndex: "cost_unit_price_cny",
-                onCell: () => ({ style: nowrap }),
-                render: (value: string | null) => value || "—",
-              },
-              {
-                title: <span style={nowrap}>预占上限</span>,
-                dataIndex: "hold_cap_cny",
-                onCell: () => ({ style: nowrap }),
-                render: (value: string | null) => value || "—",
-              },
-              {
-                title: t("opsUI.versions"),
-                render: (_, r: PriceRow) => {
-                  const below =
-                    Number(r.input_cny_per_1m) <
-                      Number(r.cost_input_cny_per_1m) ||
-                    Number(r.output_cny_per_1m) <
-                      Number(r.cost_output_cny_per_1m) ||
-                    Number(r.unit_price_cny) < Number(r.cost_unit_price_cny);
-                  return (
-                    <Typography.Text type={below ? "danger" : undefined}>
-                      {[
-                        below ? t("opsUI.below") : "",
-                        r.locked_at ? t("opsUI.locked") : "",
-                        r.version_note,
-                      ]
-                        .filter(Boolean)
-                        .join(" · ") || "—"}
-                    </Typography.Text>
-                  );
-                },
-              },
-              {
-                title: <span style={nowrap}>状态</span>,
-                dataIndex: "active",
-                onCell: () => ({ style: nowrap }),
-                render: (value: boolean) => (value ? "生效" : "停用"),
-              },
-              {
-                title: <span style={nowrap}>生效时间</span>,
-                dataIndex: "effective_from",
-                onCell: () => ({ style: nowrap }),
-                render: (value: number) =>
-                  formatServerDateTime(value, timeZone),
-              },
-            ]}
-          />
-          <Form
-            form={pricingForm}
-            layout="vertical"
-            onFinish={async (values: Record<string, string>) => {
-              try {
-                await request("/admin/pricing", {
-                  method: "PUT",
-                  body: JSON.stringify({
-                    model_ref: values.model_ref,
-                    cost_cache_read_cny_per_1m:
-                      values.cost_cache_read_cny_per_1m || null,
-                    cost_cache_write_cny_per_1m:
-                      values.cost_cache_write_cny_per_1m || null,
-                    cost_unit_price_cny: values.cost_unit_price_cny || null,
-                    effective_from: values.effective_from
-                      ? Number(values.effective_from)
-                      : null,
-                    version_note: values.version_note || null,
-                    input_cny_per_1m: values.input_cny_per_1m,
-                    output_cny_per_1m: values.output_cny_per_1m,
-                    cost_input_cny_per_1m: values.cost_input_cny_per_1m || null,
-                    cost_output_cny_per_1m:
-                      values.cost_output_cny_per_1m || null,
-                    unit_price_cny: values.unit_price_cny || null,
-                    hold_cap_cny: values.hold_cap_cny || null,
-                    cache_read_cny_per_1m: values.cache_read_cny_per_1m || null,
-                    cache_write_cny_per_1m:
-                      values.cache_write_cny_per_1m || null,
-                    effective_to: values.effective_to
-                      ? Number(values.effective_to)
-                      : null,
-                    currency_note: values.currency_note || null,
-                    override_reason: values.override_reason || null,
-                  }),
-                });
-                message.success("已保存计价");
-                loadPrices();
-              } catch (exc) {
-                message.error(apiErrorMessage(exc, "保存失败"));
-              }
-            }}
-          >
-            <Form.Item
-              name="model_ref"
-              label="模型"
-              rules={[{ required: true }]}
-            >
-              <Input />
-            </Form.Item>
-            <Form.Item
-              name="input_cny_per_1m"
-              label="输入单价 / 百万"
-              rules={[{ required: true }]}
-            >
-              <Input />
-            </Form.Item>
-            <Form.Item
-              name="output_cny_per_1m"
-              label="输出单价 / 百万"
-              rules={[{ required: true }]}
-            >
-              <Input />
-            </Form.Item>
-            <Form.Item name="cost_input_cny_per_1m" label="输入成本">
-              <Input />
-            </Form.Item>
-            <Form.Item name="cost_output_cny_per_1m" label="输出成本">
-              <Input />
-            </Form.Item>
-            {[
-              ["cost_cache_read_cny_per_1m", "cacheRead"],
-              ["cost_cache_write_cny_per_1m", "cacheWrite"],
-              ["cost_unit_price_cny", "unitCost"],
-              ["effective_from", "start"],
-              ["version_note", "versionNote"],
-            ].map(([name, key]) => (
-              <Form.Item key={name} name={name} label={t("opsUI." + key)}>
-                <Input />
-              </Form.Item>
-            ))}
-            <Form.Item name="unit_price_cny" label="插件单价">
-              <Input />
-            </Form.Item>
-            <Form.Item name="hold_cap_cny" label="预占上限">
-              <Input />
-            </Form.Item>
-            <Form.Item name="cache_read_cny_per_1m" label="缓存读售价 / 百万">
-              <Input />
-            </Form.Item>
-            <Form.Item name="cache_write_cny_per_1m" label="缓存写售价 / 百万">
-              <Input />
-            </Form.Item>
-            <Form.Item name="effective_to" label="失效时间（unix）">
-              <Input />
-            </Form.Item>
-            <Form.Item name="currency_note" label="币种说明">
-              <Input />
-            </Form.Item>
-            <Form.Item name="override_reason" label="改价原因">
-              <Input />
-            </Form.Item>
-            <Button htmlType="submit" type="primary">
-              保存计价
-            </Button>
-          </Form>
-        </Card>
-      ),
-    },
-    {
       key: "reconcile",
       label: "对账",
       children: (
         <Card>
-          <Alert
-            type="info"
-            showIcon
+          <Segmented
             style={{ marginBottom: 16 }}
-            message={t("billingAdmin.reconcileHint")}
-          />
-          <Button
-            onClick={() => {
-              loadReconcile();
-            }}
-          >
-            刷新三口径对账
-          </Button>
-          <Button
-            style={{ marginLeft: 8 }}
-            onClick={() => {
-              void requestBlob("/admin/finance/reconciliation.xlsx")
-                .then((blob) => saveDownload(blob, "reconciliation.xlsx"))
-                .catch((error) =>
-                  message.error(apiErrorMessage(error, t("billingOps.error"))),
-                );
-            }}
-          >
-            下载 Excel
-          </Button>
-          <Button
-            style={{ marginLeft: 8 }}
-            onClick={() => {
-              void requestBlob("/admin/finance/reconciliation.csv")
-                .then((blob) => saveDownload(blob, "reconciliation.csv"))
-                .catch((error) =>
-                  message.error(apiErrorMessage(error, t("billingOps.error"))),
-                );
-            }}
-          >
-            下载 CSV
-          </Button>
-          <Descriptions style={{ marginTop: 16 }} size="small" column={2}>
-            <Descriptions.Item label="守恒">
-              {reconcile
-                ? reconcile.conservation_ok
-                  ? "通过"
-                  : "有差异"
-                : "加载中"}
-            </Descriptions.Item>
-            <Descriptions.Item label="全局账本">
-              {formatMicroCny(reconcile?.ledger_delta_micro_cny)}
-            </Descriptions.Item>
-            <Descriptions.Item label="全局余额">
-              {formatMicroCny(reconcile?.active_remaining_micro_cny)}
-            </Descriptions.Item>
-            <Descriptions.Item label="全局误差">
-              {formatMicroCny(reconcile?.global_conservation_error_micro_cny)}
-            </Descriptions.Item>
-            <Descriptions.Item label="欠款侧流水">
-              {formatMicroCny(reconcile?.debt_side_delta_micro_cny)}
-            </Descriptions.Item>
-            <Descriptions.Item label="欠款账户">
-              {formatMicroCny(reconcile?.debt_accounts_micro_cny)}
-            </Descriptions.Item>
-            <Descriptions.Item label="欠款侧误差">
-              {formatMicroCny(reconcile?.debt_side_error_micro_cny)}
-            </Descriptions.Item>
-          </Descriptions>
-          <Table
-            style={{ marginTop: 16 }}
-            size="small"
-            pagination={false}
-            rowKey="bucket"
-            dataSource={Object.entries(reconcile?.buckets ?? {}).map(
-              ([bucket, row]) => ({ bucket, ...row }),
-            )}
-            columns={[
-              bucketColumn,
+            options={[
+              { label: t("billingAdmin.walletReconcile"), value: "wallet" },
               {
-                title: "账本汇总",
-                dataIndex: "ledger_micro_cny",
-                align: "right",
-                render: formatMicroCny,
-              },
-              {
-                title: "余额",
-                dataIndex: "remaining_micro_cny",
-                align: "right",
-                render: formatMicroCny,
-              },
-              {
-                title: "误差",
-                dataIndex: "error_micro_cny",
-                align: "right",
-                render: formatMicroCny,
+                label: t("billingAdmin.campaignReconcile"),
+                value: "campaigns",
               },
             ]}
+            value={campaigns ? "campaigns" : "wallet"}
+            onChange={(scope) =>
+              setParams(
+                { tab: "reconcile", scope: String(scope) },
+                { replace: true },
+              )
+            }
           />
-          <Typography.Title level={5} style={{ marginTop: 24 }}>
-            充值卡收入确认与递延
-          </Typography.Title>
-          <Descriptions size="small" column={2}>
-            <Descriptions.Item label="已确认收入">
-              {formatMicroCny(
-                reconcile?.card_revenue?.recognized_sale_micro_cny,
-              )}
-            </Descriptions.Item>
-            <Descriptions.Item label="未兑递延">
-              {formatMicroCny(reconcile?.card_revenue?.deferred_sale_micro_cny)}
-            </Descriptions.Item>
-            <Descriptions.Item label="未兑面值">
-              {formatMicroCny(
-                reconcile?.card_revenue?.unredeemed_face_micro_cny,
-              )}
-            </Descriptions.Item>
-            <Descriptions.Item label="销售折扣">
-              {formatMicroCny(reconcile?.card_revenue?.discount_micro_cny)}
-            </Descriptions.Item>
-            <Descriptions.Item label="作废冲回">
-              {formatMicroCny(reconcile?.card_revenue?.reversal_sale_micro_cny)}
-            </Descriptions.Item>
-            <Descriptions.Item label="未兑张数">
-              {reconcile?.card_revenue?.unredeemed_count ?? "—"}
-            </Descriptions.Item>
-            <Descriptions.Item label="已兑张数">
-              {reconcile?.card_revenue?.redeemed_count ?? "—"}
-            </Descriptions.Item>
-          </Descriptions>
+          {campaigns ? (
+            <CampaignReconciliation
+              campaignId={
+                Number.isSafeInteger(campaignId) && campaignId > 0
+                  ? campaignId
+                  : undefined
+              }
+            />
+          ) : (
+            <>
+              <Alert
+                type="info"
+                showIcon
+                style={{ marginBottom: 16 }}
+                message={t("billingAdmin.reconcileHint")}
+              />
+              <Button
+                onClick={() => {
+                  loadReconcile();
+                }}
+              >
+                刷新三口径对账
+              </Button>
+              <Button
+                style={{ marginLeft: 8 }}
+                onClick={() => {
+                  void requestBlob("/admin/finance/reconciliation.xlsx")
+                    .then((blob) => saveDownload(blob, "reconciliation.xlsx"))
+                    .catch((error) =>
+                      message.error(
+                        apiErrorMessage(error, t("billingOps.error")),
+                      ),
+                    );
+                }}
+              >
+                下载 Excel
+              </Button>
+              <Button
+                style={{ marginLeft: 8 }}
+                onClick={() => {
+                  void requestBlob("/admin/finance/reconciliation.csv")
+                    .then((blob) => saveDownload(blob, "reconciliation.csv"))
+                    .catch((error) =>
+                      message.error(
+                        apiErrorMessage(error, t("billingOps.error")),
+                      ),
+                    );
+                }}
+              >
+                下载 CSV
+              </Button>
+              <Descriptions style={{ marginTop: 16 }} size="small" column={2}>
+                <Descriptions.Item label="守恒">
+                  {reconcile
+                    ? reconcile.conservation_ok
+                      ? "通过"
+                      : "有差异"
+                    : "加载中"}
+                </Descriptions.Item>
+                <Descriptions.Item label="全局账本">
+                  {formatMicroCny(reconcile?.ledger_delta_micro_cny)}
+                </Descriptions.Item>
+                <Descriptions.Item label="全局余额">
+                  {formatMicroCny(reconcile?.active_remaining_micro_cny)}
+                </Descriptions.Item>
+                <Descriptions.Item label="全局误差">
+                  {formatMicroCny(
+                    reconcile?.global_conservation_error_micro_cny,
+                  )}
+                </Descriptions.Item>
+                <Descriptions.Item label="欠款侧流水">
+                  {formatMicroCny(reconcile?.debt_side_delta_micro_cny)}
+                </Descriptions.Item>
+                <Descriptions.Item label="欠款账户">
+                  {formatMicroCny(reconcile?.debt_accounts_micro_cny)}
+                </Descriptions.Item>
+                <Descriptions.Item label="欠款侧误差">
+                  {formatMicroCny(reconcile?.debt_side_error_micro_cny)}
+                </Descriptions.Item>
+              </Descriptions>
+              <Table
+                style={{ marginTop: 16 }}
+                size="small"
+                pagination={false}
+                rowKey="bucket"
+                dataSource={Object.entries(reconcile?.buckets ?? {}).map(
+                  ([bucket, row]) => ({ bucket, ...row }),
+                )}
+                columns={[
+                  bucketColumn,
+                  {
+                    title: "账本汇总",
+                    dataIndex: "ledger_micro_cny",
+                    align: "right",
+                    render: formatMicroCny,
+                  },
+                  {
+                    title: "余额",
+                    dataIndex: "remaining_micro_cny",
+                    align: "right",
+                    render: formatMicroCny,
+                  },
+                  {
+                    title: "误差",
+                    dataIndex: "error_micro_cny",
+                    align: "right",
+                    render: formatMicroCny,
+                  },
+                ]}
+              />
+              <Typography.Title level={5} style={{ marginTop: 24 }}>
+                充值卡收入确认与递延
+              </Typography.Title>
+              <Descriptions size="small" column={2}>
+                <Descriptions.Item label="已确认收入">
+                  {formatMicroCny(
+                    reconcile?.card_revenue?.recognized_sale_micro_cny,
+                  )}
+                </Descriptions.Item>
+                <Descriptions.Item label="未兑递延">
+                  {formatMicroCny(
+                    reconcile?.card_revenue?.deferred_sale_micro_cny,
+                  )}
+                </Descriptions.Item>
+                <Descriptions.Item label="未兑面值">
+                  {formatMicroCny(
+                    reconcile?.card_revenue?.unredeemed_face_micro_cny,
+                  )}
+                </Descriptions.Item>
+                <Descriptions.Item label="销售折扣">
+                  {formatMicroCny(reconcile?.card_revenue?.discount_micro_cny)}
+                </Descriptions.Item>
+                <Descriptions.Item label="作废冲回">
+                  {formatMicroCny(
+                    reconcile?.card_revenue?.reversal_sale_micro_cny,
+                  )}
+                </Descriptions.Item>
+                <Descriptions.Item label="未兑张数">
+                  {reconcile?.card_revenue?.unredeemed_count ?? "—"}
+                </Descriptions.Item>
+                <Descriptions.Item label="已兑张数">
+                  {reconcile?.card_revenue?.redeemed_count ?? "—"}
+                </Descriptions.Item>
+              </Descriptions>
+            </>
+          )}
         </Card>
       ),
     },

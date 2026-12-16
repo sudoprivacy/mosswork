@@ -1,4 +1,5 @@
 import { render, screen } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -44,7 +45,11 @@ describe("billing pages", () => {
 
   it("scrolls billing tabs inside the shell and opens the card modal", async () => {
     const user = userEvent.setup();
-    render(<AdminBillingPage />);
+    render(
+      <MemoryRouter>
+        <AdminBillingPage />
+      </MemoryRouter>,
+    );
     expect(
       screen.getByText("pageShell.adminBilling.title"),
     ).toBeInTheDocument();
@@ -60,9 +65,29 @@ describe("billing pages", () => {
     expect(screen.getByLabelText("售价")).toHaveValue("");
   });
 
+  it("requires a month selection before preview or lock", async () => {
+    const user = userEvent.setup();
+    render(
+      <MemoryRouter>
+        <AdminBillingPage />
+      </MemoryRouter>,
+    );
+    await user.click(screen.getByRole("tab", { name: "billingOps.title" }));
+    expect(screen.getByLabelText("billingOps.monthEnd")).toHaveAttribute(
+      "readonly",
+    );
+    expect(
+      screen.getByText("billingOps.lock").closest("button"),
+    ).toBeDisabled();
+  });
+
   it("shows card revenue in yuan on the reconciliation tab", async () => {
     const user = userEvent.setup();
-    render(<AdminBillingPage />);
+    render(
+      <MemoryRouter>
+        <AdminBillingPage />
+      </MemoryRouter>,
+    );
     await user.click(
       screen.getByRole("tab", { name: "billingAdmin.tabs.reconcile" }),
     );

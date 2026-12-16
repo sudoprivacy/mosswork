@@ -2189,9 +2189,49 @@ def run_migrations(db: DatabasePool) -> None:
     _run_migrations(db)
 
 
+def _upgrade_wallet_preview(db: DatabasePool) -> None:
+    """Upgrade wallet previews that started at 043 or 046 without replaying credits."""
+    current = _current_version(db)
+    if not 43 <= current <= 51 or not _table_exists(db, "credit_holds"):
+        return
+    if _table_exists(db, "managed_agent_placements"):
+        return
+    first_missing = 46 if _table_exists(db, "promo_agent_jobs") else 43
+    if not first_missing <= current <= first_missing + 5:
+        return
+    migrations = dict(_discover(db.dialect))
+    steps = [migrations[i].read_text(encoding="utf-8") for i in range(first_missing, 47)]
+    target = current + 47 - first_missing
+    if not _table_exists(db, "retained_session_projections"):
+        _ensure_canonical_product_projection_schema(db)
+        _ensure_retained_session_projection_schema(db)
+    if db.dialect == "postgresql":
+        with db.transaction() as conn:
+            for sql in steps:
+                _apply_postgresql_migration(conn, sql)
+            conn.execute("UPDATE _schema_version SET version = ?", (target,))
+    else:
+        # SQLite 043 and 044 include their own transaction boundaries.
+        body = "\n".join(
+            line
+            for sql in steps
+            for line in sql.splitlines()
+            if line.strip() not in {"BEGIN;", "BEGIN IMMEDIATE;", "COMMIT;"}
+        )
+        with db.connect() as conn:
+            try:
+                conn.executescript(
+                    f"BEGIN IMMEDIATE;\n{body}\nUPDATE _schema_version SET version = {target};\nCOMMIT;"
+                )
+            except Exception:
+                conn.rollback()
+                raise
+
+
 def _run_migrations(db: DatabasePool) -> None:
     if db.dialect == "sqlite":
         _repair_legacy_schema(db)
+    _upgrade_wallet_preview(db)
     for version, path in _discover(db.dialect):
         current = _current_version(db)
         # Worker previews used 035 for placements instead of the vault. Replay
@@ -2205,9 +2245,9 @@ def _run_migrations(db: DatabasePool) -> None:
             _ensure_canonical_product_projection_schema(db)
             _ensure_retained_session_projection_schema(db)
         # A restored older watermark can coexist with the complete wallet schema.
-        # v43 is atomic and owns credit_holds. Rebuilding again would discard
+        # v47 is atomic and owns credit_holds. Rebuilding again would discard
         # recharge links on grants and repeat historical debt entries.
-        if version == 43 and _table_exists(db, "credit_holds"):
+        if version == 47 and _table_exists(db, "credit_holds"):
             with db.transaction() as conn:
                 conn.execute("UPDATE _schema_version SET version = ?", (version,))
             continue

@@ -7,10 +7,11 @@ import {
   waitFor,
 } from "@testing-library/react";
 import type { ReactNode } from "react";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { afterEach, expect, it, vi } from "vitest";
 import { request } from "../../../api/request";
 import AdminPromosPage from ".";
+import AdminBillingPage from "../Billing";
 
 vi.mock("react-i18next", () => {
   const t = (key: string) => (key === "promos.kpiUnitPercent" ? "%" : key);
@@ -135,7 +136,10 @@ it("updates cumulative voucher rates every 30 seconds while visible and resumes 
   });
   const { unmount } = render(
     <MemoryRouter initialEntries={["/admin/promos?tab=reconcile"]}>
-      <AdminPromosPage />
+      <Routes>
+        <Route path="/admin/promos" element={<AdminPromosPage />} />
+        <Route path="/admin/billing" element={<AdminBillingPage />} />
+      </Routes>
     </MemoryRouter>,
   );
   const rate = (label: string) =>

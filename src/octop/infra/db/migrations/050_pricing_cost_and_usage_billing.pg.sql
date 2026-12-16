@@ -86,4 +86,4 @@ CREATE TABLE IF NOT EXISTS credit_approval_requests (
   resolved_at   BIGINT
 );
 
-UPDATE _schema_version SET version = 46;
+UPDATE _schema_version SET version = 50;

@@ -327,6 +327,11 @@ def user_has_permission(user: PermissionUser, key: str) -> bool:
         return False
     if user.is_admin:
         return True
+    if key.startswith("billing.") and (
+        getattr(user, "role", None) == "external_event_user"
+        or getattr(user, "promo_registered", False)
+    ):
+        return False
     return key in (user.permissions or [])
 
 

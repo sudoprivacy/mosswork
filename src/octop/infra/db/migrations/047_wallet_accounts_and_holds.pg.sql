@@ -1,5 +1,5 @@
 -- Wallet accounts, request holds, and bucketed grants.
--- recharge_order_id / refund_id stay unconstrained until 044 creates those tables.
+-- recharge_order_id / refund_id stay unconstrained until 048 creates those tables.
 
 ALTER TABLE credit_grants ADD COLUMN IF NOT EXISTS bucket TEXT NOT NULL DEFAULT 'promo';
 ALTER TABLE credit_grants ADD COLUMN IF NOT EXISTS refundable INTEGER NOT NULL DEFAULT 0;
@@ -127,7 +127,7 @@ SELECT
     SELECT SUM(remaining_micro_cny) FROM credit_grants g
     WHERE g.user_id = o.user_id AND g.expired_at IS NULL
   ), 0),
-  NULL, NULL, '{"reason":"historical_overflow","migration":"043"}',
+  NULL, NULL, '{"reason":"historical_overflow","migration":"047"}',
   EXTRACT(EPOCH FROM NOW())::BIGINT
 FROM (
   SELECT user_id,
@@ -145,9 +145,9 @@ INSERT INTO credit_ledger(
 SELECT
   user_id, NULL, NULL, NULL, 'writeoff', -delta_micro_cny,
   balance_after_micro_cny, NULL, NULL,
-  '{"reason":"q5_historical_writeoff","migration":"043"}',
+  '{"reason":"q5_historical_writeoff","migration":"047"}',
   created_at
 FROM credit_ledger
 WHERE kind = 'debt' AND meta_json LIKE '%historical_overflow%';
 
-UPDATE _schema_version SET version = 43;
+UPDATE _schema_version SET version = 47;

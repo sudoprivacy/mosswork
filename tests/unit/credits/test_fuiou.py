@@ -10,7 +10,7 @@ import httpx
 import pytest
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
 from tests.unit.credits.test_pr2_operations import ops_db as ops_db
 
@@ -20,6 +20,7 @@ from octop.api.routers import billing_admin, event_credits, payments_webhook
 from octop.config import MossworkConfig, load_config
 from octop.infra.credits.recharge import RechargeService
 from octop.infra.db.repos.secrets import SecretRepo
+from octop.infra.db.repos.users import UserRepo
 from octop.infra.errors import MossworkError
 from octop.infra.payments.fuiou import CONFIG_KEY, METHODS
 from octop.infra.users.identity import User
@@ -133,7 +134,8 @@ class Gateway:
 def test_fuiou_wallet_http_flow(
     ops_db: Any, method: str, source: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    db, uid, reviewer = ops_db
+    db, admin, reviewer = ops_db
+    uid = UserRepo(db).create(username="payer", role="external_event_user")
     gateway = Gateway()
     monkeypatch.setattr(
         httpx.HTTPTransport, "handle_request", lambda _self, request: gateway.handle(request)
@@ -149,8 +151,14 @@ def test_fuiou_wallet_http_flow(
     app.include_router(payments_webhook.router, prefix="/api/payments")
     _install_exception_handlers(app)
     app.dependency_overrides[get_server] = lambda: server
-    actor = User(uid, "operator", "admin", None)
-    app.dependency_overrides[current_user] = lambda: actor
+    actor = User(admin, "operator", "admin", None)
+
+    def logged_in(request: Request) -> User:
+        if request.url.path.startswith("/api/credits/"):
+            return User(uid, "payer", "external_event_user", None)
+        return actor
+
+    app.dependency_overrides[current_user] = logged_in
     with TestClient(app) as c:
         options = c.get("/api/credits/recharge-options").json()
         assert (
@@ -269,7 +277,7 @@ def test_fuiou_wallet_http_flow(
         assert c.post(pay).json()["status"] == "paid"
         assert c.post(pay).json()["status"] == "paid"
         assert gateway.paths.count("/refund_transfer/aggposRefund.fuiou") == 1
-        actor = User(uid, "operator", "admin", None)
+        actor = User(admin, "operator", "admin", None)
         assert c.get("/api/credits/summary").json()["available_micro_cny"] == 10_000_000
 
         gateway.paid = False

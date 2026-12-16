@@ -12,10 +12,12 @@ from octop.infra.credits.billing import (
     PLUGIN_PREFIX,
     credit_billing_enabled,
     lookup_pricing,
+    plugin_unit_micro,
 )
 from octop.infra.credits.holds import place_hold, quote_model_hold
 from octop.infra.db.pool import DatabasePool
 from octop.infra.db.repos._base import now_ts
+from octop.infra.db.repos.credit_usage import is_external_event_user as is_external_event_user
 from octop.infra.errors import ErrorCode, MossworkError
 from octop.infra.utils.asyncio import offload
 
@@ -106,13 +108,6 @@ def chat_module_permissions(conn: Any, user_id: int) -> set[str]:
     return set(_CHAT_MODULES).intersection(parse_string_list(row["permissions"]))
 
 
-def is_external_event_user(conn: Any, user_id: int) -> bool:
-    row = conn.execute(
-        "SELECT role, promo_registered FROM users WHERE id = ?", (user_id,)
-    ).fetchone()
-    return row is not None and (row["role"] == EXTERNAL_EVENT_ROLE or bool(row["promo_registered"]))
-
-
 def external_event_http_denied(
     role: str,
     path: str,
@@ -123,6 +118,8 @@ def external_event_http_denied(
 ) -> bool:
     if role != EXTERNAL_EVENT_ROLE and not promo_registered:
         return False
+    if path.rstrip("/") in {"/api/providers/resolved", "/api/providers/active-model"}:
+        return method.upper() not in {"GET", "HEAD"}
     parts = path.rstrip("/").split("/")
     module = parts[2] if len(parts) > 2 else ""
     resource = parts[4] if module == "agents" and len(parts) > 4 else ""
@@ -244,7 +241,7 @@ def assert_server_tools(db: DatabasePool, user_id: int, tools: Any) -> None:
 def plugin_is_open(conn: Any, plugin: str, now: int) -> bool:
     ref = plugin if plugin.startswith(PLUGIN_PREFIX) else f"{PLUGIN_PREFIX}{plugin}"
     pricing = lookup_pricing(conn, ref, now)
-    return pricing is not None and pricing.input_micro_cny_per_1m > 0
+    return pricing is not None and plugin_unit_micro(pricing) > 0
 
 
 def event_runtime_policy(
@@ -320,10 +317,13 @@ def begin_billed_stream(
 ) -> int | None:
     """Reserve one model call. Returns the hold id, or None when billing is off."""
     with db.connect() as conn:
-        enabled = credit_billing_enabled(conn, user_id)
-        pricing = lookup_pricing(conn, model_ref, now_ts()) if model_ref else None
-    if not enabled:
-        return None
+        if not credit_billing_enabled(conn, user_id):
+            return None
+        pricing = (
+            lookup_pricing(conn, model_ref, now_ts())
+            if model_ref and not model_ref.startswith(PLUGIN_PREFIX)
+            else None
+        )
     if pricing is None:
         raise MossworkError(ErrorCode.MODEL_PRICING_MISSING, "model pricing missing")
     from octop.infra.credits.billing import _cost_micro

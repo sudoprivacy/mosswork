@@ -38,6 +38,31 @@ def test_separate_worker_connections_expire_only_dead_leases(tmp_path, monkeypat
     other.close()
 
 
+async def test_wallet_video_limit_only_applies_to_event_users(tmp_path, monkeypatch):
+    from octop.infra.db.repos.users import UserRepo
+
+    db, _ = _db(tmp_path)
+    employee = UserRepo(db).create(username="employee", role="user")
+    event = UserRepo(db).create(username="visitor", role="external_event_user")
+    monkeypatch.setenv("MOSSWORK_VIDEO_MAX_SECONDS", "5")
+    calls = []
+
+    async def invoke():
+        calls.append(1)
+        return {"duration": 10}
+
+    try:
+        body = {"duration": 10}
+        result = await paid_company_call(db, employee, "t", "video", "video", body, invoke)
+        assert result == {"duration": 10}
+        with pytest.raises(MossworkError) as blocked:
+            await paid_company_call(db, event, "t", "video", "video", body, invoke)
+        assert blocked.value.status == 422
+        assert calls == [1]
+    finally:
+        db.close()
+
+
 async def test_plugin_holds_balance_before_provider_and_replays_only_original_result(tmp_path):
     db, user = _priced_user(tmp_path, "plugin:web_search")
     with db.transaction() as conn:
