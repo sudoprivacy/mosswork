@@ -7,8 +7,7 @@ and audit stay in one place. Routers never touch the vault or repos directly.
 from __future__ import annotations
 
 import json
-import logging
-from collections.abc import Awaitable, Callable, Iterator
+from collections.abc import Callable, Iterator
 from contextlib import AbstractAsyncContextManager, contextmanager, nullcontext
 from typing import Any
 
@@ -50,8 +49,6 @@ from octop.infra.db.repos.credentials import (
 )
 from octop.infra.errors import ErrorCode, MossworkError
 from octop.infra.utils.ulid import new_ulid
-
-logger = logging.getLogger(__name__)
 
 
 def _localized(raw: str, locale: str) -> str:
@@ -120,7 +117,6 @@ class CredentialService:
         self.guard_template: Callable[[str], AbstractAsyncContextManager[None]] = lambda _: (
             nullcontext()
         )
-        self.skill_references: Callable[[str], Awaitable[int]] | None = None
 
     # ------------------------------------------------------------------ dept
     async def department_id_of(self, user_id: int) -> str | None:
@@ -204,22 +200,11 @@ class CredentialService:
         )
         return self.template_out(row, "zh")
 
-    async def _skill_counts(self, key: str) -> dict[str, int]:
-        if key == self._LEGACY_TEMPLATE_ID:
-            return {"system": 1}
-        if not self.skill_references:
-            return {"unknown": 1}
-        try:
-            count = await self.skill_references(key)
-        except Exception as exc:
-            logger.warning("Template dependency check unavailable (%s)", type(exc).__name__)
-            return {"unknown": 1}
-        return {"skills": count} if count else {}
-
     async def template_detail(self, key: str, locale: str) -> dict[str, Any]:
         row = self._require_template(key)
         counts = self._templates.dependencies(key)
-        counts.update(await self._skill_counts(key))
+        if row.template_id == self._LEGACY_TEMPLATE_ID:
+            counts["system"] = 1
         return {**self.template_out(row, locale), "dependencies": counts}
 
     def _editable(self, key: str, revision: int | None) -> CredentialTemplateRow:
@@ -240,14 +225,9 @@ class CredentialService:
         fields: list[TemplateField] | None = None,
     ) -> None:
         async with self.guard_template(row.template_id) if check else nullcontext():
-            refs = await self._skill_counts(row.template_id) if check else {}
             with checked_write(), self._templates.change(row, changes, check) as counts:
-                counts.update(refs)
                 if counts:
-                    raise conflict(
-                        "template_unchecked" if "unknown" in counts else "template_used",
-                        dependencies=counts,
-                    )
+                    raise conflict("template_used", dependencies=counts)
                 if (
                     fields is not None
                     and (check or event == "enable")

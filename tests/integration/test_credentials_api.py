@@ -301,15 +301,29 @@ async def test_template_rename_preserves_version_and_disables(env: Any) -> None:
     assert r.status_code == 200 and r.json()["status"] == "disabled"
 
 
-async def test_template_lifecycle(env: Any) -> None:
-    c, _, alice, _, _ = env
+async def test_template_lifecycle(env: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    c, srv, alice, bob, _ = env
     admin = await _admin_auth(c)
     key = "lifecycle"
     path = f"/api/admin/credential-templates/{key}"
+
+    def unexpected_scan(*args: Any, **kwargs: Any) -> None:
+        pytest.fail("Template operations must not enumerate skills, agents or workspaces")
+
+    monkeypatch.setattr(srv.services.skill_package_repo, "list_all", unexpected_scan)
+    monkeypatch.setattr(srv.services.agent_repo, "list_all", unexpected_scan)
+    monkeypatch.setattr(srv.app_runtime.agent_registry, "workspace_for_agent", unexpected_scan)
     tpl = await _create_template(c, admin, key, "user")
     assert (await c.delete(path, headers=admin)).status_code == 409
     cred = await _create_user_credential(c, alice, key, "demo")
-    assert (await c.post(path + "/disable", headers=admin)).status_code == 409
+    second = await _create_user_credential(c, bob, key, "second")
+    assert (await c.get(path, headers=admin)).json()["dependencies"] == {"user": 2}
+    assert (
+        await c.delete("/api/credentials/" + second["credential_id"], headers=bob)
+    ).status_code == 200
+    blocked = await c.post(path + "/disable", headers=admin)
+    assert blocked.status_code == 409
+    assert blocked.json()["error"]["details"]["dependencies"] == {"user": 1}
     assert (await c.patch(path, headers=admin, json={"fields": []})).status_code == 409
     assert (await c.patch(path, headers=admin, json={"name": {"en": "new"}})).status_code == 200
     assert (
@@ -376,7 +390,7 @@ async def test_disable_during_department_lookup(env: Any, monkeypatch: pytest.Mo
     assert srv.services.credential_repo.list_by_template(key) == []
 
 
-async def test_installed_skill_service_prevents_disable(env: Any, tmp_path: Any) -> None:
+async def test_installed_skill_does_not_block_template_changes(env: Any, tmp_path: Any) -> None:
     import shutil
     from pathlib import Path
 
@@ -395,14 +409,36 @@ async def test_installed_skill_service_prevents_disable(env: Any, tmp_path: Any)
     admin = await _admin_auth(c)
     await _create_template(c, admin, "shareone-api", "user")
     path = "/api/admin/credential-templates/shareone-api"
-    assert (await c.get(path, headers=admin)).json()["dependencies"] == {"skills": 1}
-    assert (await c.post(path + "/disable", headers=admin)).status_code == 409
+    detail = await c.get(path, headers=admin)
+    assert detail.status_code == 200
+    assert detail.json()["dependencies"] == {}
+    patch = {"rotation_policy": {"remind_after_days": 30}}
+    assert (await c.patch(path, headers=admin, json=patch)).json()["version"] == 2
+    assert (await c.post(path + "/disable", headers=admin)).status_code == 200
+    assert (await c.delete(path, headers=admin)).status_code == 200
 
 
-async def test_skill_write_and_lifecycle_conflict(
-    env: Any, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from octop.infra.credentials import dependencies
+async def test_pending_request_blocks_template_change_until_cancelled(env: Any) -> None:
+    from octop.infra.db.repos.credential_requests import CredentialRequestRepo
+
+    c, srv, _, _, aid = env
+    admin = await _admin_auth(c)
+    key = "pending-request"
+    path = f"/api/admin/credential-templates/{key}"
+    tpl = await _create_template(c, admin, key, "user")
+    user_id = srv.services.user_repo.get_by_username("alice").id
+    requests = CredentialRequestRepo(srv.services.db)
+    identity = (user_id, aid, "thread", "turn", "call", "demo", "account")
+    pending = requests.open(identity, key, tpl["version"], "digest")
+    assert (await c.get(path, headers=admin)).json()["dependencies"] == {"requests": 1}
+    blocked = await c.post(path + "/disable", headers=admin)
+    assert blocked.status_code == 409
+    assert blocked.json()["error"]["details"]["dependencies"] == {"requests": 1}
+    requests.cancel(pending["request_id"], user_id)
+    assert (await c.post(path + "/disable", headers=admin)).status_code == 200
+
+
+async def test_skill_write_and_lifecycle_conflict(env: Any) -> None:
     from octop.infra.credentials.declaration_guard import async_guard
     from octop.infra.errors import MossworkError
     from octop.infra.skills.skill_package_store import SkillPackageStore
@@ -432,14 +468,8 @@ async def test_skill_write_and_lifecycle_conflict(
         assert err.value.status == 409
         assert "service_metadata" not in store.skill_document(package.id, "demo")
 
-    scan = dependencies.count_references
-
-    async def concurrent_write(server: Any, key: str) -> int:
-        count = await scan(server, key)
+    async with srv.credential_service.guard_template(key):
         rejected_write()
-        return count
-
-    monkeypatch.setattr(dependencies, "count_references", concurrent_write)
     assert (await c.post(path + "/disable", headers=admin)).status_code == 200
     rejected_write()
     assert (await c.delete(path, headers=admin)).status_code == 200
@@ -830,6 +860,13 @@ async def test_cron_references_bindings_with_validation(env: Any) -> None:
     cron = r.json()
     assert cron["credential_binding_ids"] == [binding_id]
 
+    path = "/api/admin/credential-templates/t-cron"
+    counts = {"user": 1, "bindings": 1, "tasks": 1}
+    assert (await c.get(path, headers=admin)).json()["dependencies"] == counts
+    blocked = await c.post(path + "/disable", headers=admin)
+    assert blocked.status_code == 409
+    assert blocked.json()["error"]["details"]["dependencies"] == counts
+
     # Unknown binding ids are rejected before the cron is created.
     r = await c.post(
         f"/api/agents/{aid}/cron",
@@ -893,6 +930,10 @@ async def test_connector_credential_migration(env: Any) -> None:
     assert r.status_code == 200, r.text
     body = r.json()
     assert body["verified"] is True and body["credential_ref"]
+
+    path = "/api/admin/credential-templates/connector-legacy"
+    assert (await c.get(path, headers=admin)).json()["dependencies"]["system"] == 1
+    assert (await c.post(path + "/disable", headers=admin)).status_code == 409
 
     # Idempotent: a second call is rejected.
     r = await c.post("/api/connectors/inst-e2e-legacy/migrate-credential", headers=admin)

@@ -323,7 +323,6 @@ class MossworkServer:
         services = self.services
         assert services is not None
         from octop.infra.credentials.declaration_guard import async_guard
-        from octop.infra.credentials.dependencies import count_references
 
         service = CredentialService(
             template_repo=services.credential_template_repo,
@@ -336,7 +335,6 @@ class MossworkServer:
         service.guard_template = lambda key: async_guard(
             self.paths.skill_packages_dir, None, template=key
         )
-        service.skill_references = lambda key: count_references(self, key)
         return service
 
     @property
