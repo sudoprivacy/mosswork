@@ -329,6 +329,9 @@ class SharedServices:
 def build_shared_services(
     *, db: DatabasePool, paths: PathLayout, config: MossworkConfig
 ) -> SharedServices:
+    from octop.infra.payments.fuiou import start_payment_config
+
+    start_payment_config(config.payment_source)
     return SharedServices(
         paths=paths,
         config=config,

@@ -2,9 +2,11 @@ import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { request } from "../../api/request";
+import { message } from "../../utils/antdMessage";
 import RechargePanel from "./RechargePanel";
 
 vi.mock("../../api/request", () => ({ request: vi.fn() }));
+vi.mock("../../utils/antdMessage", () => ({ message: { error: vi.fn() } }));
 
 const options = {
   configured: true,
@@ -12,6 +14,7 @@ const options = {
 };
 
 beforeEach(() => {
+  vi.clearAllMocks();
   vi.mocked(request)
     .mockReset()
     .mockResolvedValueOnce(options)
@@ -50,6 +53,7 @@ describe("wallet recharge", () => {
       expect(await screen.findByRole("dialog")).toHaveTextContent(
         "¥" + amount + ".00",
       );
+      expect(message.error).not.toHaveBeenCalled();
     },
   );
 
@@ -82,18 +86,21 @@ describe("wallet recharge", () => {
     );
   });
 
-  it("allows selecting a plan without submitting when the merchant is unavailable", async () => {
+  it("only reports payment failure on submit and hides merchant diagnostics", async () => {
     vi.mocked(request)
       .mockReset()
-      .mockResolvedValue({ ...options, configured: false });
+      .mockResolvedValueOnce({ ...options, configured: false })
+      .mockRejectedValueOnce(new Error("Fuiou merchant is not configured"));
     const user = userEvent.setup();
     render(<RechargePanel reload={vi.fn()} />);
-    await screen.findByText("walletPayment.unconfigured");
+    await screen.findByText("merchantPayment.fuiou_wechat");
+    expect(screen.queryByText("walletPayment.unconfigured")).toBeNull();
     await user.click(screen.getByRole("radio", { name: /500/ }));
     expect(screen.getByText("¥500.00")).toBeVisible();
-    expect(
-      screen.getByRole("button", { name: "walletPayment.pay" }),
-    ).toBeDisabled();
     expect(request).toHaveBeenCalledTimes(1);
+    expect(message.error).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("button", { name: "walletPayment.pay" }));
+    expect(message.error).toHaveBeenCalledWith("walletPayment.failed");
+    expect(screen.queryByRole("dialog")).toBeNull();
   });
 });
