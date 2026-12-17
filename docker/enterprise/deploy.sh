@@ -74,7 +74,12 @@ docker info >/dev/null
 docker compose version >/dev/null
 
 fresh=0
-image="moss-server:${version#v}"
+image_suffix=""
+if [[ -f "$source_dir/BUILD_BRAND" ]]; then
+  [[ "$(cat "$source_dir/BUILD_BRAND")" == shubao ]] || { echo "Invalid deployment brand" >&2; exit 1; }
+  image_suffix="-shubao"
+fi
+image="moss-server:${version#v}$image_suffix"
 im_image="moss-server-im:${version#v}"
 runtime_config=$install_dir/.deployment-runtime.env
 trap 'rm -f "$runtime_config" "$runtime_config.next"' EXIT
@@ -136,7 +141,7 @@ else
     fi
   done
 fi
-set_env MOSSWORK_ENTERPRISE_IMAGE "moss-enterprise:${version#v}" "$runtime_config"
+set_env MOSSWORK_ENTERPRISE_IMAGE "moss-enterprise:${version#v}$image_suffix" "$runtime_config"
 set_env MOSSWORK_RELEASE_TAG "$version" "$runtime_config"
 set_env MOSSWORK_APP_IMAGE "$image" "$runtime_config"
 set_env MOSSWORK_IM_IMAGE "$im_image" "$runtime_config"
@@ -160,6 +165,11 @@ mkdir -p "$client_target"
 chmod 755 "$client_target"
 client_version=${version#v}
 client_files=("mosswork-company-windows-amd64-$client_version.exe" "mosswork-company-macos-arm64-$client_version.dmg")
+for name in "${client_files[@]}"; do
+  if [[ -f "$client_source/$name.brand.json" || -n "$image_suffix" ]]; then
+    client_files+=("$name.brand.json")
+  fi
+done
 feed="desktop-update-$client_version.json"
 if [ -e "$client_source/$feed" ] || [ -e "$client_target/$feed" ]; then
   client_files+=("mosswork-company-windows-amd64-$client_version-update.exe"
@@ -171,6 +181,9 @@ for installer in "${client_files[@]}"; do
     if ! install -m 644 "$client_source/$installer" "$staged" || ! mv -f "$staged" "$client_target/$installer"; then
       rm -f "$staged"
       exit 1
+    fi
+    if [[ -z "$image_suffix" && "$installer" =~ \.(exe|dmg)$ && ! -f "$client_source/$installer.brand.json" ]]; then
+      rm -f "$client_target/$installer.brand.json"
     fi
   elif [ ! -s "$client_target/$installer" ]; then
     echo "Missing matching client installer: $client_source/$installer" >&2
@@ -185,6 +198,11 @@ for file in compose.release.yml init-databases.sh prepare.sh deploy.sh start.sh 
     cp "$source_dir/$file" "$release_dir/$file"
   fi
 done
+if [[ -n "$image_suffix" ]]; then
+  printf '%s\n' shubao > "$release_dir/BUILD_BRAND"
+else
+  rm -f "$release_dir/BUILD_BRAND"
+fi
 chmod 755 "$release_dir"/*.sh
 compose=(docker compose --project-name "${MOSSWORK_PROJECT_NAME:-moss-server}" --env-file "$runtime_config" -f "$release_dir/compose.release.yml")
 "${compose[@]}" config --quiet
@@ -237,6 +255,11 @@ ln -sfn "releases/$version" "$install_dir/current"
 for file in compose.release.yml init-databases.sh prepare.sh deploy.sh start.sh stop.sh; do
   cp "$release_dir/$file" "$install_dir/$file"
 done
+if [[ -n "$image_suffix" ]]; then
+  cp "$release_dir/BUILD_BRAND" "$install_dir/BUILD_BRAND"
+else
+  rm -f "$install_dir/BUILD_BRAND"
+fi
 chmod 755 "$install_dir"/*.sh
 ln -sfn compose.release.yml "$install_dir/docker-compose.yml"
 # Existing operational commands can continue using deployment.env.

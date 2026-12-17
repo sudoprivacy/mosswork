@@ -2,6 +2,11 @@
 export const PRODUCT_NAME =
   import.meta.env.VITE_DESKTOP_BUNDLE === "1" ? "mosswork" : "moss-server";
 
+export const shubaoBrand = import.meta.env.VITE_BUILD_BRAND === "shubao";
+export const loginLogo = shubaoBrand
+  ? "/brand-login.jpg"
+  : "/logo_vertical_dark.svg";
+
 export function productLogo(isDark: boolean): string {
   return `/${PRODUCT_NAME}_logo_${isDark ? "white" : "dark"}.png`;
 }

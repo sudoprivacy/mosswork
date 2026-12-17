@@ -9,12 +9,14 @@ A 运行 Web、Control、一次性初始化、PostgreSQL 和通信服务。B、C
 ```bash
 set -euo pipefail
 : "${TAG:?请先设置交付单上的 tag}"
+# 数豹发行包使用 PREFIX=shubao-，默认版使用空前缀。
+PREFIX=${PREFIX:-}
 verify() { awk -v asset="$1" '$2 == asset { print; found++ } END { if (found != 1) exit 1 }' SHA256SUMS.txt | sha256sum -c -; }
-verify "moss-server-multihost-${TAG}.tar.gz"
-verify "moss-server-multihost-images-${TAG}.env"
-tar -xzf "moss-server-multihost-${TAG}.tar.gz"
+verify "${PREFIX}moss-server-multihost-${TAG}.tar.gz"
+verify "${PREFIX}moss-server-multihost-images-${TAG}.env"
+tar -xzf "${PREFIX}moss-server-multihost-${TAG}.tar.gz"
 (cd moss-server-multihost && sha256sum -c SHA256SUMS)
-images="moss-server-images-${TAG}-linux-amd64.tar.gz"
+images="${PREFIX}moss-server-images-${TAG}-linux-amd64.tar.gz"
 if [[ -f "$images.parts" ]]; then
   verify "$images.parts"
   read -r count < "$images.parts"
@@ -30,13 +32,13 @@ else
   verify "$images"
   sudo docker load -i "$images"
 fi
-database="moss-server-postgres-${TAG}-linux-amd64.tar.gz"
+database="${PREFIX}moss-server-postgres-${TAG}-linux-amd64.tar.gz"
 # Older releases include PostgreSQL in the main image archive.
 if awk -v asset="$database" '$2 == asset { found=1 } END { exit !found }' SHA256SUMS.txt; then
   verify "$database"
   sudo docker load -i "$database"
 fi
-cat "moss-server-multihost-images-${TAG}.env"
+cat "${PREFIX}moss-server-multihost-images-${TAG}.env"
 ```
 
 在后面的 A、B、C 私有环境文件中填写最后一条命令显示的镜像名与源码摘要。Release 提供的资料已经打包，可以从本节的网络表继续。自行构建部署材料时使用下面的源码打包命令。

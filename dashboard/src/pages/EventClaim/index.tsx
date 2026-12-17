@@ -1,3 +1,4 @@
+import { loginLogo, shubaoBrand } from "../../utils/branding";
 import { useEffect, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { useTranslation } from "react-i18next";
@@ -380,8 +381,9 @@ function VoucherPage({ qrToken }: { qrToken: string }) {
       <section className={styles.card}>
         <img
           className={styles.logo}
-          src="/logo_vertical_dark.svg"
-          alt={t("app.productName")}
+          src={loginLogo}
+          data-brand={shubaoBrand ? "shubao" : undefined}
+          alt={shubaoBrand ? t("app.shubaoBrand") : t("app.productName")}
         />
         <h1 className={styles.title}>{t("eventClaim.shubao.title")}</h1>
         {view && (

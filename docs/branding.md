@@ -23,7 +23,7 @@ Python 模块为 `moss_harness`，命令为 `moss-harness`。通过 uv workspace
 `moss-gateway`、`moss-memory`、`moss-browser` 仍是第三方依赖。
 原始版权、来源声明和历史更新记录保留在 LICENSE、NOTICE 和 CHANGELOG 中。
 
-图标使用 sudowork 的几何标志；源文件为 `docs/assets/brand-mark.svg`。
+默认图标使用 sudowork 的几何标志，源文件为 `docs/assets/brand-mark.svg`。
 执行 `uv run tools/generate_brand_assets.py` 可重新生成网页、PWA、桌面及
 托盘资源。桌面构建再从 PNG 生成各平台的 ICNS 和 ICO。
 
@@ -31,3 +31,10 @@ Python 模块为 `moss_harness`，命令为 `moss-harness`。通过 uv workspace
 构建服务端和客户端，不能直接混用原版客户端。现有服务升级前需要映射原
 `OCTOP_*` 配置，并显式指定原数据目录；重命名源码不会自动迁移已有数据库、
 容器卷、浏览器登录状态或桌面客户端缓存。
+
+
+## 选择构建品牌
+
+在仓库根目录运行 `make build-frontend` 构建默认版，运行 `make build-frontend BRAND=shubao` 构建数豹版。两种构建都写入 `src/octop/dashboard/`，其中 `brand.json` 记录当前品牌。服务端 Docker 构建接受 `--build-arg MOSSWORK_BUILD_BRAND=shubao`。企业后台从对应的服务镜像取用素材。
+
+企业客户端沿用现有打包命令，在 `desktop/package-company.py` 后加 `--brand shubao`。为每个品牌提供独立的输出父目录。安装器和相邻的 `.brand.json` 文件一起交付，企业登录页和桌面更新接口会核对品牌与安装器摘要。手动 CI 验收、离线安装和版本升级步骤见[双品牌构建与验收](design/brand-build-and-release.md)。

@@ -287,6 +287,7 @@ def company_origin(value: str) -> str:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--brand", choices=("mosswork", "shubao"), default="mosswork")
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--webview2-dir", type=Path)
     parser.add_argument(
@@ -342,6 +343,7 @@ def main() -> None:
     root = Path(__file__).resolve().parent.parent
     version = tomllib.loads((root / "pyproject.toml").read_text())["project"]["version"]
     version_flags = f"-X main.desktopVersion={version}"
+    version_flags += f" -X mosswork.desktop/internal/desktopupdate.buildBrand={args.brand}"
     if args.company_url:
         version_flags += f" -X main.companyDefaultURL={args.company_url}"
 
@@ -369,13 +371,34 @@ def main() -> None:
                     payloads[target_platform, arch] = package_runtime(
                         runtime, archive, target_platform, arch
                     )
-    run("node", root / "desktop/login/build.mjs", cwd=root)
-    run(sys.executable, root / "desktop/build-dashboard.py", cwd=root)
     source = stage / "src"
     shutil.copytree(
         root / "desktop/src",
         source,
         ignore=shutil.ignore_patterns("bin", "bundled", "*.syso", ".DS_Store"),
+    )
+    assets = source / "assets"
+    if args.brand == "shubao":
+        brand = root / "brands" / args.brand
+        for name in ("appicon.png", "appicon-macos.png"):
+            shutil.copyfile(brand / "native" / name, source / "build" / name)
+        for name in ("tray-icon.png", "tray-icon-template.png"):
+            shutil.copyfile(brand / "native" / name, assets / name)
+        shutil.copyfile(brand / "native/appicon.png", assets / "mosswork-icon.png")
+        for name in (
+            "brand-login.jpg",
+            "logo_vertical_dark.svg",
+            "mosswork-mascot-peek.webp",
+            "mosswork-mascot-type.webp",
+        ):
+            shutil.copyfile(brand / "public" / name, assets / name)
+    run(
+        "node", root / "desktop/login/build.mjs", assets,
+        cwd=root, env=dict(os.environ, MOSSWORK_BUILD_BRAND=args.brand),
+    )
+    run(
+        sys.executable, root / "desktop/build-dashboard.py", "--brand", args.brand,
+        "--output", assets / "company-dashboard.zip", cwd=root,
     )
     if args.bootstrap_bundle:
         # Stage and validate before compiling. Runtime trust comes from pins in
@@ -669,16 +692,25 @@ def main() -> None:
                 update = output / f"mosswork-company-windows-{arch}-{version}-update.exe"
                 shutil.copy2(binary, update)
                 artifacts.append(update)
-    (output / "SHA256SUMS.txt").write_text(
-        "".join(
-            f"{hashlib.file_digest(p.open('rb'), 'sha256').hexdigest()}  {p.name}\n"
-            for p in artifacts
-        )
-    )
+    checksums = []
+    for artifact in artifacts:
+        with artifact.open("rb") as stream:
+            digest = hashlib.file_digest(stream, "sha256").hexdigest()
+        checksums.append(f"{digest}  {artifact.name}\n")
+        if artifact.suffix in (".exe", ".dmg") and not artifact.name.endswith("-update.exe"):
+            record = {
+                "brand": args.brand,
+                "version": version,
+                "installer": artifact.name,
+                "sha256": digest,
+            }
+            artifact.with_name(artifact.name + ".brand.json").write_text(json.dumps(record) + "\n")
+    (output / "SHA256SUMS.txt").write_text("".join(checksums))
     (output / "company-package-status.json").write_text(
         json.dumps(
             {
                 **release_identity(),
+                "brand": args.brand,
                 "version": version,
                 "native_update_payload_checks": native_update_checks,
                 "protocol_version": 1,
@@ -687,7 +719,7 @@ def main() -> None:
                 "native_private_payload_verified": native_private_checks,
                 "dashboard_included": True,
                 "dashboard_zip_sha256": hashlib.sha256(
-                    (root / "desktop/src/assets/company-dashboard.zip").read_bytes()
+                    (assets / "company-dashboard.zip").read_bytes()
                 ).hexdigest(),
                 "built": True,
                 "deployed": False,

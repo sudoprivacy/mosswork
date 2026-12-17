@@ -5,6 +5,11 @@ on:
     tags: ['v*']
   workflow_dispatch:
     inputs:
+      brand:
+        description: Brand for a manual candidate build
+        type: choice
+        default: mosswork
+        options: [mosswork, shubao]
       offline_bundle_only:
         description: 'Build the offline Compose bundle from this ref without publishing'
         type: boolean
@@ -70,12 +75,25 @@ jobs:
       version: ${{ steps.version.outputs.version }}
       prerelease: ${{ steps.version.outputs.prerelease }}
       bootstrap_mac: ${{ steps.bootstrap.outputs.enabled }}
+      brands: ${{ steps.brands.outputs.matrix }}
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
         with:
           python-version: '3.12'
           enable-cache: true
+      - id: brands
+        name: Select distribution brands
+        env:
+          SELECTED: ${{ inputs.brand || 'mosswork' }}
+          BUILD_MODE: ${{ inputs.qualify_clients_only && 'client qualification' || inputs.offline_bundle_only && 'offline bundle' || github.ref_type == 'tag' && 'release' || 'full candidate' }}
+          MANUAL: ${{ github.ref_type != 'tag' || inputs.qualify_clients_only || inputs.offline_bundle_only }}
+        run: |
+          args=()
+          if [[ "$MANUAL" == true ]]; then args+=(--brand "$SELECTED"); fi
+          matrix=$(python3 tools/release_brands.py "${args[@]}")
+          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
+          echo "$GITHUB_REF_NAME · $BUILD_MODE · commit \`$GITHUB_SHA\` · brands \`$matrix\`" >> "$GITHUB_STEP_SUMMARY"
       - id: version
         name: Resolve the build version
         env:
@@ -174,7 +192,7 @@ jobs:
 
   client:
     if: ${{ !inputs.offline_bundle_only }}
-    name: Client (${{ matrix.platform }})
+    name: Client (${{ matrix.brand.id }}, ${{ matrix.platform }})
     needs: source
     # GitHub requires contents write access to read draft release assets.
     permissions:
@@ -187,6 +205,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        brand: ${{ fromJSON(needs.source.outputs.brands) }}
+        platform: [darwin-arm64, windows-amd64]
         include:
           - platform: darwin-arm64
             os: macos-15
@@ -201,6 +221,7 @@ jobs:
         shell: bash
         working-directory: source
     env:
+      MOSSWORK_BUILD_BRAND: ${{ matrix.brand.id }}
       GREEN_HOST_PLAT: ${{ matrix.platform }}
       PYTHONUTF8: '1'
       PBS_BASE_URL: https://github.com/astral-sh/python-build-standalone/releases/download/20251209
@@ -343,7 +364,7 @@ jobs:
             company_args+=(--sign-identity "$SIGN_IDENTITY"
                            --team-id "$SIGN_TEAM" --notary-profile mosswork-release)
           fi
-          uv run --no-project python desktop/package-company.py \
+          uv run --no-project python desktop/package-company.py --brand "$MOSSWORK_BUILD_BRAND" \
             --platform "$TARGET_PLATFORM" --arch "$TARGET_ARCH" \
             "${company_args[@]}" \
             --runtime-dir desktop/portable/release --webview2-dir webview2 \
@@ -359,7 +380,7 @@ jobs:
         if: always() && runner.os == 'macOS'
         uses: actions/upload-artifact@v4
         with:
-          name: macos-notary-receipts-${{ github.run_attempt }}
+          name: ${{ matrix.brand.prefix }}macos-notary-receipts-${{ github.run_attempt }}
           path: |
             ${{ runner.temp }}/build-company/notary-*.json
             ${{ runner.temp }}/client/company-package-status.json
@@ -368,9 +389,10 @@ jobs:
         if: ${{ inputs.qualify_clients_only }}
         uses: actions/upload-artifact@v4
         with:
-          name: client-${{ matrix.platform }}
+          name: ${{ matrix.brand.prefix }}client-${{ matrix.platform }}
           compression-level: 0
           path: |
+            ${{ runner.temp }}/client/*.brand.json
             ${{ runner.temp }}/client/*.dmg
             ${{ runner.temp }}/client/*-update.zip
             ${{ runner.temp }}/client/mosswork-company-windows-amd64-${{ needs.source.outputs.version }}.exe
@@ -382,9 +404,10 @@ jobs:
         if: ${{ !inputs.qualify_clients_only }}
         uses: actions/upload-artifact@v4
         with:
-          name: client-installers-${{ matrix.platform }}
+          name: ${{ matrix.brand.prefix }}client-installers-${{ matrix.platform }}
           compression-level: 0
           path: |
+            ${{ runner.temp }}/client/*.brand.json
             ${{ runner.temp }}/client/*.dmg
             ${{ runner.temp }}/client/mosswork-company-windows-amd64-${{ needs.source.outputs.version }}.exe
           if-no-files-found: error
@@ -394,7 +417,7 @@ jobs:
         if: ${{ !inputs.qualify_clients_only }}
         uses: actions/upload-artifact@v4
         with:
-          name: client-updates-${{ matrix.platform }}
+          name: ${{ matrix.brand.prefix }}client-updates-${{ matrix.platform }}
           compression-level: 0
           path: |
             ${{ runner.temp }}/client/*-update.zip
@@ -406,11 +429,18 @@ jobs:
 
   image:
     if: ${{ !inputs.qualify_clients_only }}
-    name: Server images (amd64)
+    strategy:
+      fail-fast: false
+      matrix:
+        brand: ${{ fromJSON(needs.source.outputs.brands) }}
+    name: Server images (amd64) · ${{ matrix.brand.id }}
     needs: source
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     env:
+      MOSSWORK_BUILD_BRAND: ${{ matrix.brand.id }}
+      BRAND_PREFIX: ${{ matrix.brand.prefix }}
+      IMAGE_SUFFIX: ${{ matrix.brand.suffix }}
       RELEASE_TAG: ${{ needs.source.outputs.tag }}
       RELEASE_VERSION: ${{ needs.source.outputs.version }}
       IMAGE_ARCH: amd64
@@ -432,11 +462,11 @@ jobs:
         working-directory: ${{ runner.temp }}/source
         run: |
           set -euo pipefail
-          app="moss-server:${RELEASE_VERSION}"
+          app="moss-server:${RELEASE_VERSION}${IMAGE_SUFFIX:-}"
           im="moss-server-im:${RELEASE_VERSION}"
           source_sha=$(sha256sum < "$RUNNER_TEMP/assets/mosswork-source-${RELEASE_TAG}.tar.gz" | cut -d' ' -f1)
           # The native Docker builder can resolve the local base image in stage two.
-          docker build -f docker/Dockerfile -t moss-server-base:build .
+          docker build --build-arg MOSSWORK_BUILD_BRAND -f docker/Dockerfile -t moss-server-base:build .
           docker build -f docker/enterprise/Dockerfile --build-arg APP_IMAGE=moss-server-base:build \
             --label "org.mosswork.source-archive-sha256=${source_sha}" \
             --label "org.opencontainers.image.version=${RELEASE_VERSION}" \
@@ -461,9 +491,9 @@ jobs:
         working-directory: ${{ runner.temp }}/source
         run: |
           set -euo pipefail
-          app="moss-server:${RELEASE_VERSION}"
+          app="moss-server:${RELEASE_VERSION}${IMAGE_SUFFIX:-}"
           im="moss-server-im:${RELEASE_VERSION}"
-          enterprise="moss-enterprise:${RELEASE_VERSION}"
+          enterprise="moss-enterprise:${RELEASE_VERSION}${IMAGE_SUFFIX:-}"
           docker build -f services/enterprise/Dockerfile --build-arg "MOSSWORK_APP_IMAGE=$app" \
             --label "org.opencontainers.image.version=${RELEASE_VERSION}" \
             --label "org.opencontainers.image.revision=${GITHUB_SHA}" \
@@ -497,6 +527,9 @@ jobs:
           cp "$RUNNER_TEMP/source/docker/enterprise/"{compose.release.yml,init-databases.sh,prepare.sh,deploy.sh,start.sh,stop.sh} "$RUNNER_TEMP/deploy/moss-server/"
           cp "$RUNNER_TEMP/deploy/moss-server/compose.release.yml" "$RUNNER_TEMP/deploy/moss-server/docker-compose.yml"
           sed "s/@@MOSSWORK_RELEASE_TAG@@/${RELEASE_TAG}/g" "$RUNNER_TEMP/source/docker/enterprise/.env.example" > "$RUNNER_TEMP/deploy/moss-server/.env"
+          if [[ "${MOSSWORK_BUILD_BRAND:-mosswork}" != mosswork ]]; then
+            echo "$MOSSWORK_BUILD_BRAND" > "$RUNNER_TEMP/deploy/moss-server/BUILD_BRAND"
+          fi
           tar -cf - -C "$RUNNER_TEMP/deploy" moss-server |
             gzip -1 > "$RUNNER_TEMP/images/moss-server-deploy-${RELEASE_TAG}.tar.gz"
       - name: Export images for the offline Compose bundle
@@ -509,7 +542,7 @@ jobs:
           postgres=postgres@sha256:839fbb5a4942a7758dd93e18b42ea5649807491a0545b5eeeb8f0b8bb11857a5
           docker pull --platform linux/amd64 "$proxy"
           docker pull --platform linux/amd64 "$postgres"
-          for pair in "app moss-server:$RELEASE_VERSION" "im moss-server-im:$RELEASE_VERSION" "pg $postgres" "edge $proxy"; do
+          for pair in "app moss-server:$RELEASE_VERSION${IMAGE_SUFFIX:-}" "im moss-server-im:$RELEASE_VERSION" "pg $postgres" "edge $proxy"; do
             read -r role image <<< "$pair"
             test "$(docker image inspect -f '{{.Os}}/{{.Architecture}}' "$image")" = linux/amd64
             id=$(docker image inspect -f '{{.Id}}' "$image")
@@ -520,7 +553,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: env.BRANCH_INSTALLER != 'true'
         with:
-          name: server-compose-images-amd64
+          name: ${{ matrix.brand.prefix }}server-compose-images-amd64
           path: ${{ runner.temp }}/compose-images/*
           compression-level: 0
           if-no-files-found: error
@@ -529,7 +562,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: ${{ github.ref_type == 'tag' && !inputs.offline_bundle_only }}
         with:
-          name: server-linux-${{ env.IMAGE_ARCH }}
+          name: ${{ matrix.brand.prefix }}server-linux-${{ env.IMAGE_ARCH }}
           path: ${{ runner.temp }}/images/*
           compression-level: 0
           if-no-files-found: error
@@ -538,7 +571,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: env.BRANCH_INSTALLER == 'true'
         with:
-          name: moss-server-deploy-${{ needs.source.outputs.tag }}-linux-${{ env.IMAGE_ARCH }}-run-${{ github.run_id }}
+          name: ${{ matrix.brand.prefix }}moss-server-deploy-${{ needs.source.outputs.tag }}-linux-${{ env.IMAGE_ARCH }}-run-${{ github.run_id }}
           path: ${{ runner.temp }}/images/moss-server-deploy-*.tar.gz
           compression-level: 0
           if-no-files-found: error
@@ -547,7 +580,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: env.BRANCH_INSTALLER == 'true'
         with:
-          name: moss-server-images-${{ needs.source.outputs.tag }}-linux-${{ env.IMAGE_ARCH }}-run-${{ github.run_id }}
+          name: ${{ matrix.brand.prefix }}moss-server-images-${{ needs.source.outputs.tag }}-linux-${{ env.IMAGE_ARCH }}-run-${{ github.run_id }}
           path: |
             ${{ runner.temp }}/images/moss-server-images-*.tar.gz*
           compression-level: 0
@@ -557,7 +590,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: env.BRANCH_INSTALLER == 'true'
         with:
-          name: moss-server-postgres-${{ needs.source.outputs.tag }}-linux-${{ env.IMAGE_ARCH }}-run-${{ github.run_id }}
+          name: ${{ matrix.brand.prefix }}moss-server-postgres-${{ needs.source.outputs.tag }}-linux-${{ env.IMAGE_ARCH }}-run-${{ github.run_id }}
           path: |
             ${{ runner.temp }}/images/moss-server-postgres-*.tar.gz
           compression-level: 0
@@ -568,11 +601,21 @@ jobs:
   bundle:
     # Offline-only candidates use the official published installers for this version.
     if: ${{ !cancelled() && needs.source.result == 'success' && needs.image.result == 'success' && (needs.client.result == 'success' || (inputs.offline_bundle_only && needs.client.result == 'skipped')) }}
-    name: Assemble offline server bundles (amd64)
+    strategy:
+      fail-fast: false
+      matrix:
+        brand: ${{ fromJSON(needs.source.outputs.brands) }}
+    permissions:
+      actions: read
+      contents: read
+    name: Assemble offline server bundles (amd64) · ${{ matrix.brand.id }}
     needs: [source, image, client]
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     env:
+      MOSSWORK_BUILD_BRAND: ${{ matrix.brand.id }}
+      BRAND_PREFIX: ${{ matrix.brand.prefix }}
+      IMAGE_SUFFIX: ${{ matrix.brand.suffix }}
       RELEASE_TAG: ${{ needs.source.outputs.tag }}
       RELEASE_VERSION: ${{ needs.source.outputs.version }}
       IMAGE_ARCH: amd64
@@ -590,20 +633,20 @@ jobs:
         if: env.BRANCH_INSTALLER == 'true'
         uses: actions/download-artifact@v4
         with:
-          pattern: '{moss-server-deploy-*,moss-server-images-*,moss-server-postgres-*}'
+          pattern: '{${{ matrix.brand.prefix }}moss-server-deploy-*,${{ matrix.brand.prefix }}moss-server-images-*,${{ matrix.brand.prefix }}moss-server-postgres-*}'
           merge-multiple: true
           path: ${{ runner.temp }}/installer
       - name: Download offline Compose images
         if: env.BRANCH_INSTALLER != 'true'
         uses: actions/download-artifact@v4
         with:
-          name: server-compose-images-amd64
+          name: ${{ matrix.brand.prefix }}server-compose-images-amd64
           path: ${{ runner.temp }}/compose-images
       - name: Stage native installers from this release build
         if: ${{ !inputs.offline_bundle_only }}
         uses: actions/download-artifact@v4
         with:
-          pattern: 'client-installers-*'
+          pattern: '${{ matrix.brand.prefix }}client-installers-*'
           merge-multiple: true
           path: ${{ runner.temp }}/clients
       - name: Verify matching official installers for the offline candidate
@@ -617,11 +660,21 @@ jobs:
           dmg="mosswork-company-macos-arm64-${RELEASE_VERSION}.dmg"
           exe="mosswork-company-windows-amd64-${RELEASE_VERSION}.exe"
           gh release download "$RELEASE_TAG" --repo sudoprivacy/mosswork \
-            --pattern "$dmg" --pattern "$exe" --pattern SHA256SUMS.txt
+            --pattern "${BRAND_PREFIX:-}$dmg" --pattern "${BRAND_PREFIX:-}$exe" --pattern SHA256SUMS.txt
           for installer in "$dmg" "$exe"; do
-            test -s "$installer"
-            sum=$(sha256sum "$installer")
-            grep -Fx -- "$sum" SHA256SUMS.txt
+            file="${BRAND_PREFIX:-}$installer"
+            test -s "$file"
+            sum=$(sha256sum < "$file" | cut -d' ' -f1)
+            grep -Fx -- "$sum  $file" SHA256SUMS.txt
+            if [[ "$file" != "$installer" ]]; then mv "$file" "$installer"; fi
+            record="$file.brand.json"
+            if awk -v name="$record" '$2 == name {found=1} END {exit !found}' SHA256SUMS.txt; then
+              gh release download "$RELEASE_TAG" --repo sudoprivacy/mosswork --pattern "$record"
+              grep -Fx -- "$(sha256sum "$record")" SHA256SUMS.txt
+              if [[ "$file" != "$installer" ]]; then mv "$record" "$installer.brand.json"; fi
+            elif [[ "${MOSSWORK_BUILD_BRAND:-mosswork}" != mosswork ]]; then
+              echo "Missing installer brand record: $record" >&2; exit 1
+            fi
           done
       - name: Check local client delivery in the offline image
         run: |
@@ -641,7 +694,7 @@ jobs:
               done
               cat "${parts[@]}" | docker image load
             fi
-            app="moss-server:$RELEASE_VERSION"
+            app="moss-server:$RELEASE_VERSION${IMAGE_SUFFIX:-}"
           else
             cache="$RUNNER_TEMP/compose-images"
             app=$(awk '$1 == "app" { print $2 }' "$cache/images.tsv")
@@ -650,25 +703,42 @@ jobs:
           source_sha=$(sha256sum < "$RUNNER_TEMP/assets/mosswork-source-${RELEASE_TAG}.tar.gz" | cut -d' ' -f1)
           test "$(docker image inspect --format '{{index .Config.Labels "org.mosswork.source-archive-sha256"}}' "$app")" = "$source_sha"
           docker run --rm -i --pull=never --network=none --entrypoint python \
-            -v "$RUNNER_TEMP/clients:/clients:ro" -e RELEASE_VERSION -e PRERELEASE \
+            -v "$RUNNER_TEMP/clients:/clients:ro" -e RELEASE_VERSION -e PRERELEASE -e MOSSWORK_BUILD_BRAND \
             -e MOSSWORK_ENTERPRISE_RELEASE_SOURCE=/clients -e MOSSWORK_DESKTOP_UPDATE_SOURCE=local \
             -e MOSSWORK_COMPANY_URL=https://offline.example.test \
             "$app" -B - <<'PY'
+          import asyncio
           import os
           from pathlib import Path
+          from types import SimpleNamespace
+          import httpx
           from octop import __version__
+          from octop.api.enterprise import build_web_app
+          from octop.branding import build_brand
           from octop.config import load_config
-          from octop.infra.setup.desktop_release import installer_path, update_manifest
           home = Path("/data/.mosswork")
           config = load_config(home / "config.json")
           assert __version__ == os.environ["RELEASE_VERSION"]
-          for platform in ("macos", "windows"):
-              with installer_path(config, home, __version__, platform).open("rb") as installer:
-                  assert installer.read(1)
-          if os.environ["PRERELEASE"] == "false":
-              manifest = update_manifest(config, home, __version__)
-              assert manifest["version"] == __version__
-              assert {a["platform"] for a in manifest["artifacts"]} == {"darwin", "windows"}
+          assert build_brand() == os.environ["MOSSWORK_BUILD_BRAND"]
+          server = SimpleNamespace(_started=True, config=config, paths=SimpleNamespace(root=home),
+                                   services=SimpleNamespace(config=config))
+
+          async def verify():
+              app = build_web_app(server, "http://worker", control_url="http://control")
+              async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url=config.company_url) as web:
+                  listing = await web.get("/api/auth/client-downloads")
+                  listing.raise_for_status()
+                  for platform in ("macos", "windows"):
+                      download = await web.get(listing.json()[platform + "_url"], headers={"Range": "bytes=0-0"})
+                      assert download.status_code == 206 and len(download.content) == 1
+                  if os.environ["PRERELEASE"] == "false":
+                      feed = await web.get("/api/update/desktop/latest/desktop-update.json")
+                      feed.raise_for_status()
+                      manifest = feed.json()
+                      assert manifest["version"] == __version__ and manifest["metadata"]["brand"] == build_brand()
+                      assert {a["platform"] for a in manifest["artifacts"]} == {"darwin", "windows"}
+
+          asyncio.run(verify())
           PY
         env:
           PRERELEASE: ${{ needs.source.outputs.prerelease }}
@@ -686,7 +756,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: env.BRANCH_INSTALLER != 'true'
         with:
-          name: offline-compose-${{ needs.source.outputs.tag }}-linux-amd64
+          name: ${{ matrix.brand.prefix }}offline-compose-${{ needs.source.outputs.tag }}-linux-amd64
           path: ${{ runner.temp }}/offline/*
           compression-level: 0
           if-no-files-found: error
@@ -704,7 +774,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: env.BRANCH_INSTALLER == 'true'
         with:
-          name: moss-server-scripts-${{ needs.source.outputs.tag }}-linux-${{ env.IMAGE_ARCH }}-run-${{ github.run_id }}
+          name: ${{ matrix.brand.prefix }}moss-server-scripts-${{ needs.source.outputs.tag }}-linux-${{ env.IMAGE_ARCH }}-run-${{ github.run_id }}
           path: |
             ${{ runner.temp }}/installer/install-moss-server.sh
             ${{ runner.temp }}/installer/SHA256SUMS.txt
@@ -714,21 +784,40 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: env.BRANCH_INSTALLER == 'true'
         with:
-          name: moss-server-clients-${{ needs.source.outputs.tag }}-linux-${{ env.IMAGE_ARCH }}-run-${{ github.run_id }}
+          name: ${{ matrix.brand.prefix }}moss-server-clients-${{ needs.source.outputs.tag }}-linux-${{ env.IMAGE_ARCH }}-run-${{ github.run_id }}
           path: |
             ${{ runner.temp }}/installer/mosswork-client-updates-*.tar.gz
           compression-level: 0
           if-no-files-found: error
           retention-days: 7
 
-  publish:
+      - name: Summarize brand artifacts
+        if: env.BRANCH_INSTALLER == 'true'
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          GH_TOKEN="$TOKEN" gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts" \
+            --jq '.artifacts[] | [.name,.id] | @tsv' |
+          while read -r name id; do
+            case "$name" in
+              "${BRAND_PREFIX}moss-server-"*"-run-$GITHUB_RUN_ID")
+                echo "- [$name]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts/$id)" >> "$GITHUB_STEP_SUMMARY" ;;
+            esac
+          done
+          echo '解压五项到同一目录后，在 Linux amd64 主机运行 `sudo bash install-moss-server.sh --offline`。' >> "$GITHUB_STEP_SUMMARY"
+
+  prepare-release:
     if: ${{ github.ref_type == 'tag' && !inputs.qualify_clients_only && !inputs.offline_bundle_only }}
-    name: Publish server bundles and downloadable clients
+    name: Prepare release assets · ${{ matrix.brand.id }}
+    strategy:
+      matrix:
+        brand: ${{ fromJSON(needs.source.outputs.brands) }}
     needs: [source, client, bundle]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
     env:
+      MOSSWORK_BUILD_BRAND: ${{ matrix.brand.id }}
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       GH_REPO: ${{ github.repository }}
       RELEASE_TAG: ${{ needs.source.outputs.tag }}
@@ -741,12 +830,12 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           path: release
-          pattern: '{public-source,server-linux-amd64,offline-compose-${{ needs.source.outputs.tag }}-linux-amd64}'
+          pattern: '{public-source,${{ matrix.brand.prefix }}server-linux-amd64,${{ matrix.brand.prefix }}offline-compose-${{ needs.source.outputs.tag }}-linux-amd64}'
           merge-multiple: true
       - uses: actions/download-artifact@v4
         with:
           path: clients
-          pattern: '{client-installers-*,client-updates-*}'
+          pattern: '{${{ matrix.brand.prefix }}client-installers-*,${{ matrix.brand.prefix }}client-updates-*}'
           merge-multiple: true
       - name: Prepare offline GitHub assets
         working-directory: release
@@ -787,6 +876,8 @@ jobs:
             mv "../clients/$asset" .
           done
           python3 ../tools/desktop_update_manifest.py --directory . --tag "$RELEASE_TAG"
+          mv ../clients/*.brand.json .
+          python3 ../tools/release_brands.py --brand "$MOSSWORK_BUILD_BRAND" --namespace .
           # GitHub limits each Release asset to less than 2 GiB.
           python3 - <<'PY'
           import hashlib
@@ -800,12 +891,37 @@ jobs:
               with path.open('rb') as stream:
                   digest = hashlib.file_digest(stream, 'sha256').hexdigest()
               checksums.append(f'{digest}  {path.name}\n')
-          Path('SHA256SUMS.txt').write_text(''.join(checksums))
+          Path('SHA256SUMS-${{ matrix.brand.id }}.txt').write_text(''.join(checksums))
           PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-assets-${{ matrix.brand.id }}
+          path: release/*
+          compression-level: 0
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 1
+
+  publish:
+    name: Publish complete GitHub Release
+    needs: [source, prepare-release]
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      contents: write
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      GH_REPO: ${{ github.repository }}
+      RELEASE_TAG: ${{ needs.source.outputs.tag }}
+      RELEASE_VERSION: ${{ needs.source.outputs.version }}
+      BRANDS: ${{ needs.source.outputs.brands }}
+      PRERELEASE: ${{ needs.source.outputs.prerelease }}
+    steps:
+      - name: Reclaim hosted runner space for release assets
+        run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc
       - name: Publish GitHub Release
         run: |
           set -euo pipefail
-          bundle="moss-server-$RELEASE_TAG-linux-amd64.tar.gz"
           cat > release-notes.md <<EOF
           mosswork ${RELEASE_VERSION}
 
@@ -814,6 +930,8 @@ jobs:
           Components: moss-harness, moss-memory, moss-browser and moss-gateway ${RELEASE_VERSION} are built from packages/ in the attached source; all four wheels are included below.
 
           Offline Compose for Linux amd64 includes application, communication, PostgreSQL and edge images and both native desktop installers. Download fetch-bundle.sh from this release and run \`bash fetch-bundle.sh --tag ${RELEASE_TAG} --output ./delivery\` to fetch and verify all parts. Extract the verified archive and follow README-运维.md.
+
+          For the Shubao edition, use the shubao-prefixed install or fetch script and assets, together with the common SHA256SUMS.txt. Keep each edition in its own directory.
 
           Multi-host deployment: download moss-server-multihost-${RELEASE_TAG}.tar.gz, moss-server-multihost-images-${RELEASE_TAG}.env, every moss-server-images-${RELEASE_TAG}-linux-amd64.tar.gz* asset, moss-server-postgres-${RELEASE_TAG}-linux-amd64.tar.gz and SHA256SUMS.txt. Large archives have a .parts count and numbered parts starting at .part000. Follow MULTIHOST.md inside the multi-host archive on the control host and each worker.
 
@@ -842,13 +960,22 @@ jobs:
           else
             gh release create "$RELEASE_TAG" --verify-tag --draft --title "mosswork ${RELEASE_VERSION}" --notes-file release-notes.md
           fi
-          gh release upload "$RELEASE_TAG" release/* --clobber
-          # A resumed draft can contain an obsolete whole archive or surplus parts.
+          for brand in $(jq -r '.[].id' <<< "$BRANDS"); do
+            gh run download "$GITHUB_RUN_ID" --repo "$GH_REPO" --name "release-assets-$brand" --dir release
+            (cd release && sha256sum --check "SHA256SUMS-$brand.txt")
+            cat "release/SHA256SUMS-$brand.txt" >> SHA256SUMS.txt
+            rm "release/SHA256SUMS-$brand.txt"
+            gh release upload "$RELEASE_TAG" release/* --clobber
+            rm -r release
+          done
+          gh release upload "$RELEASE_TAG" SHA256SUMS.txt --clobber
+          # Remove obsolete managed assets from an interrupted draft before publishing.
           gh release view "$RELEASE_TAG" --json assets --jq '.assets[].name' > "$RUNNER_TEMP/draft-assets"
           while IFS= read -r asset; do
             case "$asset" in
-              "$bundle"|"$bundle".parts.sha256|"$bundle".part[0-9][0-9][0-9])
-                [[ -f release/$asset ]] || gh release delete-asset "$RELEASE_TAG" "$asset" --yes ;;
+              moss*|shubao-*|desktop-update*|install-moss-server.sh|fetch-bundle.sh)
+                awk -v name="$asset" '$2 == name {found=1} END {exit !found}' SHA256SUMS.txt ||
+                  gh release delete-asset "$RELEASE_TAG" "$asset" --yes ;;
             esac
           done < "$RUNNER_TEMP/draft-assets"
           gh release edit "$RELEASE_TAG" --draft=false --prerelease="$PRERELEASE" --latest="$([[ "$PRERELEASE" == false ]] && echo true || echo false)" --notes-file release-notes.md

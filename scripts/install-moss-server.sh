@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+asset_prefix=""
 release_tag="${MOSSWORK_RELEASE_TAG:-@@MOSSWORK_RELEASE_TAG@@}"
 offline_dir=
 arguments=()
@@ -58,10 +59,10 @@ case "$(uname -m)" in
 esac
 
 if [[ "$release_tag" == @* && -n "$offline_dir" ]]; then
-  offline_deploy_candidates=("$offline_dir"/moss-server-deploy-v*.tar.gz)
+  offline_deploy_candidates=("$offline_dir/${asset_prefix}"moss-server-deploy-v*.tar.gz)
   if [ "${#offline_deploy_candidates[@]}" -eq 1 ] && [ -f "${offline_deploy_candidates[0]}" ]; then
     offline_name=${offline_deploy_candidates[0]##*/}
-    release_tag=${offline_name#moss-server-deploy-}
+    release_tag=${offline_name#"${asset_prefix}moss-server-deploy-"}
     release_tag=${release_tag%.tar.gz}
   else
     echo 'Offline installation needs --version when the deployment archive is not uniquely named.' >&2
@@ -80,10 +81,10 @@ fi
 
 download_dir="$(mktemp -d)"
 trap 'rm -rf "$download_dir"' EXIT
-asset="moss-server-deploy-${release_tag}.tar.gz"
-images="moss-server-images-${release_tag}-linux-${image_arch}.tar.gz"
-database_image="moss-server-postgres-${release_tag}-linux-${image_arch}.tar.gz"
-client_updates="mosswork-client-updates-${release_tag}.tar.gz"
+asset="${asset_prefix}moss-server-deploy-${release_tag}.tar.gz"
+images="${asset_prefix}moss-server-images-${release_tag}-linux-${image_arch}.tar.gz"
+database_image="${asset_prefix}moss-server-postgres-${release_tag}-linux-${image_arch}.tar.gz"
+client_updates="${asset_prefix}mosswork-client-updates-${release_tag}.tar.gz"
 asset_dir=$download_dir
 if [ -n "$offline_dir" ]; then
   asset_dir=$offline_dir

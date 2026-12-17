@@ -418,3 +418,17 @@ def test_offline_invalid_directory_does_not_fall_back_to_network(installer, argu
     result = run(*arguments)
     assert result.returncode != 0
     assert "directory" in result.stderr.lower()
+
+
+def test_shubao_offline_installer_selects_only_its_brand(installer, tmp_path):
+    downloads, script, run = installer
+    script.write_text(TEMPLATE.read_text().replace('asset_prefix=""', 'asset_prefix="shubao-"'))
+    sums = downloads / "SHA256SUMS.txt"
+    records = sums.read_text().splitlines()
+    for archive in downloads.glob("*.tar.gz"):
+        archive.rename(downloads / ("shubao-" + archive.name))
+        archive.write_bytes(b"default installer assets")
+    sums.write_text("".join(line.replace("  ", "  shubao-", 1) + "\n" for line in records))
+    result = run("--offline")
+    assert result.returncode == 0, result.stderr
+    assert TAG in (tmp_path / "deployed.args").read_text()

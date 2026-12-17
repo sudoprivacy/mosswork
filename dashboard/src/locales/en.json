@@ -166,6 +166,7 @@
     "runtimeReconcileFailed": "Could not close the task. Please retry."
   },
   "app": {
+    "shubaoBrand": "Shubao Zhihui",
     "productName": "mosswork",
     "edition": "Enterprise",
     "pageTitle": "mosswork"

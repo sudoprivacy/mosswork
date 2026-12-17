@@ -108,12 +108,13 @@ help:
 .PHONY: build
 build: build-frontend build-wheel
 
+BRAND ?= mosswork
 .PHONY: build-frontend
 build-frontend:
 	@echo "[build-frontend] Installing npm dependencies..."
 	cd $(DASHBOARD_DIR) && npm ci
 	@echo "[build-frontend] Building dashboard (output: $(DASHBOARD_DEST))..."
-	cd $(DASHBOARD_DIR) && NODE_ENV=production NODE_OPTIONS="--max-old-space-size=4096" npm run build
+	cd $(DASHBOARD_DIR) && MOSSWORK_BUILD_BRAND="$(BRAND)" NODE_ENV=production NODE_OPTIONS="--max-old-space-size=4096" npm run build
 	@echo "[build-frontend] Done."
 
 .PHONY: build-wheel

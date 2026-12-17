@@ -1,7 +1,12 @@
+from pathlib import Path
+
+SHUBAO_BRAND = (Path(__file__).parent / "static" / "brand-login.jpg").is_file()
+
+
 def navigation(request):
     actor = getattr(request, "actor", None)
     if actor is None:
-        return {}
+        return {"shubao_brand": SHUBAO_BRAND}
     groups = [
         ("控制面", [("overview", "概览", "⌂")]),
         ("智能体治理", [("agents", "企业 Agent", "◎")]),
@@ -28,6 +33,7 @@ def navigation(request):
     groups.append(("智能体运行", run_pages))
     return {
         "nav": groups,
+        "shubao_brand": SHUBAO_BRAND,
         "tabs": [
             ("config", "Agent 配置"),
             ("versions", "版本管理"),

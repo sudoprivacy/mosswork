@@ -520,7 +520,7 @@ export function StandaloneLoginPage() {
         >
           <LanguageSwitcher guest />
         </div>
-        <BrandLockup showEnterprise className={styles.signInFormBrand} />
+        <BrandLockup login showEnterprise className={styles.signInFormBrand} />
 
         {isCompanyDesktop() ? (
           <>

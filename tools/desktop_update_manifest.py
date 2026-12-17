@@ -6,6 +6,7 @@ import argparse
 import base64
 import hashlib
 import json
+import os
 import re
 from pathlib import Path
 from typing import Any
@@ -46,7 +47,10 @@ def manifest(directory: Path, tag: str) -> dict[str, Any]:
         "schemaVersion": 1,
         "channel": "stable",
         "version": version,
-        "metadata": {"distribution": "mosswork-company"},
+        "metadata": {
+            "distribution": "mosswork-company",
+            "brand": os.environ.get("MOSSWORK_BUILD_BRAND", "mosswork"),
+        },
         "artifacts": artifacts,
     }
 

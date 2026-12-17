@@ -38,3 +38,6 @@
   .login-page { grid-template-columns: minmax(0, 390px); gap: 0; }
   .login-overview { display: none; }
 }
+
+.login-brand-mark[data-brand="shubao"] { width: 80px; height: auto; }
+.login-brand-large .login-brand-mark[data-brand="shubao"] { width: 132px; }

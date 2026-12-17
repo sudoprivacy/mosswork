@@ -298,6 +298,7 @@ export function CanonicalAccountScreen({
         }}
       >
         <BrandLockup
+          login
           showEnterprise
           className={session.identity ? undefined : styles.signInFormBrand}
         />

@@ -1,6 +1,34 @@
 name: Dashboard checks
 
 on:
+  pull_request:
+    paths:
+      - 'brands/**'
+      - 'dashboard/brandBuild.ts'
+      - 'dashboard/vite.config.ts'
+      - 'dashboard/public/**'
+      - 'dashboard/src/utils/branding*'
+      - 'dashboard/src/components/BrandLockup/**'
+      - 'dashboard/src/pages/Login/**'
+      - 'dashboard/src/pages/EventClaim/**'
+      - 'desktop/build-dashboard.py'
+      - 'desktop/package-company.py'
+      - 'desktop/login/**'
+      - 'desktop/src/build/**'
+      - 'desktop/src/assets/**'
+      - 'desktop/src/internal/desktopupdate/**'
+      - 'services/enterprise/Dockerfile'
+      - 'services/enterprise/enterprise/templates/base.html'
+      - 'services/enterprise/enterprise/templates/login.html'
+      - 'docker/Dockerfile'
+      - 'docker/enterprise/deploy.sh'
+      - 'tools/*brand*.py'
+      - 'src/octop/branding.py'
+      - 'src/octop/infra/setup/installer_brand.py'
+      - 'src/octop/infra/setup/desktop_release.py'
+      - 'src/octop/infra/setup/desktop_update.py'
+      - '.github/workflows/mosswork-dashboard-ci.yml'
+      - '.github/workflows/mosswork-release.yml'
   workflow_dispatch:
 
 permissions:
@@ -11,7 +39,32 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  brands:
+    name: Verify both branded distributions
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: dashboard/package-lock.json
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: '3.12'
+      - run: npm ci --no-audit --replace-registry-host=never
+        working-directory: dashboard
+      - name: Build both brands in the same checkout and verify the delivered assets
+        env:
+          NODE_OPTIONS: --max-old-space-size=4096
+        run: |
+          for brand in shubao mosswork; do
+            (cd dashboard && MOSSWORK_BUILD_BRAND="$brand" npm run build)
+            uv run --locked python tools/check_brand_build.py "$brand"
+          done
+      - run: uv run --locked pytest -q tests/unit/deployment/test_brand_delivery.py
   dashboard:
+    if: github.event_name == 'workflow_dispatch'
     name: Dashboard and local runtime journey (${{ matrix.os }})
     strategy:
       fail-fast: true
