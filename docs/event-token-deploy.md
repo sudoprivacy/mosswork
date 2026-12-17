@@ -55,6 +55,10 @@ docker compose --env-file docker/event.env -f docker/docker-compose.event.yml --
 
 ## 计费参数
 
+Web 聊天的普通问答无需终端权限。要让用户在自己的工作区读写文件、执行命令，请给对应角色授予「工作台/终端」。企业发行包的 `docker/enterprise/compose.release.yml` 已配置独立 Docker 沙箱。独立活动 Compose 默认关闭沙箱，开启时还需为服务配置 Docker Engine 连接和沙箱镜像。已在沙箱卷中的文件在重启后保留。
+
+桌面端在用户绑定的本机项目中执行文件和命令工具。更新服务端和客户端后，每次执行都会检查当前授权，正在进行的任务也会应用撤权。
+
 - 并发流式上限 `MOSSWORK_CREDIT_MAX_CONCURRENT_STREAMS` 会被限制在 2–3，默认 3。同一账号的 Web 和桌面请求在数据库中共用并发名额。流关闭时释放，断线的 worker 停止续租后名额自动回收。
 - 最低可用余额 `MOSSWORK_CREDIT_MIN_BALANCE_MICRO` 默认 50000（¥0.05）。
 - 负向调账余额不足时默认拒绝。`MOSSWORK_CREDIT_ADJUST_ALLOW_PARTIAL=1` 时按实扣记账。

@@ -62,9 +62,8 @@ services:
       MOSSWORK_COMPANY_URL: ${MOSSWORK_COMPANY_URL:-}
       MOSSWORK_CORS_ORIGINS: ${MOSSWORK_CORS_ORIGINS:-}
       MOSSWORK_CREDIT_MAX_CONCURRENT_STREAMS: ${MOSSWORK_CREDIT_MAX_CONCURRENT_STREAMS:-3}
-      # Empty isolation leaves event users fail-closed on the control plane.
-      # Set MOSSWORK_AGENT_ISOLATION=docker and a sandbox image to run workspace
-      # tools inside IsolatedDockerSandbox instead.
+      # Employee workspace tools require a personal Docker sandbox. The enterprise
+      # release Compose wires the engine socket and the matching sandbox image.
       MOSSWORK_AGENT_ISOLATION: ${MOSSWORK_AGENT_ISOLATION:-}
       MOSSWORK_SANDBOX_IMAGE: ${MOSSWORK_SANDBOX_IMAGE:-}
       MOSSWORK_SANDBOX_MEMORY: ${MOSSWORK_SANDBOX_MEMORY:-1g}
