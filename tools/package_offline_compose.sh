@@ -31,11 +31,17 @@ printf '%s\n' "$version" > "$dest/VERSION"
 cp "$cache/images.tsv" "$dest/"
 # Stage large inputs by reference even when the cache and output are on different filesystems.
 installers=("mosswork-company-macos-arm64-${version#v}.dmg" "mosswork-company-windows-amd64-${version#v}.exe")
+checksum_files=("${installers[@]}")
 for installer in "${installers[@]}"; do
   [[ -f "$clients/$installer" && -s "$clients/$installer" ]] || { echo "Missing or empty desktop installer: $clients/$installer" >&2; exit 1; }
+  python3 "$(dirname -- "$0")/../src/octop/infra/setup/installer_brand.py" "${MOSSWORK_BUILD_BRAND:-mosswork}" "${version#v}" "$clients/$installer"
   ln -s "$clients/$installer" "$dest/desktop-clients/$installer"
+  if [[ -f "$clients/$installer.brand.json" ]]; then
+    cp "$clients/$installer.brand.json" "$dest/desktop-clients/"
+    checksum_files+=("$installer.brand.json")
+  fi
 done
-(cd "$dest/desktop-clients" && sha256sum "${installers[@]}") > "$dest/clients.sha256"
+(cd "$dest/desktop-clients" && sha256sum "${checksum_files[@]}") > "$dest/clients.sha256"
 for role in app im pg edge; do
   ln -s "$cache/$role.tar.gz" "$dest/images/$role.tar.gz"
 done
@@ -44,6 +50,7 @@ python3 - "$dest" "$version" "$revision" "$digest" <<'PY'
 import gzip
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import shutil
@@ -123,7 +130,7 @@ for role, image in images.items():
     except (OSError, EOFError, ValueError, KeyError, TypeError, tarfile.TarError) as exc:
         sys.exit(f"Invalid docker save archive for {role} ({archive.name}): {exc}")
 
-manifest = dict(version=version, revision=revision, source_sha256=digest,
+manifest = dict(brand=os.environ.get("MOSSWORK_BUILD_BRAND", "mosswork"), version=version, revision=revision, source_sha256=digest,
                 platform="linux/amd64", images=images)
 (root / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
 PY

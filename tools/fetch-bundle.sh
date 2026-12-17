@@ -2,6 +2,7 @@
 set -euo pipefail
 die() { echo "$*" >&2; exit 1; }
 usage() { echo 'Usage: bash fetch-bundle.sh --tag TAG [--output DIR] [--from-dir RELEASE_ASSETS]' >&2; exit 2; }
+asset_prefix=""
 tag='' output=. source_dir=''
 while (($#)); do
   (( $# >= 2 )) && [[ -n $2 ]] || usage
@@ -31,7 +32,7 @@ free_bytes() {
 
 # Only a missing optional index selects the single-file release format.
 download() {
-  local asset=$1 target=$2 optional=${3:-false} status rc available bytes
+  local asset=${asset_prefix}$1 target=$2 optional=${3:-false} status rc available bytes
   if [[ -n $source_dir ]]; then
     if [[ $optional == true && ! -e $source_dir/$asset ]]; then return 44; fi
     bytes=$(wc -c < "$source_dir/$asset") || return 1
@@ -86,7 +87,7 @@ if ! matches "$name" "$whole"; then
     for i in "${!parts[@]}"; do
       file=${parts[i]}
       if [[ -n $source_dir ]]; then
-        parts[i]=$source_dir/$file
+        parts[i]=$source_dir/${asset_prefix}$file
         matches "${parts[i]}" "${digests[i]}" || die "Missing or corrupt part: $file"
       elif ! matches "$file" "${digests[i]}"; then
         download "$file" "$stage/part"

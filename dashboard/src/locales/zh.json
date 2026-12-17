@@ -166,6 +166,7 @@
     "runtimeReconcileFailed": "任务结束失败，请重试。"
   },
   "app": {
+    "shubaoBrand": "数豹智汇",
     "productName": "mosswork 企业版",
     "edition": "企业版",
     "pageTitle": "mosswork 企业版"

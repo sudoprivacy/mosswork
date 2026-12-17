@@ -101,6 +101,9 @@ def matching_client_downloads(server: Any) -> ClientDownloadsResponse | None:
         for platform in ("windows", "macos"):
             installer_path(server.services.config, server.paths.root, __version__, platform)
     except MossworkError as exc:
+        if exc.code == ErrorCode.DESKTOP_UPDATE_MANIFEST_INVALID:
+            logger.warning("Withholding download links for mismatched desktop installers")
+            return None
         if exc.code == ErrorCode.NOT_FOUND:
             return None
         raise

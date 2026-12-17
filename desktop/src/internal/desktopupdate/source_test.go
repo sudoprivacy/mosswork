@@ -227,3 +227,25 @@ func TestBusyGuardPreservesVerifiedCandidate(t *testing.T) {
 		t.Fatal("verified candidate was removed")
 	}
 }
+
+func TestClientRequiresMatchingBuildBrand(t *testing.T) {
+	source, _ := feedFixture(t, nil, []byte("complete executable"))
+	release, err := source.Check(context.Background(), oldWindows)
+	if err != nil || release == nil {
+		t.Fatalf("historical default feed: %v", err)
+	}
+	original := buildBrand
+	t.Cleanup(func() { buildBrand = original })
+	buildBrand = "shubao"
+	if err := source.validate(release); err == nil {
+		t.Fatal("accepted an unmarked feed for shubao")
+	}
+	release.Metadata["brand"] = "shubao"
+	if err := source.validate(release); err != nil {
+		t.Fatal(err)
+	}
+	buildBrand = "mosswork"
+	if err := source.validate(release); err == nil {
+		t.Fatal("default client accepted shubao feed")
+	}
+}

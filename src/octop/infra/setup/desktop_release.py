@@ -14,9 +14,11 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
+from octop.branding import build_brand
 from octop.config import MossworkConfig
 from octop.infra.errors import ErrorCode, MossworkError
 from octop.infra.setup.desktop_update import STABLE, artifact_path, validate_manifest
+from octop.infra.setup.installer_brand import verify_installer
 
 INSTALLER_FILENAMES = {
     "windows": "mosswork-company-windows-amd64-{version}.exe",
@@ -26,7 +28,12 @@ INSTALLER_FILENAMES = {
 
 def installer_path(config: MossworkConfig, home: Path, version: str, platform: str) -> Path:
     """Locate one published installer from the server's version-matched pair."""
-    return _release_file(config, home, INSTALLER_FILENAMES[platform].format(version=version))
+    path = _release_file(config, home, INSTALLER_FILENAMES[platform].format(version=version))
+    try:
+        verify_installer(path, version, build_brand())
+    except ValueError as exc:
+        raise MossworkError.localized(ErrorCode.DESKTOP_UPDATE_MANIFEST_INVALID) from exc
+    return path
 
 
 def _release_file(config: MossworkConfig, home: Path, filename: str) -> Path:
@@ -72,7 +79,11 @@ def update_manifest(config: MossworkConfig, home: Path, version: str) -> dict[st
             "schemaVersion": 1,
             "channel": "stable",
             "version": version,
-            "metadata": {"distribution": "mosswork-company", "package": "enterprise-zip"},
+            "metadata": {
+                "distribution": "mosswork-company",
+                "package": "enterprise-zip",
+                "brand": build_brand(),
+            },
             "artifacts": artifacts,
         }
     try:

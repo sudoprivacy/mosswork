@@ -3,6 +3,7 @@ import { defineConfig, loadEnv, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
 import { VitePWA } from "vite-plugin-pwa";
 import path from "path";
+import { brandPublicDir } from "./brandBuild";
 import { manualVendorChunk } from "./vendorChunks";
 
 // serialize-javascript@7 (pulled in by vite-plugin-pwa → @rollup/plugin-terser)
@@ -57,6 +58,7 @@ export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), "");
   // Empty = same-origin; frontend and backend served together, no hardcoded host.
   const apiBaseUrl = env.BASE_URL ?? "";
+  const brand = process.env.MOSSWORK_BUILD_BRAND ?? "mosswork";
   const desktopBundle = process.env.VITE_DESKTOP_BUNDLE === "1";
   const staticCdnBase = desktopBundle
     ? undefined
@@ -113,6 +115,7 @@ export default defineConfig(({ mode }) => {
   }
 
   return {
+    publicDir: brandPublicDir(__dirname, brand),
     base: staticCdnBase || "/",
     build: {
       sourcemap: true,
@@ -149,10 +152,18 @@ export default defineConfig(({ mode }) => {
     define: {
       BASE_URL: JSON.stringify(apiBaseUrl),
       MOBILE: false,
+      "import.meta.env.VITE_BUILD_BRAND": JSON.stringify(brand),
     },
     plugins: [
       {
         name: "product-branding",
+        generateBundle() {
+          this.emitFile({
+            type: "asset",
+            fileName: "brand.json",
+            source: JSON.stringify({ brand }),
+          });
+        },
         transformIndexHtml: (html) =>
           html.replaceAll(
             "__PRODUCT_NAME__",
@@ -177,6 +188,9 @@ export default defineConfig(({ mode }) => {
           // Include the offline fallback in the SW precache.
           includeAssets: [
             "offline.html",
+            ...(brand === "shubao"
+              ? ["brand-login.jpg", "brand-mark.png", "favicon.ico"]
+              : []),
             "logo_vertical_dark.svg",
             "logo_vertical_white.svg",
             "logo_horizontal_dark.png",

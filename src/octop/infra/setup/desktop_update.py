@@ -10,6 +10,8 @@ from urllib.parse import urljoin
 
 import httpx
 
+from octop.branding import build_brand
+
 RELEASE_ROOT = "https://sudowork-release-1309794936.cos.accelerate.myqcloud.com/mosswork/release/"
 FEED_URL = RELEASE_ROOT + "latest/desktop-update.json"
 STABLE = r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)"
@@ -54,6 +56,7 @@ def validate_manifest(manifest: Any) -> dict[str, Any]:
         or manifest.get("schemaVersion") != 1
         or manifest.get("channel") != "stable"
         or not isinstance(manifest.get("metadata"), dict)
+        or manifest["metadata"].get("brand", "mosswork") != build_brand()
         or manifest.get("metadata", {}).get("distribution") != "mosswork-company"
         or not isinstance(manifest.get("version"), str)
         or not re.fullmatch(STABLE, manifest.get("version", ""))
@@ -67,6 +70,8 @@ def validate_manifest(manifest: Any) -> dict[str, Any]:
 
 
 async def open_artifact(version: str, filename: str) -> tuple[httpx.AsyncClient, httpx.Response]:
+    if build_brand() != "mosswork":
+        raise ValueError("The historical update source serves the default brand only")
     relative = artifact_path(version, filename)
     client = httpx.AsyncClient(timeout=60, follow_redirects=False)
     try:

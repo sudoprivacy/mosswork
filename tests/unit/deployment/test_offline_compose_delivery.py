@@ -184,20 +184,23 @@ def test_candidate_requires_official_version_matched_checksums(tmp_path, damaged
 def test_release_builds_images_in_parallel_and_downloads_only_installers_for_bundles():
     assert JOBS["image"]["needs"] == JOBS["client"]["needs"] == "source"
     assert set(JOBS["bundle"]["needs"]) == {"source", "image", "client"}
-    assert "bundle" in JOBS["publish"]["needs"]
+    assert "bundle" in JOBS["prepare-release"]["needs"]
+    assert "prepare-release" in JOBS["publish"]["needs"]
+    prefix = "${{ matrix.brand.prefix }}"
     installers = step("client", "Upload native installers")["with"]
     updates = step("client", "Upload native update payload and build record")["with"]
     staged = step("bundle", "Stage native installers from this release build")["with"]
-    assert staged["pattern"] == "client-installers-*"
-    assert installers["name"].startswith("client-installers-")
-    assert installers["path"].count("\n") == 2
+    assert staged["pattern"] == prefix + "client-installers-*"
+    assert installers["name"].startswith(prefix + "client-installers-")
+    assert "*.brand.json" in installers["path"]
     assert "*.dmg\n" in installers["path"]
     assert "mosswork-company-windows-amd64-" in installers["path"]
-    assert updates["name"].startswith("client-updates-")
+    assert updates["name"].startswith(prefix + "client-updates-")
     assert "*-update.zip\n" in updates["path"] and "*-update.exe\n" in updates["path"]
     assert any(
-        stage.get("with", {}).get("pattern") == "{client-installers-*,client-updates-*}"
-        for stage in JOBS["publish"]["steps"]
+        stage.get("with", {}).get("pattern")
+        == "{" + prefix + "client-installers-*," + prefix + "client-updates-*}"
+        for stage in JOBS["prepare-release"]["steps"]
     )
 
 
@@ -410,7 +413,7 @@ def prepare(assets, payload, limit):
     (assets / NAME).write_bytes(payload)
     write_sum(assets, NAME, payload)
     shutil.copy(FETCH, assets)
-    config = step("publish", "Prepare offline GitHub assets")
+    config = step("prepare-release", "Prepare offline GitHub assets")
     assert config["env"] == {"ASSET_LIMIT_BYTES": str(2**31), "PART_BYTES": str(2**30)}
     success(
         run(

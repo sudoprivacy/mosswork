@@ -27,12 +27,15 @@ def install_clients(bundle, source, destination):
         f"mosswork-company-macos-arm64-{version}.dmg",
         f"mosswork-company-windows-amd64-{version}.exe",
     }
+    records = {name + ".brand.json" for name in expected}
     checksums = {}
     for line in (bundle / "clients.sha256").read_text().splitlines():
         match = re.fullmatch(r"([a-f0-9]{64}) [ *]([^/]+)", line)
-        require(match and match[2] in expected - checksums.keys(), "Invalid clients.sha256")
+        require(
+            match and match[2] in (expected | records) - checksums.keys(), "Invalid clients.sha256"
+        )
         checksums[match[2]] = match[1]
-    require(checksums.keys() == expected, "Incomplete clients.sha256")
+    require(checksums.keys() in (expected, expected | records), "Incomplete clients.sha256")
     require(not destination.is_symlink(), "Unexpected desktop-clients symlink")
     destination.mkdir(exist_ok=True)
     destination.chmod(0o755)
@@ -56,6 +59,8 @@ def install_clients(bundle, source, destination):
             copied.chmod(0o644)
         for copied in Path(stage).iterdir():
             copied.replace(destination / copied.name)
+        for name in records - checksums.keys():
+            (destination / name).unlink(missing_ok=True)
 
 
 def storage(root, prior, selected, pending, identity, pg_seen):

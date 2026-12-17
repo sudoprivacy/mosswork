@@ -24,6 +24,9 @@ import (
 
 const FeedURL = "https://sudowork-release-1309794936.cos.accelerate.myqcloud.com/mosswork/release/latest/desktop-update.json"
 
+// Set by the native package builder before signing.
+var buildBrand = "mosswork"
+
 var stableVersion = regexp.MustCompile(`^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$`)
 
 //go:embed targets.json
@@ -120,6 +123,13 @@ func (s *Source) validate(release *updater.Release) error {
 	}
 	if release.Metadata["distribution"] != "mosswork-company" {
 		return errors.New("desktop update distribution mismatch")
+	}
+	brand := release.Metadata["brand"]
+	if brand == nil {
+		brand = "mosswork" // Historical default feeds predate the brand field.
+	}
+	if brand != buildBrand {
+		return errors.New("desktop update brand mismatch")
 	}
 	artifact := release.Artifact
 	target, ok := targetFor(artifact.Platform, artifact.Arch)

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Build a complete same-origin desktop UI, including all lazy CSS/JS modules."""
+import argparse
 import hashlib
 import json
 import os
@@ -9,10 +10,12 @@ import zipfile
 from pathlib import Path
 
 
-def build_dashboard(root: Path) -> dict:
+def build_dashboard(root: Path, destination: Path | None = None, brand: str = "mosswork") -> dict:
     dashboard = root / "dashboard"
-    destination = root / "desktop/src/assets/company-dashboard.zip"
-    environment = dict(os.environ, VITE_DESKTOP_BUNDLE="1", VITE_STATIC_CDN_BASE="")
+    destination = destination or root / "desktop/src/assets/company-dashboard.zip"
+    environment = dict(
+        os.environ, MOSSWORK_BUILD_BRAND=brand, VITE_DESKTOP_BUNDLE="1", VITE_STATIC_CDN_BASE=""
+    )
     environment.setdefault("NODE_OPTIONS", "--max-old-space-size=4096")
     with tempfile.TemporaryDirectory(prefix="mosswork-company-ui-") as temporary:
         output = Path(temporary) / "dashboard"
@@ -40,5 +43,9 @@ def build_dashboard(root: Path) -> dict:
 
 
 if __name__ == "__main__":
-    result = build_dashboard(Path(__file__).resolve().parent.parent)
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--brand", choices=("mosswork", "shubao"), default="mosswork")
+    parser.add_argument("--output", type=Path)
+    args = parser.parse_args()
+    result = build_dashboard(Path(__file__).resolve().parent.parent, args.output, args.brand)
     print(json.dumps({key: value for key, value in result.items() if key != "files"}))

@@ -154,8 +154,8 @@ async def desktop_update_artifact(
                     version == __version__
                     and filename == Path(template.format(version=version)).with_suffix(".zip").name
                 ):
-                    installer = desktop_release.installer_path(
-                        config, server.paths.root, version, platform
+                    installer = await asyncio.to_thread(
+                        desktop_release.installer_path, config, server.paths.root, version, platform
                     )
                     return StreamingResponse(
                         desktop_release.configured_installer(installer, config.company_url or ""),

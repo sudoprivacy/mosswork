@@ -50,6 +50,9 @@ RUN --mount=type=cache,target=/root/.npm,sharing=locked \
     || { echo "npm ci failed — retrying clean"; rm -rf node_modules; npm ci --no-audit; }; \
     test -x node_modules/.bin/vite
 
+ARG MOSSWORK_BUILD_BRAND=mosswork
+ENV MOSSWORK_BUILD_BRAND=${MOSSWORK_BUILD_BRAND}
+COPY brands/ ../brands/
 COPY dashboard/ ./
 
 RUN mkdir -p ../src/octop/dashboard
