@@ -338,11 +338,9 @@
     "unavailable": "支付渠道暂不可用，请稍后重试。",
     "credited": "充值已到账",
     "pending": "支付结果尚未确认，请稍后查看充值记录。",
-    "failed": "充值失败",
+    "failed": "支付失败",
     "closed": "充值单已关闭，请重新下单。",
     "channel": "支付渠道",
-    "unconfigured": "富友商户尚未配置，暂时无法充值。",
-    "missingQr": "未获取到支付二维码。",
     "enterAmount": "请输入充值金额"
   },
   "executionNodes": {
@@ -808,6 +806,7 @@
     "CARD_REDEEM_RATE_LIMITED": "充值卡兑换尝试过多，请稍后再试。",
     "CARD_STATE_INVALID": "该充值卡不能进入该状态。",
     "PAYMENT_SIGNATURE_INVALID": "支付通知验签失败。",
+    "PAYMENT_FAILED": "支付失败",
     "PAYMENT_AMOUNT_MISMATCH": "支付通知与订单不一致。",
     "SETTLEMENT_USAGE_MISSING": "该预占没有可结算用量。请提供真实用量或走人工核销。",
     "RECHARGE_ORDER_EXPIRED": "该充值单已关闭。",

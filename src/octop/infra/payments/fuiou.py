@@ -2,23 +2,32 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
+import logging
 import re
 from collections.abc import Mapping
 from datetime import UTC, datetime
 from typing import Any
-from urllib.parse import urlsplit
 
 import httpx
 from cryptography.exceptions import UnsupportedAlgorithm
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 
-from octop.config import FuiouConfig
+from octop.config import (
+    FuiouConfig,
+    FuiouSettings,
+    PaymentSettings,
+    PaymentSource,
+    PaymentUnavailable,
+    valid_payment_url,
+)
 from octop.infra.errors import ErrorCode, MossworkError
 from octop.infra.payments import PaymentIntent, PaymentStatus, RefundPending, WebhookEvent
 
+logger = logging.getLogger(__name__)
 METHODS = {"fuiou_wechat": "WECHAT", "fuiou_alipay": "ALIPAY"}
 CONFIG_KEY = "payment.channel.fuiou"
 _HOSTS = {
@@ -34,9 +43,7 @@ def _invalid() -> MossworkError:
 
 
 def _gateway_error() -> MossworkError:
-    return MossworkError(
-        ErrorCode.RECHARGE_STATE_INVALID, "Fuiou could not confirm the transaction", status=502
-    )
+    return MossworkError.localized(ErrorCode.PAYMENT_FAILED, status=502)
 
 
 def _date(timestamp: int) -> str:
@@ -66,50 +73,59 @@ class Fuiou:
     ) -> None:
         self.code = method
         self.transport = transport
+        field = "merchant_code"
         try:
             self.pay_type = METHODS[method]
             self.merchant = settings.merchant_code.strip()
-            base = urlsplit(settings.public_base)
-            if (
-                not self.merchant
-                or base.scheme != "https"
-                or not base.hostname
-                or base.username
-                or base.password
-                or base.query
-                or base.fragment
-            ):
+            if not self.merchant:
+                raise ValueError
+            field = "public_base"
+            if not valid_payment_url(settings.public_base, ("http", "https")):
                 raise ValueError
             self.callback_url = (
                 settings.public_base.rstrip("/") + "/api/payments/webhooks/" + method
             )
+            field = "environment"
             pay_host, refund_host = _HOSTS[settings.environment]
             self.pay_host = settings.api_url or pay_host
             self.refund_host = settings.refund_url or refund_host
+            field = "gateway URL"
+            if not valid_payment_url(self.pay_host) or not valid_payment_url(self.refund_host):
+                raise ValueError
             self.timeout = settings.timeout_ms / 1000
+            field = "private_key"
             private = _key_data(settings.private_key)
-            public = _key_data(settings.fuiou_public_key)
             decrypt = (
                 serialization.load_pem_private_key
                 if private.startswith(b"-----")
                 else serialization.load_der_private_key
             )
+            merchant_key = decrypt(private, None)
+            if not isinstance(merchant_key, rsa.RSAPrivateKey):
+                raise ValueError
+            field = "fuiou_public_key"
+            public = _key_data(settings.fuiou_public_key)
             encrypt = (
                 serialization.load_pem_public_key
                 if public.startswith(b"-----")
                 else serialization.load_der_public_key
             )
-            merchant_key, gateway_key = decrypt(private, None), encrypt(public)
-            if not isinstance(merchant_key, rsa.RSAPrivateKey) or not isinstance(
-                gateway_key, rsa.RSAPublicKey
-            ):
+            gateway_key = encrypt(public)
+            if not isinstance(gateway_key, rsa.RSAPublicKey):
                 raise ValueError
             self.private = merchant_key
             self.public = gateway_key
-        except (KeyError, ValueError, TypeError, UnsupportedAlgorithm) as exc:
-            raise MossworkError(
-                ErrorCode.RECHARGE_STATE_INVALID, "Invalid Fuiou merchant configuration", status=422
-            ) from exc
+        except (KeyError, ValueError, TypeError, AttributeError, UnsupportedAlgorithm) as exc:
+            reason = {
+                "merchant_code": "expected a non-empty merchant code",
+                "public_base": "expected an HTTP or HTTPS callback base URL",
+                "environment": "expected sandbox or production",
+                "gateway URL": "expected HTTPS",
+                "private_key": "expected an unencrypted RSA private key in PEM or Base64",
+                "fuiou_public_key": "expected an RSA public key in PEM or Base64",
+            }
+            logger.error("Invalid Fuiou %s: %s (%s)", field, reason[field], type(exc).__name__)
+            raise MossworkError.localized(ErrorCode.PAYMENT_FAILED, status=422) from None
 
     def _decode(self, envelope: dict[str, Any]) -> dict[str, Any]:
         if (
@@ -139,6 +155,7 @@ class Fuiou:
             self.public.encrypt(raw[i : i + size], padding.PKCS1v15())
             for i in range(0, len(raw), size)
         )
+        response: httpx.Response | None = None
         try:
             with httpx.Client(
                 timeout=self.timeout, transport=self.transport, follow_redirects=False
@@ -153,7 +170,15 @@ class Fuiou:
             response.raise_for_status()
             return self._decode(response.json())
         except (httpx.HTTPError, KeyError, ValueError, TypeError, AttributeError) as exc:
-            raise _gateway_error() from exc
+            logger.error(
+                "Fuiou %s %s failed for order %s (%s, HTTP %s)",
+                self.code,
+                path,
+                fields.get("order_id") or fields.get("pay_order_id"),
+                type(exc).__name__,
+                response.status_code if response is not None else "no response",
+            )
+            raise _gateway_error() from None
 
     def _order_fields(self, order: Any) -> dict[str, str]:
         return {
@@ -284,7 +309,31 @@ def _stored_config(settings: dict[str, str]) -> FuiouConfig:
     )
 
 
-def configure(repo: Any, settings: dict[str, str], file_config: FuiouConfig | None = None) -> None:
+def start_payment_config(source: PaymentSource) -> None:
+    """Resolve files and verify RSA material off the server's startup path."""
+    if source.merchant is None and source.recharge is None:
+        return
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        # Offline CLI processes resolve the settings only on demand.
+        return
+
+    def load() -> None:
+        try:
+            settings = source.load()
+            if isinstance(settings.fuiou, FuiouConfig):
+                Fuiou("fuiou_wechat", settings.fuiou)
+        except Exception as exc:
+            logger.error("Fuiou payment initialization failed (%s)", type(exc).__name__)
+            settings = PaymentSettings(PaymentUnavailable.INVALID)
+        source.publish(settings)
+
+    source.publish(PaymentSettings(PaymentUnavailable.LOADING))
+    loop.run_in_executor(None, load)
+
+
+def configure(repo: Any, settings: dict[str, str], file_config: FuiouSettings = None) -> None:
     if file_config is not None:
         raise MossworkError(
             ErrorCode.RECHARGE_STATE_INVALID,
@@ -308,18 +357,21 @@ def configure(repo: Any, settings: dict[str, str], file_config: FuiouConfig | No
     )
 
 
-def provider(method: str, repo: Any, file_config: FuiouConfig | None = None) -> Fuiou:
-    if file_config is not None:
-        return Fuiou(method, file_config)
-    raw = repo.get(CONFIG_KEY) if repo else None
-    if not raw:
-        raise MossworkError(
-            ErrorCode.RECHARGE_STATE_INVALID, "Fuiou merchant is not configured", status=503
-        )
-    return Fuiou(method, _stored_config(json.loads(raw)))
+def provider(method: str, repo: Any, file_config: FuiouSettings = None) -> Fuiou:
+    if isinstance(file_config, PaymentUnavailable):
+        raise MossworkError.localized(ErrorCode.PAYMENT_FAILED)
+    try:
+        if file_config is not None:
+            return Fuiou(method, file_config)
+        raw = repo.get(CONFIG_KEY) if repo else None
+        if raw:
+            return Fuiou(method, _stored_config(json.loads(raw)))
+    except Exception as exc:
+        logger.error("Fuiou %s initialization failed (%s)", method, type(exc).__name__)
+    raise MossworkError.localized(ErrorCode.PAYMENT_FAILED)
 
 
-def configured(repo: Any, file_config: FuiouConfig | None) -> bool:
+def configured(repo: Any, file_config: FuiouSettings) -> bool:
     try:
         provider("fuiou_wechat", repo, file_config)
     except MossworkError:

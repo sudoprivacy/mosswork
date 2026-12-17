@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 from pathlib import Path
@@ -17,12 +18,12 @@ from tests.unit.credits.test_pr2_operations import ops_db as ops_db
 from octop.api.app import _install_exception_handlers
 from octop.api.deps import current_user, get_server
 from octop.api.routers import billing_admin, event_credits, payments_webhook
-from octop.config import MossworkConfig, load_config
+from octop.config import MossworkConfig, PaymentUnavailable, load_config
 from octop.infra.credits.recharge import RechargeService
 from octop.infra.db.repos.secrets import SecretRepo
 from octop.infra.db.repos.users import UserRepo
 from octop.infra.errors import MossworkError
-from octop.infra.payments.fuiou import CONFIG_KEY, METHODS
+from octop.infra.payments.fuiou import CONFIG_KEY, METHODS, provider, start_payment_config
 from octop.infra.users.identity import User
 
 
@@ -39,6 +40,7 @@ class Gateway:
         self.refund: dict[str, str] = {}
         self.paths: list[str] = []
         self.timeout = 10.0
+        self.public_base = "https://wallet.invalid"
         self.pay_host = "hlwnets-test.fuioupay.com"
         self.refund_host = "refund-transfer-test.fuioupay.com"
 
@@ -46,7 +48,7 @@ class Gateway:
         return {
             "merchant_code": "QA001",
             "environment": "sandbox",
-            "public_base": "https://wallet.invalid",
+            "public_base": self.public_base,
             "private_key": self.customer.private_bytes(
                 serialization.Encoding.PEM,
                 serialization.PrivateFormat.PKCS8,
@@ -73,6 +75,7 @@ class Gateway:
         }
 
     def handle(self, request: httpx.Request) -> httpx.Response:
+        assert request.url.scheme == "https"
         assert request.extensions["timeout"]["read"] == self.timeout
         outer = json.loads(request.content)
         assert outer["mchnt_cd"] == "QA001"
@@ -92,7 +95,7 @@ class Gateway:
             assert fields["order_amt"] == "1234" and fields["ver"] == "1.0.0"
             assert fields[
                 "back_notify_url"
-            ] == "https://wallet.invalid/api/payments/webhooks/fuiou_" + (
+            ] == self.public_base + "/api/payments/webhooks/fuiou_" + (
                 "wechat" if fields["order_pay_type"] == "WECHAT" else "alipay"
             )
             assert (
@@ -129,14 +132,45 @@ class Gateway:
         return httpx.Response(200, json=self.envelope(result))
 
 
+@pytest.mark.asyncio
+async def test_bad_file_never_uses_an_old_merchant_and_restart_recovers(tmp_path: Path) -> None:
+    gateway = Gateway()
+    cfg = gateway.config()
+    path = tmp_path / "config.json"
+    old_merchant = SimpleNamespace(get=lambda _: json.dumps(cfg).encode())
+
+    async def start(base: str) -> MossworkConfig:
+        path.write_text(json.dumps({"fuiou": {**cfg, "public_base": base}}), encoding="utf-8")
+        config = load_config(path)
+        start_payment_config(config.payment_source)
+        async with asyncio.timeout(5):
+            while config.fuiou is PaymentUnavailable.LOADING:
+                await asyncio.sleep(0.01)
+        return config
+
+    broken = await start("http://wallet.invalid?bad=1")
+    for method in METHODS:
+        with pytest.raises(MossworkError) as error:
+            provider(method, old_merchant, broken.fuiou)
+        assert error.value.status == 503
+    fixed = await start("http://wallet.invalid:8088/")
+    for method in METHODS:
+        channel = provider(method, old_merchant, fixed.fuiou)
+        assert channel.callback_url == f"http://wallet.invalid:8088/api/payments/webhooks/{method}"
+        assert channel.pay_host.startswith("https://")
+        assert channel.refund_host.startswith("https://")
+
+
 @pytest.mark.parametrize("method", list(METHODS))
-@pytest.mark.parametrize("source", ["secret_repo", "config_file"])
+@pytest.mark.parametrize("source", ["secret_repo", "config_file", "inline_http"])
 def test_fuiou_wallet_http_flow(
     ops_db: Any, method: str, source: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     db, admin, reviewer = ops_db
     uid = UserRepo(db).create(username="payer", role="external_event_user")
     gateway = Gateway()
+    if source == "inline_http":
+        gateway.public_base = "http://wallet.invalid:8088"
     monkeypatch.setattr(
         httpx.HTTPTransport, "handle_request", lambda _self, request: gateway.handle(request)
     )
@@ -188,15 +222,18 @@ def test_fuiou_wallet_http_flow(
         put = "/api/admin/payments/channels/fuiou"
         assert c.put(put, json={"settings": {**cfg, "private_key": "invalid"}}).status_code == 422
         assert repo.get(CONFIG_KEY) is None
-        if source == "config_file":
-            (tmp_path / "merchant.pem").write_text(cfg.pop("private_key"), encoding="utf-8")
-            (tmp_path / "gateway.key").write_text(cfg.pop("fuiou_public_key"), encoding="utf-8")
+        if source != "secret_repo":
+            if source == "config_file":
+                (tmp_path / "merchant.pem").write_text(cfg.pop("private_key"), encoding="utf-8")
+                (tmp_path / "gateway.key").write_text(cfg.pop("fuiou_public_key"), encoding="utf-8")
+                cfg.update(
+                    private_key_file="merchant.pem",
+                    fuiou_public_key_file=str(tmp_path / "gateway.key"),
+                )
             gateway.timeout = 4.5
             gateway.pay_host = "payments.invalid"
             gateway.refund_host = "refunds.invalid"
             cfg.update(
-                private_key_file="merchant.pem",
-                fuiou_public_key_file=str(tmp_path / "gateway.key"),
                 environment="production",
                 prod_api_url="https://payments.invalid/",
                 prod_refund_url="https://refunds.invalid",
@@ -227,7 +264,7 @@ def test_fuiou_wallet_http_flow(
         assert r.status_code == 200, r.text
         order = r.json()
         assert order["expire_at"] - order["created_at"] == (
-            1800 if source == "config_file" else 900
+            1800 if source != "secret_repo" else 900
         )
         no = order["order_no"]
         assert order["payment"]["code_url"].endswith("/扫码")
@@ -289,7 +326,7 @@ def test_fuiou_wallet_http_flow(
         gateway.paid = True
         assert c.get(checkout + "/" + recovered["order_no"]).json()["status"] == "credited"
         assert c.get("/api/credits/summary").json()["available_micro_cny"] == 22_340_000
-        if source == "config_file":
+        if source != "secret_repo":
             from octop.infra.payments.webhook import sweep_pending
 
             pending = c.post(checkout, json={**payload, "idempotency_key": "sweep"}).json()

@@ -10,7 +10,7 @@ from typing import Any
 
 import httpx
 
-from octop.config import FuiouConfig
+from octop.config import FuiouSettings
 from octop.infra.credits.billing import for_update
 from octop.infra.credits.recharge import RechargeService
 from octop.infra.db.pool import DatabasePool
@@ -38,7 +38,7 @@ def apply_webhook(
     *,
     secret: bytes | None = None,
     secret_repo: Any | None = None,
-    fuiou_config: FuiouConfig | None = None,
+    fuiou_config: FuiouSettings = None,
     now: int | None = None,
 ) -> dict[str, str]:
     ts = now if now is not None else now_ts()
@@ -84,7 +84,7 @@ def apply_webhook(
         verified = provider.query(stored)
         if not verified.paid or verified.amount_micro_cny != event.amount_micro_cny:
             raise MossworkError(
-                ErrorCode.RECHARGE_STATE_INVALID, "Payment is not confirmed by Fuiou", status=503
+                ErrorCode.RECHARGE_STATE_INVALID, "Payment is not confirmed", status=503
             )
     service = RechargeService(db)
     with db.transaction() as conn:
@@ -283,7 +283,7 @@ def sweep_pending(
     *,
     now: int | None = None,
     secret_repo: Any | None = None,
-    fuiou_config: FuiouConfig | None = None,
+    fuiou_config: FuiouSettings = None,
 ) -> int:
     """Close unpaid online orders after their expiry. Paid orders are never closed."""
     ts = now if now is not None else now_ts()
@@ -353,7 +353,7 @@ def cancel_online(
     order_no: str,
     *,
     secret_repo: Any | None = None,
-    fuiou_config: FuiouConfig | None = None,
+    fuiou_config: FuiouSettings = None,
 ) -> dict[str, Any]:
     ts = now_ts()
     with db.transaction() as conn:
@@ -401,7 +401,7 @@ def pay_original_refund(
     actor_id: int,
     *,
     secret_repo: Any | None = None,
-    fuiou_config: FuiouConfig | None = None,
+    fuiou_config: FuiouSettings = None,
 ) -> dict[str, Any]:
     ts = now_ts()
     with db.transaction() as conn:
@@ -506,7 +506,7 @@ def channel_reconciliation(db: DatabasePool, day: str, code: str) -> dict[str, A
 
 
 def sweep_refunds(
-    db: DatabasePool, secret_repo: Any | None = None, *, fuiou_config: FuiouConfig | None = None
+    db: DatabasePool, secret_repo: Any | None = None, *, fuiou_config: FuiouSettings = None
 ) -> int:
     with db.connect() as conn:
         pending = conn.execute("""SELECT r.id,r.approved_by,r.requested_by FROM credit_refunds r JOIN recharge_orders o ON o.id=r.order_id

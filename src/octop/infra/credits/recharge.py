@@ -115,8 +115,9 @@ class RechargeService:
     ) -> None:
         self._db = db
         self._secret_repo = secret_repo
-        self._fuiou = config.fuiou if config else None
-        self._recharge = config.recharge if config else RechargeConfig()
+        settings = config.payment_source.current if config else None
+        self._fuiou = settings.fuiou if settings else None
+        self._recharge = settings.recharge if settings else RechargeConfig()
 
     def _load_key(self, conn: Any, key: str) -> Any:
         return conn.execute(

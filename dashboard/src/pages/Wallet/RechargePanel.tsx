@@ -5,7 +5,7 @@ import { AlipayCircleFilled, WechatFilled } from "@ant-design/icons";
 import { Check, Info, Pencil, QrCode, WalletCards } from "lucide-react";
 import { QRCodeSVG } from "qrcode.react";
 import { request } from "../../api/request";
-import { apiErrorMessage } from "../../utils/apiError";
+import { parseApiError } from "../../utils/apiError";
 import { message } from "../../utils/antdMessage";
 import styles from "./index.module.less";
 
@@ -53,7 +53,6 @@ export default function RechargePanel({
   const bonus = options?.packages?.find(
     (item) => item.paid_micro_cny === Math.round(Number(payable) * 1_000_000),
   );
-  const ready = options?.configured && provider;
 
   useEffect(() => {
     void request<Options>("/credits/recharge-options")
@@ -117,7 +116,7 @@ export default function RechargePanel({
   }, [pendingOrder, reload, t]);
 
   async function createOrder() {
-    if (creating || !ready || !payable) return;
+    if (creating || !provider || !payable) return;
     setCreating(true);
     try {
       const created = await request<{
@@ -128,8 +127,10 @@ export default function RechargePanel({
         headers: { "Idempotency-Key": "wallet-" + Date.now() },
         body: JSON.stringify({ amount_cny: payable, provider }),
       });
-      if (!created.payment?.code_url)
-        throw new Error(t("walletPayment.missingQr"));
+      if (!created.payment?.code_url) {
+        message.error(t("walletPayment.failed"));
+        return;
+      }
       setPendingOrder({
         orderNo: created.order_no,
         url: created.payment.code_url,
@@ -137,12 +138,18 @@ export default function RechargePanel({
         provider,
       });
       setShowQr(true);
-      await reload();
     } catch (exc) {
-      message.error(apiErrorMessage(exc, t("walletPayment.failed")));
+      const code = parseApiError(exc)?.code;
+      message.error(
+        code === "RECHARGE_LIMIT_EXCEEDED" || code === "CREDIT_ACCOUNT_FROZEN"
+          ? t("apiErrors." + code)
+          : t("walletPayment.failed"),
+      );
+      return;
     } finally {
       setCreating(false);
     }
+    await reload();
   }
 
   return (
@@ -265,19 +272,15 @@ export default function RechargePanel({
             type="primary"
             size="large"
             loading={creating}
-            disabled={!ready || !payable}
+            disabled={!provider || !payable}
           >
             {t("walletPayment.pay")}
           </Button>
         </div>
-        {options && !ready && (
+        {options && !provider && (
           <div className={styles.hint}>
             <Info size={15} />
-            {t(
-              provider
-                ? "walletPayment.unconfigured"
-                : "walletPayment.unavailable",
-            )}
+            {t("walletPayment.unavailable")}
           </div>
         )}
       </form>
