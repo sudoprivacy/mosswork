@@ -69,6 +69,8 @@ it("loads the saved SMS limits and submits a two-parameter template with an upda
   const validity = await screen.findByRole("spinbutton", {
     name: "promos.smsValidityMinutes",
   });
+  expect(screen.getByText("promos.smsProviderHint")).toBeVisible();
+  expect(screen.getByText("promos.smsHint")).toBeVisible();
   expect(validity).toHaveValue("5");
   expect(
     screen.getByRole("spinbutton", { name: "promos.smsCooldownSeconds" }),
