@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from octop.config import load_config, parse_database_config
+from octop.config import FuiouConfig, PaymentUnavailable, load_config, parse_database_config
 
 
 def test_defaults_when_missing(tmp_path: Path):
@@ -42,6 +42,10 @@ def test_defaults_when_missing(tmp_path: Path):
     assert written.get("backup", {}).get("auto_enabled") is False
     assert written["max_upload_mb"] == 100
     assert written["fuiou"]["environment"] == "sandbox"
+    assert written["fuiou"]["private_key"] == ""
+    assert written["fuiou"]["fuiou_public_key"] == ""
+    assert "private_key_file" not in written["fuiou"]
+    assert "fuiou_public_key_file" not in written["fuiou"]
     assert load_config(cfg_path).fuiou is None
     assert cfg.recharge.min_amount_cny is None
     assert cfg.recharge.order_expire_minutes == 15
@@ -62,12 +66,44 @@ def test_defaults_when_missing(tmp_path: Path):
         ("recharge", {"order_expire_minutes": -1}),
     ],
 )
-def test_invalid_payment_settings(tmp_path: Path, section: str, values: dict[str, object]):
+def test_invalid_payment_settings(
+    tmp_path: Path, section: str, values: dict[str, object], caplog: pytest.LogCaptureFixture
+):
     path = tmp_path / "config.json"
     path.write_text(json.dumps({section: values}), encoding="utf-8")
-    with pytest.raises(ValueError, match=section) as exc:
-        load_config(path)
-    assert "sensitive-text" not in str(exc.value)
+    cfg = load_config(path)
+    assert cfg.port == 8088
+    assert cfg.fuiou is PaymentUnavailable.INVALID
+    assert section in caplog.text
+    assert "sensitive-text" not in caplog.text
+
+
+@pytest.mark.parametrize(
+    "field,url",
+    [
+        ("public_base", "ftp://example.org"),
+        ("public_base", "http://secret-user@example.org"),
+        ("public_base", "https://example.org:65536"),
+        ("public_base", "https://example.org/?token=secret-user"),
+        ("public_base", "http://example.org/#secret-user"),
+        ("prod_api_url", "http://example.org"),
+        ("prod_refund_url", "http://example.org"),
+    ],
+)
+def test_invalid_payment_url_is_isolated(tmp_path, caplog, field, url):
+    path = tmp_path / "config.json"
+    merchant = {
+        "environment": "production",
+        "public_base": "http://example.org:8088",
+        "merchant_code": "QA",
+        "private_key": "private-material",
+        "fuiou_public_key": "public-material",
+        field: url,
+    }
+    path.write_text(json.dumps({"fuiou": merchant}), encoding="utf-8")
+    assert load_config(path).fuiou is PaymentUnavailable.INVALID
+    assert field in caplog.text
+    assert "secret-user" not in caplog.text and "private-material" not in caplog.text
 
 
 def test_fuiou_inline_credentials_are_private(tmp_path: Path):
@@ -81,10 +117,12 @@ def test_fuiou_inline_credentials_are_private(tmp_path: Path):
     }
     path.write_text(json.dumps({"fuiou": settings}), encoding="utf-8")
     config = load_config(path)
-    assert config.fuiou is not None
+    assert isinstance(config.fuiou, FuiouConfig)
     assert config.fuiou.merchant_code == "000123"
     assert config.fuiou.api_url == "https://test.example.org"
     assert config.fuiou.private_key == "sensitive-text"
+    assert config.fuiou.fuiou_public_key == "gateway-key"
+    assert "gateway-key" not in repr(config.fuiou)
     assert "sensitive-text" not in repr(config)
     assert "sensitive-text" not in repr(config.fuiou)
 

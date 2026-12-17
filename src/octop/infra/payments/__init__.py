@@ -10,7 +10,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, Protocol
 
-from octop.config import FuiouConfig
+from octop.config import FuiouSettings
 from octop.infra.db.repos._base import now_ts
 from octop.infra.errors import ErrorCode, MossworkError
 
@@ -221,7 +221,7 @@ def provider_for(
     db: Any | None = None,
     secret_repo: Any | None = None,
     *,
-    fuiou_config: FuiouConfig | None = None,
+    fuiou_config: FuiouSettings = None,
 ) -> PaymentProvider:
     from octop.infra.payments import fuiou
 

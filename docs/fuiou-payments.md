@@ -4,7 +4,7 @@
 
 ## 商户配置
 
-微信支付和支付宝共用一套富友聚合支付商户配置。在服务端 `MOSSWORK_HOME` 目录下的 `config.json` 中填写 `fuiou` 和 `recharge`，默认文件为 `~/.mosswork/config.json`。将下方示例中的商户代码、回调域名和两个密钥路径换成当前环境的值，重启 moss-server 后生效。
+微信支付和支付宝共用一套富友聚合支付商户配置。在服务端 `MOSSWORK_HOME` 目录下的 `config.json` 中填写 `fuiou` 和 `recharge`，默认文件为 `~/.mosswork/config.json`。将下方示例中的商户代码、回调域名、商户私钥和富友公钥换成当前环境的值，重启 moss-server 后生效。
 
 ```json
 {
@@ -12,8 +12,8 @@
     "environment": "sandbox",
     "merchant_code": "<商户代码>",
     "public_base": "https://wallet.example.com",
-    "private_key_file": "/app/secrets/fuiou_private_key.pem",
-    "fuiou_public_key_file": "/app/secrets/fuiou_public_key.pem",
+    "private_key": "<商户私钥的单行 Base64 文本>",
+    "fuiou_public_key": "<富友公钥的单行 Base64 文本>",
     "timeout_ms": 10000
   },
   "recharge": {
@@ -23,14 +23,14 @@
 }
 ```
 
-密钥文件支持绝对路径和相对于 `config.json` 所在目录的路径。容器部署时填写容器内的挂载路径。每把密钥只选一种来源。使用文件时，服务端读取文件内容，配置备份只包含路径。直接写在 `config.json` 中的密钥也会进入配置备份。
+从旧配置切换时，删除 `private_key_file` 和 `fuiou_public_key_file` 两项，直接填写密钥文本。包含配置的备份也会包含商户私钥，请限制配置文件和备份的访问权限。
 
 | 字段 | 填写内容 |
 |---|---|
 | `merchant_code` | 富友分配的商户代码，使用字符串保留前导零 |
-| `private_key_file` 或 `private_key` | 商户 RSA 私钥文件路径或密钥文本 |
-| `fuiou_public_key_file` 或 `fuiou_public_key` | 富友 RSA 公钥文件路径或密钥文本 |
-| `public_base` | 可以接收富友通知的 mosswork 公网 HTTPS 地址 |
+| `private_key` | 商户 RSA 私钥文本 |
+| `fuiou_public_key` | 富友 RSA 公钥文本 |
+| `public_base` | 接收支付通知的公网地址。服务端允许 HTTP 或 HTTPS，生产环境建议使用 HTTPS。HTTP 回调需要在商户环境确认可达。 |
 | `environment` | 富友测试环境使用 `sandbox`（默认），正式环境使用 `production` |
 | `timeout_ms` | 支付、查单和退款接口的超时时间，默认 10000 毫秒 |
 | `test_api_url`、`prod_api_url` | 可选。分别覆盖测试、正式环境的支付和查单网关，默认使用富友对应环境的 HTTPS 地址 |
@@ -38,7 +38,9 @@
 
 密钥支持 PEM、Base64 编码的 DER 或 PEM。内联 PEM 在 JSON 字符串里用 `\n` 表示换行。具有 `billing.finance` 权限的管理员可通过 `GET /api/admin/payments/channels` 查看配置状态。该状态仅反映本机配置是否可加载，真实收款需完成商户联调。
 
-文件中的商户配置优先。省略 `fuiou` 或将商户、密钥和回调地址全部留空时，沿用系统密钥库中的配置。已有商户配置接口 `PUT /api/admin/payments/channels/fuiou` 在文件管理商户时返回 HTTP 409。在切换商户或环境前，请先完成在途订单和退款处理。
+服务启动后在后台校验支付配置。支付、查单和退款网关必须使用 HTTPS。回调地址和网关地址均不可包含登录凭据、查询参数或片段。配置加载中或校验失败时，在线支付暂不可用，其他功能可继续使用。管理员可在服务端日志查看出错字段，修正后重启服务。
+
+文件中的商户配置优先。仅在省略 `fuiou` 或将商户、密钥和回调地址全部留空时，沿用系统密钥库中的配置。已有商户配置接口 `PUT /api/admin/payments/channels/fuiou` 在文件管理商户时返回 HTTP 409。在切换商户或环境前，请先完成在途订单和退款处理。
 
 ## 充值规则
 
