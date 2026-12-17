@@ -179,7 +179,9 @@ class TokenQuotaMiddleware(AgentMiddleware[Any, Any]):
                             )
                         },
                     )
-                await offload(settle_hold, db, hold_id, counts, usage_id)
+                await offload(
+                    settle_hold, db, hold_id, counts, usage_id, require_link=usage_id is not None
+                )
             except Exception as exc:
                 await offload(mark_settlement_failed, db, hold_id, usage=counts, error=str(exc))
                 logging.getLogger(__name__).exception("deferred model settlement hold=%s", hold_id)

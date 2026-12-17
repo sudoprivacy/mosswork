@@ -438,6 +438,7 @@ def settle_hold(
     usage: dict[str, Any] | None = None,
     usage_log_id: int | None = None,
     *,
+    require_link: bool = False,
     now: int | None = None,
 ) -> int:
     """Settle one hold. A second call is a no-op."""
@@ -463,6 +464,8 @@ def settle_hold(
             return 0
         if str(hold["status"]) not in {"held", "settlement_failed"}:
             return int(hold["settled_micro_cny"] or 0)
+        if require_link and (usage_log_id is None or hold["usage_log_id"] != usage_log_id):
+            return 0
         user_id = int(hold["user_id"])
         lock_account(conn, user_id, ts, db.dialect)
         if not usage_has_measure(payload) and hold["actual_usage_json"]:

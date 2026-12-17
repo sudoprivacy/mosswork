@@ -775,8 +775,17 @@ class CompanyRuntimeService:
                     )
                     if hold_id is None:
                         await offload(settle_usage, self.services.db, usage_log_id=int(usage_id))
-                    elif succeeded or usage["total_tokens"]:
+                    elif usage["total_tokens"]:
                         await offload(settle_hold, self.services.db, hold_id, usage, int(usage_id))
+                    elif succeeded:
+                        # Tool-only rounds can finish before the provider reports usage.
+                        await offload(
+                            mark_settlement_failed,
+                            self.services.db,
+                            hold_id,
+                            usage=usage,
+                            error="model usage metadata missing",
+                        )
                 except Exception as exc:
                     if hold_id is not None:
                         await offload(
