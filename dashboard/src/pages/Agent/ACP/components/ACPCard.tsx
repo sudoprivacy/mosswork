@@ -3,8 +3,7 @@ import { CheckCircle, Plug } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import type { ACPRunnerConfig } from "../../../../api/types/acp";
 import { runnerIcon, runnerIntroKey, runnerLabelKey } from "../constants";
-import styles from "../../Channels/index.module.less";
-import acpStyles from "../index.module.less";
+import styles from "../index.module.less";
 
 interface ACPCardProps {
   runnerKey: string;
@@ -52,10 +51,10 @@ export function ACPCard({
     (!configured && !config.enabled);
 
   const cardClass = [
-    styles.channelCard,
+    styles.runnerCard,
     config.enabled ? styles.enabled : styles.normal,
     isHover && !interactionDisabled ? styles.hover : "",
-    interactionDisabled ? acpStyles.runnerCardDisabled : "",
+    interactionDisabled ? styles.runnerCardDisabled : "",
   ]
     .filter(Boolean)
     .join(" ");
@@ -97,8 +96,8 @@ export function ACPCard({
           src={icon}
           alt={label}
           className={[
-            styles.channelIcon,
-            runnerKey === "pi" ? acpStyles.invertOnDark : "",
+            styles.runnerIcon,
+            runnerKey === "pi" ? styles.invertOnDark : "",
           ]
             .filter(Boolean)
             .join(" ")}

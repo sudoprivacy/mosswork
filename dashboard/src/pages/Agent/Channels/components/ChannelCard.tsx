@@ -1,5 +1,5 @@
 import { Switch, Tooltip } from "antd";
-import { CheckCircle, ChevronRight, Loader2, Plug } from "lucide-react";
+import { CheckCircle, Loader2, Plug } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import {
   CHANNEL_LABEL_KEYS,
@@ -127,40 +127,37 @@ export function ChannelCard({
       onMouseEnter={onMouseEnter}
       onMouseLeave={onMouseLeave}
     >
-      <button
-        type="button"
-        className={styles.channelMain}
-        onClick={onClick}
-        aria-label={label}
-      >
-        {icon ? (
-          <img src={icon} alt="" className={styles.channelIcon} />
-        ) : (
-          <Plug size={32} className={styles.channelIcon} aria-hidden />
-        )}
-        <span className={styles.channelIdentity}>
-          <span className={styles.cardTitle}>{label}</span>
-          <span className={styles.cardDescription}>
-            {t(`channels.intro_${channelKey}`, label)}
-          </span>
-        </span>
-        <ChevronRight
-          size={16}
-          className={styles.channelOpenIcon}
-          aria-hidden
-        />
-      </button>
-      <div className={styles.cardStatus}>{renderStatusBadge()}</div>
-      <Tooltip title={!hasChannel ? t("channels.clickCardToEdit") : undefined}>
-        <Switch
-          size="small"
-          checked={enabled}
-          loading={enableLoading}
-          disabled={!hasChannel && !enabled}
+      <div className={styles.cardTop}>
+        <button
+          type="button"
+          className={styles.channelMain}
+          onClick={onClick}
           aria-label={label}
-          onChange={(checked) => onToggleEnabled(channelKey, checked)}
-        />
-      </Tooltip>
+        >
+          {icon ? (
+            <img src={icon} alt="" className={styles.channelIcon} />
+          ) : (
+            <Plug size={32} className={styles.channelIcon} aria-hidden />
+          )}
+          <span className={styles.cardTitle}>{label}</span>
+        </button>
+        <Tooltip
+          title={!hasChannel ? t("channels.clickCardToEdit") : undefined}
+        >
+          <Switch
+            size="small"
+            checked={enabled}
+            loading={enableLoading}
+            disabled={!hasChannel && !enabled}
+            aria-label={label}
+            onChange={(checked) => onToggleEnabled(channelKey, checked)}
+          />
+        </Tooltip>
+      </div>
+      <p className={styles.cardDescription}>
+        {t(`channels.intro_${channelKey}`, label)}
+      </p>
+      <div className={styles.cardBottom}>{renderStatusBadge()}</div>
     </div>
   );
 }
