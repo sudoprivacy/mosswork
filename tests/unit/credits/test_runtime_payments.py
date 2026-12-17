@@ -128,14 +128,53 @@ def test_crashed_plugin_releases_funds_without_repeating_the_unknown_call(tmp_pa
         )
 
 
-def test_external_chat_routes_exclude_company_execution_and_polish():
+def test_chat_workspace_and_billable_routes_use_their_own_authorization():
     from octop.infra.credits.guards import external_event_http_denied
 
-    for path in (
-        "/api/agents/a/chat/polish",
-        "/api/agents/a/threads/t/workspace",
-        "/api/agents/a/settings/chat",
-        "/api/voice/tts",
-    ):
-        assert external_event_http_denied("external_event_user", path, "POST")
-        assert not external_event_http_denied("user", path, "POST")
+    for role in ("external_event_user", "user"):
+        for path in (
+            "/api/agents/a/threads/t/workspace",
+            "/api/agents/a/chat/polish",
+            "/api/voice/tts",
+        ):
+            assert not external_event_http_denied(role, path, promo_registered=True)
+        assert external_event_http_denied(role, "/api/agents/a/settings/chat")
+
+
+async def test_standalone_model_action_settles_streamed_usage(tmp_path):
+    from types import SimpleNamespace
+
+    from langchain_core.messages import AIMessageChunk
+
+    from octop.infra.credits.runtime_billing import billable_text_reply
+    from octop.infra.db.repos.usage import UsageRepo
+
+    db, user = _priced_user(tmp_path, "p/m")
+
+    class StreamingModel:
+        async def astream(self, messages):
+            yield AIMessageChunk(content="polished", id="reply-one")
+            yield AIMessageChunk(
+                content="",
+                id="reply-one",
+                usage_metadata={"input_tokens": 5, "output_tokens": 3, "total_tokens": 8},
+            )
+
+    services = SimpleNamespace(db=db, usage_repo=UsageRepo(db))
+    assert (
+        await billable_text_reply(
+            services, user, "ag-bill", "p/m", StreamingModel(), [], source="polish"
+        )
+        == "polished"
+    )
+    with db.connect() as conn:
+        assert (
+            conn.execute("SELECT total_tokens FROM usage_log WHERE source='polish'").fetchone()[0]
+            == 8
+        )
+        assert (
+            conn.execute(
+                "SELECT SUM(delta_micro_cny) FROM credit_ledger WHERE kind='consume'"
+            ).fetchone()[0]
+            == -8
+        )

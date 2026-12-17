@@ -253,6 +253,23 @@ async def status(task_id: str, svc: CompanyRuntimeService = Depends(service)) ->
     return {k: task[k] for k in TaskStatus.model_fields}
 
 
+class ToolAuthorization(Document):
+    tool: str
+
+
+@router.get(
+    "/tasks/{task_id}/tools/{tool_name}/authorization",
+    response_model=ToolAuthorization,
+    summary="Check a desktop tool before execution",
+    description="Requires the owning device, a running task, and the current role and resource grants.",
+)
+async def authorize_tool(
+    task_id: str, tool_name: str, svc: CompanyRuntimeService = Depends(service)
+) -> ToolAuthorization:
+    await svc.authorize_tool(task_id, tool_name)
+    return ToolAuthorization(tool=tool_name)
+
+
 class Transition(Document):
     status: Literal["completed", "failed", "cancelled", "unknown", "cancel_requested"]
 
@@ -457,11 +474,6 @@ async def memory(
     body: MemoryRequest,
     svc: CompanyRuntimeService = Depends(service),
 ) -> Any:
-    if action == "recall":
-        task = await svc.task(task_id, active=True)
-        if json.loads(task["expert_json"]).get("local_tools_only"):
-            return {"rendered": ""}
-    await guard_company_capability(svc, "memory")
     if action == "remember" and (not body.operation_id or not body.assertion.strip()):
         raise denied("memory_operation_required", 422)
     return await svc.memory(task_id, action, body.model_dump())

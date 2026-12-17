@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { useTranslation } from "react-i18next";
-import { Alert, Button, Input, Spin } from "antd";
+import { Alert, Button, Input, Spin, type InputRef } from "antd";
 import {
   Ban,
   CalendarX,
@@ -86,6 +86,23 @@ function VoucherPage({ qrToken }: { qrToken: string }) {
   const [phone, setPhone] = useState("");
   const [code, setCode] = useState("");
   const [name, setName] = useState("");
+  const phoneInput = useRef<InputRef>(null);
+  const codeInput = useRef<InputRef>(null);
+  const [validation, setValidation] = useState<"send" | "claim" | null>(null);
+  const normalizedPhone = phone
+    .replace(/[\s-]/g, "")
+    .replace(/^\+?86(?=1\d{10}$)/, "");
+  const phoneError = !phone.trim()
+    ? t("eventClaim.phoneRequired")
+    : !/^1\d{10}$/.test(normalizedPhone)
+    ? t("eventClaim.phoneFormat")
+    : "";
+  const smsCode = code.trim();
+  const codeError = !smsCode
+    ? t("eventClaim.codeRequired")
+    : !/^\d{6}$/.test(smsCode)
+    ? t("eventClaim.codeFormat")
+    : "";
   const [captchaToken, setCaptchaToken] = useState("");
   const navigate = useNavigate();
   const resultKey = "promo-claim:" + qrToken;
@@ -164,28 +181,46 @@ function VoucherPage({ qrToken }: { qrToken: string }) {
     if (api && widgetId.current) api.reset(widgetId.current);
   }
 
-  async function sendCode() {
-    setAction("send");
+  function validate(action: "send" | "claim") {
     setError("");
+    setValidation(action);
+    if (phoneError) {
+      phoneInput.current?.focus();
+      return false;
+    }
+    if (action === "claim" && codeError) {
+      codeInput.current?.focus();
+      return false;
+    }
+    return true;
+  }
+
+  function formError(exc: unknown, fallback: string) {
+    return parseApiError(exc) ? apiErrorMessage(exc, fallback, t) : fallback;
+  }
+
+  async function sendCode() {
+    if (!validate("send")) return;
+    setAction("send");
     try {
       const res = await request<{ next_send_in: number }>(
         "/auth/phone/send-code",
         {
           method: "POST",
           body: JSON.stringify({
-            phone,
+            phone: normalizedPhone,
             purpose: "event_claim",
             qr_token: qrToken,
             captcha_token: view?.captcha.mock ? "mock-ok" : captchaToken,
           }),
         },
       );
-      setSentTo(phone);
+      setSentTo(normalizedPhone);
       setCooldown(res.next_send_in);
       resetCaptcha();
     } catch (exc: unknown) {
       setCooldown(smsCooldownSeconds(exc));
-      setError(apiErrorMessage(exc, t("eventClaim.sendFailed"), t));
+      setError(formError(exc, t("eventClaim.sendFailed")));
       resetCaptcha();
     } finally {
       setAction(null);
@@ -193,15 +228,15 @@ function VoucherPage({ qrToken }: { qrToken: string }) {
   }
 
   async function claim() {
+    if (!validate("claim")) return;
     setAction("claim");
-    setError("");
     try {
       const payload = await request<ClaimResult>("/public/events/claim", {
         method: "POST",
         body: JSON.stringify({
           qr_token: qrToken,
-          phone,
-          code,
+          phone: normalizedPhone,
+          code: smsCode,
           display_name: name || undefined,
         }),
       });
@@ -215,7 +250,7 @@ function VoucherPage({ qrToken }: { qrToken: string }) {
         /* Storage is optional in private browsing. */
       }
     } catch (exc: unknown) {
-      setError(apiErrorMessage(exc, t("eventClaim.claimFailed"), t));
+      setError(formError(exc, t("eventClaim.claimFailed")));
     } finally {
       setAction(null);
     }
@@ -334,7 +369,7 @@ function VoucherPage({ qrToken }: { qrToken: string }) {
   const state = exception ? exceptionCopy[exception] : null;
   const StateIcon = state?.icon;
 
-  const currentStep = result ? 2 : sentTo && sentTo === phone ? 1 : 0;
+  const currentStep = result ? 2 : sentTo && sentTo === normalizedPhone ? 1 : 0;
   const amount = (
     result?.amount_cny ??
     view?.campaign.amount_cny ??
@@ -461,6 +496,7 @@ function VoucherPage({ qrToken }: { qrToken: string }) {
         ) : null}
         {showForm ? (
           <form
+            noValidate
             className={styles.form}
             onSubmit={(event) => {
               event.preventDefault();
@@ -473,6 +509,7 @@ function VoucherPage({ qrToken }: { qrToken: string }) {
             <Input
               aria-label={t("eventClaim.name")}
               autoComplete="name"
+              maxLength={80}
               placeholder={t("eventClaim.name")}
               size="large"
               value={name}
@@ -480,6 +517,12 @@ function VoucherPage({ qrToken }: { qrToken: string }) {
               style={{ borderRadius: 8 }}
             />
             <Input
+              ref={phoneInput}
+              required
+              aria-invalid={Boolean(validation && phoneError)}
+              aria-describedby={
+                validation && phoneError ? "phone-error" : undefined
+              }
               aria-label={t("eventClaim.phone")}
               autoComplete="tel"
               placeholder={t("eventClaim.phone")}
@@ -489,11 +532,22 @@ function VoucherPage({ qrToken }: { qrToken: string }) {
               onChange={(event) => setPhone(event.target.value)}
               style={{ borderRadius: 8 }}
             />
+            {validation && phoneError && (
+              <p id="phone-error" role="alert" className={styles.fieldError}>
+                {phoneError}
+              </p>
+            )}
             {view?.captcha.provider === "turnstile" ? (
               <div id="turnstile-host" className={styles.captcha} />
             ) : null}
             <div className={styles.smsRow}>
               <Input
+                ref={codeInput}
+                required
+                aria-invalid={Boolean(validation === "claim" && codeError)}
+                aria-describedby={
+                  validation === "claim" && codeError ? "code-error" : undefined
+                }
                 aria-label={t("eventClaim.smsCode")}
                 placeholder={t("eventClaim.smsCode")}
                 autoComplete="one-time-code"
@@ -515,6 +569,11 @@ function VoucherPage({ qrToken }: { qrToken: string }) {
                   : t("eventClaim.sendCode")}
               </Button>
             </div>
+            {validation === "claim" && codeError && (
+              <p id="code-error" role="alert" className={styles.fieldError}>
+                {codeError}
+              </p>
+            )}
             <p className={styles.privacy}>{t("eventClaim.shubao.privacy")}</p>
             {error ? <Alert type="error" showIcon message={error} /> : null}
             <Button

@@ -22,6 +22,7 @@ async def test_openapi_has_bearer_security_and_descriptions(tmp_mosswork_home: P
             assert c.get("/api/docs").status_code == 200
             spec = c.get("/api/openapi.json").json()
         for suffix, method in (
+            ("/tools/{tool_name}/authorization", "get"),
             ("/skill-document", "get"),
             ("/skill-services/{slug}", "get"),
             ("/skill-services/{slug}", "post"),

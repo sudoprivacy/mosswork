@@ -1228,7 +1228,7 @@ export default function AdminPromosPage() {
       <TabPanelHeader
         icon={<MessageSquare size={22} />}
         title={t("promos.tabs.sms")}
-        description={t("promos.smsHint")}
+        description={t("promos.smsProviderHint")}
       />
       {sms == null ? (
         <Empty description={t("promos.smsLoading")} />
@@ -1307,6 +1307,7 @@ export default function AdminPromosPage() {
           <Typography.Title level={5}>
             {t("promos.smsGroupSecrets")}
           </Typography.Title>
+          <p className={styles.secretNote}>{t("promos.smsHint")}</p>
           <Form.Item name="secret_id" label={t("promos.smsSecretId")}>
             <Input.Password
               autoComplete="new-password"

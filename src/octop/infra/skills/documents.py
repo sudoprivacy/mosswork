@@ -3,7 +3,11 @@
 from __future__ import annotations
 
 import re
+from pathlib import Path
 from typing import Any
+
+from deepagents.backends import FilesystemBackend
+from moss_harness.backends.workspace import BackendWorkspace
 
 from octop.infra.credentials.script_services import SERVICE_FILE, service_metadata
 from octop.infra.utils.asyncio import offload
@@ -47,15 +51,28 @@ def document_fields(
     return fields
 
 
-def execution_skill_roots(workspace: Any, extra: Any) -> list[str]:
-    """Match the expert catalog: working copy, last mounted package, then builtins."""
-    base = workspace.skill_catalog_roots()
-    all_roots = workspace.skill_catalog_roots(extra=extra)
-    return [
-        *(root for root, kind in reversed(base) if kind == "workspace"),
-        *(root for root, _ in reversed(all_roots[len(base) :])),
-        *(root for root, kind in reversed(base) if kind == "builtin"),
-    ]
+def execution_skill_sources(
+    workspace: Any, extra: Any, packages_root: Path | None
+) -> list[tuple[Any, str]]:
+    roots = workspace.skill_catalog_roots()
+    sources = [(workspace, root) for root, kind in reversed(roots) if kind == "workspace"]
+    extra = extra or []
+    for entry in reversed([extra] if isinstance(extra, (str, Path)) else extra):
+        path = Path(entry)
+        # Configured installed packages have their own read root, outside the
+        # agent workspace. Only use the administrator's package store here.
+        if packages_root and path.name == "skills" and path.parent.parent == packages_root:
+            if path.resolve() != path:
+                raise ValueError("invalid_package_skill_root")
+            package = BackendWorkspace(
+                FilesystemBackend(root_dir=path.parent, virtual_mode=True), path.parent
+            )
+            sources.append((package, "skills"))
+        else:
+            root, _ = workspace.skill_catalog_roots(extra=entry)[-1]
+            sources.append((workspace, root))
+    sources.extend((workspace, root) for root, kind in reversed(roots) if kind == "builtin")
+    return sources
 
 
 async def agent_skill_document(server: Any, agent_id: str, slug: str) -> dict[str, Any] | None:

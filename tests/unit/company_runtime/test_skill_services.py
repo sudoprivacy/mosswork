@@ -271,7 +271,14 @@ async def test_imported_script_resumes_with_task_scoped_service(bound, tmp_path)
     credential = instance.services.credential_repo.get_by_db_id(binding.credential_id)
     instance.services.credential_binding_repo.delete(binding_id)
     workspace = instance.app_runtime.agent_registry.workspace_for_agent("expert")
-    middleware = isolated_skill_services(broker, "expert", workspace, [str(root)], docker=False)
+    middleware = isolated_skill_services(
+        broker,
+        "expert",
+        workspace,
+        [str(root)],
+        docker=False,
+        packages_root=instance.services.paths.skill_packages_dir,
+    )
     backend = HarnessLocalShellBackend(
         root_dir=tmp_path, workspace_dir=tmp_path, virtual_mode=False
     )
@@ -333,7 +340,7 @@ async def test_event_role_can_load_mounted_skill_until_revoked(bound):
             ('["skill_packages"]',),
         )
     expert = (await acquire(client))["expert"]
-    assert expert["local_tools_only"] and expert["capabilities"]["skill_packages"]
+    assert expert["capabilities"]["skill_packages"]
     assert not expert["capabilities"]["connectors"]
     manifest = next(item for item in expert["skills"] if item["path"] == f"skills/{SLUG}/SKILL.md")
     path = f"tasks/task1/skills/{manifest['sha256']}"

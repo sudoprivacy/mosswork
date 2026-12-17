@@ -2,6 +2,7 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ResolvedModel } from "../../../api/types";
+import { CurrentUserProvider } from "../../../hooks/useCurrentUser";
 import ChatInputActionsRow from "./ChatInputActionsRow";
 
 const models: ResolvedModel[] = [
@@ -84,23 +85,33 @@ describe("ChatInputActionsRow plus menu", () => {
   });
 
   it("shows granted chat resources and uploads for an event account", async () => {
+    const eventUser = {
+      id: 1,
+      username: "guest",
+      display_name: null,
+      locale: "zh",
+      role: "external_event_user",
+      promo_registered: true,
+      permissions: ["connectors", "knowledge_bases", "skill_packages"],
+    };
     const { rerender } = render(
-      <MemoryRouter>
-        <ChatInputActionsRow
-          {...baseProps}
-          eventAccount
-          availableConnectors={[]}
-          onConnectorsChange={vi.fn()}
-          availableKnowledgeBases={[]}
-          onKnowledgeBaseIdsChange={vi.fn()}
-          availableSkills={[]}
-          onInsertSkillCommand={vi.fn()}
-          onFileSelect={baseProps.onFileSelect}
-        />
-      </MemoryRouter>,
+      <CurrentUserProvider user={eventUser} setUser={vi.fn()}>
+        <MemoryRouter>
+          <ChatInputActionsRow
+            {...baseProps}
+            availableConnectors={[]}
+            onConnectorsChange={vi.fn()}
+            availableKnowledgeBases={[]}
+            onKnowledgeBaseIdsChange={vi.fn()}
+            availableSkills={[]}
+            onInsertSkillCommand={vi.fn()}
+            onFileSelect={baseProps.onFileSelect}
+          />
+        </MemoryRouter>
+      </CurrentUserProvider>,
     );
-    expect(screen.queryByLabelText("chat.polish.tooltip")).toBeNull();
-    expect(screen.queryByLabelText("语音输入")).toBeNull();
+    expect(screen.getByLabelText("chat.polish.tooltip")).toBeVisible();
+    expect(screen.getByLabelText("语音输入")).toBeVisible();
     expect(screen.getByLabelText("Upload attachment")).toBeInTheDocument();
     fireEvent.click(screen.getByTestId("composer-plus"));
     await screen.findByText("快捷指令");
@@ -113,9 +124,11 @@ describe("ChatInputActionsRow plus menu", () => {
     expect(screen.queryByText("chat.modelPickerManage")).toBeNull();
 
     rerender(
-      <MemoryRouter>
-        <ChatInputActionsRow {...baseProps} eventAccount localRuntime />
-      </MemoryRouter>,
+      <CurrentUserProvider user={eventUser} setUser={vi.fn()}>
+        <MemoryRouter>
+          <ChatInputActionsRow {...baseProps} localRuntime />
+        </MemoryRouter>
+      </CurrentUserProvider>,
     );
     fireEvent.click(screen.getByLabelText("Upload attachment"));
     expect(baseProps.onFileSelect).toHaveBeenCalledOnce();

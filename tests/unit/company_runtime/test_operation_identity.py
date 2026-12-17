@@ -93,7 +93,7 @@ async def test_operation_replay_and_changed_arguments_after_restart(tmp_path, sc
     with pytest.raises(RuntimeError, match="operation_identity_conflict"):
         await restored.awrap_tool_call(request, handler)
     handler.assert_awaited_once()
-    authorize.assert_awaited_once()
+    assert [call.args for call in authorize.await_args_list] == [("execute",)] * 4
 
 
 async def test_identical_requests_in_new_steps_do_not_reuse_old_results(tmp_path):

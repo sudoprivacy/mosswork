@@ -38,6 +38,7 @@ class CompanyServiceError(RuntimeError):
         super().__init__(reason)
         self.status = status
         self.request_id = request_id
+        self.denied_tool = ""
 
 
 class CompanyModelError(RuntimeError):
@@ -170,6 +171,17 @@ class CompanyClient:
                 or reason
             )
             error = CompanyServiceError(reason, response.status_code, request_id)
+            if reason == "SERVER_TOOL_DENIED" and isinstance(details, dict):
+                from octop.infra.credits.guards import DESKTOP_LOCAL_TOOLS
+
+                tools = details.get("tools")
+                if (
+                    isinstance(tools, list)
+                    and tools
+                    and isinstance(tools[0], str)
+                    and tools[0] in DESKTOP_LOCAL_TOOLS
+                ):
+                    error.denied_tool = tools[0]
             if request_id:
                 error.add_note(f"Remote request_id={request_id}")
             raise error

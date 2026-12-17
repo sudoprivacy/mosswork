@@ -16,7 +16,7 @@ from typing import Any
 from fastapi import APIRouter, Depends
 from fastapi.responses import StreamingResponse
 
-from octop.api.deps import require_permission
+from octop.api.deps import current_user, require_permission
 
 router = APIRouter()
 
@@ -89,7 +89,7 @@ def _probe_env() -> dict[str, Any]:
 
 
 @router.get("/browser/env-status")
-async def env_status(_: Any = Depends(require_permission("browser"))) -> dict[str, Any]:
+async def env_status(_: Any = Depends(current_user)) -> dict[str, Any]:
     return _probe_env()
 
 

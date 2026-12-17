@@ -15,6 +15,16 @@ describe("workspaceIoPath", () => {
     expect(isHostAbsolutePath("generated/a.html")).toBe(false);
   });
 
+  it("keeps thread artifacts relative for preview, editing and download", () => {
+    const path = "/threads/thr_abc/output/summary.md";
+    expect(isHostAbsolutePath(path)).toBe(false);
+    expect(toWorkspaceApiPath(path)).toBe(path.slice(1));
+    expect(toDockWorkspaceApiPath(path)).toBe(path.slice(1));
+    expect(toWorkspaceApiPath("/threads-backup/a")).toBe(
+      "file:///threads-backup/a",
+    );
+  });
+
   it("strips only virtual /workspace/ prefix", () => {
     expect(stripVirtualWorkspaceRoot("/workspace/x.py")).toBe("x.py");
     expect(stripVirtualWorkspaceRoot("/workspace")).toBe("");

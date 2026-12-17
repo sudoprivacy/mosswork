@@ -95,7 +95,6 @@ function resolveModelLogo(model: {
 const _sttAvailable = isSttAvailable();
 
 interface ChatInputActionsRowProps {
-  eventAccount?: boolean;
   isMobile: boolean;
   isStreaming: boolean;
   /** Team host room — stop control uses clearer wording. */
@@ -156,7 +155,6 @@ interface ChatInputActionsRowProps {
 }
 
 export default function ChatInputActionsRow({
-  eventAccount = false,
   isMobile,
   isStreaming,
   isTeam = false,
@@ -1090,63 +1088,57 @@ export default function ChatInputActionsRow({
     <div ref={actionsRowRef} className={styles.actionsRow}>
       <div className={styles.secondaryActions}>{renderSecondaryActions()}</div>
       <div className={styles.inputActions}>
-        {!eventAccount && (
-          <>
-            <Tooltip title={t("chat.polish.tooltip")} mouseEnterDelay={0.4}>
-              <button
-                type="button"
-                className={styles.secondaryBtn}
-                aria-label={t("chat.polish.tooltip")}
-                disabled={
-                  !text.trim() ||
-                  polishing ||
-                  isStreaming ||
-                  disabled ||
-                  !agentId
-                }
-                onClick={onPolish}
-              >
-                <Wand2
-                  size={16}
-                  className={polishing ? styles.spinIcon : undefined}
-                />
-              </button>
-            </Tooltip>
-            <Tooltip
-              title={
-                !_sttAvailable
-                  ? t(
-                      "voice.sttNotAvailable",
-                      "此设备不支持语音输入（需要 HTTPS）",
-                    )
-                  : recording
+        <>
+          <Tooltip title={t("chat.polish.tooltip")} mouseEnterDelay={0.4}>
+            <button
+              type="button"
+              className={styles.secondaryBtn}
+              aria-label={t("chat.polish.tooltip")}
+              disabled={
+                !text.trim() || polishing || isStreaming || disabled || !agentId
+              }
+              onClick={onPolish}
+            >
+              <Wand2
+                size={16}
+                className={polishing ? styles.spinIcon : undefined}
+              />
+            </button>
+          </Tooltip>
+          <Tooltip
+            title={
+              !_sttAvailable
+                ? t(
+                    "voice.sttNotAvailable",
+                    "此设备不支持语音输入（需要 HTTPS）",
+                  )
+                : recording
+                ? t("voice.stopRecording", "停止录音")
+                : transcribing
+                ? t("voice.transcribing", "识别中…")
+                : t("voice.startRecording", "语音输入")
+            }
+            mouseEnterDelay={0.4}
+          >
+            <button
+              className={`${styles.secondaryBtn} ${
+                recording || transcribing ? styles.secondaryBtnActive : ""
+              }`}
+              type="button"
+              disabled={
+                disabled || isStreaming || transcribing || !_sttAvailable
+              }
+              onClick={onToggleVoice}
+              aria-label={
+                recording
                   ? t("voice.stopRecording", "停止录音")
-                  : transcribing
-                  ? t("voice.transcribing", "识别中…")
                   : t("voice.startRecording", "语音输入")
               }
-              mouseEnterDelay={0.4}
             >
-              <button
-                className={`${styles.secondaryBtn} ${
-                  recording || transcribing ? styles.secondaryBtnActive : ""
-                }`}
-                type="button"
-                disabled={
-                  disabled || isStreaming || transcribing || !_sttAvailable
-                }
-                onClick={onToggleVoice}
-                aria-label={
-                  recording
-                    ? t("voice.stopRecording", "停止录音")
-                    : t("voice.startRecording", "语音输入")
-                }
-              >
-                <Mic size={16} />
-              </button>
-            </Tooltip>
-          </>
-        )}
+              <Mic size={16} />
+            </button>
+          </Tooltip>
+        </>
         {browserRecording && onStopBrowserRecording && (
           <Tooltip
             title={t("browser.recordReplay.stop", "停止浏览器录制")}

@@ -50,8 +50,6 @@ import { MessageFileCard } from "./MessageFileCard";
 import AskQuestionCard from "./AskQuestionCard";
 import HitlApprovalCard from "./HitlApprovalCard";
 import { ExpertMessageAvatar } from "./MessageSender";
-import { useCurrentUser } from "../../../hooks/useCurrentUser";
-import { isExternalEventUser } from "../../../utils/permissions";
 import { useAgent } from "../../../context/AgentContext";
 import {
   isTeamAgent,
@@ -561,7 +559,6 @@ function MessageBubble({
   const { t } = useTranslation();
   const navigate = useNavigate();
   const serverTimezone = useServerTimezone();
-  const user = useCurrentUser();
   const { agents, activeAgent } = useAgent();
   const isTeamRoom = isTeamAgent(activeAgent);
   const speakerId =
@@ -635,6 +632,8 @@ function MessageBubble({
         : t("stream_errors.tool_forbidden"),
       content: exhausted
         ? t("stream_errors.credit_exhausted_detail")
+        : message.errorInfo?.code === "SERVER_TOOL_DENIED"
+        ? formatChatStreamError(source, t, message.errorInfo)
         : t("stream_errors.tool_forbidden_detail"),
       okText: t("common.gotIt"),
     });
@@ -1096,23 +1095,21 @@ function MessageBubble({
                   {!isUser && !isStreaming && speechText && (
                     <>
                       <CopyButton text={textContent} />
-                      {!isExternalEventUser(user) && (
-                        <button
-                          className={`${styles.msgActionBtn} ${
-                            speakingId === message.id
-                              ? styles.msgActionBtnActive
-                              : ""
-                          }`}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            speak(message.id, textContent);
-                          }}
-                          title={t("voice.readAloud", "朗读")}
-                          type="button"
-                        >
-                          <Volume2 size={13} />
-                        </button>
-                      )}
+                      <button
+                        className={`${styles.msgActionBtn} ${
+                          speakingId === message.id
+                            ? styles.msgActionBtnActive
+                            : ""
+                        }`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          speak(message.id, textContent);
+                        }}
+                        title={t("voice.readAloud", "朗读")}
+                        type="button"
+                      >
+                        <Volume2 size={13} />
+                      </button>
                     </>
                   )}
                   {!isUser && !isStreaming && onRegenerate && (

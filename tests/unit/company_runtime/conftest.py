@@ -21,17 +21,37 @@ from tests.support.http import serve_http
 
 
 @pytest.fixture
-def company(tmp_path):
+def company(tmp_path, request):
     db = SqlitePool(tmp_path / "company.db")
     run_migrations(db)
     services = build_shared_services(
         paths=PathLayout(tmp_path), config=MossworkConfig(company_runtime_enabled=True), db=db
     )
-    owner = services.user_repo.create(
-        username="employee",
-        role="user",
-        permissions=["skill_packages", "knowledge_bases", "connectors"],
-    )
+    if getattr(request, "param", None) == "qr-created":
+        from octop.infra.promos.service import PromoService
+        from tests.unit.promos.test_event_credits import _campaign, _token
+
+        admin = services.user_repo.create(username="issuer", role="admin")
+        with db.transaction() as conn:
+            conn.execute(
+                "INSERT INTO model_pricing(model_ref,input_micro_cny_per_1m,output_micro_cny_per_1m,effective_from,enabled,created_at,updated_at) VALUES ('test/model',1000000,2000000,-1,1,0,0)"
+            )
+        campaign = _campaign(db, admin, grant_role_id="user", grant_model_refs=["test/model"])
+        promo = PromoService(db)
+        promo.issue_batch(
+            int(campaign["id"]), count=1, batch_no="native", code_prefix="NAT", actor_id=admin
+        )
+        claimed = promo.claim(
+            qr_token=_token(db), phone="13800138012", display_name="employee", now=int(time.time())
+        )
+        assert claimed["auto_redeemed"]
+        owner = int(claimed["user_id"])
+    else:
+        owner = services.user_repo.create(
+            username="employee",
+            role="user",
+            permissions=["skill_packages", "knowledge_bases", "connectors", "terminal"],
+        )
     services.user_policy_repo.set(
         owner, "model_access", json.dumps({"model_refs": ["test/model"], "revision": "fixture"})
     )

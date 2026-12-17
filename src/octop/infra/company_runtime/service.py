@@ -28,7 +28,7 @@ from octop.infra.company_runtime import CHECKPOINT_FORMAT, PROTOCOL_VERSION, eve
 from octop.infra.company_runtime.compatibility import validated_snapshot
 from octop.infra.company_runtime.model_context import model_token_limits
 from octop.infra.credits.billing import settle_usage
-from octop.infra.credits.guards import event_runtime_policy, visible_event_tools
+from octop.infra.credits.guards import desktop_capabilities, visible_event_tools
 from octop.infra.credits.runtime_billing import billed_stream
 from octop.infra.db.repos.company_runtime import CompanyRuntimeRepo, RuntimeConflict, encode
 from octop.infra.db.repos.execution import ExecutionConflict
@@ -251,6 +251,28 @@ class CompanyRuntimeService:
             raise denied("company_" + CAPABILITIES[capability][0] + "_not_assigned", 403)
         return task
 
+    async def _granted_capabilities(self) -> set[str] | None:
+        resources = getattr(self.server, "employee_resources", None)
+        return await resources.granted_capabilities(self.owner) if resources is not None else None
+
+    async def visible_tools(self, tools: list[Any]) -> list[Any]:
+        return await offload(
+            visible_event_tools,
+            self.services.db,
+            self.owner,
+            tools,
+            granted=await self._granted_capabilities(),
+        )
+
+    async def authorize_tool(self, task_id: str, name: str) -> None:
+        await self.task(task_id, active=True)
+        if not await self.visible_tools([{"name": name}]):
+            raise MossworkError(
+                ErrorCode.FORBIDDEN,
+                "desktop tool denied",
+                details={"reason": "server_tool_denied", "cause": "permission", "tools": [name]},
+            )
+
     async def expert(self, agent_id: str, *, negotiated: bool = False) -> dict[str, Any]:
         row = await self.authorize(agent_id)
         registry = self.server.app_runtime.agent_registry
@@ -298,11 +320,23 @@ class CompanyRuntimeService:
                 instructions.append(f"\n--- Company {path} ---\n{content}")
         from octop.infra.company_runtime.skills import snapshot_skills
 
-        skills = (
-            assigned["assets"]
-            if assigned is not None
-            else await snapshot_skills(agent, self.services.paths.root / "company-runtime-skills")
+        capabilities = await offload(
+            desktop_capabilities,
+            self.services.db,
+            self.owner,
+            granted=await self._granted_capabilities(),
         )
+        skills: list[dict[str, Any]] = []
+        if capabilities["skill_packages"]:
+            skills = (
+                assigned["assets"]
+                if assigned is not None
+                else await snapshot_skills(
+                    agent,
+                    self.services.paths.root / "company-runtime-skills",
+                    packages_root=self.services.paths.skill_packages_dir,
+                )
+            )
         from octop.infra.users.model_access import ModelAccess
 
         models = await offload(
@@ -313,23 +347,11 @@ class CompanyRuntimeService:
         if default_model not in models:
             fallback = self.server.app_runtime.agent_registry.resolve_fallback_model_ref()
             default_model = fallback if fallback in models else next(iter(models), None)
-        from octop.infra.users.capabilities import CAPABILITIES
-
-        granted = (
-            await resources.granted_capabilities(self.owner)
-            if resources is not None
-            else set(CAPABILITIES)
-        )
-        capabilities = {item[0]: identity in granted for identity, item in CAPABILITIES.items()}
-        local_only, capabilities = await offload(
-            event_runtime_policy, self.services.db, self.owner, capabilities
-        )
         snapshot = {
             "agent_id": agent_id,
             "name": definition["fields"]["name"] if definition else row.name,
             "instructions": "\n".join(instructions),
-            "skills": skills if capabilities["skill_packages"] else [],
-            **({"local_tools_only": True} if local_only else {}),
+            "skills": skills,
             "models": models,
             "model_profiles": {
                 ref: model_token_limits(getattr(factory.get_chat_model(ref), "profile", None))
@@ -607,9 +629,7 @@ class CompanyRuntimeService:
             if updates:
                 model = model.model_copy(update=updates)
         if body.get("tools"):
-            visible = await offload(
-                visible_event_tools, self.services.db, self.owner, body.get("tools")
-            )
+            visible = await self.visible_tools(body["tools"])
             if visible:
                 model = model.bind_tools(visible)
         settings = agent_model_settings(snapshot.get("runtime_settings", {}))

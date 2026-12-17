@@ -108,6 +108,8 @@ def _stream_error(
     exc: Exception, locale: str, *, output_started: bool | None = None
 ) -> tuple[str, str | None]:
     if isinstance(exc, MossworkError):
+        if exc.details.get("reason") in {"server_tool_denied", "plugin_disabled"}:
+            return public_stream_error(exc, locale)
         return exc.localized_message(locale), exc.code.value
     if output_started is not None:
         return public_stream_error(exc, locale, output_started=output_started)

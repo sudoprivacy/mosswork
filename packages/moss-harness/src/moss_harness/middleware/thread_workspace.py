@@ -60,13 +60,17 @@ class ThreadWorkspaceMiddleware(AgentMiddleware[Any, Any]):
             return request
         text = raw.replace("\\", "/")
         # Mounted manifests have backend addresses outside the conversation directory.
-        manifest = PurePosixPath(text)
+        target = PurePosixPath(text)
         if (
             name == "read_file"
-            and manifest.name == "SKILL.md"
-            and ".." not in manifest.parts
-            and manifest.parent.parent in self.skill_roots
-            and any(str(item["path"]).replace("\\", "/") == text for item in request.state.get("skills_metadata") or ())
+            and ".." not in target.parts
+            and any(
+                manifest.name == "SKILL.md"
+                and manifest.parent.parent in self.skill_roots
+                and target.is_relative_to(manifest.parent)
+                for item in request.state.get("skills_metadata") or ()
+                for manifest in [PurePosixPath(str(item["path"]).replace("\\", "/"))]
+            )
         ):
             return request
         # Models may repeat a previously returned absolute workspace path.

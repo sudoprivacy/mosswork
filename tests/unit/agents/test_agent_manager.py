@@ -886,6 +886,21 @@ async def test_shutdown_drains_sqlite_worker_before_returning(manager: AgentMana
         await asyncio.to_thread(conn._thread.join, 5)
 
 
+def test_default_assistant_can_answer_first_turn_without_writing_a_profile(
+    manager: AgentManager,
+) -> None:
+    from dataclasses import replace
+
+    row = replace(
+        _row(agent_id="AGT001"),
+        template_name="general-assistant",
+        system_prompt="Answer the question.",
+    )
+    cfg = manager._build_harness_config(row)
+    assert cfg.bootstrap_enabled is False
+    assert cfg.system_prompt == row.system_prompt
+
+
 def test_build_harness_config_enables_bootstrap_for_expert_template(manager: AgentManager) -> None:
     from dataclasses import replace
 
@@ -1114,6 +1129,58 @@ async def test_stream_applies_bootstrap_refresh_after_turn(manager: AgentManager
     assert chunks == [{"type": "token", "content": "hi"}]
     agent._init_graph.assert_called_once()
     assert agent_id not in manager._bootstrap_graph_refresh_pending
+
+
+@pytest.mark.parametrize("deferred", [False, True])
+async def test_first_turn_waits_for_create_and_cancelled_waiter_does_not_cancel_start(
+    manager: AgentManager, monkeypatch: pytest.MonkeyPatch, deferred: bool
+) -> None:
+    from octop.infra.agents.experts.default_agent import DEFAULT_EXPERT_ID
+    from octop.infra.agents.manager import AgentCreateSpec
+
+    entered = asyncio.Event()
+    resume = asyncio.Event()
+    runtimes = {}
+    harness = MagicMock()
+    harness.get_agent.side_effect = lambda agent_id: runtimes[agent_id]
+    manager._harness_manager = harness
+    calls = []
+
+    async def start(row, *, init_workspace):
+        calls.append(row.agent_id)
+        entered.set()
+        await resume.wait()
+        runtimes[row.agent_id] = MagicMock()
+        return runtimes[row.agent_id].agent
+
+    async def stream(agent_id, request):
+        harness.get_agent(agent_id)
+        yield {"type": "token", "content": "answer"}
+
+    monkeypatch.setattr(manager, "_start_agent", start)
+    monkeypatch.setattr(manager, "_seed_expert_template", AsyncMock())
+    harness.stream = stream
+    spec = AgentCreateSpec(
+        name="new assistant", agent_id="first-turn", template_name=DEFAULT_EXPERT_ID
+    )
+    creation = asyncio.create_task(manager.create(spec, defer_bootstrap=deferred))
+    await asyncio.wait_for(entered.wait(), timeout=5)
+
+    async def first_turn(thread):
+        return [chunk async for chunk in manager.stream("first-turn", {"thread_id": thread})]
+
+    waiting = asyncio.create_task(first_turn("t1"))
+    other = asyncio.create_task(first_turn("t2"))
+    await asyncio.sleep(0)
+    assert not waiting.done() and not other.done()
+    other.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await other
+    resume.set()
+    assert await waiting == [{"type": "token", "content": "answer"}]
+    await creation
+    assert calls == ["first-turn"]
+    assert "first-turn" not in manager._creating_runtimes
 
 
 @pytest.mark.asyncio

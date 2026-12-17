@@ -7,7 +7,7 @@ from typing import Any
 from langchain.agents.middleware import AgentMiddleware
 from moss_harness.middleware.runtime import runtime_config
 
-from octop.infra.agents.middleware.token_quota import configurable_user_id
+from octop.infra.agents.middleware.token_quota import configurable_user_id, request_model_ref
 from octop.infra.users.model_access import ModelAccess
 from octop.infra.utils.asyncio import offload
 
@@ -32,14 +32,14 @@ class ModelAccessMiddleware(AgentMiddleware[Any, Any]):
         configurable = runtime_config(request).get("configurable") or {}
         actor = self._actor(configurable_user_id(), configurable.get("thread_id"))
         if actor is not None and not self.access.is_admin(actor):
-            self.access.require(actor, str(configurable.get("model") or ""))
+            self.access.require(actor, request_model_ref(request, configurable.get("model")) or "")
         return handler(request)
 
     async def awrap_model_call(self, request: Any, handler: Any) -> Any:
         configurable = runtime_config(request).get("configurable") or {}
         actor = await offload(self._actor, configurable_user_id(), configurable.get("thread_id"))
         if actor is not None:
-            ref = str(configurable.get("model") or "")
+            ref = request_model_ref(request, configurable.get("model")) or ""
             if not await offload(self.access.is_admin, actor):
                 await offload(self.access.require, actor, ref)
         return await handler(request)

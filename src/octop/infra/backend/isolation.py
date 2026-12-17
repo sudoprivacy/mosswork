@@ -111,6 +111,10 @@ def isolated_spec(
     }
 
 
+class ManagedWorkspaceSandbox:
+    """Identifies a live backend constructed with the operator's isolation policy."""
+
+
 def create_isolated_backend(
     spec: dict[str, Any],
     *,
@@ -145,7 +149,7 @@ def create_isolated_backend(
                 f"(reported Memory={host.get('Memory')}, MemorySwap={host.get('MemorySwap')})"
             )
 
-    class IsolatedDockerSandbox(DockerSandbox):
+    class IsolatedDockerSandbox(DockerSandbox, ManagedWorkspaceSandbox):
         def __init__(self, **kwargs: Any) -> None:
             self._mosswork_run_options: dict[str, Any] = options
             self._budget_token: str | None = None

@@ -6,7 +6,7 @@ import base64
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from octop.infra.skills.documents import execution_skill_roots
+from octop.infra.skills.documents import execution_skill_sources
 from octop.infra.utils.frontmatter import parse_frontmatter
 from octop.infra.utils.immutable_files import read_object, store_object
 
@@ -25,7 +25,9 @@ def read_asset(root: Path, digest: str) -> bytes:
         raise ValueError("skill_checksum_mismatch") from None
 
 
-async def snapshot_skills(agent: Any, cache: Path) -> list[dict[str, Any]]:
+async def snapshot_skills(
+    agent: Any, cache: Path, *, packages_root: Path | None = None
+) -> list[dict[str, Any]]:
     from octop.infra.company_runtime.service import denied
     from octop.infra.utils.asyncio import offload
 
@@ -38,16 +40,18 @@ async def snapshot_skills(agent: Any, cache: Path) -> list[dict[str, Any]]:
         slug = str(summary.get("slug") or "")
         if not slug or "/" in slug or "\\" in slug or slug.startswith("."):
             continue
-        for root in execution_skill_roots(agent.workspace, agent.config.skills_dir):
+        for workspace, root in await offload(
+            execution_skill_sources, agent.workspace, agent.config.skills_dir, packages_root
+        ):
             prefix = f"{root.rstrip('/')}/{slug}"
-            content = await agent.workspace.adownload_bytes(prefix + "/SKILL.md")
+            content = await workspace.adownload_bytes(prefix + "/SKILL.md")
             if content is None or parse_frontmatter(content.decode("utf-8"))[0].get("removed"):
                 continue
             files = [("SKILL.md", content)]
-            listing = await agent.workspace.aglob("**/*", prefix)
+            listing = await workspace.aglob("**/*", prefix)
             if listing and getattr(listing, "truncated", False):
                 raise denied("expert_skill_listing_truncated")
-            presented = agent.workspace.present_path(prefix)
+            presented = workspace.present_path(prefix)
             for entry in (listing.matches or []) if listing else []:
                 path = str(entry.get("path", ""))
                 matched = next(
@@ -61,7 +65,7 @@ async def snapshot_skills(agent: Any, cache: Path) -> list[dict[str, Any]]:
                     for p in PurePosixPath(relative).parts
                 ):
                     continue
-                data = await agent.workspace.adownload_bytes(prefix + "/" + relative)
+                data = await workspace.adownload_bytes(prefix + "/" + relative)
                 if data is not None:
                     files.append((relative, data))
             for relative, data in files:

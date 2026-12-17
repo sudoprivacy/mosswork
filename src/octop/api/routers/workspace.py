@@ -390,10 +390,12 @@ async def download_file(
     outputs (Desktop, ``~/.mosswork/agents/…``, workspace tree) but denied for
     sensitive system roots (``/etc``, ``.harness-browser``, ``.moss-browser``, Windows system dirs).
     """
-    await check_attachment_read(server, user, agent_id, path, as_user)
+    inbound = await check_attachment_read(server, user, agent_id, path, as_user)
     ws = await require_agent_workspace(agent_id, user=user, as_user=as_user, server=server)
     io_path = _workspace_io_path(path, from_workspace=from_workspace)
-    await assert_workspace_resource_access(server, user, agent_id, ws, io_path)
+    await assert_workspace_resource_access(
+        server, user, agent_id, ws, io_path, chat_attachment=inbound
+    )
     if is_host_absolute_path(io_path) and not is_allowed_host_download_abs_path(
         io_path,
         workspace=ws.workspace_dir,
@@ -489,12 +491,12 @@ async def preview_media(
     server: Any = Depends(get_server),
 ) -> StreamingResponse:
     """Stream an image or video inline for dashboard tool-result previews."""
-    await check_attachment_read(server, user, agent_id, source, as_user)
     path_agent = _agent_id_from_media_source(source)
     effective_agent = path_agent or agent_id
+    inbound = await check_attachment_read(server, user, effective_agent, source, as_user)
     ws = await require_running_workspace(effective_agent, user=user, as_user=as_user, server=server)
     await assert_workspace_resource_access(
-        server, user, effective_agent, ws, _workspace_io_path(source)
+        server, user, effective_agent, ws, _workspace_io_path(source), chat_attachment=inbound
     )
     payload = await resolve_preview_payload(
         source=source,
@@ -635,7 +637,13 @@ async def import_workspace_archive(
         agent_id, user=user, as_user=as_user, server=server, owner_only=True
     )
     await assert_workspace_resource_access(server, user, agent_id, ws, ".", write=True)
-    local_ws = resolve_agent_workspace_dir(server, agent_id)
+    from octop.infra.backend.isolation import ManagedWorkspaceSandbox
+
+    local_ws = (
+        None
+        if isinstance(ws.backend, ManagedWorkspaceSandbox)
+        else resolve_agent_workspace_dir(server, agent_id)
+    )
     result = await import_workspace_zip(
         ws,
         raw,
