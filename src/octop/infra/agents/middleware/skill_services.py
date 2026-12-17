@@ -16,7 +16,7 @@ from octop.infra.credentials.broker import CredentialBroker, ScriptGrant
 from octop.infra.credentials.script_services import SERVICE_FILE, script_invocation
 from octop.infra.credentials.script_transport import CallService, script_endpoints
 from octop.infra.errors import ErrorCode, MossworkError
-from octop.infra.skills.documents import execution_skill_roots
+from octop.infra.skills.documents import execution_skill_sources
 from octop.infra.utils.execution_context import command_service_env
 from octop.infra.utils.frontmatter import parse_frontmatter
 
@@ -79,26 +79,27 @@ def isolated_skill_services(
     extra: list[str],
     *,
     docker: bool = True,
+    packages_root: Path | None = None,
 ) -> SkillServicesMiddleware:
-    roots = execution_skill_roots(workspace, extra)
+    sources = execution_skill_sources(workspace, extra, None if docker else packages_root)
 
-    def container_path(path: str) -> Path:
-        resolved = workspace.resolve_path(path)
+    def container_path(source: Any, path: str) -> Path:
+        resolved = source.resolve_path(path)
         return Path(workspace.backend._map_path(resolved) if docker else resolved)
 
     async def prepare(slug: str, script: str) -> tuple[list[ScriptGrant], CallService] | None:
         user = configurable_user_id()
         if user is None or not Path(script).is_absolute():
             return None
-        for root in roots:
+        for source, root in sources:
             directory = f"{root.rstrip('/')}/{slug}"
-            manifest = await workspace.aread_text(directory + "/SKILL.md")
+            manifest = await source.aread_text(directory + "/SKILL.md")
             if manifest is None or parse_frontmatter(manifest)[0].get("removed"):
                 continue
-            location = container_path(directory)
+            location = container_path(source, directory)
             if not Path(script).is_relative_to(location):
                 return None
-            if await workspace.aread_text(f"{directory}/{SERVICE_FILE}") is None:
+            if await source.aread_text(f"{directory}/{SERVICE_FILE}") is None:
                 return None
             break
         else:
@@ -126,7 +127,7 @@ def isolated_skill_services(
 
     return SkillServicesMiddleware(
         prepare,
-        [str(container_path(root)) for root in roots],
+        [str(container_path(source, root)) for source, root in sources],
         container=(lambda: workspace.backend._container) if docker else None,
         command_env=command_service_env if docker else shell_command_env,
     )

@@ -586,6 +586,9 @@ func applyRuntimeErrorTranslation(m companyruntime.Message) companyruntime.Messa
 	if m.ErrorCode != "" {
 		m.ErrorCode = runtimeErrorCode(m.ErrorCode)
 		m.Error = runtimeErrorText(m.ErrorCode)
+		if m.ErrorCode == "SERVER_TOOL_DENIED" && m.ErrorTool != "" {
+			m.Error = m.ErrorTool + "：" + m.Error
+		}
 	}
 	return m
 }
@@ -607,7 +610,9 @@ func translateRuntimeTaskErrors(result json.RawMessage) (json.RawMessage, error)
 		if json.Unmarshal(task["error_code"], &code) != nil || code == "" {
 			continue
 		}
-		event := applyRuntimeErrorTranslation(companyruntime.Message{ErrorCode: code})
+		var tool string
+		_ = json.Unmarshal(task["error_tool"], &tool)
+		event := applyRuntimeErrorTranslation(companyruntime.Message{ErrorCode: code, ErrorTool: tool})
 		task["error"] = json.RawMessage(jsonString(event.Error))
 		task["error_code"] = json.RawMessage(jsonString(event.ErrorCode))
 	}
@@ -685,7 +690,7 @@ var runtimeErrorMessages = map[string]string{
 	"CREDIT_EXHAUSTED":                       "可用额度不足，请兑换新额度后再试。",
 	"MODEL_PRICING_MISSING":                  "所选模型尚未定价，请联系管理员。",
 	"CREDIT_STREAM_LIMIT":                    "并发请求已达上限，请等待当前回复结束后再试。",
-	"SERVER_TOOL_DENIED":                     "此账号无法使用服务器工具，请切换到桌面本机执行。",
+	"SERVER_TOOL_DENIED":                     "当前角色或资源授权不允许使用此工具。",
 	"checkpoint_sync_pending":                "本地结果待同步，请核对当前任务状态。",
 	"local_runtime_error":                    "本地任务发生未分类错误，请核对任务状态。",
 	"workspace_authorization_required":       "请选择工作目录并授权本机终端执行。",

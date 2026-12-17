@@ -661,21 +661,23 @@ class EnterpriseRuntime:
                 tool_path=self.tool_path,
             )
 
-            local_only = snapshot.get("local_tools_only", False)
             connector_tools: list[dict[str, Any]] = []
             company_connector_call: Any = None
             modules = snapshot.get("capabilities", {})
-            if modules.get("connectors", not local_only) and request.get("mcp_servers"):
+            if modules.get("connectors", True) and request.get("mcp_servers"):
                 if task_id not in self._connector_tools_cache:
                     self._connector_tools_cache[task_id] = await _load_connector_tools(
                         client, task_id, request["mcp_servers"]
                     )
                 connector_tools = self._connector_tools_cache[task_id]
 
-            async def authorize() -> None:
-                result = await client.request(f"tasks/{task_id}")
-                if result["status"] != "running":
-                    raise asyncio.CancelledError()
+            async def authorize(tool_name: str) -> None:
+                try:
+                    await client.request(f"tasks/{task_id}/tools/{tool_name}/authorization")
+                except CompanyServiceError as exc:
+                    if str(exc) in {"task_cancelled", "task_cancel_requested"}:
+                        raise asyncio.CancelledError() from exc
+                    raise
 
             @tool
             async def memory_search(query: str, max_results: int = 5) -> str:
@@ -1146,13 +1148,11 @@ class EnterpriseRuntime:
                     }
                 ),
                 tools=[
-                    *([] if local_only else [memory_search, memory_get, remember]),
-                    *([search_knowledge] if modules.get("knowledge_bases", not local_only) else []),
-                    *(
-                        [load_company_skill]
-                        if modules.get("skill_packages", not local_only)
-                        else []
-                    ),
+                    memory_search,
+                    memory_get,
+                    remember,
+                    *([search_knowledge] if modules.get("knowledge_bases", True) else []),
+                    *([load_company_skill] if modules.get("skill_packages", True) else []),
                     *[
                         tool
                         for key, tool in capability_tools.items()
@@ -1166,11 +1166,11 @@ class EnterpriseRuntime:
                     CompanyToolGuard(self.steering.approvals, thread, self.emit),
                     *(
                         [desktop_skill_services(client, task_id, cache, snapshot["skills"])]
-                        if modules.get("skill_packages", not local_only)
+                        if modules.get("skill_packages", True)
                         and "skill_services" in (self.task_features or set())
                         else []
                     ),
-                    *([] if local_only else [CompanyMemoryMiddleware(client, task_id)]),
+                    CompanyMemoryMiddleware(client, task_id),
                     EmittingModelRetryMiddleware(
                         max_retries=3,
                         initial_delay=1.0,
@@ -1363,6 +1363,8 @@ class EnterpriseRuntime:
             elif isinstance(exc, CompanyServiceError) and str(exc) in EVENT_ACCESS_ERRORS:
                 error_code = str(exc)
                 error_stage = "task_execute"
+                if exc.denied_tool:
+                    task["error_tool"] = exc.denied_tool
             elif str(exc).startswith("company_model_"):
                 error_code = str(exc)
                 error_stage = "model_request"
@@ -1504,6 +1506,9 @@ class EnterpriseRuntime:
                             "sync_state": task["sync_state"],
                             "error": error,
                             **({"error_code": error_code} if error_code else {}),
+                            **(
+                                {"error_tool": task["error_tool"]} if task.get("error_tool") else {}
+                            ),
                             **({"stage": error_stage} if error_stage else {}),
                             **({"retryable": error_retryable} if error_code else {}),
                             **({"action": error_action} if error_action else {}),

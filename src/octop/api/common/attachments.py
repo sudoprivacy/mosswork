@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Any
 from urllib.parse import quote
 
 from octop.api.common.agent import agent_is_shared, require_agent_row
+from octop.api.common.workspace import require_private_workspace
 from octop.infra.errors import ErrorCode, MossworkError
 from octop.infra.gateway.media.attachment_hints import is_preview_media_type
 from octop.infra.gateway.media.inbound_store import (
@@ -15,6 +16,7 @@ from octop.infra.gateway.media.inbound_store import (
     write_inbound,
 )
 from octop.infra.users.expert_access import ExpertAccess
+from octop.infra.users.permissions import user_has_permission
 from octop.infra.utils.asyncio import offload
 
 if TYPE_CHECKING:
@@ -67,27 +69,29 @@ async def chat_attachment_scope(
 
 async def check_attachment_read(
     server: Any, user: Any, agent_id: str, path: str, as_user: int | None
-) -> None:
-    restricted = (
-        getattr(user, "role", "") == "external_event_user"
-        or getattr(user, "promo_registered", False)
-    ) and "terminal" not in (getattr(user, "permissions", None) or ())
-    if not restricted and not path.startswith("inbound/"):
-        return
+) -> bool:
+    """Return true for an attachment checked against the caller's inbound directory."""
+    if user.is_admin and as_user is None:
+        return False
     shared_owner = await chat_attachment_scope(server, user, agent_id, as_user)
-    if not restricted and (shared_owner is None or path.count("/") == 1):
-        return
     directory = "inbound" if shared_owner is None else f"inbound/{shared_owner}"
     filename = chat_attachment_filename(path, directory)
     if filename is None:
+        if shared_owner is None and user_has_permission(user, "terminal"):
+            workspace = await offload(
+                server.app_runtime.agent_registry.workspace_for_agent, agent_id
+            )
+            require_private_workspace(workspace)
+            return False
         raise MossworkError.localized(ErrorCode.FORBIDDEN)
-    workspace = server.app_runtime.agent_registry.workspace_for_agent(agent_id)
+    workspace = await offload(server.app_runtime.agent_registry.workspace_for_agent, agent_id)
     if workspace is None:
         raise MossworkError.localized(ErrorCode.AGENT_NOT_FOUND)
     try:
         await offload(workspace.check_subdirectory, directory, filename)
     except PermissionError as exc:
         raise MossworkError.localized(ErrorCode.FORBIDDEN) from exc
+    return True
 
 
 async def save_attachment(

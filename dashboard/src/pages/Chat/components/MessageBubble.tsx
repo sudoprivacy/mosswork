@@ -638,6 +638,8 @@ function MessageBubble({
         : t("stream_errors.tool_forbidden"),
       content: exhausted
         ? t("stream_errors.credit_exhausted_detail")
+        : message.errorInfo?.code === "SERVER_TOOL_DENIED"
+        ? formatChatStreamError(source, t, message.errorInfo)
         : t("stream_errors.tool_forbidden_detail"),
       okText: t("common.gotIt"),
     });

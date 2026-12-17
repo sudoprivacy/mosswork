@@ -802,6 +802,10 @@
     "start_timeout": "专家启动超时（存储后端读写过慢）。请重试，或改用本地工作区后端。"
   },
   "stream_errors": {
+    "tool_denied": "当前账号无权执行这项工具操作。",
+    "tool_denied_permission": "当前账号的授权不允许使用工具 {tool}。",
+    "tool_denied_workspace_scope": "工具 {tool} 无权访问这个工作区或文件。",
+    "tool_denied_sandbox_unavailable": "工具 {tool} 需要独立工作区沙箱，当前沙箱不可用。",
     "failed": "未能完成本次回复。",
     "timeout": "模型未在等待时间内响应。",
     "disconnected": "连接模型服务失败。",

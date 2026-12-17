@@ -21,8 +21,6 @@ from octop.infra.credits.billing import (
 )
 from octop.infra.credits.guards import (
     assert_runtime_capability,
-    assert_server_tools,
-    event_registration_denylist,
     max_concurrent_streams,
     visible_event_tools,
 )
@@ -461,92 +459,125 @@ _HOST_DENIED = (
 )
 
 
-def test_server_tool_guard_rejects_external_shell_without_sandbox(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.delenv("MOSSWORK_AGENT_ISOLATION", raising=False)
-    pool, admin = _db(tmp_path)
-    guest = UserRepo(pool).create(
-        username="guest2", password_hash=None, role="external_event_user", phone="13800138111"
+@pytest.mark.parametrize("promo", [False, True], ids=["manual", "qr"])
+def test_web_workspace_checks_actor_role_and_sandbox_at_execution(tmp_path, monkeypatch, promo):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    from octop.infra.agents.middleware import external_event_tools as tools
+
+    pool, _ = _db(tmp_path)
+    users = UserRepo(pool)
+    owner = users.create(username="owner", role="user", password_hash="x", permissions=["terminal"])
+    caller = owner
+    if promo:
+        with pool.transaction() as conn:
+            conn.execute(
+                "UPDATE users SET role='external_event_user',promo_registered=1 WHERE id=?",
+                (owner,),
+            )
+            conn.execute(
+                "UPDATE user_role SET permissions=? WHERE user_role_id='external_event_user'",
+                ('["terminal"]',),
+            )
+    monkeypatch.setattr(tools, "configurable_user_id", lambda: caller)
+    ws = Mock()
+    ws.tool_path.side_effect = lambda relative: "/" + relative
+    agent = SimpleNamespace(workspace=ws)
+    row = SimpleNamespace(user_id=owner, is_shared=False, enabled=True)
+    mw = tools.ExternalEventToolMiddleware(
+        pool, lambda: row, lambda: agent, Mock(), isolated_workspace=True
     )
-    for name in (
-        "execute",
-        "ls",
-        "glob",
-        "grep",
-        "read_file",
-        "write_file",
-        "edit_file",
-        *_HOST_DENIED,
-    ):
-        with pytest.raises(MossworkError) as denied:
-            assert_server_tools(pool, guest, [{"name": name}])
-        assert denied.value.status == 403
-        assert denied.value.details["reason"] == "server_tool_denied"
-    assert_server_tools(pool, guest, [{"name": "ask_user_question"}])
-    assert_server_tools(pool, admin, [{"name": "execute"}])
-    visible = visible_event_tools(
-        pool,
-        guest,
-        [
-            {"type": "function", "function": {"name": "execute"}},
-            {"type": "function", "function": {"name": "ls"}},
-            {"type": "function", "function": {"name": "glob"}},
-            {"type": "function", "function": {"name": "grep"}},
-            {"name": "ask_user_question"},
-            {"name": "desktop_screenshot"},
-        ],
+    local = tools.ExternalEventToolMiddleware(pool, lambda: row, lambda: agent, Mock())
+
+    def call(middleware, name, path="USER.md"):
+        req = SimpleNamespace(tool_call={"name": name, "args": {"file_path": path}}, state={})
+        return middleware.wrap_tool_call(req, lambda _: name)
+
+    def denied(middleware, name, cause):
+        with pytest.raises(MossworkError) as error:
+            call(middleware, name)
+        assert error.value.details == {
+            "reason": "server_tool_denied",
+            "tools": [name],
+            "cause": cause,
+        }
+
+    for name in ("execute", "ls", "glob", "grep", "read_file", "write_file", "edit_file"):
+        assert call(mw, name) == name
+        denied(local, name, "sandbox_unavailable")
+        row.is_shared = True
+        denied(mw, name, "workspace_scope")
+        row.is_shared = False
+    for name in _HOST_DENIED:
+        denied(mw, name, "permission")
+    caller = users.create(
+        username="other", role="user", password_hash="x", permissions=["terminal"]
     )
-    # Desktop-local names stay on the model catalog. Server execution is still
-    # refused above when isolation is off.
-    assert [item.get("name") or item["function"]["name"] for item in visible] == [
-        "execute",
-        "ls",
-        "glob",
-        "grep",
-        "ask_user_question",
-    ]
-    hidden = event_registration_denylist()
-    assert {"execute", "ls", "glob", "grep", "browser_use", "desktop_screenshot"} <= hidden
+    denied(mw, "read_file", "workspace_scope")
+    denied(mw, "execute", "workspace_scope")
+    caller = owner
+    with pool.transaction() as conn:
+        if promo:
+            conn.execute(
+                "UPDATE user_role SET permissions='[]' WHERE user_role_id='external_event_user'"
+            )
+        else:
+            conn.execute("UPDATE users SET permissions='[]' WHERE id=?", (owner,))
+    denied(mw, "execute", "permission")
+    denied(mw, "read_file", "permission")
+    assert call(mw, "read_file", "inbound/note.txt") == "read_file"
+    assert call(mw, "current_time") == "current_time"
+    with pool.transaction() as conn:
+        conn.execute("UPDATE users SET disabled=1 WHERE id=?", (owner,))
+    with pytest.raises(MossworkError):
+        call(mw, "read_file", "inbound/note.txt")
 
 
-def test_server_sandbox_and_host_tools_denied(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setenv("MOSSWORK_AGENT_ISOLATION", "docker")
-    pool, _admin = _db(tmp_path)
-    guest = UserRepo(pool).create(
-        username="guest3", password_hash=None, role="external_event_user", phone="13800138112"
+async def test_web_tool_payment_uses_provider_result_and_operation_id(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    from langchain_core.messages import ToolMessage
+
+    from octop.infra.agents.middleware import external_event_tools as tools
+
+    pool, user = _priced_user(tmp_path, "plugin:web_search")
+    with pool.transaction() as conn:
+        conn.execute(
+            "UPDATE model_pricing SET input_micro_cny_per_1m=60000 WHERE model_ref='plugin:web_search'"
+        )
+    monkeypatch.setattr(tools, "configurable_user_id", lambda: user)
+    monkeypatch.setattr(
+        tools, "get_config", lambda: {"configurable": {"thread_id": "t", "agent_id": "a"}}
     )
-    for name in (
-        "execute",
-        "ls",
-        "glob",
-        "grep",
-        "read_file",
-        "write_file",
-        "edit_file",
-        *_HOST_DENIED,
-    ):
-        with pytest.raises(MossworkError) as denied:
-            assert_server_tools(pool, guest, [{"name": name}])
-        assert denied.value.status == 403
-        assert denied.value.details["reason"] == "server_tool_denied"
-    visible = visible_event_tools(
-        pool,
-        guest,
-        [
-            {"name": "execute"},
-            {"name": "ls"},
-            {"name": "browser_use"},
-            {"name": "desktop_screenshot"},
-            {"name": "read_env_file"},
-        ],
+    mw = tools.ExternalEventToolMiddleware(
+        pool, lambda: SimpleNamespace(user_id=user, is_shared=False, enabled=True), Mock(), Mock()
     )
-    assert [item["name"] for item in visible] == ["execute", "ls"]
-    hidden = event_registration_denylist()
-    assert {"execute", "ls"} <= hidden
-    assert {"browser_use", "desktop_screenshot", "acp_runner", "read_env_file"} <= hidden
+    call = {"name": "brave_search", "id": "search1", "args": {"query": "question"}}
+    req = SimpleNamespace(tool_call=call)
+    count = 0
+
+    async def provider(req):
+        nonlocal count
+        count += 1
+        content = "Error: unavailable" if count == 1 else "answer"
+        return ToolMessage(tool_call_id=req.tool_call["id"], content=content)
+
+    assert (await mw.awrap_tool_call(req, provider)).content == "Error: unavailable"
+    for _ in range(2):
+        assert (await mw.awrap_tool_call(req, provider)).content == "answer"
+    assert count == 2
+    call["id"] = "search2"
+    with pytest.raises(MossworkError) as denied:
+        await mw.awrap_tool_call(req, provider)
+    assert denied.value.code == ErrorCode.CREDIT_EXHAUSTED
+    assert count == 2
+    with pool.connect() as conn:
+        charges = conn.execute(
+            "SELECT delta_micro_cny FROM credit_ledger WHERE user_id=? AND kind='consume'", (user,)
+        ).fetchall()
+    assert [r[0] for r in charges] == [-60000]
 
 
 def _priced_user(tmp_path: Path, model_ref: str) -> tuple[SqlitePool, int]:
@@ -864,13 +895,14 @@ def test_visible_event_tools_keep_desktop_locals_and_drop_host_tools(
         {"name": "shell"},
         {"name": "execute", "transport": "stdio", "command": "npx host-mcp"},
     ]
-    visible = visible_event_tools(pool, owner, tools)
-    names = [tool["name"] for tool in visible]
-    assert names == ["execute", "send_local_file"]
-    assert visible_event_tools(pool, admin, tools) == tools
-    with pytest.raises(MossworkError) as denied:
-        assert_server_tools(pool, owner, [{"name": "execute"}])
-    assert denied.value.status == 403
+    assert visible_event_tools(pool, owner, tools) == []
+    with pool.transaction() as conn:
+        conn.execute(
+            "UPDATE user_role SET permissions=? WHERE user_role_id=?",
+            ('["terminal"]', "external_event_user"),
+        )
+    assert visible_event_tools(pool, owner, tools) == [tools[0], tools[2]]
+    assert visible_event_tools(pool, admin, tools) == tools[:3]
 
 
 @pytest.mark.parametrize("auto_redeem", [True, False])

@@ -132,10 +132,12 @@ def test_external_chat_routes_exclude_company_execution_and_polish():
     from octop.infra.credits.guards import external_event_http_denied
 
     for path in (
-        "/api/agents/a/chat/polish",
         "/api/agents/a/threads/t/workspace",
         "/api/agents/a/settings/chat",
-        "/api/voice/tts",
     ):
+        for role in ("external_event_user", "user"):
+            assert external_event_http_denied(role, path)
+            assert not external_event_http_denied(role, path, permissions=("terminal",))
+    for path in ("/api/agents/a/chat/polish", "/api/voice/tts"):
         assert external_event_http_denied("external_event_user", path, "POST")
         assert not external_event_http_denied("user", path, "POST")

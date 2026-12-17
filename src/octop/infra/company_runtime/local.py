@@ -31,6 +31,7 @@ from octop.infra.company_runtime.processes import (
 from octop.infra.company_runtime.processes import (
     windows_python_command as windows_python_command,
 )
+from octop.infra.credits.guards import DESKTOP_LOCAL_TOOLS
 from octop.infra.utils.asyncio import offload
 
 company_operation_id: ContextVar[str | None] = ContextVar("company_operation_id", default=None)
@@ -145,31 +146,7 @@ class _ReceiptState(AgentState[Any]):
 
 class ReceiptMiddleware(AgentMiddleware[_ReceiptState]):
     state_schema = _ReceiptState
-    ALLOWED = frozenset(
-        {
-            "execute",
-            "ls",
-            "read_file",
-            "write_file",
-            "edit_file",
-            "glob",
-            "grep",
-            "write_todos",
-            "current_time",
-            "memory_search",
-            "memory_get",
-            "remember",
-            "search_knowledge",
-            "company_generate_image",
-            "company_generate_video",
-            "company_synthesize_speech",
-            "company_transcribe_audio",
-            "company_web_search",
-            "send_local_file",
-            "load_company_skill",
-            "company_connector_call",
-        }
-    )
+    ALLOWED = DESKTOP_LOCAL_TOOLS
 
     async def awrap_model_call(self, request: Any, handler: Any) -> Any:
         tools = [
@@ -209,6 +186,7 @@ class ReceiptMiddleware(AgentMiddleware[_ReceiptState]):
             json.dumps(call, sort_keys=True, ensure_ascii=False).encode()
         ).hexdigest()
         async with self.locks.setdefault(key, asyncio.Lock()):
+            await self.authorize(call["name"])
             old = await offload(self.journal.get, key)
             if old:
                 if old["request_hash"] != digest:
@@ -218,7 +196,6 @@ class ReceiptMiddleware(AgentMiddleware[_ReceiptState]):
                 raise RuntimeError(
                     "operation_result_unknown: inspect the existing output before retry"
                 )
-            await self.authorize()
             await offload(
                 self.journal.save, key, request_hash=digest, status="running", tool=call["name"]
             )

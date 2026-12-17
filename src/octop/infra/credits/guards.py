@@ -6,7 +6,7 @@ import os
 from typing import Any
 
 from octop.infra.agents.settings.tool_catalog import BUILTIN_TOOL_CATALOG
-from octop.infra.backend.isolation import HOST_TOOLS, host_mcp
+from octop.infra.backend.isolation import host_mcp
 from octop.infra.credits.billing import (
     PLUGIN_PREFIX,
     lookup_pricing,
@@ -14,6 +14,7 @@ from octop.infra.credits.billing import (
 from octop.infra.db.pool import DatabasePool
 from octop.infra.db.repos._base import now_ts
 from octop.infra.errors import ErrorCode, MossworkError
+from octop.infra.users.capabilities import CAPABILITIES
 from octop.infra.utils.asyncio import offload
 
 EXTERNAL_EVENT_ROLE = "external_event_user"
@@ -21,8 +22,9 @@ EXTERNAL_EVENT_ROLE = "external_event_user"
 # Pure conversation tools. They do not touch the control-plane filesystem or shell.
 _CONVERSATION_TOOLS = frozenset({"ask_user_question", "current_time", "write_todos"})
 
-# Host shell names. These are never the sandbox workspace tool (that name is execute).
-_HOST_SHELL_ALIASES = frozenset({"shell", "bash", "terminal"})
+WORKSPACE_TOOLS = frozenset(
+    entry.name for entry in BUILTIN_TOOL_CATALOG if entry.category == "filesystem"
+)
 
 # Names accepted by the desktop receipt protocol; some proxy to company services.
 DESKTOP_LOCAL_TOOLS = frozenset(
@@ -50,27 +52,22 @@ DESKTOP_LOCAL_TOOLS = frozenset(
         "company_connector_call",
     }
 )
-_PLUGIN_TOOLS = {
-    "company_web_search": "web_search",
-    "company_generate_image": "image",
-    "company_generate_video": "video",
-    "company_synthesize_speech": "voice",
-    "company_transcribe_audio": "voice",
+_PLUGIN_CAPABILITIES = {
+    "web_search": "web_search",
+    "image_generation": "image",
+    "video_generation": "video",
+    "text_to_speech": "voice",
+    "speech_to_text": "voice",
 }
-_COMPANY_TOOLS = frozenset(
-    {
-        "memory_search",
-        "memory_get",
-        "remember",
-        "search_knowledge",
-        "company_connector_call",
-        "load_company_skill",
-    }
-)
 _EVENT_TOOL_MODULES = {
     "search_knowledge": "knowledge_bases",
     "company_connector_call": "connectors",
     "load_company_skill": "skill_packages",
+}
+_DESKTOP_TOOL_PERMISSIONS = {
+    **dict.fromkeys(WORKSPACE_TOOLS | {"send_local_file"}, "terminal"),
+    **_EVENT_TOOL_MODULES,
+    **{item[4]: item[0] for item in CAPABILITIES.values()},
 }
 
 
@@ -83,10 +80,10 @@ def max_concurrent_streams() -> int:
     return min(3, max(2, value))
 
 
-_CHAT_MODULES = frozenset(_EVENT_TOOL_MODULES.values())
+_CHAT_MODULES = frozenset({*_EVENT_TOOL_MODULES.values(), "terminal"})
 
 
-def chat_module_permissions(conn: Any, user_id: int) -> set[str]:
+def chat_tool_permissions(conn: Any, user_id: int) -> tuple[bool, set[str]]:
     """Resolve the same role inheritance as UserRow for a running conversation."""
     from octop.infra.db.repos.user_roles import parse_string_list
 
@@ -97,10 +94,16 @@ def chat_module_permissions(conn: Any, user_id: int) -> set[str]:
         (EXTERNAL_EVENT_ROLE, user_id),
     ).fetchone()
     if row is None:
-        return set()
+        raise MossworkError.localized(ErrorCode.FORBIDDEN)
     if row["role"] == "admin":
-        return set(_CHAT_MODULES)
-    return set(_CHAT_MODULES).intersection(parse_string_list(row["permissions"]))
+        from octop.infra.users.permissions import PERMISSIONS
+
+        return True, set(PERMISSIONS)
+    return False, set(parse_string_list(row["permissions"]))
+
+
+def chat_module_permissions(conn: Any, user_id: int) -> set[str]:
+    return chat_tool_permissions(conn, user_id)[1]
 
 
 def is_external_event_user(conn: Any, user_id: int) -> bool:
@@ -118,7 +121,7 @@ def external_event_http_denied(
     promo_registered: bool = False,
     permissions: tuple[str, ...] = (),
 ) -> bool:
-    if role != EXTERNAL_EVENT_ROLE and not promo_registered:
+    if role == "admin":
         return False
     parts = path.rstrip("/").split("/")
     module = parts[2] if len(parts) > 2 else ""
@@ -126,9 +129,10 @@ def external_event_http_denied(
 
     # Direct host access and auxiliary calls without wallet settlement are
     # separate from the module configuration pages.
-    if module == "voice" and parts[3:] in (["stt"], ["tts"]):
-        return True
-    if resource == "chat" and parts[5:] == ["polish"]:
+    if (role == EXTERNAL_EVENT_ROLE or promo_registered) and (
+        (module == "voice" and parts[3:] in (["stt"], ["tts"]))
+        or (resource == "chat" and parts[5:] == ["polish"])
+    ):
         return True
     if module in {"filesystem", "workspace"}:
         return "storage_backends" not in permissions
@@ -162,80 +166,22 @@ def is_event_tool_allowed(name: str) -> bool:
     return name in _CONVERSATION_TOOLS
 
 
-def is_server_tool(name: str) -> bool:
-    """True when an external event account must not run this tool."""
-    return not is_event_tool_allowed(name)
-
-
-def event_registration_denylist() -> frozenset[str]:
-    """Builtin names to hide when an external event account's tools are registered."""
-    denied = {
-        entry.name
-        for entry in BUILTIN_TOOL_CATALOG
-        if not is_event_tool_allowed(entry.name)
-        and entry.name not in {"search_knowledge", "read_file"}
-    }
-    return frozenset(denied | HOST_TOOLS | _HOST_SHELL_ALIASES)
-
-
-def visible_event_tools(db: DatabasePool, user_id: int, tools: Any) -> list[Any]:
-    """Filter the catalog the desktop client asked the model to see.
-
-    External event accounts keep desktop-local tools (they run on the client)
-    and conversation tools. Host tools and host stdio MCP stay off the catalog.
-    Other roles keep the original list. This does not authorize server execution.
-    """
+def visible_event_tools(
+    db: DatabasePool, user_id: int, tools: Any, *, granted: set[str] | None = None
+) -> list[Any]:
+    """Filter the tools offered by the desktop worker using current company grants."""
     if not isinstance(tools, list):
         return []
-    with db.connect() as conn:
-        external = is_external_event_user(conn, user_id)
-        modules = chat_module_permissions(conn, user_id)
-        paid = {
-            name
-            for name, plugin in _PLUGIN_TOOLS.items()
-            if external and plugin_is_open(conn, plugin, now_ts())
-        }
-    if not external:
-        return [
-            tool for tool in tools if _EVENT_TOOL_MODULES.get(_tool_label(tool)) in {None, *modules}
-        ]
-    visible: list[Any] = []
+    capabilities = desktop_capabilities(db, user_id, granted=granted)
+    visible = []
     for tool in tools:
-        if host_mcp(tool):
+        names = _tool_names([tool])
+        if not names or names[0] not in DESKTOP_LOCAL_TOOLS or host_mcp(tool):
             continue
-        label = _tool_label(tool)
-        if (label in _COMPANY_TOOLS and _EVENT_TOOL_MODULES.get(label) not in modules) or (
-            label in _PLUGIN_TOOLS and label not in paid
-        ):
-            continue
-        if label in HOST_TOOLS or label in _HOST_SHELL_ALIASES:
-            continue
-        if label in DESKTOP_LOCAL_TOOLS or is_event_tool_allowed(label):
+        permission = _DESKTOP_TOOL_PERMISSIONS.get(names[0])
+        if permission is None or capabilities.get(permission):
             visible.append(tool)
     return visible
-
-
-def _tool_label(tool: Any) -> str:
-    if isinstance(tool, dict):
-        names = _tool_names([tool])
-        return names[0] if names else ""
-    return str(getattr(tool, "name", "") or "")
-
-
-def assert_server_tools(db: DatabasePool, user_id: int, tools: Any) -> None:
-    names = _tool_names(tools)
-    if not names:
-        return
-    with db.connect() as conn:
-        if not is_external_event_user(conn, user_id):
-            return
-    denied = [name for name in names if is_server_tool(name)]
-    if denied:
-        raise MossworkError(
-            ErrorCode.FORBIDDEN,
-            "server tool denied",
-            details={"reason": "server_tool_denied", "tools": denied},
-        )
 
 
 def plugin_is_open(conn: Any, plugin: str, now: int) -> bool:
@@ -244,25 +190,19 @@ def plugin_is_open(conn: Any, plugin: str, now: int) -> bool:
     return pricing is not None and pricing.input_micro_cny_per_1m > 0
 
 
-def event_runtime_policy(
-    db: DatabasePool, user: int, capabilities: dict[str, bool]
-) -> tuple[bool, dict[str, bool]]:
-    plugins = {
-        "image_generation": "image",
-        "video_generation": "video",
-        "speech_to_text": "voice",
-        "text_to_speech": "voice",
-        "web_search": "web_search",
-    }
+def desktop_capabilities(
+    db: DatabasePool, user_id: int, *, granted: set[str] | None = None
+) -> dict[str, bool]:
+    """Resolve role modules, assigned company services, and paid plugin availability."""
     with db.connect() as conn:
-        modules = chat_module_permissions(conn, user)
-        module_flags = {key: key in modules for key in _CHAT_MODULES}
-        if not is_external_event_user(conn, user):
-            return False, {**capabilities, **module_flags}
-        return True, {
-            name: enabled and name in plugins and plugin_is_open(conn, plugins[name], now_ts())
-            for name, enabled in capabilities.items()
-        } | module_flags
+        modules = chat_module_permissions(conn, user_id)
+        price_required = is_external_event_user(conn, user_id)
+        now = now_ts()
+        return {key: key in modules for key in _CHAT_MODULES} | {
+            item[0]: (granted is None or identity in granted)
+            and (not price_required or plugin_is_open(conn, _PLUGIN_CAPABILITIES[item[0]], now))
+            for identity, item in CAPABILITIES.items()
+        }
 
 
 def assert_plugin_allowed(db: DatabasePool, user_id: int, plugin: str) -> None:
@@ -280,23 +220,25 @@ def assert_plugin_allowed(db: DatabasePool, user_id: int, plugin: str) -> None:
 
 
 def assert_runtime_capability(db: DatabasePool, user_id: int, capability: str) -> None:
-    if capability in {"server_tool", "knowledge", "connector", "memory", "skills"}:
+    module = {
+        "knowledge": "knowledge_bases",
+        "connector": "connectors",
+        "skills": "skill_packages",
+    }.get(capability)
+    if module or capability == "server_tool":
         with db.connect() as conn:
-            external = is_external_event_user(conn, user_id)
-            module = {
-                "knowledge": "knowledge_bases",
-                "connector": "connectors",
-                "skills": "skill_packages",
-            }.get(capability)
-            if module and module in chat_module_permissions(conn, user_id):
+            admin, modules = chat_tool_permissions(conn, user_id)
+            if admin or module in modules:
                 return
-        if module or external:
-            raise MossworkError(
-                ErrorCode.FORBIDDEN,
-                "server tool denied",
-                details={"reason": "server_tool_denied", "capability": capability},
-            )
-        return
+        raise MossworkError(
+            ErrorCode.FORBIDDEN,
+            "server tool denied",
+            details={
+                "reason": "server_tool_denied",
+                "cause": "permission",
+                "capability": capability,
+            },
+        )
     if capability in {"web_search", "image", "video", "voice"}:
         assert_plugin_allowed(db, user_id, capability)
 

@@ -12,6 +12,13 @@ const t = ((key: string) => `translated:${key}`) as unknown as (
 ) => string;
 
 describe("classifyChatStreamError", () => {
+  it("keeps the server's localized action and reason for a tool refusal", () => {
+    const message = "工具 write_file 需要独立工作区沙箱，当前沙箱不可用。";
+    expect(
+      formatChatStreamError(message, t, { code: "SERVER_TOOL_DENIED" }),
+    ).toBe(message);
+  });
+
   it.each([
     ["CREDIT_EXHAUSTED", "stream_errors.credit_exhausted"],
     ["server_tool_denied", "stream_errors.tool_forbidden"],

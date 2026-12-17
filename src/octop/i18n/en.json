@@ -802,6 +802,10 @@
     "start_timeout": "This expert took too long to start (storage backend I/O). Try again, or switch it to a local workspace backend."
   },
   "stream_errors": {
+    "tool_denied": "This account cannot perform the requested tool action.",
+    "tool_denied_permission": "Your permissions do not allow the tool {tool}.",
+    "tool_denied_workspace_scope": "The tool {tool} cannot access this workspace or file.",
+    "tool_denied_sandbox_unavailable": "The tool {tool} requires an available private workspace sandbox.",
     "failed": "The response could not be completed.",
     "timeout": "The model did not respond in time.",
     "disconnected": "The connection to the model failed.",

@@ -12,7 +12,7 @@ import shutil
 import threading
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
-from contextlib import asynccontextmanager, suppress
+from contextlib import AsyncExitStack, asynccontextmanager, suppress
 from dataclasses import dataclass, field, fields, replace
 from functools import partial
 from pathlib import Path
@@ -501,6 +501,7 @@ class AgentManager:
         # Serialize start/reload per agent so parallel provider reloads cannot
         # double-register the same harness id ("already exists in the registry").
         self._agent_lifecycle_locks: dict[str, asyncio.Lock] = {}
+        self._creating_runtimes: dict[str, asyncio.Event] = {}
         # Serialize harness execution per thread. Dashboard turns are queued by
         # the channel debounce lock, but POST /chat/hitl/resume (and cron)
         # drive the same checkpoint without it — two concurrent executions on
@@ -752,7 +753,7 @@ class AgentManager:
             and spec.user_id == await resources.publication._source()
         ):
             defer_bootstrap = False
-        async with self._lock:
+        async with self._lock, AsyncExitStack() as creating:
             from octop.infra.users.expert_access import ExpertAccess
 
             managed_creation = (
@@ -848,6 +849,8 @@ class AgentManager:
             else:
                 raw_mcp = profile.get("mcp_servers")
                 mcp_servers_json = raw_mcp if isinstance(raw_mcp, str) else None
+            ready = self._begin_runtime_creation(agent_id)
+            creating.callback(ready)
             create_row = partial(
                 self._repos.agent_repo.create,
                 agent_id=agent_id,
@@ -943,10 +946,12 @@ class AgentManager:
                 self._repos.agent_repo.set_state(agent_id, "starting")
                 row = self._repos.agent_repo.get(agent_id)
                 assert row is not None
-                asyncio.create_task(
+                task = asyncio.create_task(
                     self._complete_create_bootstrap(row),
                     name=f"bootstrap-agent-{agent_id}",
                 )
+                task.add_done_callback(lambda _: ready())
+                creating.pop_all()  # The deferred task now owns the readiness signal.
             else:
                 try:
                     agent = await self._start_agent(row, init_workspace=True)
@@ -1709,6 +1714,10 @@ class AgentManager:
         try:
             from octop.infra.users.expert_access import ExpertAccess
 
+            ready = self._creating_runtimes.get(agent_id)
+            if ready is not None:
+                await ready.wait()
+                self.get_agent(agent_id)  # Translate failed creation into its public error.
             ExpertAccess(self._repos).assert_owner_execution(agent_id)
             resources = getattr(self, "employee_resources", None)
             if resources is not None:
@@ -2242,7 +2251,7 @@ class AgentManager:
         spec: dict[str, Any],
     ) -> list[Any]:
         """Load custom MCP tools once per user/server/fingerprint; share across agents."""
-        from octop.infra.backend.isolation import host_mcp
+        from octop.infra.backend.isolation import host_mcp, isolation_enabled
         from octop.infra.connectors.dialog import connect_tool, missing_fields
         from octop.infra.connectors.mcp_tool_cache import (
             fingerprint_mcp_spec,
@@ -2252,6 +2261,16 @@ class AgentManager:
         from octop.infra.credits.guards import assert_runtime_capability
 
         if host_mcp(spec):
+            if isolation_enabled():
+                raise MossworkError(
+                    ErrorCode.FORBIDDEN,
+                    "server tool denied",
+                    details={
+                        "reason": "server_tool_denied",
+                        "cause": "permission",
+                        "tools": [server_name],
+                    },
+                )
             await offload(assert_runtime_capability, self._repos.db, user_id, "server_tool")
         if missing_fields(spec):
             return [connect_tool(server_name)]
@@ -2970,6 +2989,7 @@ class AgentManager:
                         agent.workspace,
                         skill_dirs,
                         docker=bool(backend.get("_mosswork_isolated")),
+                        packages_root=self.paths.skill_packages_dir,
                     )
         reload = getattr(agent, "reload_subagents", None)
         if callable(reload):
@@ -3303,23 +3323,9 @@ class AgentManager:
         setter = getattr(agent, "set_tools_disabled", None)
         if callable(setter):
             from octop.infra.backend.isolation import HOST_TOOLS, isolation_enabled
-            from octop.infra.credits.guards import (
-                EXTERNAL_EVENT_ROLE,
-                event_registration_denylist,
-            )
 
             if isolation_enabled():
                 disabled = set(disabled) | HOST_TOOLS
-            row = self._repos.agent_repo.get(agent_id)
-            owner = (
-                self._repos.user_repo.get(row.user_id)
-                if row is not None and row.user_id is not None
-                else None
-            )
-            if owner is not None and (
-                owner.role == EXTERNAL_EVENT_ROLE or getattr(owner, "promo_registered", False)
-            ):
-                disabled = set(disabled) | event_registration_denylist()
             setter(disabled)
 
     def strip_team_host_runtime_tools(self, agent_id: str) -> None:
@@ -3401,16 +3407,30 @@ class AgentManager:
         except Exception:
             logger.exception("Deferred bootstrap failed for agent %s", row.agent_id)
 
+    def _begin_runtime_creation(self, agent_id: str) -> Callable[[], None]:
+        # A database row is visible before workspace seeding and harness registration finish.
+        ready = asyncio.Event()
+        self._creating_runtimes[agent_id] = ready
+
+        def finish() -> None:
+            if self._creating_runtimes.get(agent_id) is ready:
+                del self._creating_runtimes[agent_id]
+            ready.set()
+
+        return finish
+
     async def resume_expert_creation(self, row: AgentRow) -> None:
         """Finish the reserved expert's workspace and runtime after an interrupted create."""
-        assert row.template_name
-        if not row.last_state:
-            await self._seed_expert_template(row, row.template_name)
-        agent = await self._start_agent(row, init_workspace=True)
-        if agent is not None:
-            await self._finish_expert_start(row, agent, row.template_name)
-        if self._proactive_scheduler is not None:
-            self._proactive_scheduler.ensure_scheduled(row.agent_id)
+        async with AsyncExitStack() as creating:
+            creating.callback(self._begin_runtime_creation(row.agent_id))
+            assert row.template_name
+            if not row.last_state:
+                await self._seed_expert_template(row, row.template_name)
+            agent = await self._start_agent(row, init_workspace=True)
+            if agent is not None:
+                await self._finish_expert_start(row, agent, row.template_name)
+            if self._proactive_scheduler is not None:
+                self._proactive_scheduler.ensure_scheduled(row.agent_id)
 
     async def _finish_expert_start(
         self, row: AgentRow, agent: HarnessAgent, template_name: str
@@ -4124,6 +4144,7 @@ class AgentManager:
         """Convert an AgentRow into a HarnessAgentConfig."""
         from moss_harness.middleware.bootstrap import bootstrap_marker_exists  # noqa: PLC0415
 
+        from octop.infra.agents.experts.default_agent import DEFAULT_EXPERT_ID
         from octop.infra.agents.workspace.dir import (  # noqa: PLC0415
             harness_workspace_path,
             resolve_workspace_host_path,
@@ -4287,6 +4308,7 @@ class AgentManager:
         from octop.infra.agents.middleware.workspace_image import (
             WorkspaceImageMaterializeMiddleware,
         )
+        from octop.infra.backend.isolation import ManagedWorkspaceSandbox
         from octop.infra.db.repos.devices import DeviceRepo
         from octop.infra.knowledge.hint import KnowledgeSearchHintMiddleware
 
@@ -4314,10 +4336,10 @@ class AgentManager:
             ),
             ExternalEventToolMiddleware(
                 self._repos.db,
-                row.user_id,
-                bool(row.is_shared),
+                lambda: self._repos.agent_repo.get(row.agent_id),
                 lambda: self.get_agent(row.agent_id),
                 self._connector_svc,
+                isolated_workspace=isinstance(ws.backend, ManagedWorkspaceSandbox),
             ),
             ExecutionBudgetMiddleware(),
             ReasoningRequestMiddleware(),
@@ -4362,7 +4384,10 @@ class AgentManager:
 
         system_prompt = row.system_prompt
         memory: tuple[str, ...] | None = None
-        if not team_host and not bootstrap_marker_exists(ws):
+        # The account's general assistant can answer its first question without
+        # using file tools. Other expert templates may have their own onboarding.
+        bootstrap_enabled = not team_host and row.template_name != DEFAULT_EXPERT_ID
+        if bootstrap_enabled and not bootstrap_marker_exists(ws):
             system_prompt = None
             memory = ()
 
@@ -4467,6 +4492,7 @@ class AgentManager:
                     ws,
                     skill_dirs,
                     docker=bool(backend.get("_mosswork_isolated")),
+                    packages_root=self.paths.skill_packages_dir,
                 )
             )
         if not team_host and getattr(self._credential_broker, "dialog", None):
@@ -4501,7 +4527,7 @@ class AgentManager:
             mcp_server_configs=mcp_server_configs,
             tools=merged_tools or None,
             middleware=agent_middleware or None,
-            bootstrap_enabled=not team_host,
+            bootstrap_enabled=bootstrap_enabled,
             acp_runners=acp_config.runners,
             acp_delegate_enabled=bool(acp_raw.get("tool_enabled", False)),
             skills_disabled=frozenset(skills_disabled_set(cfg) | plugin_skills_disabled),
@@ -4531,25 +4557,16 @@ class AgentManager:
             if team_host:
                 disabled = set(host_tools_disabled(disabled))
             from octop.infra.backend.isolation import HOST_TOOLS, host_mcp, isolation_enabled
-            from octop.infra.credits.guards import (
-                EXTERNAL_EVENT_ROLE,
-                event_registration_denylist,
-            )
 
             owner = self._repos.user_repo.get(row.user_id) if row.user_id is not None else None
-            external_owner = owner is not None and (
-                owner.role == EXTERNAL_EVENT_ROLE or getattr(owner, "promo_registered", False)
-            )
             if isolation_enabled():
                 disabled = set(disabled) | HOST_TOOLS
                 harness_cfg.acp_runners = {}
                 harness_cfg.acp_delegate_enabled = False
-            if isolation_enabled() or external_owner:
+            if isolation_enabled() or owner is None or owner.role != "admin" or row.is_shared:
                 harness_cfg.mcp_server_configs = {
                     key: value for key, value in mcp_server_configs.items() if not host_mcp(value)
                 }
-            if external_owner:
-                disabled = set(disabled) | event_registration_denylist()
             harness_cfg.tools_disabled = frozenset(disabled)
         applied = policy.apply_to_config(harness_cfg)
         applied = self._apply_team_host_config(applied, row)

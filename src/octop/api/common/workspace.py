@@ -6,7 +6,8 @@ from typing import TYPE_CHECKING, Any, cast
 
 from moss_harness.backends.workspace import BackendWorkspace
 
-from octop.api.common.agent import require_agent_owner_row, require_agent_row
+from octop.api.common.agent import agent_is_shared, require_agent_owner_row, require_agent_row
+from octop.infra.backend.isolation import ManagedWorkspaceSandbox
 from octop.infra.errors import ErrorCode, MossworkError
 
 if TYPE_CHECKING:
@@ -14,6 +15,19 @@ if TYPE_CHECKING:
 
 # deepagents.backends.utils.EMPTY_CONTENT_WARNING — shown to LLM tools, not humans.
 _DEEPAGENTS_EMPTY_WARNING = "System reminder: File exists but has empty contents"
+
+
+def require_private_workspace(workspace: Any) -> None:
+    if not isinstance(getattr(workspace, "backend", None), ManagedWorkspaceSandbox):
+        raise MossworkError(
+            ErrorCode.FORBIDDEN,
+            "workspace sandbox unavailable",
+            details={
+                "reason": "server_tool_denied",
+                "tools": ["workspace"],
+                "cause": "sandbox_unavailable",
+            },
+        )
 
 
 async def assert_workspace_resource_access(
@@ -25,7 +39,13 @@ async def assert_workspace_resource_access(
     *,
     write: bool = False,
     recursive: bool = False,
+    chat_attachment: bool = False,
 ) -> None:
+    if not user.is_admin and not chat_attachment:
+        row = require_agent_owner_row(agent_id, user=user, as_user=None, server=server)
+        if agent_is_shared(row):
+            raise MossworkError.localized(ErrorCode.FORBIDDEN)
+        require_private_workspace(workspace)
     resources = getattr(server, "employee_resources", None)
     if resources is not None:
         await resources.workspace_access(

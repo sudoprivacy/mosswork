@@ -152,6 +152,7 @@ function ChatPageInner() {
   const { layoutMode } = useLayoutMode();
   const isMinimalLayout = layoutMode === "minimal";
   const canTerminal = userCan(user, "terminal");
+  const canBrowser = userCan(user, "browser");
   const canConfigureModels = navAllowed(user, "models");
   const chatHistoryRail = useChatHistoryRail();
   const [browserRecording, setBrowserRecording] = useState(false);
@@ -530,10 +531,9 @@ function ChatPageInner() {
   }, [ensureChromeThen, openBrowserTab]);
 
   const dockAddTab = useMemo((): ChatDockAddTabHandlers => {
-    const handlers: ChatDockAddTabHandlers = {
-      onOpenBrowser: handleOpenBrowserTab,
-    };
-    if (!sharedExpertViewer) {
+    const handlers: ChatDockAddTabHandlers = {};
+    if (canBrowser) handlers.onOpenBrowser = handleOpenBrowserTab;
+    if (canTerminal && !sharedExpertViewer) {
       if (activeThreadId) handlers.onOpenWorkspace = openWorkspaceTab;
       handlers.onOpenFiles = openFileList;
     }
@@ -543,6 +543,7 @@ function ChatPageInner() {
     return handlers;
   }, [
     activeThreadId,
+    canBrowser,
     canTerminal,
     handleOpenBrowserTab,
     openFileList,
@@ -1512,7 +1513,7 @@ function ChatPageInner() {
         role="group"
         aria-label={t("nav.workbench")}
       >
-        {!sharedExpertViewer && panelFilePaths.length > 0 && (
+        {canTerminal && !sharedExpertViewer && panelFilePaths.length > 0 && (
           <Tooltip
             title={t("chat.modifiedFiles", {
               count: panelFilePaths.length,
@@ -1541,51 +1542,53 @@ function ChatPageInner() {
             </span>
           </Tooltip>
         )}
-        <Tooltip
-          title={
-            browserSessionId
-              ? t("browserWorkspace.browserStatusActive", {
-                  owner:
-                    browserControlOwner === "agent"
-                      ? t("browserWorkspace.agentControl")
-                      : t("browserWorkspace.userTakeover"),
-                })
-              : t("browserWorkspace.browserStatusIdle")
-          }
-          mouseEnterDelay={0.35}
-          placement="bottom"
-        >
-          <span className={styles.chatFloatBtnWrap}>
-            <button
-              type="button"
-              className={[
-                styles.browserStatusBtn,
-                browserSessionId ? styles.browserStatusActive : "",
-                browserSessionId &&
-                (browserSessionState === "awaiting_user_auth" ||
-                  browserSessionState === "authenticating")
-                  ? styles.browserStatusAuth
-                  : "",
-                browserSessionId && browserControlOwner === "user"
-                  ? styles.browserStatusTakeover
-                  : "",
-              ]
-                .filter(Boolean)
-                .join(" ")}
-              onClick={() => void handleToggleBrowserPanel()}
-              aria-label={t("chat.openBrowser")}
-            >
-              <Globe size={18} strokeWidth={1.75} />
-              {browserSessionId && (
-                <span
-                  className={`${styles.browserStatusDot} ${
-                    styles[`browserStatus_${browserControlOwner}`]
-                  }`}
-                />
-              )}
-            </button>
-          </span>
-        </Tooltip>
+        {canBrowser && (
+          <Tooltip
+            title={
+              browserSessionId
+                ? t("browserWorkspace.browserStatusActive", {
+                    owner:
+                      browserControlOwner === "agent"
+                        ? t("browserWorkspace.agentControl")
+                        : t("browserWorkspace.userTakeover"),
+                  })
+                : t("browserWorkspace.browserStatusIdle")
+            }
+            mouseEnterDelay={0.35}
+            placement="bottom"
+          >
+            <span className={styles.chatFloatBtnWrap}>
+              <button
+                type="button"
+                className={[
+                  styles.browserStatusBtn,
+                  browserSessionId ? styles.browserStatusActive : "",
+                  browserSessionId &&
+                  (browserSessionState === "awaiting_user_auth" ||
+                    browserSessionState === "authenticating")
+                    ? styles.browserStatusAuth
+                    : "",
+                  browserSessionId && browserControlOwner === "user"
+                    ? styles.browserStatusTakeover
+                    : "",
+                ]
+                  .filter(Boolean)
+                  .join(" ")}
+                onClick={() => void handleToggleBrowserPanel()}
+                aria-label={t("chat.openBrowser")}
+              >
+                <Globe size={18} strokeWidth={1.75} />
+                {browserSessionId && (
+                  <span
+                    className={`${styles.browserStatusDot} ${
+                      styles[`browserStatus_${browserControlOwner}`]
+                    }`}
+                  />
+                )}
+              </button>
+            </span>
+          </Tooltip>
+        )}
         <Popover
           trigger="click"
           placement="bottomRight"
@@ -1750,20 +1753,24 @@ function ChatPageInner() {
                     >
                       <ProfileIcon size={18} strokeWidth={1.8} />
                     </button>
-                    <WorkspaceToggle
-                      onClick={toggleWorkspacePanel}
-                      disabled={!activeThreadId}
-                      expanded={workspaceExpanded}
-                    />
-                    <button
-                      className={styles.menuBtn}
-                      onClick={() => void handleToggleBrowserPanel()}
-                      title={t("chat.openBrowser")}
-                      aria-label={t("chat.openBrowser")}
-                    >
-                      <Globe size={18} strokeWidth={1.8} />
-                    </button>
-                    {!sharedExpertViewer && panelFilePaths.length > 0 && (
+                    {canTerminal && (
+                      <WorkspaceToggle
+                        onClick={toggleWorkspacePanel}
+                        disabled={!activeThreadId}
+                        expanded={workspaceExpanded}
+                      />
+                    )}
+                    {canBrowser && (
+                      <button
+                        className={styles.menuBtn}
+                        onClick={() => void handleToggleBrowserPanel()}
+                        title={t("chat.openBrowser")}
+                        aria-label={t("chat.openBrowser")}
+                      >
+                        <Globe size={18} strokeWidth={1.8} />
+                      </button>
+                    )}
+                    {canTerminal && panelFilePaths.length > 0 && (
                       <button
                         className={styles.menuBtn}
                         onClick={() => openFileList()}
@@ -1797,7 +1804,9 @@ function ChatPageInner() {
                 isTeam={isTeamChat}
                 workspaceExpanded={workspaceExpanded}
                 onToggleWorkspace={
-                  sharedExpertViewer ? undefined : toggleWorkspacePanel
+                  canTerminal && !sharedExpertViewer
+                    ? toggleWorkspacePanel
+                    : undefined
                 }
                 actions={chatWorkspaceActions}
               />
@@ -1903,9 +1912,13 @@ function ChatPageInner() {
                     onAcpPermissionSelect={handleAcpPermissionSelect}
                     onHitlDecision={handleHitlDecision}
                     onTurnRailVisibilityChange={setTurnRailVisible}
-                    onOpenBrowser={hasBrowserTool ? openBrowserTab : undefined}
+                    onOpenBrowser={
+                      canBrowser && hasBrowserTool ? openBrowserTab : undefined
+                    }
                     onEditFile={
-                      !sharedExpertViewer && panelFilePaths.length > 0
+                      canTerminal &&
+                      !sharedExpertViewer &&
+                      panelFilePaths.length > 0
                         ? openFileList
                         : undefined
                     }
