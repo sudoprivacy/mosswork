@@ -48,6 +48,9 @@ def test_defaults_when_missing(tmp_path: Path):
     assert written.get("backup", {}).get("auto_enabled") is False
     assert written["max_upload_mb"] == 100
     assert written["fuiou"]["environment"] == "sandbox"
+    assert written["fuiou"]["merchant_code"] == ""
+    assert written["fuiou"]["public_base"] == ""
+    assert written["fuiou"]["timeout_ms"] == 10_000
     assert written["fuiou"]["private_key"] == ""
     assert written["fuiou"]["fuiou_public_key"] == ""
     assert "private_key_file" not in written["fuiou"]
@@ -55,6 +58,20 @@ def test_defaults_when_missing(tmp_path: Path):
     assert load_config(cfg_path).fuiou is None
     assert cfg.recharge.min_amount_cny is None
     assert cfg.recharge.order_expire_minutes == 15
+
+
+def test_fuiou_deployment_template_matches_first_start(tmp_path: Path) -> None:
+    from octop.infra.payments.fuiou import _HOSTS
+
+    template = Path(__file__).resolve().parents[2] / "docker/enterprise/config.json.example"
+    example = json.loads(template.read_text(encoding="utf-8"))
+    path = tmp_path / "config.json"
+    load_config(path)
+    written = json.loads(path.read_text(encoding="utf-8"))
+    assert example == {"fuiou": written["fuiou"]}
+    for prefix, env in (("test", "sandbox"), ("prod", "production")):
+        assert example["fuiou"][f"{prefix}_api_url"] == _HOSTS[env][0]
+        assert example["fuiou"][f"{prefix}_refund_url"] == _HOSTS[env][1]
 
 
 @pytest.mark.parametrize(

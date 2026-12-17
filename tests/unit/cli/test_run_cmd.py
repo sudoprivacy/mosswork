@@ -11,6 +11,7 @@ import pytest
 from click.testing import CliRunner
 
 from octop.cli.main import cli
+from octop.config import fuiou_defaults
 
 
 def test_run_help_lists_finnie_aligned_flags() -> None:
@@ -180,7 +181,7 @@ def test_run_writes_config_before_uvicorn_starts(
     config_path = tmp_path / "config.json"
     assert config_path.exists()
     data = json.loads(config_path.read_text(encoding="utf-8"))
-    assert data == {"bind_host": "0.0.0.0", "port": 80}
+    assert data == {"bind_host": "0.0.0.0", "port": 80, "fuiou": fuiou_defaults()}
 
 
 def test_run_writes_config_even_on_uvicorn_failure(
@@ -227,7 +228,32 @@ def test_run_merges_with_existing_config(monkeypatch: pytest.MonkeyPatch, tmp_pa
     assert r.exit_code == 0, r.output
 
     data = json.loads((tmp_path / "config.json").read_text(encoding="utf-8"))
-    assert data == {"theme": "dark", "bind_host": "0.0.0.0", "port": 80}
+    assert data == {"theme": "dark", "bind_host": "0.0.0.0", "port": 80, "fuiou": fuiou_defaults()}
+
+
+def test_run_preserves_existing_payment_settings(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+    from octop.cli.commands.run import _save_configfile_overrides
+
+    _patch_home(monkeypatch, tmp_path)
+    path = tmp_path / "config.json"
+    existing = {
+        "fuiou": {
+            "environment": "production",
+            "merchant_code": "000123",
+            "public_base": "https://wallet.invalid",
+            "private_key": "merchant-key",
+            "fuiou_public_key": "gateway-key",
+        },
+        "recharge": {"order_expire_minutes": 30},
+        "database": {"driver": "postgresql", "host": "db.internal"},
+    }
+    path.write_text(json.dumps(existing), encoding="utf-8")
+    _save_configfile_overrides("0.0.0.0", 8088)
+    assert json.loads(path.read_text(encoding="utf-8")) == {
+        **existing,
+        "bind_host": "0.0.0.0",
+        "port": 8088,
+    }
 
 
 def _all_output(result: Any) -> str:

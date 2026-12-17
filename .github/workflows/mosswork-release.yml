@@ -560,7 +560,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/deploy/moss-server/"{desktop-clients,monitoring}
-          cp "$RUNNER_TEMP/source/docker/enterprise/"{compose.release.yml,init-databases.sh,prepare.sh,deploy.sh,start.sh,stop.sh} "$RUNNER_TEMP/deploy/moss-server/"
+          cp "$RUNNER_TEMP/source/docker/enterprise/"{compose.release.yml,config.json.example,init-databases.sh,prepare.sh,deploy.sh,start.sh,stop.sh} "$RUNNER_TEMP/deploy/moss-server/"
           cp "$RUNNER_TEMP/source/docker/enterprise/"{compose.monitoring.yml,compose.monitoring-release.yml} "$RUNNER_TEMP/deploy/moss-server/"
           cp "$RUNNER_TEMP/source/docker/enterprise/monitoring/"{prometheus.yml,start-prometheus.sh} "$RUNNER_TEMP/deploy/moss-server/monitoring/"
           chmod 755 "$RUNNER_TEMP/deploy/moss-server/"*.sh "$RUNNER_TEMP/deploy/moss-server/monitoring/"*.sh

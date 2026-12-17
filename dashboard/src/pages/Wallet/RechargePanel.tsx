@@ -304,15 +304,6 @@ export default function RechargePanel({
               <strong>¥{pendingOrder.amount}</strong>
               <QRCodeSVG value={pendingOrder.url} size={208} marginSize={4} />
               {pendingOrder.orderNo}
-              {pendingOrder.url.startsWith("https://") && (
-                <Button
-                  href={pendingOrder.url}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                >
-                  {t("billingOps.checkout")}
-                </Button>
-              )}
             </div>
           </Modal>
         </>
