@@ -16,7 +16,7 @@ MOSSWORK_COMPANY_URL=https://ai.example.com/
 
 ## 私有客户端发行源
 
-企业 Compose 默认使用 `MOSSWORK_DESKTOP_UPDATE_SOURCE=local`。服务端从 `MOSSWORK_HOME/desktop-clients` 读取与自身版本匹配的原生安装包，并根据当前地址生成 ZIP 和 SHA-256 更新清单。缺少本地清单时客户端显示暂无可用更新。选择 `MOSSWORK_DESKTOP_UPDATE_SOURCE=cos` 可使用官方稳定更新源，登录页仍提供本地安装包。
+企业 Compose 默认使用 `MOSSWORK_DESKTOP_UPDATE_SOURCE=local`。服务端从 `MOSSWORK_HOME/desktop-clients` 读取与自身版本匹配的原生安装包，并根据当前地址生成 ZIP 和 SHA-256 更新清单。缺少本地清单时客户端显示暂无可用更新。选择 `MOSSWORK_DESKTOP_UPDATE_SOURCE=cos` 时，自动更新仅提供 COS 此前已发布的客户端。登录页提供本地安装包。
 
 可通过 `MOSSWORK_ENTERPRISE_RELEASE_SOURCE` 指定容器内的其他发行目录。将文件放到该目录或挂载为只读。自备发行文件时，将对应版本的 Windows EXE 和 macOS DMG 放在同一目录。
 

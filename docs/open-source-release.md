@@ -42,11 +42,11 @@ Web、Control 和多台 Worker 的发行操作见[多机部署包的 GitHub 发�
 
 Windows EXE 和 macOS DMG 各一份，均放在 `mosswork-client-updates-<tag>.tar.gz`。首次安装直接下载文件名带部署地址的 EXE 或 DMG，自动更新通过 ZIP 分发。
 
-客户端与服务端镜像并行构建。正式版本的 macOS 应用和 DMG 使用 Developer ID 签名，并通过 Apple 公证、票据装订及 Gatekeeper 验证。GitHub Release 汇总公开源码、组件 wheel、部署脚本、镜像、客户端和构建记录，并生成 SHA-256 清单。同批产物也发布到腾讯 COS。PR 检查可手动运行。离线部署需要安装脚本、校验清单、部署包、Linux amd64 镜像包和客户端归档。
+客户端与服务端镜像并行构建。正式版本的 macOS 应用和 DMG 使用 Developer ID 签名，并通过 Apple 公证、票据装订及 Gatekeeper 验证。GitHub Release 汇总公开源码、组件 wheel、部署脚本、镜像、客户端和构建记录，并生成 SHA-256 清单。PR 检查可手动运行。离线部署需要安装脚本、校验清单、部署包、Linux amd64 镜像包和客户端归档。
 
 原生自动更新使用同次构建的完整 Mac 应用 ZIP 和内嵌运行时的 Windows 程序，文件名以 `-update.zip` 和 `-update.exe` 结尾。`tools/desktop_update_manifest.py` 在写入 SHA-256 清单前根据实际文件生成 `desktop-update.json`。发布器和客户端共用 `desktop/src/internal/desktopupdate/targets.json`。
 
-自动发布和手动 COS 镜像使用同一个串行发布组，先发布版本目录和安装包别名，再更新 `latest/desktop-update.json`。预发布仅上传到版本目录，旧版本镜像也不能回退较新的稳定清单。服务端从 COS 获取清单并通过 `/api/update/desktop/` 提供完整更新包。
+新版本的安装包、离线部署包和更新产物由 GitHub Release 分发。企业 Compose 通过 `/api/update/desktop/` 分发部署时提供的同版客户端。原 COS 更新源只提供此前已发布的客户端。
 
 部署命令和数据目录见[镜像一键部署](../docker/enterprise/INSTALL.md)。服务端 CLI 使用 `moss-server`；底层 Python 包和配置变量继续使用 `mosswork` / `MOSSWORK_`。
 

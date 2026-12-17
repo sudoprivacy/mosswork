@@ -152,7 +152,6 @@ def test_export_preserves_project_ci_and_archives_unknown_workflows(tmp_path: Pa
         "mosswork-identity-ci.yml",
         "mosswork-release.yml",
         "mosswork-desktop-update.yml",
-        "mosswork-cos-publish.yml",
         "mosswork-browser-ci.yml",
         "mosswork-stack-input.yml",
         "auto-tag.yml",
@@ -167,11 +166,9 @@ def test_export_preserves_project_ci_and_archives_unknown_workflows(tmp_path: Pa
         "mosswork-release.yml",
         "mosswork-desktop-update.yml",
         "mosswork-browser-ci.yml",
-        "mosswork-cos-publish.yml",
         "mosswork-stack-input.yml",
     ):
         assert (target / ".github/workflows" / name).is_file()
-    assert (target / ".github/workflows/mosswork-cos-publish.yml").is_file()
     assert not (target / ".github/workflows/auto-tag.yml").exists()
     assert (target / ".github/upstream-workflows/auto-tag.yml.disabled").is_file()
     assert checker.check(target) == []

@@ -154,7 +154,7 @@ The table lists both Compose inputs and in-container process configuration. The 
 | `MOSSWORK_DEFAULT_TIMEZONE` | May be overridden; defaults to Asia/Shanghai; user dates and scheduled tasks follow the server setting |
 | `MOSSWORK_COMPANY_URL` | Employee-facing server origin provisioned during desktop installation, e.g. `https://ai.example.com/`. An empty value keeps the existing client default. Recreate the server container to apply a changed value to subsequent downloads. |
 | `MOSSWORK_ENTERPRISE_RELEASE_SOURCE` | May be overridden; enterprise client installer directory, defaulting to `MOSSWORK_HOME/desktop-clients` in the container; it should contain the Windows `.exe` and macOS `.dmg` for the running server version |
-| `MOSSWORK_DESKTOP_UPDATE_SOURCE` | Enterprise Compose defaults to `local` and reads matching update files from the installer directory. Set `cos` to use the official stable feed. |
+| `MOSSWORK_DESKTOP_UPDATE_SOURCE` | Enterprise Compose defaults to `local` and reads matching update files from the installer directory. Set `cos` to read previously published clients from COS. |
 
 When migrating an existing deployment, first map the existing environment variables, databases and keys to this table; keep the existing data and keys and follow the upgrade section below. Do not run `prepare.sh`.
 

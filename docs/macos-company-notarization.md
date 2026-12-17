@@ -6,7 +6,8 @@ To build signed clients for a reviewed branch commit, select the branch in
 **Actions → mosswork release → Run workflow**. Enable `qualify_clients_only`
 for client artifacts only, or leave the defaults for a branch offline installer.
 Every CI build of a DMG signs and notarizes both the app and disk image.
-Download the DMG and update ZIP from the run's `client-darwin-arm64` artifact.
+With `qualify_clients_only`, download the DMG and update ZIP from `client-darwin-arm64`.
+On other runs, download the DMG from `client-installers-darwin-arm64` and the update ZIP from `client-updates-darwin-arm64`.
 
 For builds that include the optional Stack bootstrap, the macOS job consumes
 an ARM64 Stack bootstrap package. The archive holds the bundle with `native-bundle.json` and
