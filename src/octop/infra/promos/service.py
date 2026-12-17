@@ -21,6 +21,7 @@ from octop.infra.auth.sms_delivery import load_sms_verification
 from octop.infra.credits.billing import for_update, format_cny, grant_credit, lookup_exact_pricing
 from octop.infra.db.pool import DatabasePool
 from octop.infra.db.repos._base import now_ts
+from octop.infra.db.repos.credit_usage import is_external_event_user
 from octop.infra.db.repos.promo_agent_jobs import PromoAgentJobRepo
 from octop.infra.db.repos.settings import SettingsRepo
 from octop.infra.db.repos.user_roles import UserRoleRepo, UserRoleRow
@@ -34,6 +35,11 @@ _QR_ALPHABET = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
 _CODE_ALPHABET = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"
 EXTERNAL_EVENT_ROLE = "external_event_user"
 logger = logging.getLogger(__name__)
+
+
+def _require_event_account(conn: Any, user_id: int) -> None:
+    if not is_external_event_user(conn, user_id):
+        raise MossworkError(ErrorCode.FORBIDDEN, "event account required", status=403)
 
 
 def allow_direct_code_redeem() -> bool:
@@ -155,6 +161,11 @@ class PromoService:
                 ),
             ).fetchone()
             assert row is not None
+            if body.get("default_daily_cap_micro_cny") is not None:
+                conn.execute(
+                    "UPDATE promo_campaigns SET default_daily_cap_micro_cny=? WHERE id=?",
+                    (body["default_daily_cap_micro_cny"], row["id"]),
+                )
             _audit(conn, ts, str(actor_id), "promo.campaign.create", slug, {"id": int(row["id"])})
         return self.campaign_detail(int(row["id"]), now=ts)
 
@@ -179,6 +190,7 @@ class PromoService:
             "starts_at": "starts_at",
             "ends_at": "ends_at",
             "grant_role_id": "grant_role_id",
+            "default_daily_cap_micro_cny": "default_daily_cap_micro_cny",
         }
         for key, column in mapping.items():
             if key in body:
@@ -517,6 +529,7 @@ class PromoService:
     ) -> dict[str, Any]:
         ts = now if now is not None else now_ts()
         with self._db.transaction() as conn:
+            _require_event_account(conn, user_id)
             campaign, voucher = self._lock_card(conn, "voucher_code", voucher_code.strip().upper())
             status = _voucher_status(voucher["status"], campaign, ts)
             self._reject_dead(status)
@@ -661,6 +674,7 @@ class PromoService:
                 raise MossworkError(ErrorCode.VOUCHER_ALREADY_CLAIMED, "voucher already claimed")
             user_id = int(voucher["claimed_by_user_id"])
             is_new = False
+            _require_event_account(conn, user_id)
             user = conn.execute("SELECT disabled FROM users WHERE id = ?", (user_id,)).fetchone()
             if user["disabled"]:
                 raise MossworkError(ErrorCode.USER_DISABLED, "user disabled")
@@ -757,6 +771,12 @@ class PromoService:
             voucher_id=voucher_id,
             meta={"voucher_id": voucher_id},
         )
+        cap = campaign["default_daily_cap_micro_cny"]
+        if cap is not None:
+            conn.execute(
+                "UPDATE credit_accounts SET daily_cap_micro_cny=? WHERE user_id=? AND daily_cap_micro_cny IS NULL",
+                (cap, user_id),
+            )
         if int(campaign["require_credit_billing"]):
             _upsert_policy(conn, user_id, "credit_billing", "1", now)
         refs = json.loads(campaign["grant_model_refs_json"] or "[]")
@@ -781,6 +801,7 @@ class PromoService:
         if existing is not None:
             if existing["disabled"]:
                 raise MossworkError(ErrorCode.USER_DISABLED, "user disabled")
+            _require_event_account(conn, int(existing["id"]))
             return int(existing["id"]), False
         template = self._grant_role(conn, role)
         username = f"u_{phone}"
@@ -1000,6 +1021,7 @@ def _campaign_json(row: Any) -> dict[str, Any]:
         "max_claims_per_user": int(row["max_claims_per_user"]),
         "auto_redeem_on_claim": bool(row["auto_redeem_on_claim"]),
         "require_credit_billing": bool(row["require_credit_billing"]),
+        "default_daily_cap_micro_cny": row["default_daily_cap_micro_cny"],
         "status": str(row["status"]),
         "starts_at": row["starts_at"],
         "ends_at": row["ends_at"],

@@ -312,14 +312,39 @@ def record_turn_usage(
     calls: list[dict[str, Any]] | None = None,
     usage: dict[str, Any] | None = None,
     source: str = "chat",
+    turn_key: str | None = None,
 ) -> None:
     """Persist every reported call together before settling their frozen prices."""
     if calls is None:
         calls = [usage] if usage else []
     if not calls:
         return
+    db = getattr(usage_repo, "_db", None)
+    held_calls = []
+    if turn_key and db is not None:
+        with db.connect() as conn:
+            held_calls = conn.execute(
+                """SELECT h.id,h.usage_log_id,u.gateway_call_id FROM credit_holds h
+                                LEFT JOIN usage_log u ON h.usage_log_id=u.id
+                                WHERE h.turn_key=? AND h.user_id=? AND h.kind='model' AND h.status IN ('settled','settlement_failed')
+                                ORDER BY h.id""",
+                (turn_key, user_id),
+            ).fetchall()
     rows = []
+    linked = {h["gateway_call_id"] for h in held_calls if h["gateway_call_id"]}
+    unmatched = len(held_calls) - len(
+        linked.intersection(call.get("gateway_call_id") for call in calls)
+    )
+    unidentified = sum(not h["gateway_call_id"] for h in held_calls)
     for call in calls:
+        call_id = call.get("gateway_call_id")
+        if call_id and call_id in linked:
+            continue
+        if unmatched and (not call_id or unidentified):
+            unmatched -= 1
+            if unidentified:
+                unidentified -= 1
+            continue
         counts = normalize_usage(call)
         counts.pop("total_tokens")
         row = dict(
@@ -333,6 +358,8 @@ def record_turn_usage(
         if call.get("gateway_call_id"):
             row["gateway_call_id"] = call["gateway_call_id"]
         rows.append(row)
+    if not rows:
+        return
     ids = [usage_repo.record(**rows[0])] if len(rows) == 1 else usage_repo.record_many(rows)
     db = getattr(usage_repo, "_db", None)
     if db is None:

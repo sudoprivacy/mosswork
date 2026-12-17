@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
+import json
+import logging
 from typing import Any
 
 from langchain.agents.middleware import AgentMiddleware
 from langgraph.config import get_config
 from moss_harness.middleware.runtime import runtime_config
 
+from octop.infra.credits.holds import mark_settlement_failed, settle_hold
 from octop.infra.credits.runtime_billing import billed_stream
-from octop.infra.gateway.process.usage_record import record_model_response
+from octop.infra.gateway.process.usage_record import _message_usage
 from octop.infra.users.resource_policy import (
     assert_credit_precheck_available,
     assert_token_quota_available,
@@ -29,6 +32,54 @@ def _request_model_ref(request: Any, configured: object) -> str | None:
     if isinstance(raw, str) and raw.strip():
         return raw.strip()
     return None
+
+
+def _chunk_text(value: Any) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, str):
+        return value
+    content = getattr(value, "content", None)
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts: list[str] = []
+        for part in content:
+            if isinstance(part, str):
+                parts.append(part)
+            elif isinstance(part, dict):
+                parts.append(str(part.get("text") or ""))
+        return "".join(parts)
+    return str(value)
+
+
+def _estimate_request_tokens(request: Any) -> tuple[int, int]:
+    """Rough prompt size and the caller's max output, used only to size a hold."""
+    messages = getattr(request, "messages", None) or []
+    chunks: list[str] = [_chunk_text(message) for message in messages]
+    system = getattr(request, "system_message", None)
+    if system is None:
+        system = getattr(request, "system_prompt", None)
+    chunks.append(_chunk_text(system))
+    tools = getattr(request, "tools", None) or []
+    for tool in tools:
+        schema = getattr(tool, "args_schema", None)
+        if schema is None:
+            schema = tool
+        try:
+            chunks.append(json.dumps(schema, default=str, ensure_ascii=False))
+        except TypeError:
+            chunks.append(str(schema))
+    prompt_tokens = max(1, len("".join(chunks)) // 4)
+    settings = getattr(request, "model_settings", None) or {}
+    if not isinstance(settings, dict):
+        settings = {}
+    raw_output = settings.get("max_tokens") or settings.get("max_completion_tokens") or 1024
+    try:
+        max_output = max(1, int(raw_output))
+    except (TypeError, ValueError):
+        max_output = 1024
+    return prompt_tokens, max_output
 
 
 def configurable_user_id() -> int | None:
@@ -71,26 +122,68 @@ class TokenQuotaMiddleware(AgentMiddleware[Any, Any]):
         configurable = runtime_config(request).get("configurable") or {}
         user_id = configurable_user_id()
         db = getattr(self._policies, "_db", None)
-        if user_id is not None and db is not None:
-            await offload(assert_token_quota_available, self._policies, self._usage, user_id)
-            model_ref = _request_model_ref(request, configurable.get("model"))
-            async with billed_stream(db, user_id, model_ref) as billable:
-                response = await handler(request)
-                agent = configurable.get("agent_id")
-                thread = configurable.get("thread_id")
-                if billable and model_ref and agent and thread:
+        model_ref = _request_model_ref(request, configurable.get("model"))
+        turn_key = configurable.get("turn_key")
+        prompt_tokens, max_output_tokens = _estimate_request_tokens(request)
+        if user_id is None or db is None:
+            return await handler(request)
+        await offload(assert_token_quota_available, self._policies, self._usage, user_id)
+        async with billed_stream(
+            db,
+            user_id,
+            model_ref,
+            prompt_tokens=prompt_tokens,
+            max_output_tokens=max_output_tokens,
+            turn_key=turn_key,
+        ) as hold_id:
+            response = await handler(request)
+            if hold_id is None:
+                return response
+            messages = getattr(response, "result", None)
+            message = messages[-1] if isinstance(messages, list) and messages else response
+            sample = _message_usage(message)
+            if not sample:
+                if response is not None:
                     await offload(
-                        record_model_response,
-                        self._usage,
-                        messages=response.result,
-                        model_ref=model_ref,
-                        agent_id=str(agent),
-                        user_id=user_id,
-                        thread_id=str(thread),
-                        source=configurable.get("mosswork_usage_source", "chat"),
+                        mark_settlement_failed,
+                        db,
+                        hold_id,
+                        usage={},
+                        error="model usage metadata missing",
                     )
                 return response
-        return await handler(request)
+            call_id, counts = sample
+            usage_id = None
+            try:
+                agent = configurable.get("agent_id")
+                thread = configurable.get("thread_id")
+                if agent and thread:
+                    usage_id = await offload(
+                        self._usage.record,
+                        agent_id=str(agent),
+                        thread_id=str(thread),
+                        user_id=user_id,
+                        model=model_ref or counts["model"],
+                        gateway_call_id=call_id or None,
+                        source=configurable.get("mosswork_usage_source", "chat"),
+                        credit_hold_id=hold_id,
+                        **{
+                            key: counts[key]
+                            for key in (
+                                "input_tokens",
+                                "uncached_input_tokens",
+                                "cache_read_tokens",
+                                "cache_write_tokens",
+                                "output_tokens",
+                                "reasoning_tokens",
+                            )
+                        },
+                    )
+                await offload(settle_hold, db, hold_id, counts, usage_id)
+            except Exception as exc:
+                await offload(mark_settlement_failed, db, hold_id, usage=counts, error=str(exc))
+                logging.getLogger(__name__).exception("deferred model settlement hold=%s", hold_id)
+            return response
 
 
 __all__ = ["TokenQuotaMiddleware", "configurable_user_id"]

@@ -26,6 +26,7 @@ from octop.infra.auth.turnstile import public_turnstile
 from octop.infra.credits.billing import cny_to_micro, settle_usage
 from octop.infra.credits.reconcile import (
     build_reconciliation_xlsx,
+    reconciliation_campaigns,
     reconciliation_download_name,
     reconciliation_overview,
 )
@@ -38,6 +39,19 @@ logger = logging.getLogger(__name__)
 
 _hits: dict[str, list[float]] = {}
 _hits_lock = threading.Lock()
+_MAX_HIT_KEYS = 4096
+
+
+def _prune_hits(store: dict[str, list[float]], now: float, window: float) -> None:
+    stale = [key for key, stamps in store.items() if not stamps or now - stamps[-1] >= window]
+    for key in stale:
+        store.pop(key, None)
+    overflow = len(store) - _MAX_HIT_KEYS
+    if overflow <= 0:
+        return
+    oldest = sorted(store, key=lambda key: store[key][-1] if store[key] else 0)
+    for key in oldest[:overflow]:
+        store.pop(key, None)
 
 
 def _no_referrer(response: Response) -> None:
@@ -55,6 +69,7 @@ def _burst(ip: str) -> None:
         return
     now = time.time()
     with _hits_lock:
+        _prune_hits(_hits, now, 60)
         recent = [stamp for stamp in _hits.get(ip, []) if now - stamp < 60]
         if len(recent) >= limit:
             raise MossworkError(ErrorCode.SMS_RATE_LIMITED, "too many requests", status=429)
@@ -71,6 +86,7 @@ class ClaimBody(BaseModel):
 
 
 class CampaignBody(BaseModel):
+    default_daily_cap_micro_cny: int | None = Field(None, ge=0, le=2**63 - 1)
     slug: str = Field(min_length=1, max_length=80)
     name: str = Field(min_length=1, max_length=120)
     subtitle: str | None = None
@@ -97,6 +113,7 @@ class CampaignBody(BaseModel):
 
 
 class CampaignPatch(BaseModel):
+    default_daily_cap_micro_cny: int | None = Field(None, ge=0, le=2**63 - 1)
     name: str | None = None
     subtitle: str | None = None
     status: Literal["draft", "active", "paused", "ended"] | None = None
@@ -329,15 +346,19 @@ async def list_vouchers(
     "/campaigns/{campaign_id}/reconciliation",
     summary="Campaign reconciliation snapshot",
 )
-async def campaign_reconciliation(
+def campaign_reconciliation(
     campaign_id: int,
     start: int | None = None,
     end: int | None = None,
-    _user: User = Depends(require_admin()),
+    user: User = Depends(require_permission("billing.finance")),
     server: Any = Depends(get_server),
 ) -> dict[str, Any]:
     return reconciliation_overview(
-        server.services.db, campaign_id=campaign_id, start=start, end=end
+        server.services.db,
+        campaign_id=campaign_id,
+        start=start,
+        end=end,
+        include_phone=user.role == "admin",
     )
 
 
@@ -431,25 +452,44 @@ def _export_day(server: Any) -> str:
     return datetime.now(zone).strftime("%Y%m%d")
 
 
+class ReconciliationCampaign(BaseModel):
+    id: int
+    name: str
+    slug: str
+
+
+@admin_router.get("/reconciliation/campaigns", summary="List campaign filters for reconciliation")
+def list_reconciliation_campaigns(
+    _user: User = Depends(require_permission("billing.finance")),
+    server: Any = Depends(get_server),
+) -> dict[str, list[ReconciliationCampaign]]:
+    items = reconciliation_campaigns(server.services.db)
+    return {"items": [ReconciliationCampaign.model_validate(item) for item in items]}
+
+
 @admin_router.get("/reconciliation", summary="Campaign reconciliation snapshot")
-async def reconciliation_snapshot(
+def reconciliation_snapshot(
     campaign_id: int | None = None,
     start: int | None = None,
     end: int | None = None,
-    _user: User = Depends(require_admin()),
+    user: User = Depends(require_permission("billing.finance")),
     server: Any = Depends(get_server),
 ) -> dict[str, Any]:
     return reconciliation_overview(
-        server.services.db, campaign_id=campaign_id, start=start, end=end
+        server.services.db,
+        campaign_id=campaign_id,
+        start=start,
+        end=end,
+        include_phone=user.role == "admin",
     )
 
 
 @admin_router.get("/reconciliation/export.xlsx", summary="Export campaign reconciliation")
-async def export_reconciliation(
+def export_reconciliation(
     campaign_id: int | None = None,
     start: int | None = None,
     end: int | None = None,
-    _user: User = Depends(require_admin()),
+    _user: User = Depends(require_permission("billing.finance")),
     server: Any = Depends(get_server),
 ) -> RawResponse:
     filename = reconciliation_download_name(server.services.db, campaign_id, _export_day(server))

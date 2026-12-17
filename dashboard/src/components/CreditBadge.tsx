@@ -1,14 +1,19 @@
+import { Link } from "react-router-dom";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Alert, Button, Drawer, Input, Modal, Table, Tag } from "antd";
 import { useLocation } from "react-router-dom";
 import { useCurrentUser } from "../hooks/useCurrentUser";
+import { isExternalEventUser } from "../utils/permissions";
 import { Wallet } from "lucide-react";
 import { request } from "../api/request";
 import { apiErrorMessage } from "../utils/apiError";
 import { message } from "../utils/antdMessage";
 import { useServerTimezone } from "../hooks/useServerTimezone";
-import { CREDITS_CHANGED_EVENT } from "../utils/creditEvents";
+import {
+  CREDIT_REQUIRED_EVENT,
+  CREDITS_CHANGED_EVENT,
+} from "../utils/creditEvents";
 import { formatServerDateTime } from "../utils/formatMessageTime";
 import styles from "./CreditBadge.module.less";
 
@@ -20,6 +25,11 @@ type Grant = {
 
 type Summary = {
   billing_enabled: boolean;
+  debt_micro_cny?: number;
+  reserved_micro_cny?: number;
+  account_status?: string;
+  low_balance_alert?: boolean;
+  buckets?: { bucket: string; remaining_cny: string; expires_label?: string }[];
   available_cny: string;
   available_micro_cny: number;
   pending_vouchers: {
@@ -57,7 +67,9 @@ function kindColor(kind: string): string {
 
 export default function CreditBadge() {
   const user = useCurrentUser();
-  return user ? <WalletBadge key={user.id} userId={user.id} /> : null;
+  return user && isExternalEventUser(user) ? (
+    <WalletBadge key={user.id} userId={user.id} />
+  ) : null;
 }
 
 function WalletBadge({ userId }: { userId: number }) {
@@ -157,7 +169,37 @@ function WalletBadge({ userId }: { userId: number }) {
     }
   }
 
+  const [insufficient, setInsufficient] = useState<{
+    required_micro_cny?: number;
+    minimum_micro_cny?: number;
+  } | null>(null);
+  useEffect(() => {
+    const handle = (e: Event) =>
+      setInsufficient((e as CustomEvent).detail || {});
+    window.addEventListener(CREDIT_REQUIRED_EVENT, handle);
+    return () => window.removeEventListener(CREDIT_REQUIRED_EVENT, handle);
+  }, []);
   if (!summary || !active) return null;
+  const required =
+    insufficient?.required_micro_cny ?? insufficient?.minimum_micro_cny;
+  const breakdown = [
+    ...(summary.buckets || []).map(
+      (b) =>
+        t("walletBuckets." + b.bucket) +
+        " ¥" +
+        b.remaining_cny +
+        " " +
+        (b.expires_label || ""),
+    ),
+    t("billingOps.reserved") +
+      " ¥" +
+      ((summary.reserved_micro_cny || 0) / 1e6).toFixed(2),
+    t("billingOps.debt") +
+      " ¥" +
+      ((summary.debt_micro_cny || 0) / 1e6).toFixed(2),
+  ];
+  if (summary.account_status === "frozen")
+    breakdown.unshift(t("walletUi.frozen"));
 
   const soon = summary.active_grants.find(
     (grant) =>
@@ -169,7 +211,7 @@ function WalletBadge({ userId }: { userId: number }) {
     if (kind === "consume") return t("credits.kindConsume");
     if (kind === "adjust") return t("credits.kindAdjust");
     if (kind === "expire") return t("credits.kindExpire");
-    return kind;
+    return t("walletUi.kind." + kind, { defaultValue: kind });
   };
 
   return (
@@ -177,6 +219,12 @@ function WalletBadge({ userId }: { userId: number }) {
       <button
         type="button"
         className={styles.badge}
+        title={breakdown.join("\n")}
+        style={
+          summary.low_balance_alert
+            ? { color: "var(--fn-color-warning,#b36308)" }
+            : undefined
+        }
         aria-label={t("credits.badgeLabel", { amount: summary.available_cny })}
         onClick={() => {
           setOpen(true);
@@ -186,6 +234,24 @@ function WalletBadge({ userId }: { userId: number }) {
         <Wallet size={15} />
         <span className={styles.amount}>¥{summary.available_cny}</span>
       </button>
+      <Modal
+        open={!!insufficient}
+        title={t("opsUI.quota")}
+        footer={null}
+        onCancel={() => setInsufficient(null)}
+      >
+        <p>
+          {t("billingOps.available")} ¥{summary.available_cny}
+        </p>
+        {required != null && (
+          <p>
+            {t("opsUI.need")} ¥{(required / 1e6).toFixed(6)}
+          </p>
+        )}
+        <Link to="/wallet" onClick={() => setInsufficient(null)}>
+          {t("opsUI.goto")}
+        </Link>
+      </Modal>
       <Modal
         open={Boolean(pending)}
         centered
@@ -210,6 +276,7 @@ function WalletBadge({ userId }: { userId: number }) {
             <span className={styles.balanceUnit}>¥</span>
             {summary.available_cny}
           </p>
+          <Link to="/wallet">{t("credits.openWallet", "钱包")}</Link>
           {summary.available_micro_cny <= 0 ? (
             <Alert
               type="warning"

@@ -1,0 +1,298 @@
+from __future__ import annotations
+
+import base64
+import json
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import httpx
+import pytest
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import padding, rsa
+from fastapi import FastAPI, Request
+from fastapi.testclient import TestClient
+from tests.unit.credits.test_pr2_operations import ops_db as ops_db
+
+from octop.api.app import _install_exception_handlers
+from octop.api.deps import current_user, get_server
+from octop.api.routers import billing_admin, event_credits, payments_webhook
+from octop.config import MossworkConfig, load_config
+from octop.infra.credits.recharge import RechargeService
+from octop.infra.db.repos.secrets import SecretRepo
+from octop.infra.db.repos.users import UserRepo
+from octop.infra.errors import MossworkError
+from octop.infra.payments.fuiou import CONFIG_KEY, METHODS
+from octop.infra.users.identity import User
+
+
+class Gateway:
+    """Independent encrypted HTTP peer. No request leaves the test process."""
+
+    def __init__(self) -> None:
+        self.bank = rsa.generate_private_key(public_exponent=65537, key_size=1024)
+        self.customer = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        self.paid = False
+        self.refunded = False
+        self.closed = False
+        self.order: dict[str, str] = {}
+        self.refund: dict[str, str] = {}
+        self.paths: list[str] = []
+        self.timeout = 10.0
+        self.pay_host = "hlwnets-test.fuioupay.com"
+        self.refund_host = "refund-transfer-test.fuioupay.com"
+
+    def config(self) -> dict[str, str]:
+        return {
+            "merchant_code": "QA001",
+            "environment": "sandbox",
+            "public_base": "https://wallet.invalid",
+            "private_key": self.customer.private_bytes(
+                serialization.Encoding.PEM,
+                serialization.PrivateFormat.PKCS8,
+                serialization.NoEncryption(),
+            ).decode(),
+            "fuiou_public_key": base64.b64encode(
+                self.bank.public_key().public_bytes(
+                    serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo
+                )
+            ).decode(),
+        }
+
+    def envelope(self, value: dict[str, str]) -> dict[str, str]:
+        raw = json.dumps(value, ensure_ascii=False).encode("gbk")
+        public = self.customer.public_key()
+        size = public.key_size // 8 - 11
+        cipher = b"".join(
+            public.encrypt(raw[i : i + size], padding.PKCS1v15()) for i in range(0, len(raw), size)
+        )
+        return {
+            "resp_code": "0000",
+            "mchnt_cd": "QA001",
+            "message": base64.b64encode(cipher).decode(),
+        }
+
+    def handle(self, request: httpx.Request) -> httpx.Response:
+        assert request.extensions["timeout"]["read"] == self.timeout
+        outer = json.loads(request.content)
+        assert outer["mchnt_cd"] == "QA001"
+        cipher = base64.b64decode(outer["message"])
+        size = self.bank.key_size // 8
+        raw = b"".join(
+            self.bank.decrypt(cipher[i : i + size], padding.PKCS1v15())
+            for i in range(0, len(cipher), size)
+        )
+        fields = json.loads(raw.decode("gbk"))
+        assert fields["mchnt_cd"] == "QA001"
+        path = request.url.path
+        self.paths.append(path)
+        if path == "/aggpos/order.fuiou":
+            assert request.url.host == self.pay_host
+            assert fields["order_pay_type"] in ("WECHAT", "ALIPAY")
+            assert fields["order_amt"] == "1234" and fields["ver"] == "1.0.0"
+            assert fields[
+                "back_notify_url"
+            ] == "https://wallet.invalid/api/payments/webhooks/fuiou_" + (
+                "wechat" if fields["order_pay_type"] == "WECHAT" else "alipay"
+            )
+            assert (
+                fields["goods_name"] == "mosswork 钱包充值"
+                and fields["appid"] == fields["openid"] == ""
+            )
+            assert len(cipher) > size
+            self.order = fields
+            result = {**fields, "order_info": "https://checkout.invalid/扫码"}
+        elif path == "/aggpos/orderQuery.fuiou":
+            assert request.url.host == self.pay_host
+            assert fields["ver"] == "1.0.1"
+            assert (
+                fields["order_id"] == self.order["order_id"]
+                and fields["order_date"] == self.order["order_date"]
+            )
+            result = {**self.order, "order_st": "1" if self.paid else "2" if self.closed else "0"}
+        else:
+            assert request.url.host == self.refund_host
+            if path == "/refund_transfer/aggposRefund.fuiou":
+                assert (
+                    fields["pay_order_id"] == self.order["order_id"]
+                    and fields["pay_order_date"] == self.order["order_date"]
+                )
+                assert fields["refund_amt"] == "234" and fields["ver"] == "1.0.0"
+                self.refund = fields
+            else:
+                assert path == "/refund_transfer/aggposRefundQuery.fuiou"
+                assert (
+                    fields["refund_order_date"] == self.refund["refund_order_date"]
+                    and fields["refund_order_id"] == self.refund["refund_order_id"]
+                )
+            result = {**self.refund, "refund_st": "5" if self.refunded else "0"}
+        return httpx.Response(200, json=self.envelope(result))
+
+
+@pytest.mark.parametrize("method", list(METHODS))
+@pytest.mark.parametrize("source", ["secret_repo", "config_file"])
+def test_fuiou_wallet_http_flow(
+    ops_db: Any, method: str, source: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db, admin, reviewer = ops_db
+    uid = UserRepo(db).create(username="payer", role="external_event_user")
+    gateway = Gateway()
+    monkeypatch.setattr(
+        httpx.HTTPTransport, "handle_request", lambda _self, request: gateway.handle(request)
+    )
+    monkeypatch.setenv("MOSSWORK_PAYMENT_MOCK", "1")
+    repo = SecretRepo(db)
+    server = SimpleNamespace(
+        services=SimpleNamespace(secret_repo=repo, db=db, config=MossworkConfig())
+    )
+    app = FastAPI()
+    app.include_router(event_credits.router, prefix="/api/credits")
+    app.include_router(billing_admin.router, prefix="/api/admin")
+    app.include_router(payments_webhook.router, prefix="/api/payments")
+    _install_exception_handlers(app)
+    app.dependency_overrides[get_server] = lambda: server
+    actor = User(admin, "operator", "admin", None)
+
+    def logged_in(request: Request) -> User:
+        if request.url.path.startswith("/api/credits/"):
+            return User(uid, "payer", "external_event_user", None)
+        return actor
+
+    app.dependency_overrides[current_user] = logged_in
+    with TestClient(app) as c:
+        options = c.get("/api/credits/recharge-options").json()
+        assert (
+            options["providers"] == ["fuiou_wechat", "fuiou_alipay"] and not options["configured"]
+        )
+        svc = RechargeService(db, repo)
+        for old in (
+            "mock",
+            "mock:wechat_native",
+            "wechat_h5",
+            "alipay_page",
+            "airwallex",
+            "stripe",
+        ):
+            payload = {"amount_cny": "12.34", "provider": old, "idempotency_key": old}
+            assert c.post("/api/credits/recharge-orders", json=payload).status_code == 422
+            with pytest.raises(MossworkError):
+                svc.create_online(
+                    user_id=uid, amount_micro=12340000, provider=old, idempotency_key=old
+                )
+        checkout = "/api/credits/recharge-orders"
+        body = {"provider": method, "amount_cny": "12.34", "idempotency_key": "unconfigured"}
+        assert c.post(checkout, json=body).status_code == 503
+        for invalid in ("-1", "0", "0.0000001", "NaN", "1e10000"):
+            assert c.post(checkout, json={**body, "amount_cny": invalid}).status_code == 422
+        cfg = gateway.config()
+        put = "/api/admin/payments/channels/fuiou"
+        assert c.put(put, json={"settings": {**cfg, "private_key": "invalid"}}).status_code == 422
+        assert repo.get(CONFIG_KEY) is None
+        if source == "config_file":
+            (tmp_path / "merchant.pem").write_text(cfg.pop("private_key"), encoding="utf-8")
+            (tmp_path / "gateway.key").write_text(cfg.pop("fuiou_public_key"), encoding="utf-8")
+            gateway.timeout = 4.5
+            gateway.pay_host = "payments.invalid"
+            gateway.refund_host = "refunds.invalid"
+            cfg.update(
+                private_key_file="merchant.pem",
+                fuiou_public_key_file=str(tmp_path / "gateway.key"),
+                environment="production",
+                prod_api_url="https://payments.invalid/",
+                prod_refund_url="https://refunds.invalid",
+            )
+            config_path = tmp_path / "config.json"
+            config_path.write_text(
+                json.dumps(
+                    {
+                        "fuiou": {**cfg, "timeout_ms": 4500},
+                        "recharge": {"min_amount_cny": "12.34", "order_expire_minutes": 30},
+                    }
+                ),
+                encoding="utf-8",
+            )
+            server.services.config = load_config(config_path)
+            assert c.put(put, json={"settings": gateway.config()}).status_code == 409
+            assert repo.get(CONFIG_KEY) is None
+            assert c.post(checkout, json={**body, "amount_cny": "12.33"}).status_code == 429
+            assert not gateway.paths
+        else:
+            assert c.put(put, json={"settings": cfg}).status_code == 200
+        assert c.get("/api/credits/recharge-options").json()["configured"]
+        assert c.get("/api/admin/payments/channels").json()["items"] == [
+            {"method": m, "configured": True} for m in METHODS
+        ]
+        payload = {"amount_cny": "12.34", "provider": method, "idempotency_key": "first"}
+        r = c.post("/api/credits/recharge-orders", json=payload)
+        assert r.status_code == 200, r.text
+        order = r.json()
+        assert order["expire_at"] - order["created_at"] == (
+            1800 if source == "config_file" else 900
+        )
+        no = order["order_no"]
+        assert order["payment"]["code_url"].endswith("/扫码")
+        assert c.post("/api/credits/recharge-orders", json=payload).json() == order
+        assert gateway.paths.count("/aggpos/order.fuiou") == 1
+        assert c.post("/api/credits/recharge-orders/" + no + "/mock-pay").status_code == 409
+        callback = "/api/payments/webhooks/" + method
+        msg = {
+            "order_id": no,
+            "order_date": gateway.order["order_date"],
+            "order_amt": "1234",
+            "order_st": "1",
+        }
+        assert (
+            c.post(
+                callback, json={"resp_code": "0000", "mchnt_cd": "QA001", "message": "bad"}
+            ).status_code
+            == 400
+        )
+        assert (
+            c.post(callback, json={**gateway.envelope(msg), "mchnt_cd": "other"}).status_code == 400
+        )
+        assert c.post(callback, json=gateway.envelope({**msg, "order_amt": "1"})).status_code == 409
+        assert c.post(callback, json=gateway.envelope(msg)).status_code == 503
+        assert c.get("/api/credits/summary").json()["available_micro_cny"] == 0
+        gateway.paid = True
+        for _ in range(2):
+            r = c.post(callback, json=gateway.envelope(msg))
+            assert r.status_code == 200 and r.text == "success"
+        assert c.get("/api/credits/recharge-orders/" + no).json()["status"] == "credited"
+        assert c.get("/api/credits/summary").json()["available_micro_cny"] == 12_340_000
+        r = c.post(
+            f"/api/admin/recharge-orders/{no}/refunds",
+            json={
+                "amount_cny": "2.34",
+                "reason": "partial refund",
+                "idempotency_key": "refund",
+                "payout_method": "original",
+            },
+        )
+        refund_id = r.json()["id"]
+        actor = User(reviewer, "reviewer", "admin", None)
+        assert c.post(f"/api/admin/refunds/{refund_id}/approve").status_code == 200
+        pay = f"/api/admin/refunds/{refund_id}/pay-original"
+        assert c.post(pay).json()["status"] == "processing"
+        gateway.refunded = True
+        assert c.post(pay).json()["status"] == "paid"
+        assert c.post(pay).json()["status"] == "paid"
+        assert gateway.paths.count("/refund_transfer/aggposRefund.fuiou") == 1
+        actor = User(admin, "operator", "admin", None)
+        assert c.get("/api/credits/summary").json()["available_micro_cny"] == 10_000_000
+
+        gateway.paid = False
+        other = c.post(checkout, json={**payload, "idempotency_key": "failed"}).json()
+        gateway.closed = True
+        assert c.get(checkout + "/" + other["order_no"]).json()["status"] == "closed"
+        gateway.closed = False
+        recovered = c.post(checkout, json={**payload, "idempotency_key": "lost-notify"}).json()
+        gateway.paid = True
+        assert c.get(checkout + "/" + recovered["order_no"]).json()["status"] == "credited"
+        assert c.get("/api/credits/summary").json()["available_micro_cny"] == 22_340_000
+        if source == "config_file":
+            from octop.infra.payments.webhook import sweep_pending
+
+            pending = c.post(checkout, json={**payload, "idempotency_key": "sweep"}).json()
+            sweep_pending(db, secret_repo=repo, fuiou_config=server.services.config.fuiou)
+            assert svc.get_user_order(uid, pending["order_no"])["status"] == "credited"
+            assert repo.get(CONFIG_KEY) is None

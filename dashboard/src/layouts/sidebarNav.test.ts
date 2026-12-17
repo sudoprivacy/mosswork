@@ -64,13 +64,31 @@ describe("sidebarNav", () => {
     }
   });
 
-  it("covers every catalog key from the admin nav", () => {
+  it("reserves the personal wallet for event accounts", () => {
+    const keys = (role: string, promo_registered = false) =>
+      buildNavSections({
+        ...adminUser,
+        role,
+        promo_registered,
+        permissions: [],
+      }).flatMap((section) => section.items.map((item) => item.key));
+    expect(keys("user")).not.toContain("wallet");
+    expect(keys("external_event_user")).toContain("wallet");
+    expect(keys("custom", true)).toContain("wallet");
+    expect(keys("custom", true)).not.toContain("admin-pricing");
+  });
+
+  it("covers the administrative catalog without the personal wallet", () => {
     const keys = buildNavSections(adminUser, {
       mobileEnabled: true,
       desktopAvailable: true,
     }).flatMap((section) => section.items.map((item) => item.key));
     expect(new Set(keys)).toEqual(
-      new Set(SIDEBAR_NAV_KEYS.filter((key) => key !== "messages")),
+      new Set(
+        SIDEBAR_NAV_KEYS.filter(
+          (key) => key !== "messages" && key !== "wallet",
+        ),
+      ),
     );
     const grouped = buildNavSections(adminUser, { mobileEnabled: true }).filter(
       (section) => section.id,

@@ -172,6 +172,7 @@ class UsageRepo:
         ts: int | None = None,
         execution_id: str | None = None,
         gateway_call_id: str | None = None,
+        credit_hold_id: int | None = None,
     ) -> int:
         with self._db.transaction() as conn:
             return self._record(
@@ -191,6 +192,7 @@ class UsageRepo:
                 ts=ts,
                 execution_id=execution_id,
                 gateway_call_id=gateway_call_id,
+                credit_hold_id=credit_hold_id,
             )
 
     def record_many(self, rows: Sequence[dict[str, Any]]) -> list[int]:
@@ -217,6 +219,7 @@ class UsageRepo:
         ts: int | None = None,
         execution_id: str | None = None,
         gateway_call_id: str | None = None,
+        credit_hold_id: int | None = None,
     ) -> int:
         from octop.infra.utils.execution_context import execution_run_id
 
@@ -257,7 +260,14 @@ class UsageRepo:
             ).fetchone()
             return int(duplicate["id"])
         usage_id = int(inserted["id"])
-        if credit_billing_enabled(conn, user_id):
+        if credit_hold_id is not None:
+            updated = conn.execute(
+                "UPDATE credit_holds SET usage_log_id=? WHERE id=? AND user_id=? AND usage_log_id IS NULL",
+                (usage_id, credit_hold_id, user_id),
+            )
+            if updated.rowcount != 1:
+                raise ValueError("usage could not be associated with its billing hold")
+        elif credit_billing_enabled(conn, user_id):
             capture_usage_price(conn, usage_id, model, lookup_pricing(conn, model, timestamp))
         return usage_id
 

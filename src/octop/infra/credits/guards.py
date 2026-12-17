@@ -3,16 +3,21 @@
 from __future__ import annotations
 
 import os
+import uuid
 from typing import Any
 
 from octop.infra.agents.settings.tool_catalog import BUILTIN_TOOL_CATALOG
 from octop.infra.backend.isolation import HOST_TOOLS, host_mcp
 from octop.infra.credits.billing import (
     PLUGIN_PREFIX,
+    credit_billing_enabled,
     lookup_pricing,
+    plugin_unit_micro,
 )
+from octop.infra.credits.holds import place_hold, quote_model_hold
 from octop.infra.db.pool import DatabasePool
 from octop.infra.db.repos._base import now_ts
+from octop.infra.db.repos.credit_usage import is_external_event_user as is_external_event_user
 from octop.infra.errors import ErrorCode, MossworkError
 from octop.infra.utils.asyncio import offload
 
@@ -54,8 +59,8 @@ _PLUGIN_TOOLS = {
     "company_web_search": "web_search",
     "company_generate_image": "image",
     "company_generate_video": "video",
-    "company_synthesize_speech": "voice",
-    "company_transcribe_audio": "voice",
+    "company_synthesize_speech": "tts",
+    "company_transcribe_audio": "asr",
 }
 _COMPANY_TOOLS = frozenset(
     {
@@ -103,13 +108,6 @@ def chat_module_permissions(conn: Any, user_id: int) -> set[str]:
     return set(_CHAT_MODULES).intersection(parse_string_list(row["permissions"]))
 
 
-def is_external_event_user(conn: Any, user_id: int) -> bool:
-    row = conn.execute(
-        "SELECT role, promo_registered FROM users WHERE id = ?", (user_id,)
-    ).fetchone()
-    return row is not None and (row["role"] == EXTERNAL_EVENT_ROLE or bool(row["promo_registered"]))
-
-
 def external_event_http_denied(
     role: str,
     path: str,
@@ -120,6 +118,8 @@ def external_event_http_denied(
 ) -> bool:
     if role != EXTERNAL_EVENT_ROLE and not promo_registered:
         return False
+    if path.rstrip("/") in {"/api/providers/resolved", "/api/providers/active-model"}:
+        return method.upper() not in {"GET", "HEAD"}
     parts = path.rstrip("/").split("/")
     module = parts[2] if len(parts) > 2 else ""
     resource = parts[4] if module == "agents" and len(parts) > 4 else ""
@@ -241,7 +241,7 @@ def assert_server_tools(db: DatabasePool, user_id: int, tools: Any) -> None:
 def plugin_is_open(conn: Any, plugin: str, now: int) -> bool:
     ref = plugin if plugin.startswith(PLUGIN_PREFIX) else f"{PLUGIN_PREFIX}{plugin}"
     pricing = lookup_pricing(conn, ref, now)
-    return pricing is not None and pricing.input_micro_cny_per_1m > 0
+    return pricing is not None and plugin_unit_micro(pricing) > 0
 
 
 def event_runtime_policy(
@@ -250,8 +250,8 @@ def event_runtime_policy(
     plugins = {
         "image_generation": "image",
         "video_generation": "video",
-        "speech_to_text": "voice",
-        "text_to_speech": "voice",
+        "speech_to_text": "asr",
+        "text_to_speech": "tts",
         "web_search": "web_search",
     }
     with db.connect() as conn:
@@ -297,9 +297,55 @@ def assert_runtime_capability(db: DatabasePool, user_id: int, capability: str) -
                 details={"reason": "server_tool_denied", "capability": capability},
             )
         return
-    if capability in {"web_search", "image", "video", "voice"}:
+    if capability in {"web_search", "image", "video", "voice", "asr", "tts"}:
         assert_plugin_allowed(db, user_id, capability)
 
 
 async def guard_company_capability(svc: Any, capability: str) -> None:
     await offload(assert_runtime_capability, svc.services.db, svc.owner, capability)
+
+
+def begin_billed_stream(
+    db: DatabasePool,
+    user_id: int,
+    model_ref: str | None,
+    turn_key: str | None = None,
+    *,
+    prompt_tokens: int = 0,
+    max_output_tokens: int = 0,
+    request_id: str | None = None,
+) -> int | None:
+    """Reserve one model call. Returns the hold id, or None when billing is off."""
+    with db.connect() as conn:
+        if not credit_billing_enabled(conn, user_id):
+            return None
+        pricing = (
+            lookup_pricing(conn, model_ref, now_ts())
+            if model_ref and not model_ref.startswith(PLUGIN_PREFIX)
+            else None
+        )
+    if pricing is None:
+        raise MossworkError(ErrorCode.MODEL_PRICING_MISSING, "model pricing missing")
+    from octop.infra.credits.billing import _cost_micro
+
+    amount = quote_model_hold(pricing, prompt_tokens, max_output_tokens)
+    estimated = _cost_micro(
+        pricing=pricing,
+        uncached_input_tokens=max(0, int(prompt_tokens * 1.1)),
+        cache_read_tokens=0,
+        cache_write_tokens=0,
+        output_tokens=max(0, max_output_tokens),
+    )
+    return place_hold(
+        db,
+        user_id=user_id,
+        request_id=request_id or uuid.uuid4().hex,
+        kind="model",
+        model_ref=model_ref or "unknown",
+        amount=amount,
+        turn_key=turn_key,
+        pricing_id=pricing.id,
+        pricing_snapshot=pricing.snapshot(),
+        estimated_cost=estimated,
+        max_slots=max_concurrent_streams(),
+    )

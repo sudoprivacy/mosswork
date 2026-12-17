@@ -96,7 +96,7 @@ def test_schema_defaults_and_user_delete_is_restricted(tmp_path: Path) -> None:
         auto = conn.execute(
             "SELECT auto_redeem_on_claim FROM promo_campaigns WHERE slug = 'default-switch'"
         ).fetchone()[0]
-    assert version == 46
+    assert version == 52
     assert auto == 1
     detail = _campaign(pool, admin)
     batch = PromoService(pool).issue_batch(
@@ -221,7 +221,7 @@ def test_owner_mismatch_claim_limit_recovery_and_handoff(tmp_path: Path) -> None
     )
     with pytest.raises(MossworkError) as mismatch:
         service.redeem(
-            user_id=admin,
+            user_id=UserRepo(pool).create(username="other-claimant", role="external_event_user"),
             voucher_code=str(first["voucher_code"]),
             phone="13900000000",
             now=10,
@@ -821,7 +821,9 @@ def test_direct_code_redeem_can_be_switched_off(
     service.issue_batch(int(detail["id"]), count=1, batch_no="B", code_prefix="EVT", actor_id=admin)
     with pool.connect() as conn:
         code = str(conn.execute("SELECT voucher_code FROM promo_vouchers").fetchone()[0])
-    user_id = UserRepo(pool).create(username="holder", password_hash="x", role="user")
+    user_id = UserRepo(pool).create(
+        username="holder", password_hash="x", role="external_event_user"
+    )
     monkeypatch.setenv("MOSSWORK_PROMO_ALLOW_DIRECT_CODE_REDEEM", "0")
     with pytest.raises(MossworkError) as blocked:
         service.redeem(user_id=user_id, voucher_code=code, phone="13800138003", now=1_700_000_000)
@@ -898,7 +900,7 @@ async def test_claim_commits_before_waking_assistant_worker(
     phone = "13800138000"
     # Cover the two triggers: an existing account that redeems, and a new manual claimant.
     if auto_redeem:
-        services.user_repo.create(username="existing", role="user", phone=phone)
+        services.user_repo.create(username="existing", role="external_event_user", phone=phone)
     sms = PhoneSmsService.from_services(services)
     sms.send_code(phone, "event_claim", client_ip="test", code_factory=lambda: "123456")
     main_thread = threading.get_ident()

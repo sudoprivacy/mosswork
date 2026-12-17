@@ -23,6 +23,7 @@ const _STREAM_ERROR_KEYS = [
 export type StreamErrorKey = (typeof _STREAM_ERROR_KEYS)[number];
 const eventPolicyMessages = new Map<string, StreamErrorKey>([
   ["CREDIT_EXHAUSTED", "stream_errors.credit_exhausted"],
+  ["CREDIT_HOLD_INSUFFICIENT", "stream_errors.credit_exhausted"],
   ["SERVER_TOOL_DENIED", "stream_errors.tool_forbidden"],
   ["MODEL_PRICING_MISSING", "apiErrors.MODEL_PRICING_MISSING"],
   ["CREDIT_STREAM_LIMIT", "apiErrors.CREDIT_STREAM_LIMIT"],
@@ -119,7 +120,11 @@ export function classifyChatStreamError(
   const lower = msg.toLowerCase();
   const compact = lower.replace(/[_\s]/g, "");
 
-  if (lower.includes("credit_exhausted") || lower.includes("token credit exhausted")) {
+  if (
+    lower.includes("credit_hold_insufficient") ||
+    lower.includes("credit_exhausted") ||
+    lower.includes("token credit exhausted")
+  ) {
     return "stream_errors.credit_exhausted";
   }
   if (
