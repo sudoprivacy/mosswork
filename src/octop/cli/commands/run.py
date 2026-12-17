@@ -5,7 +5,7 @@ from __future__ import annotations
 import click
 
 from octop.cli.support.errors import fail_mosswork
-from octop.config import env_bind_overrides
+from octop.config import env_bind_overrides, fuiou_defaults
 from octop.infra.errors import MossworkError, corrupt_config_error
 from octop.infra.utils.json_file import (
     JsonFileCorruptError,
@@ -125,6 +125,7 @@ def _save_configfile_overrides(host: str | None, port: int | None) -> None:
         raise corrupt_config_error(exc.path, exc.detail) from exc
     if data is None:
         data = {}
+    data.setdefault("fuiou", fuiou_defaults())
     if host is not None:
         data["bind_host"] = host
     if port is not None:

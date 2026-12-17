@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { request } from "../../api/request";
@@ -25,6 +25,26 @@ beforeEach(() => {
 });
 
 describe("wallet recharge", () => {
+  it.each(options.providers)(
+    "shows only the QR payment details for %s",
+    async (method) => {
+      const user = userEvent.setup();
+      render(<RechargePanel reload={vi.fn()} />);
+      await user.click(await screen.findByText("merchantPayment." + method));
+      await user.click(
+        screen.getByRole("button", { name: "walletPayment.pay" }),
+      );
+      const dialog = await screen.findByRole("dialog");
+      expect(dialog).toHaveTextContent("¥100.00");
+      expect(dialog).toHaveTextContent("test-order");
+      expect(dialog.querySelector("svg[width='208']")).toBeInTheDocument();
+      expect(within(dialog).queryByRole("link")).not.toBeInTheDocument();
+      expect(
+        within(dialog).queryByText("billingOps.checkout"),
+      ).not.toBeInTheDocument();
+    },
+  );
+
   it.each(["10", "50", "100", "200", "500"])(
     "submits %s yuan through WeChat",
     async (amount) => {

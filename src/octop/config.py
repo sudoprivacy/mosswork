@@ -255,18 +255,27 @@ class MossworkConfig:
         return upload_mb_to_bytes(self.max_upload_mb)
 
 
-def _defaults_for_file() -> dict[str, Any]:
-    data = asdict(MossworkConfig())
-    data.pop("payment_source")
-    data["recharge"] = asdict(RechargeConfig())
-    data["fuiou"] = {
-        "environment": "sandbox",
+def fuiou_defaults() -> dict[str, str | int]:
+    """Leave merchant credentials unset until the operator supplies them."""
+    return {
+        "environment": FuiouConfig.environment,
         "merchant_code": "",
         "public_base": "",
         "private_key": "",
         "fuiou_public_key": "",
-        "timeout_ms": 10_000,
+        "timeout_ms": FuiouConfig.timeout_ms,
+        "test_api_url": "https://hlwnets-test.fuioupay.com",
+        "prod_api_url": "https://hlwnets.fuioupay.com",
+        "test_refund_url": "https://refund-transfer-test.fuioupay.com",
+        "prod_refund_url": "https://refund-transfer.fuioupay.com",
     }
+
+
+def _defaults_for_file() -> dict[str, Any]:
+    data = asdict(MossworkConfig())
+    data.pop("payment_source")
+    data["recharge"] = asdict(RechargeConfig())
+    data["fuiou"] = fuiou_defaults()
     data.pop("company_url", None)  # Deployment environment, not a config.json setting.
     data.pop("database_in_file", None)
     db = dict(data["database"])
