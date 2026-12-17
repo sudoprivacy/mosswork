@@ -155,11 +155,15 @@ async def billable_text_reply(
     """Request provider usage for standalone chat actions that bypass the agent graph."""
     from langchain_core.messages import message_chunk_to_message
 
-    from octop.infra.gateway.process.usage_record import record_turn_usage, turn_usage_from_messages
+    from octop.infra.credits.holds import mark_settlement_failed, settle_hold
+    from octop.infra.gateway.process.usage_record import turn_usage_from_messages
     from octop.infra.utils.llm_text import ainvoke_text, llm_text_content
 
-    async with billed_stream(services.db, user_id, model_ref) as billable:
-        if not billable:
+    prompt_tokens = max(1, sum(len(str(getattr(m, "content", m))) for m in messages) // 4)
+    async with billed_stream(
+        services.db, user_id, model_ref, prompt_tokens=prompt_tokens
+    ) as hold_id:
+        if hold_id is None:
             return await ainvoke_text(llm, messages)
         async with asyncio.timeout(30):
             chunks = llm.astream(messages)
@@ -170,15 +174,31 @@ async def billable_text_reply(
         usage = turn_usage_from_messages([response])
         if not usage or not usage["total_tokens"]:
             raise MossworkError(ErrorCode.INTERNAL_ERROR, "model returned no usage for billing")
-        await offload(
-            record_turn_usage,
-            services.usage_repo,
-            agent_id=agent_id,
-            user_id=user_id,
-            thread_id="",
-            source=source,
-            calls=[{**usage, "model": model_ref, "gateway_call_id": response.id}],
-        )
+        with CancelScope(shield=True):
+            try:
+                usage_id = await offload(
+                    services.usage_repo.record,
+                    agent_id=agent_id,
+                    user_id=user_id,
+                    thread_id="",
+                    source=source,
+                    model=model_ref,
+                    gateway_call_id=response.id,
+                    credit_hold_id=hold_id,
+                    input_tokens=usage["input_tokens"],
+                    output_tokens=usage["output_tokens"],
+                    uncached_input_tokens=usage["uncached_input_tokens"],
+                    cache_read_tokens=usage["cache_read_tokens"],
+                    cache_write_tokens=usage["cache_write_tokens"],
+                    reasoning_tokens=usage["reasoning_tokens"],
+                )
+                # A replay returns the prior usage id without linking this hold.
+                await offload(settle_hold, services.db, hold_id, usage, usage_id, require_link=True)
+            except Exception as exc:
+                await offload(
+                    mark_settlement_failed, services.db, hold_id, usage=usage, error=str(exc)
+                )
+                raise
         return llm_text_content(response)
 
 

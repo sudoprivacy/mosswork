@@ -98,6 +98,26 @@ async def test_desktop_local_authorization_survives_role_edit(company, tmp_path,
             f"tasks/{task}/tools/write_file/authorization" for task in ("granted", "revoked")
         ]
         assert len(results) == 2 and "desktop-command-verified" in results[1]
+        with db.connect() as conn:
+            holds = conn.execute(
+                """SELECT h.status, u.total_tokens, h.settled_micro_cny
+                   FROM credit_holds h JOIN usage_log u ON u.id=h.usage_log_id
+                   WHERE h.user_id=? AND u.source='company_runtime'""",
+                (owner,),
+            ).fetchall()
+            if conn.execute("SELECT promo_registered FROM users WHERE id=?", (owner,)).fetchone()[
+                0
+            ]:
+                assert sum(row["status"] == "settled" for row in holds) == 2
+                assert sum(row["status"] == "settlement_failed" for row in holds) == 6
+                assert sum(row["settled_micro_cny"] or 0 for row in holds) == 40
+                assert all(
+                    row["total_tokens"] == 0
+                    for row in holds
+                    if row["status"] == "settlement_failed"
+                )
+            else:
+                assert not holds
     finally:
         await runtime.close()
 

@@ -151,7 +151,7 @@ async def transcribe_audio(
         user.id,
         "web/voice",
         "transcribe",
-        "voice",
+        "asr",
         {
             "operation_id": operation_id or uuid4().hex,
             "audio": hashlib.sha256(data).hexdigest(),
@@ -199,7 +199,7 @@ async def synthesize_speech(
         user.id,
         "web/voice",
         "synthesize",
-        "voice",
+        "tts",
         {**body.model_dump(), "operation_id": body.operation_id or uuid4().hex},
         invoke,
     )

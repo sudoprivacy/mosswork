@@ -164,6 +164,59 @@ def test_chat_workspace_and_billable_routes_use_their_own_authorization():
         ):
             assert not external_event_http_denied(role, path, promo_registered=True)
         assert external_event_http_denied(role, "/api/agents/a/settings/chat")
+    assert not external_event_http_denied("user", "/api/providers/active-model", "PUT")
+    assert external_event_http_denied(
+        "user", "/api/providers/active-model", "PUT", promo_registered=True
+    )
+
+
+async def test_web_voice_uses_separate_desktop_prices(tmp_path, monkeypatch):
+    from io import BytesIO
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from fastapi import UploadFile
+
+    from octop.api.routers import voice
+
+    db, user = _priced_user(tmp_path, "plugin:asr")
+    with db.transaction() as conn:
+        conn.execute(
+            "UPDATE model_pricing SET unit_price_micro_cny=2000 WHERE model_ref='plugin:asr'"
+        )
+        conn.execute(
+            """INSERT INTO model_pricing(model_ref,input_micro_cny_per_1m,output_micro_cny_per_1m,
+               effective_from,enabled,created_at,updated_at,unit_price_micro_cny)
+               VALUES('plugin:tts',0,0,0,1,0,0,3000)"""
+        )
+
+    async def speech(*args, **kwargs):
+        yield b"speech"
+
+    manager = SimpleNamespace(
+        transcribe=AsyncMock(return_value=SimpleNamespace(text="words", confidence=1)),
+        media_type=lambda _: "audio/mpeg",
+        synthesize=speech,
+    )
+    monkeypatch.setattr(voice, "_voice_manager", lambda _: manager)
+    server = SimpleNamespace(services=SimpleNamespace(db=db))
+    actor = SimpleNamespace(id=user)
+    try:
+        for _ in range(2):
+            await voice.transcribe_audio(
+                UploadFile(BytesIO(b"audio")), "stt-op", "zh-CN", None, actor, server
+            )
+            await voice.synthesize_speech(
+                voice.TTSBody(text="hello", operation_id="tts-op"), actor, server
+            )
+        manager.transcribe.assert_awaited_once()
+        with db.connect() as conn:
+            rows = conn.execute(
+                "SELECT model_ref,delta_micro_cny FROM credit_ledger WHERE kind='consume' ORDER BY id"
+            )
+            assert [tuple(r) for r in rows] == [("plugin:asr", -2000), ("plugin:tts", -3000)]
+    finally:
+        db.close()
 
 
 async def test_standalone_model_action_settles_streamed_usage(tmp_path):
@@ -186,13 +239,29 @@ async def test_standalone_model_action_settles_streamed_usage(tmp_path):
             )
 
     services = SimpleNamespace(db=db, usage_repo=UsageRepo(db))
-    assert (
-        await billable_text_reply(
-            services, user, "ag-bill", "p/m", StreamingModel(), [], source="polish"
+    for _ in range(2):
+        assert (
+            await billable_text_reply(
+                services, user, "ag-bill", "p/m", StreamingModel(), [], source="polish"
+            )
+            == "polished"
         )
-        == "polished"
-    )
     with db.connect() as conn:
+        assert (
+            conn.execute("SELECT COUNT(*) FROM usage_log WHERE source='polish'").fetchone()[0] == 1
+        )
+        assert (
+            conn.execute(
+                "SELECT COUNT(*) FROM credit_holds WHERE status='settled' AND usage_log_id IS NOT NULL"
+            ).fetchone()[0]
+            == 1
+        )
+        assert (
+            conn.execute(
+                "SELECT reserved_micro_cny FROM credit_accounts WHERE user_id=?", (user,)
+            ).fetchone()[0]
+            == 0
+        )
         assert (
             conn.execute("SELECT total_tokens FROM usage_log WHERE source='polish'").fetchone()[0]
             == 8

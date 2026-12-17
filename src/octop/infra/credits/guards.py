@@ -117,7 +117,10 @@ def external_event_http_denied(
 ) -> bool:
     if role == "admin":
         return False
-    if path.rstrip("/") in {"/api/providers/resolved", "/api/providers/active-model"}:
+    if (role == EXTERNAL_EVENT_ROLE or promo_registered) and path.rstrip("/") in {
+        "/api/providers/resolved",
+        "/api/providers/active-model",
+    }:
         return method.upper() not in {"GET", "HEAD"}
     parts = path.rstrip("/").split("/")
     module = parts[2] if len(parts) > 2 else ""
