@@ -249,15 +249,6 @@ async def _prepare_dashboard_turn(
 
     access = ExpertAccess(server.services)
     access.assert_use(user.id, agent_id)
-    from octop.infra.users.permissions import user_has_permission
-
-    for selection, permission in (
-        (turn.skills, "skill_packages"),
-        (turn.mcp_servers, "connectors"),
-        (turn.knowledge_base_ids, "knowledge_bases"),
-    ):
-        if selection and not user_has_permission(user, permission):
-            raise MossworkError.localized(ErrorCode.FORBIDDEN)
     # Capture at user admission, before model/MCP preparation can await. A turn
     # queued before Stop must not acquire the browser after Stop has fenced it.
     from octop.infra.browser.control import profile_control

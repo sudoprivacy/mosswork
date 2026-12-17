@@ -18,6 +18,10 @@ export function normalizeIoPath(raw: string): string {
   return trimmed.replace(/\\/g, "/");
 }
 
+function isWorkspaceKey(path: string): boolean {
+  return /^\/(?:inbound|outbound|threads)(?:\/|$)/.test(path);
+}
+
 /**
  * True for host filesystem absolutes (``/…``, ``file://``, drive letter).
  * Leading ``/outbound`` / ``/inbound`` are workspace keys, not host abs.
@@ -26,14 +30,7 @@ export function isHostAbsolutePath(path: string): boolean {
   const raw = path.trim().replace(/\\/g, "/");
   if (!raw) return false;
   if (raw.toLowerCase().startsWith("file://")) return true;
-  if (
-    raw === "/outbound" ||
-    raw === "/inbound" ||
-    raw.startsWith("/outbound/") ||
-    raw.startsWith("/inbound/")
-  ) {
-    return false;
-  }
+  if (isWorkspaceKey(raw)) return false;
   if (/^[A-Za-z]:/.test(raw) || raw.startsWith("\\\\")) return true;
   return raw.startsWith("/");
 }
@@ -60,14 +57,7 @@ export function toWorkspaceApiPath(resolvedPath: string): string {
     return raw;
   }
   const posix = raw.replace(/\\/g, "/");
-  if (
-    posix.startsWith("/outbound/") ||
-    posix.startsWith("/inbound/") ||
-    posix === "/outbound" ||
-    posix === "/inbound"
-  ) {
-    return posix.replace(/^\//, "");
-  }
+  if (isWorkspaceKey(posix)) return posix.slice(1);
   if (posix.startsWith("/") || /^[A-Za-z]:/.test(raw)) {
     return posix.startsWith("/") ? `file://${posix}` : `file:///${posix}`;
   }

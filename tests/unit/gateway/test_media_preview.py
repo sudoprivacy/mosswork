@@ -71,3 +71,24 @@ async def test_resolve_preview_from_tmp_screenshot() -> None:
         data, mime = payload
         assert data == b"\x89PNG\r\n"
         assert mime == "image/png"
+
+
+@pytest.mark.asyncio
+async def test_isolated_workspace_missing_media_stays_in_sandbox(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from octop.infra.backend.isolation import ManagedWorkspaceSandbox
+    from octop.infra.gateway.media import backend_files
+
+    workspace = SimpleNamespace(
+        backend=ManagedWorkspaceSandbox(),
+        workspace_dir=tmp_path,
+        adownload_bytes=AsyncMock(return_value=None),
+    )
+    host_read = AsyncMock(side_effect=AssertionError("unexpected host read"))
+    monkeypatch.setattr(backend_files, "_read_host_file_bytes", host_read)
+    source = (tmp_path / "missing.png").as_uri()
+    assert await resolve_preview_payload(source=source, workspace=workspace) is None
+    assert await backend_files.read_file_url_bytes(workspace, source) is None
+    host_read.assert_not_awaited()

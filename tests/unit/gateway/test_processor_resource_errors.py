@@ -31,6 +31,25 @@ def test_stream_error_preserves_resource_error_code() -> None:
     assert "12/10" in message
 
 
+@pytest.mark.parametrize(
+    ("cause", "expected"),
+    [
+        ("permission", "授权"),
+        ("workspace_scope", "工作区或文件"),
+        ("sandbox_unavailable", "沙箱不可用"),
+    ],
+)
+def test_tool_refusal_names_action_and_cause(cause, expected):
+    error = MossworkError(
+        ErrorCode.FORBIDDEN,
+        "server tool denied",
+        details={"reason": "server_tool_denied", "tools": ["write_file"], "cause": cause},
+    )
+    message, code = _stream_error(error, "zh", output_started=True)
+    assert code == "SERVER_TOOL_DENIED"
+    assert "write_file" in message and expected in message
+
+
 def _processor_with_stream(
     stream: Callable[..., AsyncIterator[dict[str, Any]]],
 ) -> tuple[GlobalProcessor, InboundMessage, list[list[Any]]]:

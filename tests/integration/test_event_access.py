@@ -42,12 +42,12 @@ async def test_external_event_user_cannot_open_server_admin_paths(
     guest = await auth_header(client, username="event-guest", password=TEST_PASSWORD)
     for path in (
         "/api/filesystem/defaults",
-        "/api/browser/env-status",
         "/api/desktop/status",
         "/api/admin/promos/campaigns",
     ):
         response = await client.get(path, headers=guest)
         assert response.status_code == 403, path
+    assert (await client.get("/api/browser/env-status", headers=guest)).status_code == 200
     chat = await client.get("/api/agents", headers=guest)
     assert chat.status_code != 403
 
@@ -247,7 +247,7 @@ async def _exercise_campaign_flow(client, server, admin, monkeypatch, primary_ro
         await client.get(
             agent_path + "/workspace/download", params={"path": "SOUL.md"}, headers=alice
         )
-    ).status_code == 403
+    ).status_code == 200
 
     for permissions, expected in (
         ([], 403),
@@ -265,7 +265,10 @@ async def _exercise_campaign_flow(client, server, admin, monkeypatch, primary_ro
             "/api/knowledge-bases/capability",
         ):
             result = await client.get(endpoint, headers=alice)
-            assert result.status_code == expected, (endpoint, result.text)
+            assert result.status_code == (expected if endpoint == "/api/skill-packages" else 200), (
+                endpoint,
+                result.text,
+            )
         assert (await client.get("/api/credits/summary", headers=alice)).json() == wallet
     uid = (await client.get("/api/auth/me", headers=alice)).json()["id"]
     (
@@ -288,7 +291,7 @@ async def _exercise_campaign_flow(client, server, admin, monkeypatch, primary_ro
     assert "monitoring_view" in switched["permissions"]
     assert switched["promo_registered"] and switched["role"] == "beta"
     assert (await client.get(agent_path + "/skill-packages", headers=alice)).status_code == 200
-    assert (await client.get("/api/connector-instances", headers=alice)).status_code == 403
+    assert (await client.get("/api/connector-instances", headers=alice)).status_code == 200
     assert (await client.get("/api/credits/summary", headers=alice)).json() == wallet
     (
         await client.patch(f"/api/users/{uid}", headers=admin, json={"role": primary_role})

@@ -270,6 +270,23 @@ def public_stream_error(
     seen: set[int] = set()
     while current is not None and id(current) not in seen:
         seen.add(id(current))
+        details = getattr(current, "details", None)
+        if isinstance(details, dict) and details.get("reason") == "plugin_disabled":
+            return tr("stream_errors.plugin_price_missing", locale), "PLUGIN_PRICING_MISSING"
+        if isinstance(details, dict) and details.get("reason") == "server_tool_denied":
+            tools = details.get("tools")
+            cause = details.get("cause", "permission")
+            if (
+                isinstance(tools, list)
+                and tools
+                and isinstance(tools[0], str)
+                and re.fullmatch(r"[\w.-]{1,128}", tools[0])
+                and cause in ("permission", "workspace_scope", "sandbox_unavailable")
+            ):
+                return tr(
+                    f"stream_errors.tool_denied_{cause}", locale, tool=tools[0]
+                ), "SERVER_TOOL_DENIED"
+            return tr("stream_errors.tool_denied", locale), "SERVER_TOOL_DENIED"
         name = type(current).__name__
         status = getattr(current, "status_code", None)
         if status is None:

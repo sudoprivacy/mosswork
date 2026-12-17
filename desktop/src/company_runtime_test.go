@@ -86,6 +86,13 @@ func TestRuntimeCreditErrorsReachStartRepliesAndChatEvents(t *testing.T) {
 	}
 }
 
+func TestRuntimeDeniedToolNamesAction(t *testing.T) {
+	event := applyRuntimeErrorTranslation(companyruntime.Message{Event: "done", ErrorCode: "SERVER_TOOL_DENIED", ErrorTool: "write_file"})
+	if !strings.Contains(event.Error, "write_file") || !strings.Contains(event.Error, "授权") {
+		t.Fatalf("denial omitted the action or cause: %s", event.Error)
+	}
+}
+
 func TestRuntimeDeviceErrorsHaveActionableClassification(t *testing.T) {
 	if got := runtimeErrorCode("device_session_expired"); got != "device_session_expired" {
 		t.Fatalf("unexpected device code: %s", got)

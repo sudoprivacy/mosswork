@@ -272,6 +272,7 @@ export function formatChatStreamError(
   const code = failure?.code;
   const key = classifyChatStreamError(message, code);
   if (!message) return key ? t(key) : "";
+  if (code === "SERVER_TOOL_DENIED") return message;
   if (code === "execution_result_unknown") return message;
   if (typeof code === "string") {
     if (code.startsWith("stream_errors."))

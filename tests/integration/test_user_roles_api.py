@@ -364,7 +364,9 @@ async def test_create_role_accepts_caller_role_id(env):
     assert builtin.json()["error"]["code"] == "USER_ROLE_ID_TAKEN"
 
 
-async def test_event_role_edits_only_module_permissions(env):
+async def test_event_role_edits_only_module_permissions(env, monkeypatch):
+    import sys
+
     client, _, admin = env
     role_id = "external_event_user"
     path = "/api/users/roles/" + role_id
@@ -407,11 +409,14 @@ async def test_event_role_edits_only_module_permissions(env):
     ).status_code == 403
     guest = await create_user(client, admin, username="legacy", role=role_id, permissions=[])
     assert (await client.get("/api/credentials", headers=guest)).status_code == 403
+    # Exercise the install permission without downloading or changing a browser.
+    monkeypatch.setattr("moss_browser.cdp.launcher.find_chrome", lambda: sys.executable)
     for permissions, status in (([], 403), (["browser"], 200), ([], 403)):
         (
             await client.patch(path, headers=admin, json={"permissions": permissions})
         ).raise_for_status()
-        assert (await client.get("/api/browser/env-status", headers=guest)).status_code == status
+        assert (await client.get("/api/browser/env-status", headers=guest)).status_code == 200
+        assert (await client.post("/api/browser/install", headers=guest)).status_code == status
     (
         await client.patch(path, headers=ops, json={"permissions": ["credentials"]})
     ).raise_for_status()

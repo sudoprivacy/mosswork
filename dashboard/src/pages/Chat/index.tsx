@@ -23,11 +23,7 @@ import { useIsMobile } from "../../hooks/useIsMobile";
 import { useConversationPageVisible } from "../../hooks/useConversationPageVisible";
 import { useHitlEnabled } from "../../hooks/useHitlEnabled";
 import { useCurrentUser } from "../../hooks/useCurrentUser";
-import {
-  isExternalEventUser,
-  navAllowed,
-  userCan,
-} from "../../utils/permissions";
+import { navAllowed, userCan } from "../../utils/permissions";
 import { useChat } from "./hooks/useChat";
 import { useSessions, fetchAndSyncSessionArtifacts } from "./hooks/useSessions";
 import * as chatStore from "./hooks/chatStore";
@@ -135,10 +131,9 @@ function ChatPageInner() {
   const navigate = useNavigate();
   const location = useLocation();
   const user = useCurrentUser();
-  const eventAccount = isExternalEventUser(user);
   useEffect(() => {
-    if (!eventAccount) prefetchVoiceConfig();
-  }, [eventAccount]);
+    prefetchVoiceConfig();
+  }, []);
   const { agentId: routeAgentId, threadId } = useParams<{
     agentId?: string;
     threadId?: string;
@@ -291,11 +286,8 @@ function ChatPageInner() {
 
   const { quickCards: expertQuickCards, welcomeSuffix } =
     useExpertChatWelcome(activeAgent);
-  const canUseSkills = userCan(user, "skill_packages");
-  const canUseConnectors = userCan(user, "connectors");
   const { skills: chatSkills } = useSkills(
     chatSkillCatalogAgentId(resolvedAgentId, agentChatReady, agentsLoading),
-    { enabled: canUseSkills },
   );
   const chatSubagents = useChatSubagents(
     chatSkillCatalogAgentId(resolvedAgentId, agentChatReady, agentsLoading),
@@ -1749,11 +1741,13 @@ function ChatPageInner() {
                     >
                       <ProfileIcon size={18} strokeWidth={1.8} />
                     </button>
-                    <WorkspaceToggle
-                      onClick={toggleWorkspacePanel}
-                      disabled={!activeThreadId}
-                      expanded={workspaceExpanded}
-                    />
+                    {!sharedExpertViewer && (
+                      <WorkspaceToggle
+                        onClick={toggleWorkspacePanel}
+                        disabled={!activeThreadId}
+                        expanded={workspaceExpanded}
+                      />
+                    )}
                     <button
                       className={styles.menuBtn}
                       onClick={() => void handleToggleBrowserPanel()}
@@ -1796,7 +1790,7 @@ function ChatPageInner() {
                 isTeam={isTeamChat}
                 workspaceExpanded={workspaceExpanded}
                 onToggleWorkspace={
-                  sharedExpertViewer ? undefined : toggleWorkspacePanel
+                  !sharedExpertViewer ? toggleWorkspacePanel : undefined
                 }
                 actions={chatWorkspaceActions}
               />
@@ -2060,19 +2054,13 @@ function ChatPageInner() {
               onHitlPolicyChange={
                 hitlEnabled ? handleComposerHitlPolicyChange : undefined
               }
-              availableConnectors={
-                isTeamChat || !canUseConnectors ? undefined : chatConnectors
-              }
+              availableConnectors={isTeamChat ? undefined : chatConnectors}
               selectedConnectors={isTeamChat ? [] : selectedConnectors}
               onConnectorsChange={
-                isTeamChat || !canUseConnectors
-                  ? undefined
-                  : handleConnectorsChange
+                isTeamChat ? undefined : handleConnectorsChange
               }
               availableKnowledgeBases={
-                isTeamChat || !userCan(user, "knowledge_bases")
-                  ? undefined
-                  : chatKnowledgeBases
+                isTeamChat ? undefined : chatKnowledgeBases
               }
               selectedKnowledgeBaseIds={
                 isTeamChat ? [] : selectedKnowledgeBaseIds
@@ -2080,9 +2068,7 @@ function ChatPageInner() {
               onKnowledgeBaseIdsChange={
                 isTeamChat ? undefined : handleKnowledgeBaseIdsChange
               }
-              availableSkills={
-                isTeamChat || !canUseSkills ? undefined : chatSkills
-              }
+              availableSkills={isTeamChat ? undefined : chatSkills}
               availableAgents={chatAgentOptions}
               availableExperts={
                 isTeamChat ? teamExpertOptions : chatAgentOptionsPickable

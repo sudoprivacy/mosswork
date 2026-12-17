@@ -20,7 +20,7 @@ import {
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { probeAuthResource, request, requestBlob } from "../../../api/request";
-import { isNotFoundApiError } from "../../../utils/apiError";
+import { apiErrorMessage, isNotFoundApiError } from "../../../utils/apiError";
 import FileViewer from "../../Agent/Workspace/components/FileViewer";
 import { getDocKind } from "../../Agent/Workspace/utils/docKind";
 import { isProbablyText } from "../../Agent/Workspace/utils/fileKind";
@@ -62,6 +62,7 @@ export default function FilePanelContent({
   const [editMode, setEditMode] = useState(false);
   const [previewMode, setPreviewMode] = useState(true);
   const [fileLoading, setFileLoading] = useState(false);
+  const [readError, setReadError] = useState("");
   const [fileMissing, setFileMissing] = useState(false);
   const [saving, setSaving] = useState(false);
   const [refreshToken, setRefreshToken] = useState(0);
@@ -70,7 +71,7 @@ export default function FilePanelContent({
   const mediaKind = resolvedPath ? getMediaKind(resolvedPath) : null;
   const previewKind = resolvedPath ? getPreviewKind(resolvedPath) : null;
   const isText = resolvedPath ? isProbablyText(resolvedPath) : false;
-  const showEditButton = isText && !fileMissing;
+  const showEditButton = isText && !fileMissing && !readError && !fileLoading;
   const showPreviewToggle =
     isText &&
     previewKind !== null &&
@@ -88,6 +89,7 @@ export default function FilePanelContent({
     setEditMode(false);
     setPreviewMode(defaultPreviewMode(resolvedPath));
     setContent("");
+    setReadError("");
     setFileMissing(false);
 
     let cancelled = false;
@@ -106,9 +108,8 @@ export default function FilePanelContent({
         setFileMissing(true);
         return;
       }
-      message.error(
-        (err instanceof Error ? err.message : String(err)) ||
-          t("workspace.readFailed", "读取失败"),
+      setReadError(
+        apiErrorMessage(err, t("workspace.readFailed", "读取失败"), t),
       );
     };
 
@@ -339,7 +340,11 @@ export default function FilePanelContent({
           bodyFill ? styles.fileModalBodyFill : ""
         }`}
       >
-        {fileMissing ? (
+        {readError ? (
+          <div className={styles.fileMissingState} role="alert">
+            {readError}
+          </div>
+        ) : fileMissing ? (
           <div className={styles.fileMissingState} role="status">
             <FileX
               size={40}

@@ -2,16 +2,21 @@
 
 from __future__ import annotations
 
+import base64
+import hashlib
 from collections.abc import AsyncIterator
 from typing import Any, Literal
+from uuid import uuid4
 
 from fastapi import APIRouter, Depends, File, Form, Request, UploadFile
-from fastapi.responses import StreamingResponse
+from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, Field
 
 from octop.api.deps import current_user, get_server, require_permission
+from octop.infra.credits.runtime_billing import paid_company_call, uses_plugin_wallet
 from octop.infra.errors import ErrorCode, MossworkError
 from octop.infra.users.capabilities import STT_CAPABILITY, TTS_CAPABILITY
+from octop.infra.utils.asyncio import offload
 from octop.infra.utils.locale import resolve_request_locale
 from octop.infra.voice.manager import VoiceManager
 from octop.infra.voice.presets import load_voice_presets
@@ -67,6 +72,7 @@ class ActiveVoiceBody(BaseModel):
 
 
 class TTSBody(BaseModel):
+    operation_id: str | None = Field(default=None, max_length=128)
     text: str = Field(min_length=1, max_length=8000)
     voice_id: str | None = None
     speed: float = Field(default=1.0, ge=0.5, le=2.0)
@@ -120,6 +126,7 @@ async def set_active_voice(
 @router.post("/stt")
 async def transcribe_audio(
     audio: UploadFile = File(...),
+    operation_id: str | None = Form(default=None, max_length=128),
     language: str = Form(default="zh-CN"),
     provider: str | None = Form(default=None),
     user: Any = Depends(current_user),
@@ -132,13 +139,28 @@ async def transcribe_audio(
     if not data:
         raise MossworkError(ErrorCode.SLASH_BAD_ARGS, "audio file is empty")
     mime = audio.content_type or "audio/webm"
-    result = await _voice_manager(server).transcribe(
-        data,
-        mime=mime,
-        language=language,
-        provider_name=provider,
+
+    async def invoke() -> dict[str, Any]:
+        result = await _voice_manager(server).transcribe(
+            data, mime=mime, language=language, provider_name=provider
+        )
+        return {"text": result.text, "confidence": result.confidence}
+
+    return await paid_company_call(
+        server.services.db,
+        user.id,
+        "web/voice",
+        "transcribe",
+        "voice",
+        {
+            "operation_id": operation_id or uuid4().hex,
+            "audio": hashlib.sha256(data).hexdigest(),
+            "language": language,
+            "provider": provider,
+            "mime": mime,
+        },
+        invoke,
     )
-    return {"text": result.text, "confidence": result.confidence}
 
 
 @router.post("/tts")
@@ -146,7 +168,7 @@ async def synthesize_speech(
     body: TTSBody,
     user: Any = Depends(current_user),
     server: Any = Depends(get_server),
-) -> StreamingResponse:
+) -> Response:
     resources = getattr(server, "employee_resources", None)
     if resources is not None:
         await resources.require_capability(user.id, TTS_CAPABILITY)
@@ -162,7 +184,26 @@ async def synthesize_speech(
             yield chunk
 
     # Mimo streams a live WAV (24kHz PCM16LE); other providers stream MP3.
-    return StreamingResponse(_stream(), media_type=mgr.media_type(body.provider))
+    media_type = mgr.media_type(body.provider)
+    if not await offload(uses_plugin_wallet, server.services.db, user.id):
+        return StreamingResponse(_stream(), media_type=media_type)
+
+    async def invoke() -> dict[str, Any]:
+        audio = b"".join([chunk async for chunk in _stream()])
+        if not audio:
+            raise MossworkError(ErrorCode.INTERNAL_ERROR, "voice provider returned empty audio")
+        return {"audio": base64.b64encode(audio).decode("ascii"), "media_type": media_type}
+
+    result = await paid_company_call(
+        server.services.db,
+        user.id,
+        "web/voice",
+        "synthesize",
+        "voice",
+        {**body.model_dump(), "operation_id": body.operation_id or uuid4().hex},
+        invoke,
+    )
+    return Response(base64.b64decode(result["audio"]), media_type=result["media_type"])
 
 
 @admin_router.get("")

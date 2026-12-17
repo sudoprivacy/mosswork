@@ -28,6 +28,7 @@ import urllib.request
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from octop.infra.backend.isolation import ManagedWorkspaceSandbox
 from octop.infra.gateway.media.attachment_hints import is_preview_media_type
 from octop.infra.gateway.media.constants import OUTBOUND_DIR
 from octop.infra.utils.browser_media import legacy_harness_screenshots_dir
@@ -447,7 +448,7 @@ async def resolve_preview_payload(
         if not _abs_path_allowed(path, workspace=workspace.workspace_dir):
             return None
         data = await _download_via_workspace(workspace, path)
-        if data is None:
+        if data is None and not isinstance(workspace.backend, ManagedWorkspaceSandbox):
             data = await _read_host_file_bytes(path)
         used = path
     else:
@@ -489,7 +490,11 @@ async def read_file_url_bytes(
     if imported:
         return await _download_via_workspace(workspace, imported)
 
-    if _is_host_absolute(path) and _abs_path_allowed(path, workspace=workspace.workspace_dir):
+    if (
+        not isinstance(workspace.backend, ManagedWorkspaceSandbox)
+        and _is_host_absolute(path)
+        and _abs_path_allowed(path, workspace=workspace.workspace_dir)
+    ):
         return await _read_host_file_bytes(path)
     return None
 
@@ -541,7 +546,7 @@ async def ensure_workspace_media_path(
 
     dest = _outbound_dest_rel(filename=filename, abs_path=abs_path, mime=mime)
     data = await _download_via_workspace(workspace, abs_path)
-    if data is None:
+    if data is None and not isinstance(workspace.backend, ManagedWorkspaceSandbox):
         # Windows drive-letter paths raise PermissionError inside BackendWorkspace
         # before the local backend can open them; read the host file directly.
         data = await _read_host_file_bytes(abs_path)

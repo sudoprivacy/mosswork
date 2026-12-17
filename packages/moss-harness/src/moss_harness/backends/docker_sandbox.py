@@ -534,7 +534,8 @@ class DockerSandbox(BaseSandbox):
         try:
             exec_id = self._client.api.exec_create(
                 self._container.id,
-                cmd=["bash", "-lc", command],
+                # Preserve the image's PATH so skill scripts use its installed runtime.
+                cmd=["bash", "-c", command],
                 workdir=str(PurePosixPath(self._workspace_root, active_thread_directory.get())),
                 environment=self._resolve_execute_env(),
             )["Id"]

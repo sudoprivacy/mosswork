@@ -745,6 +745,7 @@ class HarnessAgentConfig:
     # —— Advanced passthroughs ——
     tools: list[Any] | None = None
     middleware: list[Any] | None = None
+    subagent_middleware: list[Any] | None = None
     interrupt_on: dict[str, Any] | None = None
     response_format: Any = None
     permissions: list[Any] | None = None

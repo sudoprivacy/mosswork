@@ -25,6 +25,7 @@ from octop.infra.agents.experts.catalog import (
 from octop.infra.agents.settings.profile import welcome_from_row
 from octop.infra.agents.teams import is_team_agent
 from octop.infra.agents.teams.welcome import team_host_welcome_payload
+from octop.infra.credits.runtime_billing import billable_text_reply
 from octop.infra.error_diagnostics import log_exception
 from octop.infra.errors import ErrorCode, MossworkError
 from octop.infra.gateway.hitl.coordinator import (
@@ -38,7 +39,6 @@ from octop.infra.gateway.hitl.store import HitlPendingRecord
 from octop.infra.users.model_access import ModelAccess
 from octop.infra.utils.asyncio import offload
 from octop.infra.utils.error_context import error_scope, request_id
-from octop.infra.utils.llm_text import ainvoke_text
 from octop.infra.utils.locale import resolve_request_locale
 
 router = APIRouter()
@@ -345,7 +345,7 @@ async def polish_prompt(
     server: Any = Depends(get_server),
 ) -> dict[str, str]:
     """One-shot prompt refinement without touching thread history."""
-    from langchain_core.messages import HumanMessage, SystemMessage  # noqa: PLC0415
+    from langchain_core.messages import HumanMessage, SystemMessage
 
     assert_agent_access(server, agent_id, user)
 
@@ -361,20 +361,18 @@ async def polish_prompt(
     if not user.is_admin:
         model_ref = await offload(access.resolve, user.id, model_ref)
     llm = harness.model_factory.get(model_ref)
+    messages = [
+        SystemMessage(content=_POLISH_SYSTEM_PROMPT),
+        HumanMessage(
+            content=f"Rewrite the following draft prompt. Do not answer it.\n\n---\n{draft}\n---"
+        ),
+    ]
     try:
-        polished = await ainvoke_text(
-            llm,
-            [
-                SystemMessage(content=_POLISH_SYSTEM_PROMPT),
-                HumanMessage(
-                    content=(
-                        "Rewrite the following draft prompt. Do not answer it.\n\n"
-                        f"---\n{draft}\n---"
-                    ),
-                ),
-            ],
-            timeout=30.0,
+        polished = await billable_text_reply(
+            server.services, user.id, agent_id, model_ref, llm, messages, source="polish"
         )
+    except MossworkError:
+        raise
     except TimeoutError:
         raise MossworkError(ErrorCode.INTERNAL_ERROR, "polish request timed out") from None
     except Exception:

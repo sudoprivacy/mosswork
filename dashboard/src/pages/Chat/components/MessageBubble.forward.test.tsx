@@ -182,14 +182,14 @@ it("shows forwarding under both employee prompts and agent answers", () => {
   ).toHaveLength(2);
 });
 
-it("keeps copy available when the event account cannot read an answer aloud", () => {
+it("keeps copy and read-aloud available for either registration source", () => {
   const answer = message({ timestamp: 1000 });
   const { rerender } = render(<MessageBubble message={answer} agentId="a" />);
   expect(screen.getByTitle("voice.readAloud")).toBeInTheDocument();
   mock.user.role = "external_event_user";
   rerender(<MessageBubble message={{ ...answer }} agentId="a" />);
   expect(screen.getByTitle("common.copy")).toBeInTheDocument();
-  expect(screen.queryByTitle("voice.readAloud")).toBeNull();
+  expect(screen.getByTitle("voice.readAloud")).toBeInTheDocument();
 });
 
 it("exposes forwarding for attachment-only responses without a timestamp", () => {

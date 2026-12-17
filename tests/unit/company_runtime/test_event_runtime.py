@@ -25,6 +25,107 @@ from .test_resilience import runtime_for
 from .test_runtime import acquire, install_agent
 
 
+@pytest.mark.parametrize("company", ["admin-created", "qr-created"], indirect=True)
+async def test_desktop_local_authorization_survives_role_edit(company, tmp_path, monkeypatch):
+    from .test_memory_approvals import native_runtime
+
+    server, client, _, owner = company
+    install_agent(server)
+    db = server.services.db
+    with db.transaction() as conn:
+        conn.execute(
+            "UPDATE user_role SET permissions=? WHERE user_role_id='user'", ('["terminal"]',)
+        )
+        conn.execute("UPDATE users SET permissions=? WHERE id=?", ('["terminal"]', owner))
+    from langchain_core.messages import ToolMessage
+
+    from .test_runtime import ToolModel
+
+    results = []
+
+    class DesktopModel(ToolModel):
+        async def astream(self, messages):
+            previous = [msg for msg in messages if isinstance(msg, ToolMessage)]
+            if len(previous) == 1:
+                name, args = "read_file", {"file_path": "/report.txt"}
+            elif len(previous) == 2:
+                assert "local report 42" in str(previous[-1].content)
+                name, args = "execute", {"command": "echo desktop-command-verified"}
+            else:
+                if previous:
+                    results.append(str(previous[-1].content))
+                async for chunk in super().astream(messages):
+                    yield chunk
+                return
+            yield AIMessageChunk(
+                content="",
+                id=name,
+                tool_call_chunks=[{"name": name, "args": json.dumps(args), "id": name, "index": 0}],
+            )
+
+    registry = server.app_runtime.agent_registry
+    registry.get_agent("expert").model_factory.get_chat_model = lambda _: DesktopModel()
+    events = []
+    runtime = native_runtime(client, tmp_path, events)
+    calls = []
+    original_request = client.request
+
+    async def request(path, *args, **kwargs):
+        if path.endswith("/tools/write_file/authorization"):
+            calls.append(path)
+            if path.startswith("tasks/revoked/"):
+                with db.transaction() as conn:
+                    conn.execute("UPDATE user_role SET permissions='[]' WHERE user_role_id='user'")
+                    conn.execute("UPDATE users SET permissions='[]' WHERE id=?", (owner,))
+        return await original_request(path, *args, **kwargs)
+
+    monkeypatch.setattr(client, "request", request)
+    try:
+        for thread, task in [("thread1", "granted"), ("thread2", "revoked")]:
+            await runtime.start(
+                {
+                    "agent_id": "expert",
+                    "thread_id": thread,
+                    "task_id": task,
+                    "text": "Save the report",
+                }
+            )
+            await asyncio.wait_for(runtime.work[thread], 30)
+        assert (runtime.workspace / "thread1" / "report.txt").read_text() == "local report 42"
+        assert results and "desktop-command-verified" in results[0]
+        assert (runtime.workspace / "thread2" / "report.txt").read_text() == "local report 42"
+        assert calls == [
+            f"tasks/{task}/tools/write_file/authorization" for task in ("granted", "revoked")
+        ]
+        assert len(results) == 2 and "desktop-command-verified" in results[1]
+    finally:
+        await runtime.close()
+
+
+async def test_legacy_snapshot_rechecks_live_desktop_tool_access(company):
+    server, client, _, owner = company
+    install_agent(server)
+    snapshot = (await acquire(client))["expert"]
+    snapshot["local_tools_only"] = True
+    snapshot["capabilities"].pop("terminal")
+    db = server.services.db
+    with db.transaction() as conn:
+        conn.execute(
+            "UPDATE company_runtime_tasks SET expert_json=? WHERE task_id='task1'",
+            (json.dumps(snapshot),),
+        )
+    assert (await acquire(client))["expert"]["local_tools_only"]
+    assert await client.request("tasks/task1/tools/write_file/authorization") == {
+        "tool": "write_file"
+    }
+    with db.transaction() as conn:
+        conn.execute("UPDATE users SET permissions='[]' WHERE id=?", (owner,))
+    assert await client.request("tasks/task1/tools/write_file/authorization") == {
+        "tool": "write_file"
+    }
+    assert await client.request("tasks/task1/tools/execute/authorization") == {"tool": "execute"}
+
+
 async def test_web_rounds_and_desktop_http_share_admission_and_usage(
     company, monkeypatch, tmp_path
 ):
@@ -39,7 +140,7 @@ async def test_web_rounds_and_desktop_http_share_admission_and_usage(
                         cache_read_micro_cny_per_1m,cache_write_micro_cny_per_1m,effective_from,enabled,created_at,updated_at)
                         VALUES ('test/model',1000000,2000000,3000000,4000000,0,1,0,0)""")
     response = await acquire(client)
-    assert response["expert"]["local_tools_only"]
+    assert "local_tools_only" not in response["expert"]
     assert {key for key, enabled in response["expert"]["capabilities"].items() if enabled} == {
         "connectors",
         "skill_packages",
@@ -184,7 +285,12 @@ async def test_web_tool_execution_rechecks_event_role_and_selected_resources(com
     agent = SimpleNamespace(workspace=ws, config=SimpleNamespace(skills_dir=[], skills_disabled=[]))
     connectors = Mock()
     connectors.list_active_mcp_server_names.return_value = ["mail"]
-    middleware = tools.ExternalEventToolMiddleware(db, owner, True, lambda: agent, connectors)
+    middleware = tools.ExternalEventToolMiddleware(
+        db,
+        lambda: SimpleNamespace(user_id=owner, is_shared=True, enabled=True),
+        lambda: agent,
+        connectors,
+    )
     manifest = "skills/summary/SKILL.md"
 
     async def invoke(name, metadata=None, path=None):
@@ -227,8 +333,7 @@ async def test_web_tool_execution_rechecks_event_role_and_selected_resources(com
         ("mail_lookup", {"mcp_server": "mail"}, None),
         ("search_knowledge", None, None),
     ):
-        with pytest.raises(MossworkError):
-            await invoke(name, metadata, path)
+        assert await invoke(name, metadata, path) == name
     assert await invoke("read_file", path=f"inbound/{owner}/note.txt") == "read_file"
 
 

@@ -10,7 +10,10 @@ from pathlib import Path
 import pytest
 from deepagents.backends.local_shell import LocalShellBackend
 from moss_harness.backends import resolve_backend
+from moss_harness.backends.thread_directory import active_thread_directory
 from moss_harness.backends.workspace import BackendWorkspace
+from moss_harness.media.artifacts import WorkspaceMediaArtifactStore
+from moss_harness.media.models import GeneratedMedia
 
 from octop.infra.backend.resolver import default_agent_backend_spec
 from octop.infra.gateway.media.backend_files import (
@@ -69,6 +72,24 @@ def test_iter_media_blocks_supports_workbuddy_generation_envelopes() -> None:
             },
         }
     ]
+
+
+@pytest.mark.asyncio
+async def test_generated_image_can_be_opened_from_conversation_directory(tmp_path, monkeypatch):
+    workspace = _default_virtual_workspace(str(tmp_path))
+    store = WorkspaceMediaArtifactStore(workspace, output_dir="generated")
+    monkeypatch.setattr(workspace, "materialize_local", lambda _: tmp_path / "control-cache")
+    directory = "threads/thr_media"
+    token = active_thread_directory.set(directory)
+    try:
+        (image,) = await store.store(
+            [GeneratedMedia(b"PNG", "image/png", "png")], kind="images", prefix="image"
+        )
+    finally:
+        active_thread_directory.reset(token)
+
+    assert (tmp_path / directory / image.local_path).read_bytes() == b"PNG"
+    assert image.path == f"{directory}/{image.local_path}"
 
 
 @pytest.mark.asyncio

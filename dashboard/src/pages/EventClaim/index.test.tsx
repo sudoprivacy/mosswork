@@ -23,7 +23,11 @@ function showCampaign(status: string, voucherStatus: string, recover = false) {
       valid_days: 365,
       status,
     },
-    voucher: { status: voucherStatus, can_claim: false, can_recover: recover },
+    voucher: {
+      status: voucherStatus,
+      can_claim: status === "active" && voucherStatus === "unclaimed",
+      can_recover: recover,
+    },
     captcha: { provider: "mock", mock: true },
   });
   return render(
@@ -104,6 +108,53 @@ it.each([
       ),
     ).toBeVisible();
     expect(screen.getByText("领取即表示同意服务条款").closest("a")).toBeNull();
+  },
+);
+
+it.each(["claim", "recover"] as const)(
+  "shows field errors before %s and sends only valid input",
+  async (mode) => {
+    const recover = mode === "recover";
+    showCampaign("active", recover ? "claimed" : "unclaimed", recover);
+    const phone = await screen.findByLabelText("eventClaim.phone");
+    const code = screen.getByLabelText("eventClaim.smsCode");
+    const submit = screen.getByRole("button", {
+      name: `eventClaim.shubao.${mode}`,
+    });
+    fireEvent.click(
+      screen.getByRole("button", { name: "eventClaim.sendCode" }),
+    );
+    expect(phone).toHaveAccessibleDescription("eventClaim.phoneRequired");
+    expect(code).not.toHaveAccessibleDescription("eventClaim.codeRequired");
+    fireEvent.click(submit);
+    expect(phone).toHaveFocus();
+    expect(code).toHaveAccessibleDescription("eventClaim.codeRequired");
+    fireEvent.change(phone, { target: { value: "123" } });
+    fireEvent.change(code, { target: { value: "12abc3" } });
+    expect(phone).toHaveAccessibleDescription("eventClaim.phoneFormat");
+    expect(code).toHaveAccessibleDescription("eventClaim.codeFormat");
+    fireEvent.change(phone, { target: { value: "+86 138-0013-8000" } });
+    fireEvent.click(submit);
+    expect(code).toHaveFocus();
+    expect(request).toHaveBeenCalledTimes(1);
+
+    fireEvent.change(code, { target: { value: "012345" } });
+    vi.mocked(request).mockRejectedValueOnce(
+      new Error(
+        'Request failed: 422 - {"detail":[{"type":"string_too_short"}]}',
+      ),
+    );
+    fireEvent.click(submit);
+    expect(await screen.findByText("eventClaim.claimFailed")).toBeVisible();
+    expect(request).toHaveBeenCalledWith("/public/events/claim", {
+      method: "POST",
+      body: JSON.stringify({
+        qr_token: "unique-token",
+        phone: "13800138000",
+        code: "012345",
+      }),
+    });
+    expect(screen.queryByText(/string_too_short/)).not.toBeInTheDocument();
   },
 );
 
