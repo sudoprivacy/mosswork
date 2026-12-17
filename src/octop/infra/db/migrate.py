@@ -2199,7 +2199,12 @@ def _run_migrations(db: DatabasePool) -> None:
         replay_vault = (
             version == 35 and 35 <= current <= 37 and _table_exists(db, "execution_placements")
         )
-        if version <= current and not replay_vault:
+        # Credential previews used 046 before managed agent placements shipped.
+        # Restore the missing placement table and backfill before applying 047.
+        replay_placements = version == current == 46 and not _table_exists(
+            db, "managed_agent_placements"
+        )
+        if version <= current and not (replay_vault or replay_placements):
             continue
         if version == 46 and not _table_exists(db, "retained_session_projections"):
             _ensure_canonical_product_projection_schema(db)

@@ -96,11 +96,48 @@ def test_converging_migration_histories(tmp_path, monkeypatch, history):
     run_migrations(db)
     run_migrations(db)
     with db.connect() as conn:
-        assert conn.execute("SELECT version FROM _schema_version").fetchone()[0] == 46
+        assert conn.execute("SELECT version FROM _schema_version").fetchone()[0] == 47
         for table in (*TABLES, "execution_placements", "execution_node_capacity", "source_objects"):
             conn.execute(f"SELECT 1 FROM {table} LIMIT 1")
         if lineage == "main":
             assert conn.execute("SELECT credential_id FROM credentials").fetchone()[0] == "kept"
         else:
             assert conn.execute("SELECT node_id FROM execution_nodes").fetchone()[0] == "kept"
+    db.close()
+
+
+@pytest.mark.parametrize("history", ["main", "credential-preview"])
+def test_upgrade_from_either_046(tmp_path, monkeypatch, history):
+    db = SqlitePool(tmp_path / "upgrade.db")
+    steps = migrate._discover("sqlite")
+    with monkeypatch.context() as patch:
+        patch.setattr(migrate, "_discover", lambda dialect: [(v, p) for v, p in steps if v <= 45])
+        run_migrations(db)
+    with db.connect() as conn:
+        conn.execute(
+            "INSERT INTO credential_templates (template_id,owner_type,name_json,kind,"
+            "created_by,created_at,updated_at) VALUES ('kept','user','{}','http_basic','1',1,1)"
+        )
+        if history == "main":
+            conn.executescript(dict(steps)[46].read_text(encoding="utf-8"))
+        else:
+            # The original credential migration had the same DDL as 047.
+            conn.executescript(dict(steps)[47].read_text(encoding="utf-8"))
+            conn.execute("UPDATE _schema_version SET version = 46")
+            conn.execute("UPDATE credential_templates SET deleted_at = 123, revision = 7")
+
+    run_migrations(db)
+    run_migrations(db)
+    with db.connect() as conn:
+        assert conn.execute("SELECT version FROM _schema_version").fetchone()[0] == 47
+        row = conn.execute(
+            "SELECT deleted_at, revision FROM credential_templates WHERE template_id = 'kept'"
+        ).fetchone()
+        expected = (None, 1) if history == "main" else (123, 7)
+        assert (row["deleted_at"], row["revision"]) == expected
+        conn.execute("SELECT agent_row_id FROM managed_agent_placements LIMIT 1")
+        for index in ("credentials_template", "idx_threads_dashboard_member"):
+            assert conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = ?", (index,)
+            ).fetchone()
     db.close()
