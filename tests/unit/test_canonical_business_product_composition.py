@@ -28,7 +28,10 @@ from octop.infra.db.repos.users import UserRepo
 from octop.infra.db.services import build_shared_services
 from octop.infra.errors import MossworkError
 from octop.infra.execution.admission import CanonicalRunAdmissions
-from octop.infra.execution.dashboard_authority import DashboardChatAuthority
+from octop.infra.execution.dashboard_authority import (
+    DashboardChatAuthority,
+    OwnedManagedChatAuthority,
+)
 from octop.infra.execution.selection import ProductCohostSelections
 from octop.infra.identity.composition import build_canonical_business
 from octop.infra.native_host.authority import RetainedCohostAuthority
@@ -122,16 +125,32 @@ async def test_actual_bundle_login_profile_and_docs_use_same_factory_without_loc
     assert environment.native.calls == []
 
 
-async def retained_original(application, environment, durable_sid="original_native_history"):
+async def retained_original(
+    application, environment, durable_sid="original_native_history", *, managed=False
+):
     pair = await http_login(application, environment)
     principal = await canonical_authenticated_request(
         authenticated_request(application, pair["access_token"])
     )
     user = principal.identity.projection.local_user_id
-    selection = HostSelection("existing-product-agent", "existing-product-thread")
+    agent_id = "existing-product-agent"
+    if managed:
+        repos = application.state.mosswork_server.services.repos
+        admin = repos.user_repo.create(username="managed-assignment-admin", role="admin")
+        repos.agent_repo.create(agent_id="managed-source", user_id=admin, name="Managed source")
+        access = ExpertAccess(repos)
+        access.configure_source(admin, admin, 0)
+        access.save(admin, user, ["managed-source"], "assigned_only", 0, 1)
+        agent_id = access.repo.reserve(user, "managed-source")["instance_agent_id"]
+    selection = HostSelection(agent_id, "existing-product-thread")
     AgentRepo(environment.product).create(
-        agent_id=selection.agent_id, user_id=user, name="Original"
+        agent_id=selection.agent_id,
+        user_id=user,
+        name="Original",
+        execution_backend="managed" if managed else None,
     )
+    if managed:
+        access.repo.finish_instance(agent_id, ready=True)
     ThreadRepo(environment.product).insert(
         thread_id=selection.thread_id,
         agent_id=selection.agent_id,
@@ -173,7 +192,81 @@ async def retained_original(application, environment, durable_sid="original_nati
         bindings=bindings,
         selections=selections,
         user=user,
+        assignment_admin=admin if managed else None,
     )
+
+
+async def test_owned_managed_chat_uses_current_human_and_original_product_route(
+    application, environment
+):
+    original = await retained_original(application, environment, managed=True)
+    authority = OwnedManagedChatAuthority(
+        application.state.mosswork_server.services.repos, original.selections
+    )
+    selected = await authority.resolve(original.selection, original.principal, "submit")
+    assert selected.owner_id == original.principal.identity.snapshot.member.owner_id
+    assert selected.durable_session_id == "original_native_history"
+    AgentRepo(environment.product).set_enabled(original.selection.agent_id, False)
+    assert await authority.resolve(original.selection, original.principal, "observe") == selected
+    assert await authority.resolve(original.selection, original.principal, "cancel") == selected
+    with pytest.raises(MossworkError) as refused:
+        await authority.resolve(original.selection, original.principal, "submit")
+    assert refused.value.status == 403
+    with sqlite3.connect(environment.path) as conn:
+        conn.execute(
+            "INSERT INTO moss_member_access VALUES (?, ?, 0, ?, 9) "
+            "ON CONFLICT(org_id,user_id) DO UPDATE SET enabled=0,updated_at=9",
+            (_IDS["homeOrg"], _IDS["homeMember"], _IDS["homeMember"]),
+        )
+    with pytest.raises(MossworkError) as revoked:
+        await authority.resolve(original.selection, original.principal, "observe")
+    assert revoked.value.status == 403
+
+
+async def test_owned_managed_chat_refuses_a_binding_on_a_local_agent(application, environment):
+    original = await retained_original(application, environment)
+    authority = OwnedManagedChatAuthority(
+        application.state.mosswork_server.services.repos, original.selections
+    )
+    with pytest.raises(MossworkError) as refused:
+        await authority.resolve(original.selection, original.principal, "observe")
+    assert refused.value.status == 403
+
+
+async def test_managed_conversation_directory_follows_expert_assignment(application, environment):
+    original = await retained_original(application, environment, managed=True)
+    server = application.state.mosswork_server
+    repos = server.services.repos
+    authority = OwnedManagedChatAuthority(repos, original.selections)
+    backend = SimpleNamespace(assert_chat_current=authority)
+    server.canonical = SimpleNamespace(
+        backend=backend, runtime_inputs=SimpleNamespace(selections=original.selections)
+    )
+    server.app_runtime = SimpleNamespace(
+        user_manager=None,
+        agent_registry=SimpleNamespace(
+            _managed_backend=backend,
+            assert_chat_current=authority,
+            uses_managed_backend_for=lambda agent: agent == original.selection.agent_id,
+            has_local_chat_authority=False,
+        ),
+    )
+    headers = {"Authorization": "Bearer " + original.pair["access_token"]}
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=application), base_url="http://test"
+    ) as client:
+        url = "/api/identity/conversations"
+        response = await client.get(url, headers=headers)
+        assert response.status_code == 200
+        assert [entry["thread_id"] for entry in response.json()] == [original.selection.thread_id]
+        ExpertAccess(repos).save(
+            original.assignment_admin, original.user, [], "assigned_only", 1, 1
+        )
+        response = await client.get(url, headers=headers)
+        assert response.status_code == 200 and response.json() == []
+    with pytest.raises(MossworkError) as revoked:
+        await authority.resolve(original.selection, original.principal, "submit")
+    assert revoked.value.status == 403
 
 
 async def queued_original(application, environment):

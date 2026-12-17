@@ -711,8 +711,12 @@ Startup constructs the maintained business bundle and captures one
 `ExecutionRepo` instance for `CanonicalRunAdmissions` and `ExecutionService`.
 The required `CanonicalManagedBackendFactory(CanonicalRuntimeInputs)` then
 receives those exact business/services/execution instances, the original cohost
-reader and `ProductCohostSelections`. It constructs the one managed backend;
-its asynchronous connection/readiness belongs to the existing `boot()` method.
+reader and `ProductCohostSelections`. For a member's own retained Expert, the
+provider can use `inputs.owned_managed_chat()` to check the signed attach scope,
+Moss access, current Expert assignment, managed placement and original owner.
+Model access and native custody require independent grants. The factory
+constructs the one managed backend, whose existing `boot()` method owns
+asynchronous connection and readiness.
 This ordering avoids creating another business authority before the Product
 pool exists. A missing factory or malformed backend refuses. The original
 resource-kind importer, actual grants, native/secret/recorder/review providers

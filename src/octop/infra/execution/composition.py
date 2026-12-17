@@ -24,7 +24,10 @@ from octop.infra.db.repos.retained_review import RetainedHumanReviewDocumentRepo
 from octop.infra.db.repos.retained_session_projection import RetainedSessionProjectionRepo
 from octop.infra.db.services import SharedServices
 from octop.infra.execution.admission import CanonicalRunAdmissions
-from octop.infra.execution.dashboard_authority import DashboardChatAuthority
+from octop.infra.execution.dashboard_authority import (
+    DashboardChatAuthority,
+    OwnedManagedChatAuthority,
+)
 from octop.infra.execution.selection import ProductCohostSelections
 from octop.infra.execution.service import ExecutionService
 from octop.infra.gateway.feishu_delivery import FeishuSessionAssertion
@@ -76,6 +79,9 @@ class CanonicalRuntimeInputs:
     originals: RetainedCohostBindingRepo
     selections: ProductCohostSelections
     execution: ExecutionService
+
+    def owned_managed_chat(self) -> OwnedManagedChatAuthority:
+        return OwnedManagedChatAuthority(self.services.repos, self.selections)
 
 
 class CanonicalManagedBackendFactory(Protocol):
