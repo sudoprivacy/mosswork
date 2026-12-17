@@ -104,16 +104,22 @@ class ChatReference:
         return cls(row["agent_id"], row["agent_name"], row["thread_id"], row["title"])
 
 
-_LOCAL_DASHBOARD_THREADS = """
+_OWNED_DASHBOARD_THREADS = """
     FROM threads t JOIN agents a ON a.agent_id = t.agent_id AND a.user_id = t.user_id
     WHERE t.user_id = ? AND t.channel_type = 'dashboard'
-      AND NOT EXISTS (
-          SELECT 1 FROM managed_agent_placements m WHERE m.agent_row_id = a.id
-      )
+"""
+_MANAGED_DASHBOARD_PLACEMENT = """
+    EXISTS (SELECT 1 FROM managed_agent_placements m WHERE m.agent_row_id = a.id)
+"""
+_LOCAL_DASHBOARD_THREADS = _OWNED_DASHBOARD_THREADS + (
+    " AND NOT "
+    + _MANAGED_DASHBOARD_PLACEMENT
+    + """
       AND NOT EXISTS (
           SELECT 1 FROM retained_session_projections p WHERE p.thread_id = t.thread_id
       )
 """
+)
 
 
 def clip_thread_title(title: str, *, max_len: int = 40) -> str:
@@ -265,11 +271,28 @@ class ThreadRepo:
         self, *, user_id: int, agent_id: str, thread_id: str
     ) -> bool | None:
         """Return enabled state only for the exact owned local conversation."""
+        return self._dashboard_agent_enabled(_LOCAL_DASHBOARD_THREADS, user_id, agent_id, thread_id)
+
+    def managed_dashboard_agent_enabled(
+        self, *, user_id: int, agent_id: str, thread_id: str
+    ) -> bool | None:
+        """Return enabled state for an owned Expert registered with the managed backend."""
+        return self._dashboard_agent_enabled(
+            _OWNED_DASHBOARD_THREADS
+            + " AND "
+            + _MANAGED_DASHBOARD_PLACEMENT
+            + " AND a.kind = 'expert'",
+            user_id,
+            agent_id,
+            thread_id,
+        )
+
+    def _dashboard_agent_enabled(
+        self, query: str, user_id: int, agent_id: str, thread_id: str
+    ) -> bool | None:
         with self._db.connect() as conn:
             row = conn.execute(
-                "SELECT a.enabled "
-                + _LOCAL_DASHBOARD_THREADS
-                + " AND t.agent_id = ? AND t.thread_id = ?",
+                "SELECT a.enabled " + query + " AND t.agent_id = ? AND t.thread_id = ?",
                 (user_id, agent_id, thread_id),
             ).fetchone()
         return bool(row["enabled"]) if row is not None else None
