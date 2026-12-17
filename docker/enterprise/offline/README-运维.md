@@ -19,7 +19,7 @@
 
 ## 收到包后先核对哪些文件
 
-GitHub Actions 的 `offline-compose-v0.0.18-linux-amd64.zip` 是下载外包装。打开后将同一批的 `moss-server-v0.0.18-linux-amd64.tar.gz` 和 `.tar.gz.sha256` 一同交给运维。每台主机先在归档所在目录校验整包摘要，再解压进入 `moss-server-v0.0.18-linux-amd64/`。外层的 `fetch-bundle.sh` 供联网交付机从正式 Release 取回分片，已拿到完整归档时直接校验即可。[核验和解压命令](#unpack)
+GitHub Actions 的 `offline-compose-v0.0.19-linux-amd64.zip` 是下载外包装。打开后将同一批的 `moss-server-v0.0.19-linux-amd64.tar.gz` 和 `.tar.gz.sha256` 一同交给运维。每台主机先在归档所在目录校验整包摘要，再解压进入 `moss-server-v0.0.19-linux-amd64/`。外层的 `fetch-bundle.sh` 供联网交付机从正式 Release 取回分片，已拿到完整归档时直接校验即可。[核验和解压命令](#unpack)
 
 | 解包后的文件 | 用途 |
 | --- | --- |
@@ -31,7 +31,7 @@ GitHub Actions 的 `offline-compose-v0.0.18-linux-amd64.zip` 是下载外包装�
 | `start.sh`、`stop.sh`、`status.sh`、`upgrade.sh` | 安装后从安装目录调用，分别用于启动、排空并停止、查询、按新包升级本机已登记角色。 |
 | `lifecycle.sh` | 上述四个运维脚本共用的实现，由脚本加载。 |
 | `images/app.tar.gz`、`images/im.tar.gz`、`images/pg.tar.gz`、`images/edge.tar.gz` | 四个离线镜像依次用于应用（Web、Control、Worker、初始化与专家沙箱）、通信服务、PostgreSQL 和 Nginx。安装器按本机角色导入所需镜像。 |
-| `desktop-clients/mosswork-company-macos-arm64-0.0.18.dmg`、`desktop-clients/mosswork-company-windows-amd64-0.0.18.exe` | 随版本交付的两个完整桌面安装程序。Web 安装时校验并复制到本机 `DATA_ROOT/desktop-clients/`，供员工从登录页下载。 |
+| `desktop-clients/mosswork-company-macos-arm64-0.0.19.dmg`、`desktop-clients/mosswork-company-windows-amd64-0.0.19.exe` | 随版本交付的两个完整桌面安装程序。Web 安装时校验并复制到本机 `DATA_ROOT/desktop-clients/`，供员工从登录页下载。 |
 | `compose/manage.py`、`compose/provisioning.py`、`compose/render.py`、`compose/checks.py` | 安装器分别用它们协调安装操作、签发与校验角色材料、生成本机编排、检查监听端口和跨机连接。 |
 | `compose/init-databases.sh`、`compose/initialize.py` | 前者在包内 PG 首次初始化时建库和账号，后者在 Control 的一次性作业中检查站点身份并初始化业务。 |
 | `compose/lifecycle_package.py`、`compose/lifecycle_worker.py` | 运维脚本分别用它们校验升级包和原角色记录、排空 Worker 并取得停止证明。 |
@@ -139,19 +139,19 @@ sudo ss -lnt
 
 ### 1.2 在各机核验并解压同一版本
 
-若下载的是 GitHub Actions 的 `offline-compose-v0.0.18-linux-amd64.zip`，先解开外层 ZIP。下面这条在放有 ZIP 的交付机执行。`-d delivery` 将内容解到 `delivery/`，其中有服务器归档 `.tar.gz`、同名校验文件 `.tar.gz.sha256` 和下载辅助脚本。将归档和校验文件一起上传到每台本次要安装的主机。若拿到的已经是归档与校验文件，直接从下一段开始。
+若下载的是 GitHub Actions 的 `offline-compose-v0.0.19-linux-amd64.zip`，先解开外层 ZIP。下面这条在放有 ZIP 的交付机执行。`-d delivery` 将内容解到 `delivery/`，其中有服务器归档 `.tar.gz`、同名校验文件 `.tar.gz.sha256` 和下载辅助脚本。将归档和校验文件一起上传到每台本次要安装的主机。若拿到的已经是归档与校验文件，直接从下一段开始。
 
 ```bash
-unzip offline-compose-v0.0.18-linux-amd64.zip -d delivery
+unzip offline-compose-v0.0.19-linux-amd64.zip -d delivery
 ```
 
-若使用正式 GitHub Release 的分片发布，交付方可先在联网机设置 `TAG=v0.0.18`（按实际版本替换），再运行该 Release 的 `bash fetch-bundle.sh --tag "$TAG" --output ./delivery`。`--tag` 选择与下载器配套的完整发布标签，`--output` 指定生成整包和校验文件的目录。离线目标机只需接收这两个文件。
+若使用正式 GitHub Release 的分片发布，交付方可先在联网机设置 `TAG=v0.0.19`（按实际版本替换），再运行该 Release 的 `bash fetch-bundle.sh --tag "$TAG" --output ./delivery`。`--tag` 选择与下载器配套的完整发布标签，`--output` 指定生成整包和校验文件的目录。离线目标机只需接收这两个文件。
 
-在 **每台目标机可写的文件交接目录**打开 Bash，执行下面一段。每次建一个新的解包目录，避免同版本候选包混入上次填写的配置。`TAG` 取实际文件名中 `moss-server-` 与 `-linux-amd64` 之间的全部字符。例如版本为 0.0.18 的包用 `v0.0.18`，收到 `moss-server-v0.0.16-offline.3-linux-amd64.tar.gz` 则用 `v0.0.16-offline.3`。
+在 **每台目标机可写的文件交接目录**打开 Bash，执行下面一段。每次建一个新的解包目录，避免同版本候选包混入上次填写的配置。`TAG` 取实际文件名中 `moss-server-` 与 `-linux-amd64` 之间的全部字符。例如版本为 0.0.19 的包用 `v0.0.19`，收到 `moss-server-v0.0.16-offline.3-linux-amd64.tar.gz` 则用 `v0.0.16-offline.3`。
 
 ```bash
 set -e
-TAG=v0.0.18
+TAG=v0.0.19
 BUNDLE="moss-server-${TAG}-linux-amd64"
 sha256sum -c "${BUNDLE}.tar.gz.sha256"
 STAGING=$(mktemp -d "$PWD/moss-delivery-XXXXXXXX")
@@ -705,9 +705,9 @@ sudo "$ROOT/deploy.sh" --install-dir "$ROOT" --role worker --node "$NODE"
 
 升级后，自部署 PG、通信、Control 和 Web 都按端口发布，Edge 和 Worker 在宿主机所有 IPv4 接口监听。请在各机核对其他网卡上的同端口占用和入站规则。员工继续使用 `PUBLIC_URL` 登录。用 `sudo docker compose --project-directory /data/moss-server port web 8088` 查看 Web 的实际映射，自定义安装时替换目录。用 `sudo ss -lntp` 核对 Edge 和 Worker 的监听。
 
-把同一份新包和校验文件交给三台机器。例如将 `NEXT=/srv/delivery/moss-server-v0.0.18-linux-amd64.tar.gz` 设为各机实际路径，在该目录执行 `sha256sum -c "${NEXT##*/}.sha256"`。先记录原员工、专家 ID、旧会话及工作区标记文件的摘要。
+把同一份新包和校验文件交给三台机器。例如将 `NEXT=/srv/delivery/moss-server-v0.0.19-linux-amd64.tar.gz` 设为各机实际路径，在该目录执行 `sha256sum -c "${NEXT##*/}.sha256"`。先记录原员工、专家 ID、旧会话及工作区标记文件的摘要。
 
-在每台机器上先按[安装布局](#installation-layout)设置两个绝对路径。统一安装目录示例为 `ROOT=/data/moss-server`、`OPS=$ROOT`。历史多角色安装若仅有 `deploy.sh` 和 `init.sh`，设置 `ROOT=/opt/moss-server`、`OPS=/srv/delivery/moss-server-v0.0.18-linux-amd64`，其中 `OPS` 指向已校验的新包解压目录。历史布局的脚本读取 `/etc/mosswork/installed.json`、`site.env` 和原版本根的 `current`。若原安装自定义了这两个位置，按原值在 sudo 命令中传入 `MOSS_SITE_DIR`、`MOSS_RELEASE_DIR` 并调整 `ROOT`。看到旧单体的 `compose.release.yml` 时，按[单体迁移](#monolith)操作。
+在每台机器上先按[安装布局](#installation-layout)设置两个绝对路径。统一安装目录示例为 `ROOT=/data/moss-server`、`OPS=$ROOT`。历史多角色安装若仅有 `deploy.sh` 和 `init.sh`，设置 `ROOT=/opt/moss-server`、`OPS=/srv/delivery/moss-server-v0.0.19-linux-amd64`，其中 `OPS` 指向已校验的新包解压目录。历史布局的脚本读取 `/etc/mosswork/installed.json`、`site.env` 和原版本根的 `current`。若原安装自定义了这两个位置，按原值在 sudo 命令中传入 `MOSS_SITE_DIR`、`MOSS_RELEASE_DIR` 并调整 `ROOT`。看到旧单体的 `compose.release.yml` 时，按[单体迁移](#monolith)操作。
 
 1. 逐机运行 `sudo "$OPS/status.sh" --install-dir "$ROOT"`，核对项目、源版本和角色。关闭员工入口和其他写入来源，同时保留 Worker 到节点入口、Control 和 PG 的连接。
 2. 在每台执行机运行 `sudo "$OPS/stop.sh" --install-dir "$ROOT"`，待 Control 确认各节点原代次已停止，再停止应用机。独立数据库机的 PG 保持运行。同机托管 PG 时，按前一节先停写入服务并保留 PG，在停整机前完成逻辑备份。备份两库、媒体、密钥及工作区卷，并在隔离环境验证恢复。

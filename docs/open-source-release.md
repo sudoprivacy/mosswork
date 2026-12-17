@@ -2,7 +2,7 @@
 
 [English](open-source-release_EN.md)
 
-本文面向维护者，说明 [mosswork](https://github.com/sudoprivacy/mosswork) 的源码导出、校验和发行要求。当前源码版本为 `0.0.18`，主项目、自有引擎及通信模块采用 MIT。
+本文面向维护者，说明 [mosswork](https://github.com/sudoprivacy/mosswork) 的源码导出、校验和发行要求。当前源码版本为 `0.0.19`，主项目、自有引擎及通信模块采用 MIT。
 
 本仓库提供源码，服务端镜像与 Windows/macOS 企业客户端按对应构建文档生成。发行材料通过[本仓库 Releases](https://github.com/sudoprivacy/mosswork/releases)分发；二进制安装包需单独完成目标平台验证，并记录签名与公证状态。
 
@@ -22,7 +22,7 @@
 
 Web、Control 和多台 Worker 的发行操作见[多机部署包的 GitHub 发布手册](multihost-github-release.md)。
 
-推送与 `pyproject.toml` 版本完全一致的 `v<version>` tag 后，`mosswork-release.yml` 自动构建并发布。当前版本对应 `v0.0.18`。手工运行正式发布流程时选择对应 tag。
+推送与 `pyproject.toml` 版本完全一致的 `v<version>` tag 后，`mosswork-release.yml` 自动构建并发布。当前版本对应 `v0.0.19`。手工运行正式发布流程时选择对应 tag。
 
 要从分支生成单机离线部署包，在 GitHub Actions 的 **mosswork release → Run workflow** 选择该分支，所有选项保持默认。在本次运行的 **Artifacts** 按需下载 `moss-server-{scripts,deploy,images,postgres,clients}-<tag>-linux-amd64-run-<运行编号>`，将所需 ZIP 解压到同一个目录。首次完整离线安装取齐五项，运行 `sudo bash install-moss-server.sh --offline`。
 

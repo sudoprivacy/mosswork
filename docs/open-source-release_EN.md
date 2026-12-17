@@ -2,7 +2,7 @@
 
 [中文](open-source-release.md)
 
-This document is for maintainers and describes source export, verification and release requirements for [mosswork](https://github.com/sudoprivacy/mosswork). The current source version is `0.0.18`; the main project and own communication module use MIT.
+This document is for maintainers and describes source export, verification and release requirements for [mosswork](https://github.com/sudoprivacy/mosswork). The current source version is `0.0.19`; the main project and own communication module use MIT.
 
 This repository provides source code; server images and Windows/macOS enterprise clients are generated according to the corresponding build documents. Release material is distributed through [this repository's Releases](https://github.com/sudoprivacy/mosswork/releases); binary installers require separate target-platform verification and records of signing and notarization status.
 
@@ -19,7 +19,7 @@ This repository provides source code; server images and Windows/macOS enterprise
 
 ## Tag releases
 
-Push a tag exactly matching `v<pyproject.toml version>` after exporting, checking and committing the complete public source. The current version corresponds to `v0.0.18`. Select the matching tag when running formal publication manually.
+Push a tag exactly matching `v<pyproject.toml version>` after exporting, checking and committing the complete public source. The current version corresponds to `v0.0.19`. Select the matching tag when running formal publication manually.
 
 To build a single-host offline installer from a branch, select the branch under **Actions → mosswork release → Run workflow** and leave all inputs at their defaults. Download the required `moss-server-{scripts,deploy,images,postgres,clients}-<tag>-linux-amd64-run-<run ID>` artifacts. Extract them into one directory. For a complete first installation, download all five and run `sudo bash install-moss-server.sh --offline`. The scripts artifact contains the installer and SHA256SUMS.txt. Artifacts are retained for seven days. Whenever CI builds a DMG, it signs the macOS app and DMG with Developer ID, notarizes both with Apple and verifies Gatekeeper acceptance before uploading the installer.
 
