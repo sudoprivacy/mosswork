@@ -1552,6 +1552,15 @@ class GlobalProcessor:
             request["mcp_servers"] = mcp_servers
         if "skills" in meta:
             request["skills"] = meta["skills"]
+        from moss_harness.middleware.skill_filter import slash_skill_slug
+
+        # Only the incoming user message can start a named skill dispatch.
+        from octop.infra.gateway.threads import ThreadRegistry
+
+        if msg.channel_type == ThreadRegistry.CHANNEL_DASHBOARD and isinstance(msg.text, str):
+            named = slash_skill_slug(msg.text)
+            if named and ("skills" not in request or named in (request["skills"] or [])):
+                request.setdefault("configurable", {})["credential_dispatch"] = named
         self._apply_turn_hitl_policy(thread_id, meta)
         return self._stamp_turn_conversation_mode(
             request,

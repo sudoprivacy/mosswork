@@ -1,10 +1,14 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState, useRef } from "react";
 import { Button, Select, Tag } from "antd";
 import { useTranslation } from "react-i18next";
-import { Link2Off, RefreshCw } from "lucide-react";
+import { useCurrentUser } from "../../../../hooks/useCurrentUser";
+import { userCan } from "../../../../utils/permissions";
+import { NewCredentialDrawer } from "../../../Settings/Credentials/components/NewCredentialDrawer";
+import { Link2Off, Plus, RefreshCw } from "lucide-react";
 import { message } from "@/utils/antdMessage";
 import {
   credentialApi,
+  type CredentialTemplate,
   type CredentialBinding,
   type CredentialRow,
 } from "../../../../api/modules/credentials";
@@ -39,6 +43,17 @@ export function SkillCredentialBindings({
   requirements,
 }: Props) {
   const { t } = useTranslation();
+  const translate = useRef(t);
+  translate.current = t;
+  const user = useCurrentUser();
+  const [templates, setTemplates] = useState<CredentialTemplate[]>([]);
+  const [creating, setCreating] = useState<SkillCredentialRequirement | null>(
+    null,
+  );
+  const [pending, setPending] = useState<Record<string, string>>({});
+  const selected = templates.find(
+    (tpl) => tpl.template_id === creating?.template_ref,
+  );
   const [bindings, setBindings] = useState<CredentialBinding[]>([]);
   const [loading, setLoading] = useState(false);
   /** requirement id → grouped candidate credentials */
@@ -57,14 +72,34 @@ export function SkillCredentialBindings({
         ),
       );
     } catch {
-      message.error(t("skills.credentialLoadFailed", "凭证绑定信息加载失败"));
+      message.error(
+        translate.current(
+          "skills.credentialLoadFailed",
+          "凭证绑定信息加载失败",
+        ),
+      );
     } finally {
       setLoading(false);
     }
-  }, [agentId, slug, t]);
+  }, [agentId, slug]);
 
   useEffect(() => {
     void reload();
+    let live = true;
+    setCreating(null);
+    setPending({});
+    setCandidates({});
+    void credentialApi
+      .listTemplates()
+      .then((rows) => {
+        if (live) setTemplates(rows);
+      })
+      .catch(() => {
+        if (live) setTemplates([]);
+      });
+    return () => {
+      live = false;
+    };
   }, [reload]);
 
   const bindingFor = useCallback(
@@ -99,12 +134,7 @@ export function SkillCredentialBindings({
   ) => {
     setSavingReq(req.id);
     try {
-      // The server keeps one active binding per (agent, alias) and rejects a
-      // second create — switching means unbind first, then bind the new one.
       const existing = bindingFor(req.id);
-      if (existing?.status === "active") {
-        await credentialApi.deleteBinding(existing.binding_id);
-      }
       await credentialApi.createBinding({
         credential_id: credentialId,
         consumer_type: "agent_skill",
@@ -115,6 +145,7 @@ export function SkillCredentialBindings({
           (req.script_service ? `${slug}:${req.id}` : req.id),
         requirement_id: req.id,
       });
+      setPending((prev) => ({ ...prev, [req.id]: "" }));
       message.success(t("skills.credentialBound", "凭证已绑定"));
       await reload();
     } catch (exc) {
@@ -207,6 +238,14 @@ export function SkillCredentialBindings({
       {requirements.map((req) => {
         const binding = bindingFor(req.id);
         const payload = candidates[req.id];
+        const tpl = templates.find(
+          (row) => row.template_id === req.template_ref,
+        );
+        const canCreate =
+          tpl?.status === "active" &&
+          tpl.consumer_types.includes("agent_skill") &&
+          userCan(user, "credentials") &&
+          (tpl.owner_type === "user" || userCan(user, "credential_templates"));
         return (
           <div
             key={req.id}
@@ -219,13 +258,13 @@ export function SkillCredentialBindings({
             }}
           >
             <span style={{ minWidth: 120 }}>
-              {req.id}
+              {tpl?.name || req.id}
               {req.required ? " *" : ""}
             </span>
             <span
               style={{ color: "var(--ant-color-text-tertiary)", fontSize: 12 }}
             >
-              {req.template_ref}
+              {tpl?.description || req.template_ref}
             </span>
             {statusTag(binding)}
             <Select
@@ -236,14 +275,46 @@ export function SkillCredentialBindings({
                   ? t("skills.credentialReplace", "选择其他凭证更换")
                   : t("skills.credentialPick", "选择凭证")
               }
-              loading={!payload}
+              value={pending[req.id] || undefined}
               onOpenChange={(open) => {
                 if (open) void loadCandidates(req);
               }}
               options={groupOptions(payload)}
-              onChange={(v: string) => void bind(req, v)}
+              onChange={(v: string) =>
+                setPending((prev) => ({ ...prev, [req.id]: v }))
+              }
               disabled={savingReq === req.id}
             />
+            {canCreate && (
+              <Button
+                size="small"
+                icon={<Plus size={13} />}
+                onClick={() => setCreating(req)}
+              >
+                {t("skills.createCredential")}
+              </Button>
+            )}
+            {pending[req.id] && (
+              <>
+                <Button
+                  type="primary"
+                  size="small"
+                  loading={savingReq === req.id}
+                  onClick={() => void bind(req, pending[req.id])}
+                >
+                  {t("skills.confirmBinding")}
+                </Button>
+                <Button
+                  size="small"
+                  disabled={savingReq === req.id}
+                  onClick={() =>
+                    setPending((prev) => ({ ...prev, [req.id]: "" }))
+                  }
+                >
+                  {t("common.cancel")}
+                </Button>
+              </>
+            )}
             {binding && binding.status !== "revoked" ? (
               <Button
                 type="text"
@@ -258,6 +329,21 @@ export function SkillCredentialBindings({
           </div>
         );
       })}
+      {creating && selected && (
+        <NewCredentialDrawer
+          mode={{
+            kind: "create",
+            scope: selected.owner_type,
+            template: selected,
+          }}
+          onClose={() => setCreating(null)}
+          onSaved={(id) => {
+            if (!id) return;
+            void loadCandidates(creating);
+            setPending((prev) => ({ ...prev, [creating.id]: id }));
+          }}
+        />
+      )}
     </section>
   );
 }

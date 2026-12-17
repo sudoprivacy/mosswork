@@ -268,7 +268,9 @@ export const createColumns = (
             : "default";
         const tag = (
           <Tag color={color} style={{ fontSize: 11 }}>
-            {status}
+            {status === "needs_review"
+              ? handlers.t("skills.credentialNeedsReview")
+              : status}
           </Tag>
         );
         if (status === "error" && lastError) {

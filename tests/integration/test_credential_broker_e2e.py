@@ -54,15 +54,17 @@ async def server():
 def env(tmp_path: Path):
     db = SqlitePool(tmp_path / "e2e.db")
     run_migrations(db)
+    user_id = UserRepo(db).create(username="alice", password_hash="h", role="user")
+    return _credential_env(db, user_id)
+
+
+def _credential_env(db, user_id):
     secrets = SecretRepo(db)
     templates = CredentialTemplateRepo(db)
     creds = CredentialRepo(db)
     bindings = CredentialBindingRepo(db)
     audit = AuditRepo(db)
     vault = LocalEncryptedAdapter(db, secrets)
-    user_repo = UserRepo(db)
-    user_repo.create(username="alice", password_hash="h", role="user")
-    user_id = user_repo.get_by_username("alice").id
     service = CredentialService(
         template_repo=templates,
         credential_repo=creds,
@@ -192,7 +194,7 @@ async def _setup(env: dict, server: ControlledServer, scope: str, kind: str):
     return row
 
 
-def _bind(env: dict, row: Any, *, consumer_type="agent_skill", alias="orders"):
+def _bind(env: dict, row: Any, *, consumer_type="agent_skill", alias="orders", agent_id=AGENT):
     if consumer_type == "cron_job":
         # cron bindings carry the live template policy snapshot as digest
         from octop.infra.credentials.models import TargetPolicy
@@ -204,17 +206,22 @@ def _bind(env: dict, row: Any, *, consumer_type="agent_skill", alias="orders"):
         )
     else:
         digest = "d"
-    return env["bindings"].create_or_replace(
+    from unittest.mock import AsyncMock
+
+    env["broker"]._skill_digest = AsyncMock(return_value=(row.template_id, digest))
+    binding = env["bindings"].create_or_replace(
         credential_db_id=row.id,
         consumer_type=consumer_type,
         consumer_id="skill-x" if consumer_type == "agent_skill" else "cron-1",
-        agent_id=AGENT,
+        agent_id=agent_id,
         binding_alias=alias,
         user_id=env["user_id"],
-        requirement_id=None,
+        requirement_id=alias if consumer_type == "agent_skill" else None,
         requirement_digest=digest,
         created_by="alice",
     )
+    env["bound"] = binding
+    return binding
 
 
 async def _call(env: dict, **kw: Any) -> str:
@@ -226,7 +233,64 @@ async def _call(env: dict, **kw: Any) -> str:
         "path": "/api/basic",
     }
     params.update(kw)
-    return await env["broker"].execute(**params)
+    from types import SimpleNamespace
+
+    from octop.infra.credentials.dialog import credential_scope
+    from octop.infra.credentials.execution import (
+        CronAuthorization,
+        SkillCall,
+        cron_authorization,
+        skill_call,
+    )
+
+    binding = env["bound"]
+    uid = env["user_id"]
+    if binding.consumer_type == "cron_job":
+        ids = (binding.binding_id,)
+        row = SimpleNamespace(user_id=uid, agent_id=AGENT, credential_binding_ids=ids)
+        cron = cron_authorization.set(
+            CronAuthorization("cron-1", AGENT, uid, ids, SimpleNamespace(get=lambda _: row))
+        )
+        try:
+            return await env["broker"].execute(**params)
+        finally:
+            cron_authorization.reset(cron)
+    scope = credential_scope.set("test")
+    token = skill_call.set(SkillCall(uid, AGENT, "test", "skill-x", "orders", "d"))
+    try:
+        params.setdefault("skill", "skill-x")
+        return await env["broker"].execute(**params)
+    finally:
+        skill_call.reset(token)
+        credential_scope.reset(scope)
+
+
+@pytest.mark.parametrize("declarations", [None, [], ["orders", "other"]])
+async def test_missing_or_ambiguous_legacy_requirement_denies_call(env, server, declarations):
+    from unittest.mock import AsyncMock
+
+    row = await _setup(env, server, "user", "http_basic")
+    binding = _bind(env, row)
+    with env["db"].transaction() as conn:
+        conn.execute(
+            "UPDATE credential_bindings SET requirement_id=NULL WHERE binding_id=?",
+            (binding.binding_id,),
+        )
+    meta = (
+        None
+        if declarations is None
+        else {
+            "mosswork": {
+                "credential_requirements": [
+                    {"id": name, "template_ref": row.template_id} for name in declarations
+                ]
+            }
+        }
+    )
+    env["broker"]._skill_metadata = AsyncMock(return_value=meta)
+    assert (await _call(env)).startswith("Error:")
+    assert env["bindings"].get(binding.binding_id).status == "needs_review"
+    assert not server.requests
 
 
 KIND_EXPECTED_PATH = {

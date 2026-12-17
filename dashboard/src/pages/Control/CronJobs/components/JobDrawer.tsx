@@ -246,10 +246,16 @@ export function JobDrawer({
       .then((bindings) => {
         setBindingOptions(
           (bindings || [])
-            .filter((b) => b.status === "active")
+            .filter(
+              (b) =>
+                b.status === "active" &&
+                ((b.consumer_type === "agent_skill" && b.requirement_id) ||
+                  (b.consumer_type === "cron_job" &&
+                    b.consumer_id === editingJob?.id)),
+            )
             .map((b) => ({
               value: b.binding_id,
-              label: `${b.binding_alias} (${
+              label: `${b.consumer_id} · ${b.binding_alias} (${
                 b.consumer_type === "cron_job" ? "Cron" : "Skill"
               })`,
             })),

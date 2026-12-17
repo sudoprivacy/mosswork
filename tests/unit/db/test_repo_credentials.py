@@ -293,6 +293,41 @@ class TestBindings:
         bindings.set_status(self._bind(bindings, c.id, alias="dup2").binding_id, "revoked")
         assert bindings.has_active_alias_conflict(agent_id="AG", binding_alias="dup2") is False
 
+    def test_legacy_requirement_repair_is_idempotent(self, bindings, creds, user_id, templates):
+        from octop.infra.credentials.requirements import (
+            refresh_skill_bindings,
+            skill_requirement_info,
+        )
+
+        _mk_template(templates, "legacy")
+        credential = _mk_credential(creds, tpl="legacy", owner=user_id, scope="user")
+        meta = {
+            "mosswork": {"credential_requirements": [{"id": "account", "template_ref": "legacy"}]}
+        }
+        _, digest, _ = skill_requirement_info(meta, templates, "account")
+        row = bindings.create_or_replace(
+            credential_db_id=credential.id,
+            consumer_type="agent_skill",
+            consumer_id="demo",
+            agent_id="AG",
+            user_id=user_id,
+            requirement_id=None,
+            requirement_digest=digest,
+            binding_alias="manual",
+            created_by="alice",
+        )
+        for _ in range(2):
+            assert refresh_skill_bindings(meta, bindings, templates, "AG", "demo") == 0
+            current = bindings.get(row.binding_id)
+            assert (current.requirement_id, current.status, current.binding_alias) == (
+                "account",
+                "active",
+                "manual",
+            )
+        assert refresh_skill_bindings({}, bindings, templates, "AG", "demo") == 1
+        assert refresh_skill_bindings(meta, bindings, templates, "AG", "demo") == 0
+        assert bindings.get(row.binding_id).status == "needs_review"
+
     def test_each_skill_binding_uses_its_own_template_snapshot(
         self, bindings, creds, user_id, templates
     ):

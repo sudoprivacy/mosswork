@@ -53,6 +53,7 @@ from octop.infra.agents.manager import (
     skills_disabled_set as _disabled_set,
 )
 from octop.infra.credentials.declaration_guard import async_guard
+from octop.infra.credentials.requirements import refresh_effective_bindings
 from octop.infra.errors import ErrorCode, MossworkError
 from octop.infra.skills.documents import agent_skill_document
 from octop.infra.skills.presentation import apply_skill_presentation, localize_skill_summary
@@ -194,37 +195,6 @@ def _summary_dict(
         market_name=market_display_name,
     )
     return out
-
-
-async def _refresh_skill_requirements(
-    server: Any, agent_id: str, workspace: Any, slug: str
-) -> None:
-    """After a skill write: flag agent_skill bindings whose digest moved."""
-    import json
-
-    from octop.infra.credentials.requirements import (
-        read_skill_metadata,
-        refresh_skill_bindings,
-    )
-
-    services = getattr(server, "services", None)
-    if services is None:
-        return
-    meta = await read_skill_metadata(workspace, slug)
-    count = await offload(
-        refresh_skill_bindings,
-        meta,
-        services.credential_binding_repo,
-        services.credential_template_repo,
-        agent_id,
-        slug,
-    )
-    if count:
-        services.audit_repo.system_event(
-            "credential.binding.needs_review",
-            target=slug,
-            payload=json.dumps({"affected": count, "agent_id": agent_id, "cause": "skill_update"}),
-        )
 
 
 def _valid_skillhub_icon_url(value: str) -> bool:
@@ -642,6 +612,9 @@ async def replace_skill_package_mounts(
     assert server.app_runtime is not None
     package_ids = skill_package_ids_list({"skill_package_ids": body.package_ids})
     await server.app_runtime.agent_registry.persist_skill_package_ids(agent_id, package_ids)
+    rows = await offload(server.services.credential_binding_repo.list_by_agent, agent_id)
+    for slug in {r.consumer_id for r in rows if r.consumer_type == "agent_skill"}:
+        await refresh_effective_bindings(server, agent_id, slug)
     return {"package_ids": package_ids}
 
 
@@ -712,7 +685,7 @@ async def copy_skill_package_to_workspace(
 
     for slug in copied:
         copied_identity_keys.update(await _skill_disable_keys(ctx, slug))
-        await _refresh_skill_requirements(server, agent_id, ctx.workspace, slug)
+        await refresh_effective_bindings(server, agent_id, slug)
     disabled = _disabled_set(ctx.config)
     if disabled.intersection(copied_identity_keys):
         disabled.difference_update(copied_identity_keys)
@@ -909,7 +882,7 @@ async def create_skill(
         body.content.encode("utf-8"),
     )
     meta, _body = _parse_frontmatter(skill_md.decode("utf-8", errors="replace"))
-    await _refresh_skill_requirements(server, agent_id, ctx.workspace, name)
+    await refresh_effective_bindings(server, agent_id, name)
     return _summary_dict(name, meta, enabled=True, kind="workspace")
 
 
@@ -965,7 +938,7 @@ async def update_skill(
         body.content.encode("utf-8"),
     )
     meta, _body = _parse_frontmatter(skill_md.decode("utf-8", errors="replace"))
-    await _refresh_skill_requirements(server, agent_id, ctx.workspace, slug)
+    await refresh_effective_bindings(server, agent_id, slug)
     disabled = _disabled_set(ctx.config)
     return _summary_dict(
         slug,
@@ -999,7 +972,7 @@ class _AgentWorkspaceInstallTarget:
         await _write_skill_files(self._server, self._workspace, skill_root, files)
 
     async def after_install(self, slug: str, *, enable: bool | None = None) -> None:
-        await _refresh_skill_requirements(self._server, self._agent_id, self._workspace, slug)
+        await refresh_effective_bindings(self._server, self._agent_id, slug)
         if not enable:
             return
         disabled = _disabled_set(self._config)

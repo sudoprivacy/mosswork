@@ -182,7 +182,9 @@ export function CronJobCard({
             }
             style={{ fontSize: 11, margin: 0 }}
           >
-            {lastStatus}
+            {lastStatus === "needs_review"
+              ? t("skills.credentialNeedsReview")
+              : lastStatus}
           </Tag>
         )}
       </div>

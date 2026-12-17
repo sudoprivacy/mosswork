@@ -312,7 +312,7 @@ class CredentialService:
             validate_target_policy(row.kind, policy)
             validate_test_operation(policy, test)
             validate_consumer_types(
-                body.consumer_types
+                list(body.consumer_types)
                 if body.consumer_types is not None
                 else json.loads(row.consumer_types_json)
             )
@@ -806,14 +806,30 @@ class CredentialService:
                 template.kind,
                 TargetPolicy.model_validate_json(template.target_policy_json or "{}"),
             )
-        # write-side ambiguity guard: one active binding per (agent, alias)
-        if agent_id and self._bindings.has_active_alias_conflict(
+        previous = None
+        if consumer_type == "agent_skill":
+            if (
+                not agent_id
+                or not requirement_id
+                or not expected_template_id
+                or not requirement_digest
+            ):
+                raise MossworkError.localized(ErrorCode.CREDENTIAL_BINDING_INVALID)
+            for existing in self._bindings.list_by_consumer(
+                consumer_type=consumer_type, consumer_id=consumer_id, agent_id=agent_id
+            ):
+                if existing.user_id != user_id or existing.scope_key:
+                    continue
+                if existing.binding_alias == binding_alias:
+                    if existing.requirement_id != requirement_id:
+                        raise MossworkError.localized(ErrorCode.CREDENTIAL_BINDING_INVALID)
+                    previous = existing
+                elif existing.requirement_id == requirement_id and existing.status == "active":
+                    raise MossworkError.localized(ErrorCode.CREDENTIAL_BINDING_INVALID)
+        elif agent_id and self._bindings.has_active_alias_conflict(
             agent_id=agent_id, binding_alias=binding_alias, user_id=user_id
         ):
-            raise MossworkError(
-                ErrorCode.CREDENTIAL_BINDING_INVALID,
-                "binding_alias already in use for this agent",
-            )
+            raise MossworkError.localized(ErrorCode.CREDENTIAL_BINDING_INVALID)
         with checked_write():
             binding = self._bindings.create_or_replace(
                 credential_db_id=row.id,
@@ -829,7 +845,7 @@ class CredentialService:
             )
         self._audit.user_event(
             username,
-            "credential.binding.create",
+            "credential.binding.replace" if previous else "credential.binding.create",
             target=binding.binding_id,
             payload=json.dumps(
                 {

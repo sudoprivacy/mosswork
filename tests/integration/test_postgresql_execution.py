@@ -141,6 +141,139 @@ def execution():
         pool.close()
 
 
+def _cron_gateway(repo, user):
+    import asyncio
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from octop.infra.execution.gateway import GatewayExecution
+
+    async def run_locked(agent, key, callback):
+        await callback()
+
+    session = SimpleNamespace(user_id=user, thread_id="one")
+    runtime = SimpleNamespace(
+        gateway=SimpleNamespace(
+            processor=None, require_session=lambda agent, key: session, run_in_session=run_locked
+        ),
+        agent_registry=SimpleNamespace(cancel_stream=None, uses_managed_backend=True),
+        cron_manager=SimpleNamespace(_delivery_service=None),
+    )
+    server = SimpleNamespace(
+        app_runtime=runtime, employee_resources=SimpleNamespace(authorize=AsyncMock())
+    )
+    service = SimpleNamespace(
+        human_admissions=None,
+        node_channel=None,
+        repo=repo,
+        io=SimpleNamespace(run=asyncio.to_thread),
+    )
+    return GatewayExecution(server, service)
+
+
+def _run_credential_cron(url):
+    import asyncio
+    from types import SimpleNamespace
+
+    from octop.infra.cron.delivery import CronDeliveryService
+    from octop.infra.db.repos.cron import CronJobRepo
+    from octop.infra.errors import MossworkError
+    from tests.integration.test_credential_broker_e2e import _credential_env
+
+    async def execute(pool):
+        repo = ExecutionRepo(pool)
+        run = repo.claim("worker", "boot1")
+        env = _credential_env(pool, run["user_id"])
+        gateway = _cron_gateway(repo, run["user_id"])
+        runtime = gateway.server.app_runtime
+
+        class BrokerDelivery(CronDeliveryService):
+            async def _deliver_agent(self, command, session):
+                result = await env["broker"].execute(
+                    agent_id=command.agent_id,
+                    user_id=session.user_id,
+                    binding_alias="orders",
+                    method="GET",
+                    path="/api/basic",
+                )
+                assert "ok" in result.lower()
+
+        runtime.cron_manager._delivery_service = BrokerDelivery(
+            gateway=runtime.gateway,
+            agent_manager=runtime.agent_registry,
+            repos=SimpleNamespace(
+                cron_repo=CronJobRepo(pool),
+                credential_binding_repo=env["bindings"],
+                credential_repo=env["creds"],
+            ),
+        )
+        try:
+            assert [event async for event in gateway.execute(run, None)] == [{"type": "done"}]
+        except MossworkError as exc:
+            repo.transition(*fence(run), "failed")
+            return exc.code.value
+        repo.transition(*fence(run), "completed")
+        return None
+
+    pool = PostgresPool(url, max_size=2)
+    try:
+        return asyncio.run(execute(pool))
+    finally:
+        pool.close()
+
+
+async def test_credential_cron_revalidates_after_enqueue(execution):
+    import asyncio
+
+    from octop.infra.cron.delivery import command_from_row
+    from octop.infra.db.repos.cron import CronJobRepo
+    from octop.infra.errors import ErrorCode
+    from tests.integration.test_credential_broker_e2e import _bind, _credential_env, _setup
+    from tests.support.credential_test_server import ControlledCredentialServer
+
+    pool, repo, user = execution
+    env = _credential_env(pool, user)
+    jobs = CronJobRepo(pool)
+    gateway = _cron_gateway(repo, user)
+    server = ControlledCredentialServer()
+    await server.start()
+    try:
+        credential = await _setup(env, server, "user", "http_basic")
+        binding = _bind(env, credential, consumer_type="cron_job", agent_id="expert")
+        jobs.create(
+            cron_id="cron-1",
+            agent_id="expert",
+            user_id=user,
+            trigger="0 * * * *",
+            prompt="orders",
+            session_key="one",
+            credential_binding_ids=[binding.binding_id],
+        )
+        with ProcessPoolExecutor(
+            max_workers=1, mp_context=multiprocessing.get_context("spawn")
+        ) as workers:
+
+            async def replay(run_id, *, user):
+                if remove:
+                    jobs.update("cron-1", credential_binding_ids=[])
+                outcome = await asyncio.wrap_future(
+                    workers.submit(_run_credential_cron, os.environ["MOSSWORK_TEST_DATABASE_URL"])
+                )
+                assert outcome == (ErrorCode.CREDENTIAL_BINDING_INVALID.value if remove else None)
+                yield {"type": "done"}
+
+            gateway.service.replay = replay
+            remove = False
+            await gateway.cron(command_from_row(jobs.get("cron-1")))
+            assert len(server.requests) == 1
+            remove = True
+            with pytest.raises(ExecutionConflict, match="cron_execution_incomplete"):
+                await gateway.cron(command_from_row(jobs.get("cron-1")))
+            assert len(server.requests) == 1
+    finally:
+        await server.stop()
+
+
 def _reserve_sandbox(args):
     url, index = args
     pool = PostgresPool(url, max_size=1)

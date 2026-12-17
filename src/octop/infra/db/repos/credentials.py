@@ -581,6 +581,14 @@ class CredentialBindingRepo:
                     (credential_db_id, template.template_id, now),
                 ).fetchone():
                     raise TemplateChanged
+            if consumer_type == "agent_skill":
+                existing_skill = conn.execute(
+                    "SELECT requirement_id FROM credential_bindings WHERE user_id=? AND agent_id=? "
+                    "AND consumer_type='agent_skill' AND consumer_id=? AND binding_alias=? AND scope_key=''",
+                    (user_id, agent_id, consumer_id, binding_alias),
+                ).fetchone()
+                if existing_skill and existing_skill["requirement_id"] != requirement_id:
+                    raise TemplateChanged
             # Non-agent consumers can have a NULL agent_id, which SQL treats as distinct.
             existing = None
             if agent_id is None:
@@ -605,7 +613,10 @@ class CredentialBindingRepo:
                     "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?) "
                     "ON CONFLICT (user_id,consumer_type,consumer_id,agent_id,binding_alias,scope_key) "
                     "DO UPDATE SET credential_id=excluded.credential_id, requirement_id=excluded.requirement_id, "
-                    "requirement_digest=excluded.requirement_digest, status='active', updated_at=excluded.updated_at",
+                    "requirement_digest=excluded.requirement_digest, status='active', updated_at=excluded.updated_at "
+                    "WHERE excluded.consumer_type <> 'agent_skill' OR "
+                    "credential_bindings.requirement_id = excluded.requirement_id OR "
+                    "(credential_bindings.requirement_id IS NULL AND excluded.requirement_id IS NULL)",
                     (
                         f"bind_{new_ulid().lower()}",
                         credential_db_id,
@@ -709,6 +720,26 @@ class CredentialBindingRepo:
             params.append(exclude_binding_id)
         with self._db.connect() as conn:
             return conn.execute(sql, tuple(params)).fetchone() is not None
+
+    def repair_requirement(
+        self, row: CredentialBindingRow, requirement: str, template: str
+    ) -> bool:
+        with self._db.transaction() as conn:
+            return bool(
+                conn.execute(
+                    "UPDATE credential_bindings SET requirement_id=?, updated_at=? WHERE binding_id=? "
+                    "AND credential_id=? AND status='active' AND requirement_id IS NULL AND scope_key='' "
+                    "AND requirement_digest=? AND credential_id IN (SELECT id FROM credentials WHERE template_id=?)",
+                    (
+                        requirement,
+                        now_ts(),
+                        row.binding_id,
+                        row.credential_id,
+                        row.requirement_digest,
+                        template,
+                    ),
+                ).rowcount
+            )
 
     def mark_needs_review_if_unchanged(self, binding_id: str, previous_digest: str) -> int:
         with self._db.transaction() as conn:

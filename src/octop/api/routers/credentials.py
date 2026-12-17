@@ -27,6 +27,7 @@ from octop.infra.credentials.models import (
     TemplatePatchBody,
 )
 from octop.infra.credentials.requirements import (
+    refresh_effective_bindings,
     skill_requirement_info,
 )
 from octop.infra.credentials.service import CredentialService
@@ -354,6 +355,16 @@ async def list_bindings(
     _: Any = Depends(require_permission("credentials")),
     agent_id: str | None = Query(default=None),
 ) -> list[dict[str, Any]]:
+    if agent_id:
+        rows = await offload(
+            server.services.credential_binding_repo.list_by_agent, agent_id, user_id=user.id
+        )
+        for slug in {
+            r.consumer_id
+            for r in rows
+            if r.consumer_type == "agent_skill" and r.status == "active" and not r.scope_key
+        }:
+            await refresh_effective_bindings(server, agent_id, slug)
     return await _svc(server).list_bindings(user.id, agent_id=agent_id)
 
 

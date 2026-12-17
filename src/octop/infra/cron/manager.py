@@ -54,6 +54,7 @@ class CronCreateSpec:
     enabled: bool = True
     meta: dict[str, Any] = field(default_factory=dict)
     username: str | None = None
+    credential_binding_ids: list[str] = field(default_factory=list)
 
 
 class CronManager:
@@ -136,9 +137,37 @@ class CronManager:
             self._scheduler.shutdown(wait=False)
             logger.info("CronManager shut down")
 
+    async def _binding_ids(
+        self, ids: list[str], user: int, agent: str, cron_id: str | None
+    ) -> list[str]:
+        if not ids:
+            return []
+        cleaned = list(dict.fromkeys(key.strip() for key in ids))
+        rows = await asyncio.to_thread(
+            self._repos.credential_binding_repo.list_by_agent, agent, user_id=user
+        )
+        available = {
+            row.binding_id
+            for row in rows
+            if row.status == "active"
+            and not row.scope_key
+            and (
+                row.consumer_type == "agent_skill"
+                and row.requirement_id
+                or row.consumer_type == "cron_job"
+                and row.consumer_id == cron_id
+            )
+        }
+        if not available.issuperset(cleaned):
+            raise MossworkError.localized(ErrorCode.CREDENTIAL_BINDING_INVALID)
+        return cleaned
+
     async def create(self, spec: CronCreateSpec | None = None, **kwargs: Any) -> CronJobRow:
         if spec is None:
             spec = CronCreateSpec(**kwargs)
+        refs = await self._binding_ids(
+            spec.credential_binding_ids, spec.user_id, spec.agent_id, None
+        )
         self._mail_source(spec.trigger, spec.user_id)
         session_key = spec.session_key or ThreadRegistry.dashboard_key(
             agent_id=spec.agent_id,
@@ -163,6 +192,7 @@ class CronManager:
                 task_type=normalize_cron_task_type(spec.task_type),
                 mcp_servers=list(spec.mcp_servers or []),
                 enabled=spec.enabled,
+                credential_binding_ids=refs,
             )
             row = self._repos.cron_repo.get(spec.cron_id)
             assert row is not None
@@ -209,6 +239,7 @@ class CronManager:
         task_type: str | None = None,
         model: str | None | object = UNSET,
         mcp_servers: list[str] | None | object = UNSET,
+        credential_binding_ids: list[str] | None = None,
     ) -> CronJobRow:
         enabled_bool: bool | None = bool(enabled) if enabled is not None else None
         async with self._lock:
@@ -225,6 +256,10 @@ class CronManager:
                 "fresh_thread": fresh_thread,
                 "enabled": enabled_bool,
             }
+            if credential_binding_ids is not None:
+                repo_kwargs["credential_binding_ids"] = await self._binding_ids(
+                    credential_binding_ids, existing.user_id, existing.agent_id, cron_id
+                )
             if task_type is not None:
                 repo_kwargs["task_type"] = normalize_cron_task_type(task_type)
             if model is not UNSET:

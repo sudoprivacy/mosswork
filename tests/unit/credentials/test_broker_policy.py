@@ -95,6 +95,9 @@ def _mk_credential_and_binding(env: dict, template_id: str, alias="orders"):
         created_by="alice",
     )
     env["broker"]._vault.put_version(row.id, 1, {"username": "u", "password": "p"})
+    from unittest.mock import AsyncMock
+
+    env["broker"]._skill_digest = AsyncMock(return_value=(template_id, "d"))
     env["bindings"].create_or_replace(
         credential_db_id=row.id,
         consumer_type="agent_skill",
@@ -102,7 +105,7 @@ def _mk_credential_and_binding(env: dict, template_id: str, alias="orders"):
         agent_id=AGENT,
         binding_alias=alias,
         user_id=env["user_id"],
-        requirement_id=None,
+        requirement_id=alias,
         requirement_digest="d",
         created_by="alice",
     )
@@ -120,7 +123,17 @@ def _execute(env: dict, **kw: Any) -> str:
     params.update(kw)
     import asyncio
 
-    return asyncio.run(env["broker"].execute(**params))
+    from octop.infra.credentials.dialog import credential_scope
+    from octop.infra.credentials.execution import SkillCall, skill_call
+
+    scope = credential_scope.set("test")
+    token = skill_call.set(SkillCall(env["user_id"], AGENT, "test", "skill-x", "orders", "d"))
+    try:
+        params.setdefault("skill", "skill-x")
+        return asyncio.run(env["broker"].execute(**params))
+    finally:
+        skill_call.reset(token)
+        credential_scope.reset(scope)
 
 
 @pytest.mark.parametrize("kind", ["oauth2", "client_credentials"])

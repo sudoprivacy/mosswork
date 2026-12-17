@@ -170,7 +170,9 @@ export function JobDetailDrawer({
                   : "default"
               }
             >
-              {lastStatus}
+              {lastStatus === "needs_review"
+                ? t("skills.credentialNeedsReview")
+                : lastStatus}
             </Tag>
           ) : (
             "—"

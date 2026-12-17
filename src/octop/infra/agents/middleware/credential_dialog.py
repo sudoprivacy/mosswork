@@ -17,6 +17,7 @@ from octop.infra.agents.middleware.token_quota import configurable_user_id
 from octop.infra.connectors.dialog import connect_tool, missing_fields
 from octop.infra.connectors.private_output import load_custom_tools
 from octop.infra.credentials.dialog import CredentialDialog, credential_scope, valid_scope
+from octop.infra.credentials.execution import SkillCall, cron_authorization, skill_call
 from octop.infra.credentials.requirements import parse_credential_requirements
 from octop.infra.credentials.script_services import script_invocation
 from octop.infra.errors import ErrorCode, MossworkError
@@ -84,6 +85,20 @@ class CredentialDialogMiddleware(AgentMiddleware[Any, Any]):
             )
             if key in cfg
         }
+        named = cfg.get("credential_dispatch")
+        allowed = cfg.get("skills")
+        if (
+            isinstance(named, str)
+            and named
+            and cron_authorization.get() is None
+            and (allowed is None or named in allowed)
+        ):
+            meta = await self.dialog.skill_metadata(self.agent_id, named)
+            if meta is not None:
+                context["credential_dispatch"] = named
+                context["dispatch_scope"] = task_scope(
+                    state.get("messages", []), str(cfg.get("thread_id") or "")
+                )
         return {
             "credential_turn": {**context, "agent_id": self.agent_id},
             "credential_call_skills": {},
@@ -148,6 +163,18 @@ class CredentialDialogMiddleware(AgentMiddleware[Any, Any]):
             request = request.override(tools=other + [t for t in tools if t.name not in reserved])
         return await handler(request)
 
+    def _dispatch(self, state: Any, user: int, thread: str, scope: str) -> str | None:
+        turn = state.get("credential_turn") or {}
+        if (
+            scope
+            and turn.get("dispatch_scope") == scope
+            and turn.get("thread_id") == thread
+            and str(turn.get("user")) == str(user)
+            and turn.get("agent_id") == self.agent_id
+        ):
+            return turn.get("credential_dispatch")
+        return None
+
     async def _legacy_skill(self, state: Any, user: int, scope: str, alias: str) -> str | None:
         # Older SKILL.md files may supply only the declared requirement ID.
         selected = (get_config().get("configurable") or {}).get("skills")
@@ -189,6 +216,9 @@ class CredentialDialogMiddleware(AgentMiddleware[Any, Any]):
         scope = task_scope(messages, thread)
         if not calls or user is None or not scope or not thread:
             return None
+        if cron_authorization.get() is not None:
+            return None
+        dispatched = self._dispatch(state, user, thread, scope)
         inferred: dict[str, str] = {}
         for call in calls:
             if not call.get("id"):
@@ -199,6 +229,11 @@ class CredentialDialogMiddleware(AgentMiddleware[Any, Any]):
                 if not isinstance(alias, str):
                     continue
                 slug = args.get("skill")
+                if dispatched:
+                    if slug and slug != dispatched:
+                        continue
+                    slug = dispatched
+                    inferred[call["id"]] = slug
                 if not slug:
                     slug = await self._legacy_skill(state, user, scope, alias)
                     if slug:
@@ -226,6 +261,7 @@ class CredentialDialogMiddleware(AgentMiddleware[Any, Any]):
                     continue
                 row = await self.dialog.prepare(
                     (user, self.agent_id, thread, scope, call["id"], slug, requirement),
+                    confirm_call=call["name"] == "credential_http" and not dispatched,
                 )
                 if row is None:
                     continue
@@ -258,6 +294,8 @@ class CredentialDialogMiddleware(AgentMiddleware[Any, Any]):
                         "jump_to": "end",
                     }
                 await self.dialog.checked(fresh)
+                if call["name"] == "credential_http":
+                    inferred[call["id"]] = slug
         return {"credential_call_skills": inferred}
 
     async def aafter_agent(self, state: Any, runtime: Any) -> None:
@@ -270,15 +308,31 @@ class CredentialDialogMiddleware(AgentMiddleware[Any, Any]):
     async def awrap_tool_call(self, request: Any, handler: Any) -> Any:
         thread = str((get_config().get("configurable") or {}).get("thread_id") or "")
         token = credential_scope.set(task_scope(request.state.get("messages", []), thread))
+        grant = skill_call.set(None)
         try:
             call = request.tool_call
             name = call["name"]
-            if name == "credential_http" and not call["args"].get("skill"):
+            if name == "credential_http" and cron_authorization.get() is None:
+                user = configurable_user_id()
+                scope = credential_scope.get()
                 slug = (request.state.get("credential_call_skills") or {}).get(call["id"])
-                if slug:
-                    request = request.override(
-                        tool_call={**call, "args": {**call["args"], "skill": slug}}
-                    )
+                args = call["args"]
+                if user is not None and scope and slug and args.get("skill", slug) in (None, slug):
+                    alias = args.get("binding_alias")
+                    identity = (user, self.agent_id, thread, scope, call["id"], slug, alias)
+                    row = await offload(self.dialog.repo.for_step, identity)
+                    if row and row["status"] == "submitted" and not row["closed"]:
+                        await self.dialog.checked(row)
+                        digest = row["digest"]
+                    elif row is None and self._dispatch(request.state, user, thread, scope) == slug:
+                        _, digest = await self.dialog.requirement(self.agent_id, slug, alias)
+                    else:
+                        digest = None
+                    if digest:
+                        skill_call.set(SkillCall(user, self.agent_id, scope, slug, alias, digest))
+                        request = request.override(
+                            tool_call={**call, "args": {**args, "skill": slug}}
+                        )
             tagged = (getattr(request.tool, "metadata", None) or {}).get("custom_mcp_server")
             if tagged or request.tool is None:
                 connections = await self._connections()
@@ -303,4 +357,5 @@ class CredentialDialogMiddleware(AgentMiddleware[Any, Any]):
                         raise MossworkError.localized(ErrorCode.CONNECTOR_BROKER_TOOL_UNAVAILABLE)
             return await handler(request)
         finally:
+            skill_call.reset(grant)
             credential_scope.reset(token)

@@ -20,6 +20,7 @@ import httpx
 from pydantic import BaseModel
 
 from octop.infra.credentials.dialog import CredentialDialog, credential_scope, valid_scope
+from octop.infra.credentials.execution import cron_authorization, skill_call
 from octop.infra.credentials.fields import auth_key, path_allowed, validate_test_operation
 from octop.infra.credentials.models import TargetPolicy, TemplateField, TestOperation
 from octop.infra.credentials.oauth2 import (
@@ -33,6 +34,7 @@ from octop.infra.credentials.oauth2 import (
 )
 from octop.infra.credentials.requirements import (
     parse_credential_requirements,
+    runtime_bindings,
     skill_requirement_info,
 )
 from octop.infra.credentials.script_services import ScriptService
@@ -130,12 +132,13 @@ class CredentialBroker:
         path: str | None = None,
     ) -> BrokerDenied:
         payload: dict[str, Any] = {"reason": code.value}
+        if cron := cron_authorization.get():
+            cron.failure = code
+            payload["cron_id"] = cron.cron_id
         if binding is not None:
             payload["binding_id"] = binding.binding_id
         if method:
             payload["method"] = method
-        if path:
-            payload["path"] = path
         self._audit.system_event(
             "credential.broker.deny",
             target=binding.binding_id if binding else None,
@@ -157,7 +160,7 @@ class CredentialBroker:
             payload=json.dumps(
                 {
                     "method": method,
-                    "path": path,
+                    **({"cron_id": cron.cron_id} if (cron := cron_authorization.get()) else {}),
                     "status": status,
                     "credential_id": credential.credential_id,
                     "credential_version": credential.current_version,
@@ -226,11 +229,8 @@ class CredentialBroker:
     async def script_grants(self, agent_id: str, user_id: int, slug: str) -> list[ScriptGrant]:
         if self._skill_metadata is None:
             return []
-        bindings = await offload(
-            self._bindings.list_by_consumer,
-            consumer_type="agent_skill",
-            consumer_id=slug,
-            agent_id=agent_id,
+        bindings = await runtime_bindings(
+            self._bindings, self._templates, self._skill_metadata, agent_id, user_id, slug=slug
         )
         active = [
             b
@@ -322,8 +322,12 @@ class CredentialBroker:
             )
             return reply.text
         except BrokerDenied as exc:
+            if cron := cron_authorization.get():
+                cron.failure = exc.code
             return f"Error: {exc.reason}"
         except MossworkError as exc:
+            if cron := cron_authorization.get():
+                cron.failure = exc.code
             return f"Error: {exc.message}"
 
     async def _execute_checked(
@@ -340,33 +344,88 @@ class CredentialBroker:
         expected: ScriptGrant | None = None,
     ) -> ServiceReply:
         method = method.upper()
-        # 2. locate by (alias, agent) from trusted state; ambiguity → deny.
-        if skill:
-            rows = self._bindings.list_by_consumer(
-                consumer_type="agent_skill", consumer_id=skill, agent_id=agent_id
+        cron = cron_authorization.get()
+        grant = skill_call.get()
+        if cron:
+            await cron.check()
+            if (user_id, agent_id) != (cron.user, cron.agent):
+                raise self._deny(ErrorCode.CREDENTIAL_BROKER_DENIED, "task identity mismatch")
+            rows = await runtime_bindings(
+                self._bindings,
+                self._templates,
+                self._skill_metadata,
+                agent_id,
+                user_id,
+                ids=cron.binding_ids,
             )
+            if any(b.binding_id in cron.binding_ids and b.status == "needs_review" for b in rows):
+                raise self._deny(
+                    ErrorCode.CREDENTIAL_REQUIREMENT_CHANGED, "task binding requires review"
+                )
             candidates = [
-                b for b in rows if b.requirement_id == binding_alias and b.status == "active"
+                b
+                for b in rows
+                if b.binding_id in cron.binding_ids
+                and not b.scope_key
+                and b.status == "active"
+                and (b.binding_alias == binding_alias or b.requirement_id == binding_alias)
+                and (
+                    (b.consumer_type == "agent_skill" and (not skill or b.consumer_id == skill))
+                    or (
+                        b.consumer_type == "cron_job"
+                        and b.consumer_id == cron.cron_id
+                        and not skill
+                    )
+                )
+                and (expected is None or b.binding_id == expected.binding_id)
             ]
+        elif expected is not None:
+            bound = await offload(self._bindings.get, expected.binding_id)
+            candidates = (
+                [bound]
+                if (
+                    bound
+                    and bound.user_id == user_id
+                    and bound.agent_id == agent_id
+                    and bound.status == "active"
+                    and bound.consumer_type == "agent_skill"
+                    and bound.requirement_id == expected.service.id
+                    and valid_scope(bound, credential_scope.get())
+                )
+                else []
+            )
+        elif (
+            grant
+            and (agent_id, user_id, skill, binding_alias, credential_scope.get())
+            == (grant.agent, grant.user, grant.slug, grant.requirement, grant.scope)
+            and grant.scope
+        ):
+            rows = await runtime_bindings(
+                self._bindings,
+                self._templates,
+                self._skill_metadata,
+                agent_id,
+                user_id,
+                slug=grant.slug,
+            )
+            matches = [
+                b
+                for b in rows
+                if b.user_id == user_id
+                and b.status == "active"
+                and b.requirement_id == grant.requirement
+                and b.requirement_digest == grant.digest
+                and valid_scope(b, grant.scope)
+            ]
+            candidates = [b for b in matches if b.scope_key] or matches
         else:
-            candidates = self._bindings.find_active_by_alias(binding_alias, agent_id)
-        candidates = [
-            b
-            for b in candidates
-            if b.user_id == user_id
-            and valid_scope(b, credential_scope.get())
-            and (expected is None or b.binding_id == expected.binding_id)
-        ]
-        if skill:
-            candidates = [b for b in candidates if b.scope_key] or candidates
+            raise self._deny(
+                ErrorCode.CREDENTIAL_BROKER_DENIED, "missing confirmed skill or task identity"
+            )
         if not candidates:
             raise self._deny(
                 ErrorCode.CREDENTIAL_BROKER_DENIED,
-                (
-                    "no active binding for this alias"
-                    if skill or expected
-                    else "no active binding for this alias; for an installed skill, retry with its directory slug in skill and its requirement ID in binding_alias"
-                ),
+                "no active binding for this alias",
                 method=method,
                 path=path,
             )
@@ -378,9 +437,6 @@ class CredentialBroker:
                 path=path,
             )
         binding = candidates[0]
-        # 3. consumer consistency: binding.agent_id already pinned by the query;
-        #    the write path guarantees cron bindings belong to their creator.
-
         # 5. credential state (also re-checked in revalidate before send).
         credential = self._creds.get_by_db_id(binding.credential_id)
         if credential is None:
@@ -393,27 +449,52 @@ class CredentialBroker:
         policy = self._policy(template)
 
         # 4. digest re-check (skill: live frontmatter; cron: template snapshot).
-        if binding.consumer_type == "agent_skill" and self._skill_digest is not None:
-            _ref, digest = await self._skill_digest(
-                agent_id, binding.consumer_id, binding.requirement_id
-            )
-            if digest != binding.requirement_digest or (
-                expected and not (_ref == expected.service.template_ref == credential.template_id)
-            ):
-                raise self._deny(
-                    ErrorCode.CREDENTIAL_REQUIREMENT_CHANGED,
-                    "skill credential requirements changed; re-confirm the binding",
-                    binding=binding,
+        async def check_requirement() -> None:
+            if binding.consumer_type == "agent_skill":
+                if not self._skill_digest or not binding.requirement_id:
+                    raise self._deny(
+                        ErrorCode.CREDENTIAL_BINDING_INVALID,
+                        "missing skill requirement",
+                        binding=binding,
+                    )
+                try:
+                    ref, digest = await self._skill_digest(
+                        agent_id, binding.consumer_id, binding.requirement_id
+                    )
+                except MossworkError:
+                    ref, digest = None, ""
+                matches = ref == credential.template_id and (
+                    not expected or ref == expected.service.template_ref
                 )
-        elif binding.consumer_type == "cron_job":
-            current = self._policy_digest_of(template)
-            if current != binding.requirement_digest:
+            else:
+                matches = binding.consumer_type == "cron_job"
+                digest = self._policy_digest_of(template)
+            if not matches or digest != binding.requirement_digest:
+                changed = await offload(
+                    self._bindings.mark_needs_review_if_unchanged,
+                    binding.binding_id,
+                    binding.requirement_digest,
+                )
+                if changed:
+                    self._audit.system_event(
+                        "credential.binding.needs_review", target=binding.binding_id, payload="{}"
+                    )
                 raise self._deny(
                     ErrorCode.CREDENTIAL_REQUIREMENT_CHANGED,
-                    "template policy changed; re-confirm the binding",
+                    "credential requirements changed",
                     binding=binding,
                 )
 
+        await check_requirement()
+        if credential.scope_type == "user" and credential.owner_user_id != user_id:
+            raise self._deny(
+                ErrorCode.CREDENTIAL_BINDING_INVALID, "credential owner mismatch", binding=binding
+            )
+        if self.dialog and credential.scope_type != "user":
+            dept = await self.dialog.service.department_id_of(user_id)
+            await offload(
+                self.dialog.service.get_credential_row, user_id, credential.credential_id, dept
+            )
         # 6. method / path / query policy.
         if method not in policy.allowed_methods:
             raise self._deny(
@@ -472,16 +553,9 @@ class CredentialBroker:
 
         # revalidate closure: state must still hold right before we hit the wire.
         async def revalidate() -> None:
-            if expected and self._skill_digest:
-                ref, current = await self._skill_digest(
-                    agent_id, binding.consumer_id, binding.requirement_id
-                )
-                if ref != template.template_id or current != binding.requirement_digest:
-                    raise self._deny(
-                        ErrorCode.CREDENTIAL_REQUIREMENT_CHANGED,
-                        "skill credential requirements changed",
-                        binding=binding,
-                    )
+            if cron:
+                await cron.check()
+            await check_requirement()
             if self.dialog and credential.scope_type == "department":
                 dept = await self.dialog.service.department_id_of(user_id)
                 await offload(

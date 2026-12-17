@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import { isMap, parseDocument } from "yaml";
 import { Drawer, Form, Input, Button, Segmented, Tooltip } from "antd";
 import { message } from "@/utils/antdMessage";
 
@@ -180,7 +181,40 @@ function buildMetadataObject(
   return root;
 }
 
+function sourceDocument(content: string) {
+  const { raw } = splitMarkdownFrontmatter(content);
+  if (raw == null && /^---\s*$/m.test(content.split("\n")[0]))
+    throw new Error("frontmatter");
+  const doc = parseDocument(raw ?? "{}");
+  if (doc.errors.length || doc.warnings.length || !isMap(doc.contents))
+    throw new Error("frontmatter");
+  return doc;
+}
+
 export function buildSkillMarkdown(values: SkillFormValues): string {
+  if (values.content) {
+    const doc = sourceDocument(values.content);
+    doc.set("name", values.name.trim());
+    doc.set("description", values.description.trim());
+    const previous = flattenMetadata(doc.toJS().metadata);
+    const next = withEmojiMetadata(
+      withPresentationMetadata(values.metadata, values),
+      values.emoji ?? "",
+    );
+    for (const { key } of previous) {
+      if (!next.some((entry) => entry.key.trim() === key))
+        doc.deleteIn(["metadata", ...key.split(".")]);
+    }
+    for (const { key, value } of next) {
+      if (
+        !key.trim() ||
+        previous.some((p) => p.key === key && p.value === value)
+      )
+        continue;
+      doc.setIn(["metadata", ...key.trim().split(".")], value.trim());
+    }
+    return `---\n${doc.toString()}---\n\n${values.body.trim()}\n`;
+  }
   const lines = [
     "---",
     `name: ${yamlQuote(values.name.trim())}`,
@@ -227,16 +261,22 @@ function applySourceToFormFields(
   form: FormInstance<SkillFormValues>,
   content: string,
 ): void {
-  const { raw, body } = splitMarkdownFrontmatter(content);
-  const fm = raw ?? "";
+  const { body } = splitMarkdownFrontmatter(content);
+  const fm = sourceDocument(content).toJS();
+  const parsed = parseSkillEmojiAndMetadata(flattenMetadata(fm.metadata));
+  const display = (key: string) =>
+    parsed.metadata.find((p) => p.key === key)?.value ?? "";
   form.setFieldsValue({
     content,
-    name: yamlTopLevel(fm, "name") || form.getFieldValue("name") || "",
-    description:
-      yamlTopLevel(fm, "description") ||
-      form.getFieldValue("description") ||
-      "",
     body,
+    name: fm.name || form.getFieldValue("name") || "",
+    description: fm.description || "",
+    emoji: parsed.emoji,
+    metadata: parsed.metadata.filter((p) => !PRESENTATION_META_KEYS.has(p.key)),
+    labelZh: display(MOSSWORK_LABEL_ZH_META_KEY),
+    labelEn: display(MOSSWORK_LABEL_EN_META_KEY),
+    summaryZh: display(MOSSWORK_SUMMARY_ZH_META_KEY),
+    summaryEn: display(MOSSWORK_SUMMARY_EN_META_KEY),
   });
 }
 
@@ -436,22 +476,36 @@ export function SkillDrawer({
     setViewTab("preview");
   };
 
-  const syncFormToSource = () => {
-    const values = form.getFieldsValue();
-    form.setFieldValue("content", buildSkillMarkdown(values));
+  const fromForm = (values: SkillFormValues) => {
+    try {
+      return buildSkillMarkdown({
+        ...values,
+        content: form.getFieldValue("content"),
+      });
+    } catch {
+      message.error(t("skills.invalidFrontmatter"));
+      return null;
+    }
   };
 
   const handleEditorTabChange = (next: EditorTab) => {
     if (next === editorTab) return;
     if (next === "source") {
-      syncFormToSource();
+      const content = fromForm(form.getFieldsValue());
+      if (!content) return;
+      form.setFieldValue("content", content);
     } else {
       const content = String(form.getFieldValue("content") || "");
       if (!content.trim()) {
         message.warning(t("skills.sourceEmpty"));
         return;
       }
-      applySourceToFormFields(form, content);
+      try {
+        applySourceToFormFields(form, content);
+      } catch {
+        message.error(t("skills.invalidFrontmatter"));
+        return;
+      }
     }
     setEditorTab(next);
   };
@@ -482,10 +536,8 @@ export function SkillDrawer({
       });
       return;
     }
-    onSubmit({
-      ...values,
-      content: buildSkillMarkdown(values),
-    });
+    const content = fromForm(values);
+    if (content) onSubmit({ ...values, content });
   };
 
   const drawerTitle = isCreate

@@ -8,6 +8,7 @@ vi.mock("../../../../api/modules/credentials", async (importOriginal) => {
   return {
     ...actual,
     credentialApi: {
+      listTemplates: vi.fn().mockResolvedValue([]),
       listBindings: vi.fn(),
       bindingOptions: vi.fn(),
       createBinding: vi.fn(),
@@ -22,12 +23,9 @@ import { SkillCredentialBindings } from "./SkillCredentialBindings";
 
 const mockedApi = vi.mocked(credentialApi);
 
-/**
- * Render-level coverage. Select interactions (bind/unbind orchestration,
- * including the unbind-before-rebind rule) are exercised end-to-end by the
- * Playwright suite (e2e/p3-skills.spec.ts) in a real browser — jsdom cannot
- * faithfully drive antd Select dropdowns here.
- */
+vi.mock("../../../../hooks/useCurrentUser", () => ({
+  useCurrentUser: () => ({ role: "admin" }),
+}));
 
 const REQ = {
   id: "basic-user",
@@ -90,7 +88,9 @@ describe("<SkillCredentialBindings />", () => {
   }, 30_000);
 
   it("reflects the active binding state and offers unbind", async () => {
-    mockedApi.listBindings.mockResolvedValue([binding({binding_alias: "e2e-basic-skill:basic-user"})]);
+    mockedApi.listBindings.mockResolvedValue([
+      binding({ binding_alias: "e2e-basic-skill:basic-user" }),
+    ]);
     renderPanel();
     const unbind = await screen.findByRole("button", { name: /解绑/ });
     expect(unbind).toBeVisible();

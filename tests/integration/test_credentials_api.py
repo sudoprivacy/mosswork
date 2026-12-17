@@ -852,6 +852,48 @@ async def test_admin_credential_audit_lists_events(env: Any) -> None:
     assert r.status_code == 403
 
 
+async def test_two_skills_can_replace_the_same_alias_independently(env: Any) -> None:
+    c, srv, alice, _, agent = env
+    await _create_template(c, await _admin_auth(c), "shared", "user")
+    first = await _create_user_credential(c, alice, "shared", "first")
+    second = await _create_user_credential(c, alice, "shared", "second")
+    ws = srv.app_runtime.agent_registry.workspace_for_agent(agent)
+    url = "/api/credential-bindings"
+    body = {
+        "consumer_type": "agent_skill",
+        "agent_id": agent,
+        "requirement_id": "account",
+        "binding_alias": "account",
+        "credential_id": first["credential_id"],
+    }
+    saved = {}
+    for slug in ("orders", "stock"):
+        await ws.awrite_text(
+            f"skills/{slug}/SKILL.md",
+            f"---\nname: {slug}\nmosswork:\n  credential_requirements:\n    - id: account\n      template_ref: shared\n---\nQuery",
+        )
+        res = await c.post(url, headers=alice, json={**body, "consumer_id": slug})
+        assert res.status_code == 201, res.text
+        saved[slug] = res.json()["binding_id"]
+    assert saved["orders"] != saved["stock"]
+    res = await c.post(
+        url,
+        headers=alice,
+        json={**body, "consumer_id": "orders", "credential_id": second["credential_id"]},
+    )
+    assert res.status_code == 201
+    assert res.json()["binding_id"] == saved["orders"]
+    invalid = await c.post(
+        url, headers=alice, json={**body, "consumer_id": "orders", "requirement_id": "missing"}
+    )
+    assert invalid.status_code == 403
+    assert (await c.delete(f"{url}/{saved['stock']}", headers=alice)).is_success
+    remaining = (await c.get(url, headers=alice, params={"agent_id": agent})).json()
+    assert [item["binding_id"] for item in remaining if item["status"] == "active"] == [
+        saved["orders"]
+    ]
+
+
 async def test_cron_references_bindings_with_validation(env: Any) -> None:
     c, _srv, alice_auth, bob_auth, aid = env
     admin = await _admin_auth(c)
@@ -872,7 +914,39 @@ async def test_cron_references_bindings_with_validation(env: Any) -> None:
     assert r.status_code == 201, r.text
     binding_id = r.json()["binding_id"]
 
-    # Create a cron that references the binding; the row echoes the refs back.
+    url = f"/api/agents/{aid}/cron"
+    initial = (await c.get(url, headers=alice_auth)).json()
+    rejected = await c.post(
+        url,
+        headers=alice_auth,
+        json={
+            "trigger": "interval:3600",
+            "prompt": "wrong task",
+            "credential_binding_ids": [binding_id],
+        },
+    )
+    assert rejected.status_code == 403
+    assert (await c.get(url, headers=alice_auth)).json() == initial
+    assert (await c.delete(f"/api/credential-bindings/{binding_id}", headers=alice_auth)).is_success
+    workspace = _srv.app_runtime.agent_registry.workspace_for_agent(aid)
+    await workspace.awrite_text(
+        "skills/orders/SKILL.md",
+        "---\nname: orders\ndescription: test\nmosswork:\n  credential_requirements:\n    - id: account\n      template_ref: t-cron\n---\nQuery",
+    )
+    bound = await c.post(
+        "/api/credential-bindings",
+        headers=alice_auth,
+        json={
+            "credential_id": cred["credential_id"],
+            "consumer_type": "agent_skill",
+            "consumer_id": "orders",
+            "requirement_id": "account",
+            "agent_id": aid,
+            "binding_alias": "cron-alias",
+        },
+    )
+    assert bound.status_code == 201, bound.text
+    binding_id = bound.json()["binding_id"]
     r = await c.post(
         f"/api/agents/{aid}/cron",
         headers=alice_auth,
@@ -917,7 +991,18 @@ async def test_cron_references_bindings_with_validation(env: Any) -> None:
     )
     assert r.status_code == 403
 
-    # PATCH can update the reference list; GET reflects it.
+    rejected = await c.patch(
+        f"{url}/{cron['id']}",
+        headers=alice_auth,
+        json={
+            "prompt": "must not persist",
+            "credential_binding_ids": ["bind_missing"],
+        },
+    )
+    assert rejected.status_code == 403
+    unchanged = (await c.get(f"{url}/{cron['id']}", headers=alice_auth)).json()
+    assert unchanged["prompt"] == cron["prompt"]
+    assert unchanged["credential_binding_ids"] == [binding_id]
     r = await c.patch(
         f"/api/agents/{aid}/cron/{cron['id']}",
         headers=alice_auth,
