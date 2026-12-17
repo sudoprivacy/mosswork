@@ -46,9 +46,9 @@ from octop.infra.db.repos.credentials import (
     CredentialTemplateRepo,
     CredentialTemplateRow,
     TemplateChanged,
+    TemplateIdExists,
 )
 from octop.infra.errors import ErrorCode, MossworkError
-from octop.infra.utils.ulid import new_ulid
 
 
 def _localized(raw: str, locale: str) -> str:
@@ -158,7 +158,7 @@ class CredentialService:
         return row
 
     def create_template(self, body: TemplateCreateBody, actor: str) -> dict[str, Any]:
-        template_id = body.template_id or f"ctpl_{new_ulid().lower()}"
+        template_id = body.template_id
         validate_kind(body.kind)
         validate_owner_type(body.owner_type)
         fields = validate_template_fields(body.kind, body.fields)
@@ -166,7 +166,26 @@ class CredentialService:
         validate_test_operation(body.target_policy, body.test_operation)
         consumers = validate_consumer_types(list(body.consumer_types))
         require_auth_fields(body.kind, fields)
-        if template_id == self._LEGACY_TEMPLATE_ID or self._templates.reserved(template_id):
+        try:
+            if template_id == self._LEGACY_TEMPLATE_ID or self._templates.reserved(template_id):
+                raise TemplateIdExists(template_id)
+            row = self._templates.create(
+                template_id=template_id,
+                owner_type=body.owner_type,
+                name_json=body.name.model_dump_json(),
+                description_json=body.description.model_dump_json(),
+                kind=body.kind,
+                delivery="brokered_http",
+                fields_json=json.dumps([f.model_dump() for f in fields], ensure_ascii=False),
+                target_policy_json=body.target_policy.model_dump_json(),
+                consumer_types_json=json.dumps(consumers),
+                test_operation_json=(
+                    body.test_operation.model_dump_json() if body.test_operation else None
+                ),
+                rotation_policy_json=body.rotation_policy.model_dump_json(),
+                created_by=actor,
+            )
+        except TemplateIdExists:
             raise MossworkError(
                 ErrorCode.CREDENTIAL_TEMPLATE_INVALID,
                 f"template_id already exists: {template_id}",
@@ -174,23 +193,7 @@ class CredentialService:
                     "reason": "template_id already exists",
                     "issue": "template_id_exists",
                 },
-            )
-        row = self._templates.create(
-            template_id=template_id,
-            owner_type=body.owner_type,
-            name_json=body.name.model_dump_json(),
-            description_json=body.description.model_dump_json(),
-            kind=body.kind,
-            delivery="brokered_http",
-            fields_json=json.dumps([f.model_dump() for f in fields], ensure_ascii=False),
-            target_policy_json=body.target_policy.model_dump_json(),
-            consumer_types_json=json.dumps(consumers),
-            test_operation_json=(
-                body.test_operation.model_dump_json() if body.test_operation else None
-            ),
-            rotation_policy_json=body.rotation_policy.model_dump_json(),
-            created_by=actor,
-        )
+            ) from None
         self._audit.admin_event(
             "credential.template.create",
             target=row.template_id,

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import sqlite3
 from pathlib import Path
 
 import pytest
@@ -14,6 +13,7 @@ from octop.infra.db.repos.credentials import (
     CredentialBindingRepo,
     CredentialRepo,
     CredentialTemplateRepo,
+    TemplateIdExists,
 )
 from octop.infra.db.repos.users import UserRepo
 
@@ -103,8 +103,9 @@ class TestTemplates:
 
     def test_duplicate_template_id_rejected(self, templates):
         _mk_template(templates, "tpl-a")
-        with pytest.raises(sqlite3.IntegrityError):
-            _mk_template(templates, "tpl-a")
+        with pytest.raises(TemplateIdExists):
+            _mk_template(templates, "tpl-a", owner="company")
+        assert [(t.template_id, t.owner_type) for t in templates.list()] == [("tpl-a", "user")]
 
 
 class TestVisibility:

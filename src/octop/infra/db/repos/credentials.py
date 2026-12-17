@@ -192,6 +192,10 @@ class TemplateChanged(Exception):
     """A previously checked template is no longer writable."""
 
 
+class TemplateIdExists(Exception):
+    """The template ID is already in use or reserved."""
+
+
 def lock_template(db: DatabasePool, conn: Any, key: str) -> CredentialTemplateRow:
     lock = " FOR UPDATE" if db.dialect == "postgresql" else ""
     row = conn.execute(
@@ -231,14 +235,14 @@ class CredentialTemplateRepo:
     ) -> CredentialTemplateRow:
         now = now_ts()
         with self._db.transaction() as conn:
-            new_id = insert_returning_id(
-                conn,
+            inserted = conn.execute(
                 "INSERT INTO credential_templates"
                 " (template_id, version, owner_type, name_json, description_json, kind,"
                 "  delivery, fields_json, target_policy_json, consumer_types_json,"
                 "  test_operation_json, rotation_policy_json, status, created_by,"
                 "  created_at, updated_at)"
-                " VALUES (?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?)",
+                " VALUES (?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?)"
+                " ON CONFLICT (template_id) DO NOTHING RETURNING id",
                 (
                     template_id,
                     owner_type,
@@ -255,9 +259,11 @@ class CredentialTemplateRepo:
                     now,
                     now,
                 ),
-            )
+            ).fetchone()
+            if inserted is None:
+                raise TemplateIdExists(template_id)
         row = self.get(template_id)
-        assert row is not None and row.id == new_id
+        assert row is not None and row.id == inserted["id"]
         return row
 
     def reserved(self, template_id: str) -> bool:

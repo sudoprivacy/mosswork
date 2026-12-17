@@ -40,14 +40,59 @@ const tpl: CredentialTemplate = {
   dependencies: { user: 1 },
 };
 const getTemplate = vi.fn(async () => tpl);
+const createTemplate = vi.fn();
 vi.mock("../../../api/modules/credentials", async (original) => ({
   ...(await original<typeof import("../../../api/modules/credentials")>()),
   credentialAdminApi: {
     listTemplates: async () => [tpl],
     getTemplate: () => getTemplate(),
+    createTemplate: (body: unknown) => createTemplate(body),
     audit: async () => [],
   },
 }));
+
+it("requires a nonblank template ID and submits the trimmed ID", async () => {
+  render(<CredentialTemplatesPanel />);
+  fireEvent.click(
+    await screen.findByRole("button", { name: "credentials.newTemplate" }),
+  );
+  const drawer = within(await screen.findByRole("dialog"));
+  const id = drawer.getByLabelText("credentials.templateId");
+  const save = drawer.getByRole("button", { name: "common.save" });
+  fireEvent.change(drawer.getByLabelText("credentials.templateName"), {
+    target: { value: "Orders" },
+  });
+  fireEvent.change(drawer.getByLabelText("credentials.baseUrl"), {
+    target: { value: "https://orders.example.com" },
+  });
+  fireEvent.click(save);
+  await waitFor(() => expect(id).toHaveAttribute("aria-invalid", "true"));
+  expect(createTemplate).not.toHaveBeenCalled();
+  fireEvent.change(id, { target: { value: "Orders-v1" } });
+  await waitFor(() => expect(id).not.toHaveAttribute("aria-invalid", "true"));
+  fireEvent.change(id, { target: { value: "   " } });
+  fireEvent.click(save);
+  await waitFor(() => expect(id).toHaveAttribute("aria-invalid", "true"));
+  expect(createTemplate).not.toHaveBeenCalled();
+  fireEvent.change(id, { target: { value: " Orders-v1 " } });
+  fireEvent.click(save);
+  await waitFor(() =>
+    expect(createTemplate).toHaveBeenCalledWith(
+      expect.objectContaining({ template_id: "Orders-v1" }),
+    ),
+  );
+  expect(createTemplate).toHaveBeenCalledTimes(1);
+});
+
+it("keeps an existing template ID read-only when editing", async () => {
+  render(<CredentialTemplatesPanel />);
+  fireEvent.click(
+    await screen.findByRole("button", { name: "credentials.editTemplate" }),
+  );
+  const drawer = within(await screen.findByRole("dialog"));
+  expect(drawer.getByText(tpl.template_id)).toBeTruthy();
+  expect(drawer.queryByLabelText("credentials.templateId")).toBeNull();
+});
 
 it("opens a read-only template with copyable ID and dependency summary", async () => {
   render(<CredentialTemplatesPanel />);

@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StringConstraints
 
 OwnerType = Literal["user", "department", "company"]
 CredentialKind = Literal[
@@ -76,7 +76,7 @@ class RotationPolicy(BaseModel):
 
 
 class TemplateCreateBody(BaseModel):
-    template_id: str | None = None
+    template_id: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
     owner_type: OwnerType
     name: LocalizedText
     description: LocalizedText = Field(default_factory=LocalizedText)

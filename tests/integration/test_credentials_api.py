@@ -8,7 +8,6 @@ department-source fail-closed branch (SQLite env has no IM bridge).
 from __future__ import annotations
 
 import json
-import re
 from typing import Any
 
 import httpx
@@ -84,6 +83,35 @@ async def _create_user_credential(
 # --- templates ----------------------------------------------------------------
 
 
+async def test_template_id_required_and_unique(env: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    c, srv, *_ = env
+    admin = await _admin_auth(c)
+    url = "/api/admin/credential-templates"
+    body = _template_body("orders-read", "user")
+    del body["template_id"]
+    for fields in ({}, {"template_id": None}, {"template_id": ""}, {"template_id": " \t "}):
+        res = await c.post(url, headers=admin, json={**body, **fields})
+        assert res.status_code == 422, res.text
+
+    body["template_id"] = " Orders-read "
+    res = await c.post(url, headers=admin, json=body)
+    assert res.status_code == 201, res.text
+    assert res.json()["template_id"] == "Orders-read"
+    for key in ("Orders-read", " Orders-read ", "connector-legacy"):
+        res = await c.post(url, headers=admin, json={**body, "template_id": key})
+        assert res.status_code == 422
+        assert res.json()["error"]["details"]["issue"] == "template_id_exists"
+
+    # Another request has already inserted the ID after this request's availability check.
+    repo = srv.services.credential_template_repo
+    with monkeypatch.context() as patch:
+        patch.setattr(repo, "reserved", lambda key: False)
+        res = await c.post(url, headers=admin, json={**body, "owner_type": "company"})
+    assert res.status_code == 422
+    assert res.json()["error"]["details"]["issue"] == "template_id_exists"
+    assert repo.get("Orders-read").owner_type == "user"
+
+
 async def test_template_round_trip_and_test_policy(
     env: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -91,25 +119,18 @@ async def test_template_round_trip_and_test_policy(
     admin = await _admin_auth(c)
     url = "/api/admin/credential-templates"
     op = {"method": "GET", "path": "/api/me"}
-    body = _template_body(
-        "generated", "user", test_operation=op, description={"zh": "旧", "en": "old"}
-    )
-    del body["template_id"]
-    ids = set()
-    for _ in range(2):
-        res = await c.post(url, headers=admin, json=body)
-        assert res.status_code == 201, res.text
-        tid = res.json()["template_id"]
-        assert re.fullmatch(r"ctpl_[0-9a-z]{26}", tid)
-        ids.add(tid)
-    assert len(ids) == 2
+    tid = "orders-read"
+    body = _template_body(tid, "user", test_operation=op, description={"zh": "旧", "en": "old"})
+    res = await c.post(url, headers=admin, json=body)
+    assert res.status_code == 201, res.text
+    assert res.json()["template_id"] == tid
     url += "/" + tid
     result = await c.patch(
         url, headers=admin, json={"name": {"zh": "新"}, "description": {"en": ""}}
     )
     assert result.json()["test_operation"] == op
     row = srv.services.credential_template_repo.get(tid)
-    assert json.loads(row.name_json) == {"zh": "新", "en": "generated"}
+    assert json.loads(row.name_json) == {"zh": "新", "en": tid}
     assert json.loads(row.description_json) == {"zh": "旧", "en": ""}
     for invalid in [
         {"test_operation": {**op, "path": "/api2/me"}},
@@ -330,6 +351,11 @@ async def test_template_lifecycle(env: Any, monkeypatch: pytest.MonkeyPatch) -> 
         await c.delete("/api/credentials/" + cred["credential_id"], headers=alice)
     ).status_code == 200
     assert (await c.post(path + "/disable", headers=admin)).status_code == 200
+    duplicate = await c.post(
+        "/api/admin/credential-templates", headers=admin, json=_template_body(key, "user")
+    )
+    assert duplicate.status_code == 422
+    assert duplicate.json()["error"]["details"]["issue"] == "template_id_exists"
     assert (await c.patch(path, headers=admin, json={"fields": []})).json()["status"] == "disabled"
     assert (await c.patch(path, headers=admin, json={"status": "active"})).status_code == 422
     assert (await c.patch(path, headers=admin, json={"fields": tpl["fields"]})).json()[

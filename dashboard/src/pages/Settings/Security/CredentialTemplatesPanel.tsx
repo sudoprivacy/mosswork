@@ -57,6 +57,7 @@ const consumerLabels = new Map([
 ]);
 
 interface TemplateFormValues {
+  template_id: string;
   owner_type: OwnerType;
   templateName: string;
   description?: string;
@@ -77,6 +78,7 @@ interface TemplateFormValues {
 
 function templateToValues(tpl: CredentialTemplate): TemplateFormValues {
   return {
+    template_id: tpl.template_id,
     owner_type: tpl.owner_type,
     templateName: tpl.name ?? "",
     description: tpl.description ?? "",
@@ -293,6 +295,7 @@ export default function CredentialTemplatesPanel() {
       } else {
         await credentialAdminApi.createTemplate({
           ...body,
+          template_id: values.template_id.trim(),
           owner_type: values.owner_type,
           kind: values.kind,
         });
@@ -736,9 +739,18 @@ export default function CredentialTemplatesPanel() {
         }
       >
         <Form form={form} layout="vertical">
-          {editing && (
+          {editing ? (
             <Form.Item label={t("credentials.templateId")}>
               {templateId(editing)}
+            </Form.Item>
+          ) : (
+            <Form.Item
+              name="template_id"
+              label={t("credentials.templateId")}
+              rules={[{ required: true, whitespace: true }]}
+              extra={t("credentials.templateIdHelp")}
+            >
+              <Input placeholder="orders-readonly-v1" />
             </Form.Item>
           )}
           <Form.Item
