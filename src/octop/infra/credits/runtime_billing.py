@@ -58,7 +58,7 @@ def release_stream(db: DatabasePool, lease: str) -> None:
 def _renew(db: DatabasePool, lease: str) -> bool:
     ts = now_ts()
     with db.transaction() as conn:
-        return (
+        return bool(
             conn.execute(
                 "UPDATE credit_stream_leases SET expires_at=? WHERE lease_id=? AND expires_at>?",
                 (ts + LEASE_SECONDS, lease, ts),
@@ -115,6 +115,53 @@ async def billed_stream(db: DatabasePool, user_id: int, ref: str | None) -> Asyn
     finally:
         with CancelScope(shield=True):
             await offload(release_stream, db, lease)
+
+
+async def billable_text_reply(
+    services: Any,
+    user_id: int,
+    agent_id: str,
+    model_ref: str,
+    llm: Any,
+    messages: list[Any],
+    *,
+    source: str,
+) -> str:
+    """Request provider usage for standalone chat actions that bypass the agent graph."""
+    from langchain_core.messages import message_chunk_to_message
+
+    from octop.infra.gateway.process.usage_record import record_turn_usage, turn_usage_from_messages
+    from octop.infra.utils.llm_text import ainvoke_text, llm_text_content
+
+    async with billed_stream(services.db, user_id, model_ref) as billable:
+        if not billable:
+            return await ainvoke_text(llm, messages)
+        async with asyncio.timeout(30):
+            chunks = llm.astream(messages)
+            reply = await anext(chunks)
+            async for chunk in chunks:
+                reply += chunk
+        response = message_chunk_to_message(reply)
+        usage = turn_usage_from_messages([response])
+        if not usage or not usage["total_tokens"]:
+            raise MossworkError(ErrorCode.INTERNAL_ERROR, "model returned no usage for billing")
+        await offload(
+            record_turn_usage,
+            services.usage_repo,
+            agent_id=agent_id,
+            user_id=user_id,
+            thread_id="",
+            source=source,
+            calls=[{**usage, "model": model_ref, "gateway_call_id": response.id}],
+        )
+        return llm_text_content(response)
+
+
+def uses_plugin_wallet(db: DatabasePool, user_id: int) -> bool:
+    with db.connect() as conn:
+        return is_external_event_user(conn, user_id) or billing.credit_billing_enabled(
+            conn, user_id
+        )
 
 
 def _reserve(
@@ -191,7 +238,7 @@ def _reserve(
 def _renew_payment(db: DatabasePool, user: int, key: str, guard: str) -> bool:
     ts = now_ts()
     with db.transaction() as conn:
-        return (
+        return bool(
             conn.execute(
                 """UPDATE credit_plugin_operations SET expires_at=? WHERE
             user_id=? AND operation_key=? AND guard_token=? AND status='reserved' AND expires_at>?""",

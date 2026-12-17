@@ -448,7 +448,6 @@ def test_reconciliation_window_does_not_change_conservation(tmp_path: Path) -> N
 
 
 _HOST_DENIED = (
-    "browser_use",
     "desktop_screenshot",
     "acp_runner",
     "read_env_file",
@@ -460,7 +459,9 @@ _HOST_DENIED = (
 
 
 @pytest.mark.parametrize("promo", [False, True], ids=["manual", "qr"])
-def test_web_workspace_checks_actor_role_and_sandbox_at_execution(tmp_path, monkeypatch, promo):
+def test_web_workspace_tools_follow_actor_scope_independently_of_terminal(
+    tmp_path, monkeypatch, promo
+):
     from types import SimpleNamespace
     from unittest.mock import Mock
 
@@ -483,12 +484,14 @@ def test_web_workspace_checks_actor_role_and_sandbox_at_execution(tmp_path, monk
     monkeypatch.setattr(tools, "configurable_user_id", lambda: caller)
     ws = Mock()
     ws.tool_path.side_effect = lambda relative: "/" + relative
-    agent = SimpleNamespace(workspace=ws)
+    agent = SimpleNamespace(workspace=ws, config=SimpleNamespace(tools_disabled=set()))
     row = SimpleNamespace(user_id=owner, is_shared=False, enabled=True)
     mw = tools.ExternalEventToolMiddleware(
         pool, lambda: row, lambda: agent, Mock(), isolated_workspace=True
     )
-    local = tools.ExternalEventToolMiddleware(pool, lambda: row, lambda: agent, Mock())
+    local = tools.ExternalEventToolMiddleware(
+        pool, lambda: row, lambda: agent, Mock(), plugin_tools=frozenset({"sample_card"})
+    )
 
     def call(middleware, name, path="USER.md"):
         req = SimpleNamespace(tool_call={"name": name, "args": {"file_path": path}}, state={})
@@ -503,14 +506,30 @@ def test_web_workspace_checks_actor_role_and_sandbox_at_execution(tmp_path, monk
             "cause": cause,
         }
 
-    for name in ("execute", "ls", "glob", "grep", "read_file", "write_file", "edit_file"):
+    for name in (
+        "execute",
+        "ls",
+        "glob",
+        "grep",
+        "read_file",
+        "write_file",
+        "edit_file",
+        "delete",
+        "virtual_to_native_path",
+    ):
         assert call(mw, name) == name
-        denied(local, name, "sandbox_unavailable")
+        if name == "execute":
+            denied(local, name, "sandbox_unavailable")
+        else:
+            assert call(local, name) == name
         row.is_shared = True
         denied(mw, name, "workspace_scope")
         row.is_shared = False
     for name in _HOST_DENIED:
         denied(mw, name, "permission")
+    assert call(local, "sample_card") == "sample_card"
+    agent.config.tools_disabled.add("sample_card")
+    denied(local, "sample_card", "permission")
     caller = users.create(
         username="other", role="user", password_hash="x", permissions=["terminal"]
     )
@@ -524,8 +543,9 @@ def test_web_workspace_checks_actor_role_and_sandbox_at_execution(tmp_path, monk
             )
         else:
             conn.execute("UPDATE users SET permissions='[]' WHERE id=?", (owner,))
-    denied(mw, "execute", "permission")
-    denied(mw, "read_file", "permission")
+    assert call(mw, "execute") == "execute"
+    for name in ("read_file", "write_file", "browser_use", "task"):
+        assert call(local, name) == name
     assert call(mw, "read_file", "inbound/note.txt") == "read_file"
     assert call(mw, "current_time") == "current_time"
     with pool.transaction() as conn:
@@ -895,7 +915,7 @@ def test_visible_event_tools_keep_desktop_locals_and_drop_host_tools(
         {"name": "shell"},
         {"name": "execute", "transport": "stdio", "command": "npx host-mcp"},
     ]
-    assert visible_event_tools(pool, owner, tools) == []
+    assert visible_event_tools(pool, owner, tools) == [tools[0], tools[2]]
     with pool.transaction() as conn:
         conn.execute(
             "UPDATE user_role SET permissions=? WHERE user_role_id=?",

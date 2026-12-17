@@ -51,7 +51,6 @@ import AskQuestionCard from "./AskQuestionCard";
 import HitlApprovalCard from "./HitlApprovalCard";
 import MessageSender, { ExpertMessageAvatar } from "./MessageSender";
 import { useCurrentUser } from "../../../hooks/useCurrentUser";
-import { isExternalEventUser } from "../../../utils/permissions";
 import { useAgent } from "../../../context/AgentContext";
 import {
   isTeamAgent,
@@ -1111,23 +1110,21 @@ function MessageBubble({
                   {!isUser && !isStreaming && speechText && (
                     <>
                       <CopyButton text={textContent} />
-                      {!isExternalEventUser(user) && (
-                        <button
-                          className={`${styles.msgActionBtn} ${
-                            speakingId === message.id
-                              ? styles.msgActionBtnActive
-                              : ""
-                          }`}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            speak(message.id, textContent);
-                          }}
-                          title={t("voice.readAloud", "朗读")}
-                          type="button"
-                        >
-                          <Volume2 size={13} />
-                        </button>
-                      )}
+                      <button
+                        className={`${styles.msgActionBtn} ${
+                          speakingId === message.id
+                            ? styles.msgActionBtnActive
+                            : ""
+                        }`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          speak(message.id, textContent);
+                        }}
+                        title={t("voice.readAloud", "朗读")}
+                        type="button"
+                      >
+                        <Volume2 size={13} />
+                      </button>
                     </>
                   )}
                   {!isUser && !isStreaming && onRegenerate && (

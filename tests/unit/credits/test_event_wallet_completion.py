@@ -121,12 +121,8 @@ def test_builtin_event_role_permissions_persist_and_sync_existing_members(wallet
                 (uid,),
             ).fetchone()
             assert json.loads(identity["payload"])["permissions"] == permissions
-        assert visible_event_tools(db, uid, tools) == (tools[:1] if permissions else [])
-        if permissions:
-            assert_runtime_capability(db, uid, "knowledge")
-        else:
-            with pytest.raises(MossworkError):
-                assert_runtime_capability(db, uid, "knowledge")
+        assert visible_event_tools(db, uid, tools) == tools[:1]
+        assert_runtime_capability(db, uid, "knowledge")
 
 
 def test_claim_assistant_retry_is_fenced_and_user_scoped(

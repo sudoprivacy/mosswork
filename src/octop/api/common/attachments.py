@@ -7,7 +7,6 @@ from typing import TYPE_CHECKING, Any
 from urllib.parse import quote
 
 from octop.api.common.agent import agent_is_shared, require_agent_row
-from octop.api.common.workspace import require_private_workspace
 from octop.infra.errors import ErrorCode, MossworkError
 from octop.infra.gateway.media.attachment_hints import is_preview_media_type
 from octop.infra.gateway.media.inbound_store import (
@@ -16,7 +15,6 @@ from octop.infra.gateway.media.inbound_store import (
     write_inbound,
 )
 from octop.infra.users.expert_access import ExpertAccess
-from octop.infra.users.permissions import user_has_permission
 from octop.infra.utils.asyncio import offload
 
 if TYPE_CHECKING:
@@ -77,11 +75,7 @@ async def check_attachment_read(
     directory = "inbound" if shared_owner is None else f"inbound/{shared_owner}"
     filename = chat_attachment_filename(path, directory)
     if filename is None:
-        if shared_owner is None and user_has_permission(user, "terminal"):
-            workspace = await offload(
-                server.app_runtime.agent_registry.workspace_for_agent, agent_id
-            )
-            require_private_workspace(workspace)
+        if shared_owner is None:
             return False
         raise MossworkError.localized(ErrorCode.FORBIDDEN)
     workspace = await offload(server.app_runtime.agent_registry.workspace_for_agent, agent_id)

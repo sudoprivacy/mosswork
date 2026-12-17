@@ -4340,6 +4340,7 @@ class AgentManager:
                 lambda: self.get_agent(row.agent_id),
                 self._connector_svc,
                 isolated_workspace=isinstance(ws.backend, ManagedWorkspaceSandbox),
+                plugin_tools=frozenset(tool.name for tool in plugin_tools),
             ),
             ExecutionBudgetMiddleware(),
             ReasoningRequestMiddleware(),
@@ -4527,6 +4528,19 @@ class AgentManager:
             mcp_server_configs=mcp_server_configs,
             tools=merged_tools or None,
             middleware=agent_middleware or None,
+            subagent_middleware=[
+                mw
+                for mw in agent_middleware
+                if isinstance(
+                    mw,
+                    (
+                        ModelAccessMiddleware,
+                        TokenQuotaMiddleware,
+                        ExternalEventToolMiddleware,
+                        ExpertAccessMiddleware,
+                    ),
+                )
+            ],
             bootstrap_enabled=bootstrap_enabled,
             acp_runners=acp_config.runners,
             acp_delegate_enabled=bool(acp_raw.get("tool_enabled", False)),

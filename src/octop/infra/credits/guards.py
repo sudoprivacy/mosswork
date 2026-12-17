@@ -24,7 +24,7 @@ _CONVERSATION_TOOLS = frozenset({"ask_user_question", "current_time", "write_tod
 
 WORKSPACE_TOOLS = frozenset(
     entry.name for entry in BUILTIN_TOOL_CATALOG if entry.category == "filesystem"
-)
+) | {"delete", "virtual_to_native_path"}
 
 # Names accepted by the desktop receipt protocol; some proxy to company services.
 DESKTOP_LOCAL_TOOLS = frozenset(
@@ -65,7 +65,6 @@ _EVENT_TOOL_MODULES = {
     "load_company_skill": "skill_packages",
 }
 _DESKTOP_TOOL_PERMISSIONS = {
-    **dict.fromkeys(WORKSPACE_TOOLS | {"send_local_file"}, "terminal"),
     **_EVENT_TOOL_MODULES,
     **{item[4]: item[0] for item in CAPABILITIES.values()},
 }
@@ -78,9 +77,6 @@ def max_concurrent_streams() -> int:
     except ValueError:
         return 3
     return min(3, max(2, value))
-
-
-_CHAT_MODULES = frozenset({*_EVENT_TOOL_MODULES.values(), "terminal"})
 
 
 def chat_tool_permissions(conn: Any, user_id: int) -> tuple[bool, set[str]]:
@@ -127,19 +123,8 @@ def external_event_http_denied(
     module = parts[2] if len(parts) > 2 else ""
     resource = parts[4] if module == "agents" and len(parts) > 4 else ""
 
-    # Direct host access and auxiliary calls without wallet settlement are
-    # separate from the module configuration pages.
-    if (role == EXTERNAL_EVENT_ROLE or promo_registered) and (
-        (module == "voice" and parts[3:] in (["stt"], ["tts"]))
-        or (resource == "chat" and parts[5:] == ["polish"])
-    ):
-        return True
     if module in {"filesystem", "workspace"}:
         return "storage_backends" not in permissions
-    if resource == "workspace" and parts[5:] != ["download"]:
-        return "terminal" not in permissions
-    if resource == "threads" and parts[6:7] == ["workspace"]:
-        return "terminal" not in permissions
     if resource in {"settings", "acp"}:
         return "terminal" not in permissions
     return False
@@ -198,11 +183,15 @@ def desktop_capabilities(
         modules = chat_module_permissions(conn, user_id)
         price_required = is_external_event_user(conn, user_id)
         now = now_ts()
-        return {key: key in modules for key in _CHAT_MODULES} | {
-            item[0]: (granted is None or identity in granted)
-            and (not price_required or plugin_is_open(conn, _PLUGIN_CAPABILITIES[item[0]], now))
-            for identity, item in CAPABILITIES.items()
-        }
+        return (
+            dict.fromkeys(_EVENT_TOOL_MODULES.values(), True)
+            | {"terminal": "terminal" in modules}
+            | {
+                item[0]: (granted is None or identity in granted)
+                and (not price_required or plugin_is_open(conn, _PLUGIN_CAPABILITIES[item[0]], now))
+                for identity, item in CAPABILITIES.items()
+            }
+        )
 
 
 def assert_plugin_allowed(db: DatabasePool, user_id: int, plugin: str) -> None:
@@ -220,15 +209,10 @@ def assert_plugin_allowed(db: DatabasePool, user_id: int, plugin: str) -> None:
 
 
 def assert_runtime_capability(db: DatabasePool, user_id: int, capability: str) -> None:
-    module = {
-        "knowledge": "knowledge_bases",
-        "connector": "connectors",
-        "skills": "skill_packages",
-    }.get(capability)
-    if module or capability == "server_tool":
+    if capability == "server_tool":
         with db.connect() as conn:
-            admin, modules = chat_tool_permissions(conn, user_id)
-            if admin or module in modules:
+            admin, _ = chat_tool_permissions(conn, user_id)
+            if admin:
                 return
         raise MossworkError(
             ErrorCode.FORBIDDEN,

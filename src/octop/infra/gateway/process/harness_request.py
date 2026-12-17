@@ -150,6 +150,13 @@ async def build_content_from_message(
                 file_hints.append(text)
             continue
         image_blocks.append(block)
+        # Vision input alone does not tell skill scripts where to open the original file.
+        if part.local_path and workspace is not None:
+            file_hints.extend(
+                hints_from_content_parts(
+                    [part], workspace=workspace, locale=locale, skip_vision_images=False
+                )
+            )
 
     current_text = "\n\n".join(part for part in [msg.text or "", *file_hints] if part)
     combined_text = _group_turn_text(msg, current_text, workspace=workspace, locale=locale)

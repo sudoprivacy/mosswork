@@ -1694,6 +1694,7 @@ class HarnessAgent:
                 **spec,
                 "middleware": [
                     ThreadWorkspaceMiddleware(self._workspace, spec.get("skills") or ()),
+                    *(self._config.subagent_middleware or []),
                     *spec.get("middleware", []),
                 ],
             }

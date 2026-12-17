@@ -65,13 +65,18 @@ class WorkspaceMediaArtifactStore:
         for artifact in generated:
             extension = artifact.extension.strip(".") or "bin"
             filename = f"{prefix}-{timestamp}-{uuid4().hex[:12]}.{extension}"
-            path = thread_output_path(str(PurePosixPath(self._output_dir) / kind / filename))
+            output_path = str(PurePosixPath(self._output_dir) / kind / filename)
+            path = thread_output_path(output_path)
             await self._workspace.aupload_bytes(path, artifact.data)
-            local = await asyncio.to_thread(self._workspace.materialize_local, path)
+            # Shell tools start in the active conversation directory on each execution backend.
+            local_path = output_path
+            if not active_thread_directory.get():
+                local = await asyncio.to_thread(self._workspace.materialize_local, path)
+                local_path = str(local) if local is not None else path
             stored.append(
                 StoredMedia(
                     path=path,
-                    local_path=str(local) if local is not None else path,
+                    local_path=local_path,
                     media_type=artifact.media_type,
                     size_bytes=len(artifact.data),
                 )

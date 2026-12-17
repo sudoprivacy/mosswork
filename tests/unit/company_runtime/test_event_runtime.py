@@ -26,7 +26,7 @@ from .test_runtime import acquire, install_agent
 
 
 @pytest.mark.parametrize("company", ["admin-created", "qr-created"], indirect=True)
-async def test_desktop_workspace_role_and_revocation_at_execution(company, tmp_path, monkeypatch):
+async def test_desktop_local_authorization_survives_role_edit(company, tmp_path, monkeypatch):
     from .test_memory_approvals import native_runtime
 
     server, client, _, owner = company
@@ -93,12 +93,11 @@ async def test_desktop_workspace_role_and_revocation_at_execution(company, tmp_p
             await asyncio.wait_for(runtime.work[thread], 30)
         assert (runtime.workspace / "thread1" / "report.txt").read_text() == "local report 42"
         assert results and "desktop-command-verified" in results[0]
-        assert not (runtime.workspace / "thread2" / "report.txt").exists()
+        assert (runtime.workspace / "thread2" / "report.txt").read_text() == "local report 42"
         assert calls == [
             f"tasks/{task}/tools/write_file/authorization" for task in ("granted", "revoked")
         ]
-        assert events[-1]["error_code"] == "SERVER_TOOL_DENIED"
-        assert events[-1]["error_tool"] == "write_file"
+        assert len(results) == 2 and "desktop-command-verified" in results[1]
     finally:
         await runtime.close()
 
@@ -121,9 +120,10 @@ async def test_legacy_snapshot_rechecks_live_desktop_tool_access(company):
     }
     with db.transaction() as conn:
         conn.execute("UPDATE users SET permissions='[]' WHERE id=?", (owner,))
-    blocked = await client.http.get("tasks/task1/tools/write_file/authorization")
-    assert blocked.status_code == 403
-    assert blocked.json()["error"]["details"]["tools"] == ["write_file"]
+    assert await client.request("tasks/task1/tools/write_file/authorization") == {
+        "tool": "write_file"
+    }
+    assert await client.request("tasks/task1/tools/execute/authorization") == {"tool": "execute"}
 
 
 async def test_web_rounds_and_desktop_http_share_admission_and_usage(
@@ -333,8 +333,7 @@ async def test_web_tool_execution_rechecks_event_role_and_selected_resources(com
         ("mail_lookup", {"mcp_server": "mail"}, None),
         ("search_knowledge", None, None),
     ):
-        with pytest.raises(MossworkError):
-            await invoke(name, metadata, path)
+        assert await invoke(name, metadata, path) == name
     assert await invoke("read_file", path=f"inbound/{owner}/note.txt") == "read_file"
 
 

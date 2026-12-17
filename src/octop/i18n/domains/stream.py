@@ -271,6 +271,8 @@ def public_stream_error(
     while current is not None and id(current) not in seen:
         seen.add(id(current))
         details = getattr(current, "details", None)
+        if isinstance(details, dict) and details.get("reason") == "plugin_disabled":
+            return tr("stream_errors.plugin_price_missing", locale), "PLUGIN_PRICING_MISSING"
         if isinstance(details, dict) and details.get("reason") == "server_tool_denied":
             tools = details.get("tools")
             cause = details.get("cause", "permission")

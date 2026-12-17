@@ -1,3 +1,4 @@
+import { createOperationId } from "../../utils/operationId";
 import { request, requestBlob, requestStream, requestUpload } from "../request";
 
 export interface VoicePreset {
@@ -63,6 +64,7 @@ export const voiceApi = {
     const form = new FormData();
     form.append("audio", audio, recordingFilename(audio.type));
     form.append("language", language);
+    form.append("operation_id", createOperationId());
     if (provider) form.append("provider", provider);
     return requestUpload<{ text: string; confidence?: number | null }>(
       "/voice/stt",
@@ -75,6 +77,7 @@ export const voiceApi = {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         text,
+        operation_id: createOperationId(),
         ...(provider ? { provider } : {}),
       }),
     }),
@@ -92,6 +95,7 @@ export const voiceApi = {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         text,
+        operation_id: createOperationId(),
         ...(provider ? { provider } : {}),
       }),
     }),

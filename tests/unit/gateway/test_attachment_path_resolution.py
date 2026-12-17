@@ -218,6 +218,8 @@ async def test_image_materialize_keeps_workspace_path_for_history() -> None:
         )
         content = await build_content_from_message(msg, media_backend=backend)
         assert isinstance(content, list)
+        path = resolve_inbound_attachment_path(workspace, stored.path)
+        assert any(path in b.get("text", "") for b in content)
         img = next(b for b in content if b.get("type") == "image_url")
         assert img["workspace_path"] == stored.path
         assert img["image_url"]["url"] == f"workspace://{stored.path}"

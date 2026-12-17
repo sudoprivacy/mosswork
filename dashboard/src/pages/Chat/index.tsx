@@ -23,11 +23,7 @@ import { useIsMobile } from "../../hooks/useIsMobile";
 import { useConversationPageVisible } from "../../hooks/useConversationPageVisible";
 import { useHitlEnabled } from "../../hooks/useHitlEnabled";
 import { useCurrentUser } from "../../hooks/useCurrentUser";
-import {
-  isExternalEventUser,
-  navAllowed,
-  userCan,
-} from "../../utils/permissions";
+import { navAllowed, userCan } from "../../utils/permissions";
 import { useChat } from "./hooks/useChat";
 import { useSessions, fetchAndSyncSessionArtifacts } from "./hooks/useSessions";
 import * as chatStore from "./hooks/chatStore";
@@ -135,10 +131,9 @@ function ChatPageInner() {
   const navigate = useNavigate();
   const location = useLocation();
   const user = useCurrentUser();
-  const eventAccount = isExternalEventUser(user);
   useEffect(() => {
-    if (!eventAccount) prefetchVoiceConfig();
-  }, [eventAccount]);
+    prefetchVoiceConfig();
+  }, []);
   const { agentId: routeAgentId, threadId } = useParams<{
     agentId?: string;
     threadId?: string;
@@ -152,7 +147,6 @@ function ChatPageInner() {
   const { layoutMode } = useLayoutMode();
   const isMinimalLayout = layoutMode === "minimal";
   const canTerminal = userCan(user, "terminal");
-  const canBrowser = userCan(user, "browser");
   const canConfigureModels = navAllowed(user, "models");
   const chatHistoryRail = useChatHistoryRail();
   const [browserRecording, setBrowserRecording] = useState(false);
@@ -292,11 +286,8 @@ function ChatPageInner() {
 
   const { quickCards: expertQuickCards, welcomeSuffix } =
     useExpertChatWelcome(activeAgent);
-  const canUseSkills = userCan(user, "skill_packages");
-  const canUseConnectors = userCan(user, "connectors");
   const { skills: chatSkills } = useSkills(
     chatSkillCatalogAgentId(resolvedAgentId, agentChatReady, agentsLoading),
-    { enabled: canUseSkills },
   );
   const chatSubagents = useChatSubagents(
     chatSkillCatalogAgentId(resolvedAgentId, agentChatReady, agentsLoading),
@@ -531,9 +522,10 @@ function ChatPageInner() {
   }, [ensureChromeThen, openBrowserTab]);
 
   const dockAddTab = useMemo((): ChatDockAddTabHandlers => {
-    const handlers: ChatDockAddTabHandlers = {};
-    if (canBrowser) handlers.onOpenBrowser = handleOpenBrowserTab;
-    if (canTerminal && !sharedExpertViewer) {
+    const handlers: ChatDockAddTabHandlers = {
+      onOpenBrowser: handleOpenBrowserTab,
+    };
+    if (!sharedExpertViewer) {
       if (activeThreadId) handlers.onOpenWorkspace = openWorkspaceTab;
       handlers.onOpenFiles = openFileList;
     }
@@ -543,7 +535,6 @@ function ChatPageInner() {
     return handlers;
   }, [
     activeThreadId,
-    canBrowser,
     canTerminal,
     handleOpenBrowserTab,
     openFileList,
@@ -1513,7 +1504,7 @@ function ChatPageInner() {
         role="group"
         aria-label={t("nav.workbench")}
       >
-        {canTerminal && !sharedExpertViewer && panelFilePaths.length > 0 && (
+        {!sharedExpertViewer && panelFilePaths.length > 0 && (
           <Tooltip
             title={t("chat.modifiedFiles", {
               count: panelFilePaths.length,
@@ -1542,53 +1533,51 @@ function ChatPageInner() {
             </span>
           </Tooltip>
         )}
-        {canBrowser && (
-          <Tooltip
-            title={
-              browserSessionId
-                ? t("browserWorkspace.browserStatusActive", {
-                    owner:
-                      browserControlOwner === "agent"
-                        ? t("browserWorkspace.agentControl")
-                        : t("browserWorkspace.userTakeover"),
-                  })
-                : t("browserWorkspace.browserStatusIdle")
-            }
-            mouseEnterDelay={0.35}
-            placement="bottom"
-          >
-            <span className={styles.chatFloatBtnWrap}>
-              <button
-                type="button"
-                className={[
-                  styles.browserStatusBtn,
-                  browserSessionId ? styles.browserStatusActive : "",
-                  browserSessionId &&
-                  (browserSessionState === "awaiting_user_auth" ||
-                    browserSessionState === "authenticating")
-                    ? styles.browserStatusAuth
-                    : "",
-                  browserSessionId && browserControlOwner === "user"
-                    ? styles.browserStatusTakeover
-                    : "",
-                ]
-                  .filter(Boolean)
-                  .join(" ")}
-                onClick={() => void handleToggleBrowserPanel()}
-                aria-label={t("chat.openBrowser")}
-              >
-                <Globe size={18} strokeWidth={1.75} />
-                {browserSessionId && (
-                  <span
-                    className={`${styles.browserStatusDot} ${
-                      styles[`browserStatus_${browserControlOwner}`]
-                    }`}
-                  />
-                )}
-              </button>
-            </span>
-          </Tooltip>
-        )}
+        <Tooltip
+          title={
+            browserSessionId
+              ? t("browserWorkspace.browserStatusActive", {
+                  owner:
+                    browserControlOwner === "agent"
+                      ? t("browserWorkspace.agentControl")
+                      : t("browserWorkspace.userTakeover"),
+                })
+              : t("browserWorkspace.browserStatusIdle")
+          }
+          mouseEnterDelay={0.35}
+          placement="bottom"
+        >
+          <span className={styles.chatFloatBtnWrap}>
+            <button
+              type="button"
+              className={[
+                styles.browserStatusBtn,
+                browserSessionId ? styles.browserStatusActive : "",
+                browserSessionId &&
+                (browserSessionState === "awaiting_user_auth" ||
+                  browserSessionState === "authenticating")
+                  ? styles.browserStatusAuth
+                  : "",
+                browserSessionId && browserControlOwner === "user"
+                  ? styles.browserStatusTakeover
+                  : "",
+              ]
+                .filter(Boolean)
+                .join(" ")}
+              onClick={() => void handleToggleBrowserPanel()}
+              aria-label={t("chat.openBrowser")}
+            >
+              <Globe size={18} strokeWidth={1.75} />
+              {browserSessionId && (
+                <span
+                  className={`${styles.browserStatusDot} ${
+                    styles[`browserStatus_${browserControlOwner}`]
+                  }`}
+                />
+              )}
+            </button>
+          </span>
+        </Tooltip>
         <Popover
           trigger="click"
           placement="bottomRight"
@@ -1753,24 +1742,22 @@ function ChatPageInner() {
                     >
                       <ProfileIcon size={18} strokeWidth={1.8} />
                     </button>
-                    {canTerminal && (
+                    {!sharedExpertViewer && (
                       <WorkspaceToggle
                         onClick={toggleWorkspacePanel}
                         disabled={!activeThreadId}
                         expanded={workspaceExpanded}
                       />
                     )}
-                    {canBrowser && (
-                      <button
-                        className={styles.menuBtn}
-                        onClick={() => void handleToggleBrowserPanel()}
-                        title={t("chat.openBrowser")}
-                        aria-label={t("chat.openBrowser")}
-                      >
-                        <Globe size={18} strokeWidth={1.8} />
-                      </button>
-                    )}
-                    {canTerminal && panelFilePaths.length > 0 && (
+                    <button
+                      className={styles.menuBtn}
+                      onClick={() => void handleToggleBrowserPanel()}
+                      title={t("chat.openBrowser")}
+                      aria-label={t("chat.openBrowser")}
+                    >
+                      <Globe size={18} strokeWidth={1.8} />
+                    </button>
+                    {!sharedExpertViewer && panelFilePaths.length > 0 && (
                       <button
                         className={styles.menuBtn}
                         onClick={() => openFileList()}
@@ -1804,9 +1791,7 @@ function ChatPageInner() {
                 isTeam={isTeamChat}
                 workspaceExpanded={workspaceExpanded}
                 onToggleWorkspace={
-                  canTerminal && !sharedExpertViewer
-                    ? toggleWorkspacePanel
-                    : undefined
+                  !sharedExpertViewer ? toggleWorkspacePanel : undefined
                 }
                 actions={chatWorkspaceActions}
               />
@@ -1912,13 +1897,9 @@ function ChatPageInner() {
                     onAcpPermissionSelect={handleAcpPermissionSelect}
                     onHitlDecision={handleHitlDecision}
                     onTurnRailVisibilityChange={setTurnRailVisible}
-                    onOpenBrowser={
-                      canBrowser && hasBrowserTool ? openBrowserTab : undefined
-                    }
+                    onOpenBrowser={hasBrowserTool ? openBrowserTab : undefined}
                     onEditFile={
-                      canTerminal &&
-                      !sharedExpertViewer &&
-                      panelFilePaths.length > 0
+                      !sharedExpertViewer && panelFilePaths.length > 0
                         ? openFileList
                         : undefined
                     }
@@ -2074,19 +2055,13 @@ function ChatPageInner() {
               onHitlPolicyChange={
                 hitlEnabled ? handleComposerHitlPolicyChange : undefined
               }
-              availableConnectors={
-                isTeamChat || !canUseConnectors ? undefined : chatConnectors
-              }
+              availableConnectors={isTeamChat ? undefined : chatConnectors}
               selectedConnectors={isTeamChat ? [] : selectedConnectors}
               onConnectorsChange={
-                isTeamChat || !canUseConnectors
-                  ? undefined
-                  : handleConnectorsChange
+                isTeamChat ? undefined : handleConnectorsChange
               }
               availableKnowledgeBases={
-                isTeamChat || !userCan(user, "knowledge_bases")
-                  ? undefined
-                  : chatKnowledgeBases
+                isTeamChat ? undefined : chatKnowledgeBases
               }
               selectedKnowledgeBaseIds={
                 isTeamChat ? [] : selectedKnowledgeBaseIds
@@ -2094,9 +2069,7 @@ function ChatPageInner() {
               onKnowledgeBaseIdsChange={
                 isTeamChat ? undefined : handleKnowledgeBaseIdsChange
               }
-              availableSkills={
-                isTeamChat || !canUseSkills ? undefined : chatSkills
-              }
+              availableSkills={isTeamChat ? undefined : chatSkills}
               availableAgents={chatAgentOptions}
               availableExperts={
                 isTeamChat ? teamExpertOptions : chatAgentOptionsPickable

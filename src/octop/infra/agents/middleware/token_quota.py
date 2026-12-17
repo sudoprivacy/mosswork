@@ -17,7 +17,7 @@ from octop.infra.users.resource_policy import (
 from octop.infra.utils.asyncio import offload
 
 
-def _request_model_ref(request: Any, configured: object) -> str | None:
+def request_model_ref(request: Any, configured: object) -> str | None:
     """Prefer the priced catalog ref, then the bound chat model's id."""
     model = getattr(request, "model", None)
     actual = (getattr(model, "metadata", None) or {}).get("mosswork_model_ref")
@@ -73,7 +73,7 @@ class TokenQuotaMiddleware(AgentMiddleware[Any, Any]):
         db = getattr(self._policies, "_db", None)
         if user_id is not None and db is not None:
             await offload(assert_token_quota_available, self._policies, self._usage, user_id)
-            model_ref = _request_model_ref(request, configurable.get("model"))
+            model_ref = request_model_ref(request, configurable.get("model"))
             async with billed_stream(db, user_id, model_ref) as billable:
                 response = await handler(request)
                 agent = configurable.get("agent_id")
