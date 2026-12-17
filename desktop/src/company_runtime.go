@@ -263,13 +263,21 @@ func (a *App) performRuntimeAction(nonce, base, method string, params json.RawMe
 			VerifyTools bool `json:"verify_tools"`
 		}
 		if json.Unmarshal(params, &options) == nil && options.VerifyTools {
-			root, err := ensureCompanyPortable()
-			if err != nil {
-				return nil, errors.WithStack(err)
-			}
-			if err := validateCompanyRuntime(root); err != nil {
-				readyCompanyPortable.invalidate(root)
-				return nil, errors.WithStack(err)
+			a.companyMu.Lock()
+			runtimeRunning := a.companyRuntime != nil && a.companyRuntime.Alive()
+			a.companyMu.Unlock()
+			// A live worker already passed preparation and owns its runtime
+			// directory. Revalidating here can try to replace that directory on
+			// Windows, where the worker executable keeps it locked.
+			if !runtimeRunning {
+				root, err := ensureCompanyPortable()
+				if err != nil {
+					return nil, errors.WithStack(err)
+				}
+				if err := validateCompanyRuntime(root); err != nil {
+					readyCompanyPortable.invalidate(root)
+					return nil, errors.WithStack(err)
+				}
 			}
 		}
 	}
