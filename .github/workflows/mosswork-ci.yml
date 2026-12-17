@@ -377,10 +377,9 @@ jobs:
           for script in scripts/install-moss-server.sh docker/deploy/*.sh docker/enterprise/{prepare.sh,deploy.sh,start.sh,stop.sh}; do
             bash -n "$script"
           done
-          bash -n tools/publish-release-to-cos.sh
           sh -n .githooks/test-gate
-          shellcheck scripts/install-moss-server.sh tools/publish-release-to-cos.sh docker/deploy/*.sh docker/enterprise/{prepare.sh,deploy.sh,start.sh,stop.sh}
-          go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12 .github/workflows/mosswork-ci.yml .github/workflows/mosswork-release.yml .github/workflows/mosswork-cos-publish.yml .github/workflows/mosswork-desktop-update.yml
+          shellcheck scripts/install-moss-server.sh docker/deploy/*.sh docker/enterprise/{prepare.sh,deploy.sh,start.sh,stop.sh}
+          go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12 .github/workflows/mosswork-ci.yml .github/workflows/mosswork-release.yml .github/workflows/mosswork-desktop-update.yml
         if: ${{ matrix.suite == 'release' }}
         env:
           CI_VALIDATOR_REGRESSIONS: ${{ needs.ci-scope.outputs.validator_regressions }}

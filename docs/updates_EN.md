@@ -42,10 +42,10 @@ Local projects stay in the employee working folder; before installing or upgradi
 
 ## Update sources
 
-Native clients request both the manifest and complete payload from the selected company server. Enterprise Compose deployments serve files matching the server version from its local filesystem by default. To use the official stable feed, set `MOSSWORK_DESKTOP_UPDATE_SOURCE=cos` and allow the server to reach the COS release origin. Reverse proxies must allow long-running complete downloads. Older servers require manual client installation. Downloads stay pinned to the server and version selected during discovery, even after switching servers.
+Native clients request both the manifest and complete payload from the selected company server. Enterprise Compose deployments serve files matching the server version from its local filesystem by default. Servers configured with `MOSSWORK_DESKTOP_UPDATE_SOURCE=cos` can retrieve previously published updates. Reverse proxies must allow long-running complete downloads. Older servers require manual client installation. Downloads stay pinned to the server and version selected during discovery, even after switching servers.
 
 The installed client version is independent of the server version. Server and Python package upgrades remain administrator-managed: `mosswork update` and server self-update APIs stay disabled. Upstream PyPI packages with the same name and personal-edition installers must not replace the enterprise distribution.
 
-mosswork release maintainers upload the official manifest and payloads to COS through this repository's publication workflow. Company administrators deploy a server with the update endpoints; employees do not publish releases or need a COS account to check for updates. See the [release guide](open-source-release_EN.md) for publication steps.
+New installers and update payloads are available from GitHub Releases. Company administrators deploy a server with the update endpoints. See the [release guide](open-source-release_EN.md) for publication steps.
 
 An unpublished manifest shows “No client updates are currently available.” For failed checks, administrators can find `Native update manifest unavailable` in the server's `MOSSWORK_HOME/logs/mosswork.log` (default: `~/.mosswork/logs/mosswork.log`). Access logs only show the HTTP status. The update API distinguishes unpublished manifests (404), unavailable sources (503) and invalid manifests (502), without exposing proxy addresses or credentials in network error responses.

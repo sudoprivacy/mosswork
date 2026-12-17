@@ -29,7 +29,7 @@ bash ./release-tools/fetch-bundle.sh --tag "$TAG" --output ./delivery
 
 ## 准备发行提交
 
-把已验收的源码、部署文件、`tools/package_multihost.py` 和 `.github/workflows/mosswork-release.yml` 纳入发行提交并合入 `main`。确认维护者指定的版本、提交和签名环境。完整发行还会构建桌面客户端并发布到 COS，所用凭据和 Apple 签名要求见[发行说明](open-source-release.md)。
+把已验收的源码、部署文件、`tools/package_multihost.py` 和 `.github/workflows/mosswork-release.yml` 纳入发行提交并合入 `main`。确认维护者指定的版本、提交和签名环境。完整发行还会构建桌面客户端并附在 GitHub Release 上。Apple 签名要求见[发行说明](open-source-release.md)。
 
 在干净目录预演公开源码导出、部署包生成和解包校验。以下命令在仓库根目录用 Bash 执行，构建目录由 `mktemp` 创建。
 

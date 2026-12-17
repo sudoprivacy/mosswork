@@ -168,7 +168,7 @@ def test_candidate_requires_official_version_matched_checksums(tmp_path, damaged
         'cp "$OFFICIAL"/* .\n'
     )
     gh.chmod(0o755)
-    verify = step("image", "Verify matching official installers for the offline candidate")
+    verify = step("bundle", "Verify matching official installers for the offline candidate")
     result = run(
         ["bash", "-c", verify["run"]],
         tmp_path,
@@ -179,6 +179,81 @@ def test_candidate_requires_official_version_matched_checksums(tmp_path, damaged
         PATH=str(tmp_path) + os.pathsep + os.environ["PATH"],
     )
     assert (result.returncode == 0) == (not damaged), result.stderr
+
+
+def test_release_builds_images_in_parallel_and_downloads_only_installers_for_bundles():
+    assert JOBS["image"]["needs"] == JOBS["client"]["needs"] == "source"
+    assert set(JOBS["bundle"]["needs"]) == {"source", "image", "client"}
+    assert "bundle" in JOBS["publish"]["needs"]
+    installers = step("client", "Upload native installers")["with"]
+    updates = step("client", "Upload native update payload and build record")["with"]
+    staged = step("bundle", "Stage native installers from this release build")["with"]
+    assert staged["pattern"] == "client-installers-*"
+    assert installers["name"].startswith("client-installers-")
+    assert installers["path"].count("\n") == 2
+    assert "*.dmg\n" in installers["path"]
+    assert "mosswork-company-windows-amd64-" in installers["path"]
+    assert updates["name"].startswith("client-updates-")
+    assert "*-update.zip\n" in updates["path"] and "*-update.exe\n" in updates["path"]
+    assert any(
+        stage.get("with", {}).get("pattern") == "{client-installers-*,client-updates-*}"
+        for stage in JOBS["publish"]["steps"]
+    )
+
+
+@pytest.mark.parametrize("archive_type", ["compose", "whole", "split", "missing-part"])
+def test_offline_delivery_checks_the_transferred_image(tmp_path, archive_type):
+    assets = tmp_path / "assets"
+    assets.mkdir()
+    source = b"public source"
+    (assets / f"mosswork-source-{TAG}.tar.gz").write_bytes(source)
+    app = f"moss-server:{TAG[1:]}"
+    archive = tmp_path / "installer" / f"moss-server-images-{TAG}-linux-amd64.tar.gz"
+    if archive_type == "compose":
+        app = "moss-offline/app:123456"
+        archive = tmp_path / "compose-images" / "app.tar.gz"
+        archive.parent.mkdir()
+        (archive.parent / "images.tsv").write_text(f"app {app} sha256:123456\n")
+    else:
+        archive.parent.mkdir()
+    if archive_type in {"split", "missing-part"}:
+        archive.with_suffix(".gz.parts").write_text("2\n")
+        archive.with_suffix(".gz.part000").write_bytes(b"image")
+        if archive_type == "split":
+            archive.with_suffix(".gz.part001").write_bytes(b" bytes")
+    else:
+        archive.write_bytes(b"image bytes")
+
+    docker = tmp_path / "docker"
+    docker.write_text(
+        "#!/bin/bash\nset -eu\n"
+        'case "$1 $2" in\n'
+        '  "image load")\n'
+        '    if [[ $# == 2 ]]; then loaded=$(cat); else loaded=$(cat "$4"); fi\n'
+        '    [[ "$loaded" == "image bytes" ]] ;;\n'
+        '  "image inspect") [[ "$5" == "$EXPECTED_APP" ]]; echo "$SOURCE_SHA" ;;\n'
+        '  "run --rm") [[ "${@: -3:1}" == "$EXPECTED_APP" ]]; cat >/dev/null ;;\n'
+        "  *) exit 1 ;;\n"
+        "esac\n"
+    )
+    docker.chmod(0o755)
+    smoke = step("bundle", "Check local client delivery in the offline image")
+    result = run(
+        ["bash", "-c", smoke["run"]],
+        tmp_path,
+        RUNNER_TEMP=str(tmp_path),
+        RELEASE_TAG=TAG,
+        RELEASE_VERSION=TAG[1:],
+        IMAGE_ARCH="amd64",
+        BRANCH_INSTALLER=str(archive_type != "compose").lower(),
+        EXPECTED_APP=app,
+        SOURCE_SHA=hashlib.sha256(source).hexdigest(),
+        PATH=str(tmp_path) + os.pathsep + os.environ["PATH"],
+    )
+    if archive_type == "missing-part":
+        assert result.returncode != 0
+    else:
+        success(result)
 
 
 @pytest.mark.parametrize("probe", [False, True])
@@ -324,7 +399,7 @@ def release(tmp_path):
         )
 
     try:
-        yield assets, output, fetch, requests, errors, base_url
+        yield assets, output, fetch, requests, errors
     finally:
         server.shutdown()
         server.server_close()
@@ -349,23 +424,14 @@ def prepare(assets, payload, limit):
 
 
 @pytest.mark.parametrize("size", [99, 100, 101])
-def test_release_threshold_fetch_and_cos_reassembly(release, tmp_path, size):
+def test_release_threshold_fetches_verified_archive(release, size):
     assets, output, fetch, *_ = release
     data = bytes(range(size))
     prepare(assets, data, 100)
     assert (assets / NAME).exists() == (size < 100)
     success(fetch())
     assert (output / NAME).read_bytes() == data
-    sums = "".join(
-        f"{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.name}\n" for p in assets.iterdir()
-    )
-    (assets / "SHA256SUMS.txt").write_text(sums)
-    (tmp_path / "tools").mkdir()
-    shutil.copy(FETCH, tmp_path / "tools")
-    shell = step("cos", "Reassemble the complete archive from the published GitHub assets")["run"]
-    success(run(["bash", "-c", shell], assets, RELEASE_TAG=TAG))
-    assert (assets / NAME).read_bytes() == data
-    success(run(["sha256sum", "-c", "SHA256SUMS.txt"], assets))
+    success(run(["sha256sum", "-c", NAME + ".sha256"], output))
 
 
 def test_missing_corrupt_and_resumed_parts(release):
@@ -396,7 +462,7 @@ def test_missing_corrupt_and_resumed_parts(release):
     ["empty", "unordered", "gap", "extra", "wrong-name", "wrong-whole", "http", "single-corrupt"],
 )
 def test_failure_preserves_previous_delivery(release, fault):
-    assets, output, fetch, requests, errors, _ = release
+    assets, output, fetch, requests, errors = release
     data = bytes(range(123))
     prepare(assets, data, 200 if fault == "single-corrupt" else 100)
     index = assets / (NAME + ".parts.sha256")
@@ -445,35 +511,12 @@ def test_reassembly_space_before_writing_output(tmp_path):
     assert not list(tmp_path.glob(".fetch.*"))
 
 
-@pytest.mark.parametrize("fault", ["", "wrong-bytes", "wrong-sidecar"])
-def test_cos_verification_before_stable_promotion(release, tmp_path, fault):
-    objects, _, _, _, _, base_url = release
-    served = objects / "mosswork/release/releases" / TAG
-    served.mkdir(parents=True)
-    local = tmp_path / "release"
-    local.mkdir()
-    payload = b"verified whole archive"
-    write_sum(local, NAME, payload)
-    (served / NAME).write_bytes(payload[::-1] if fault == "wrong-bytes" else payload)
-    write_sum(served, NAME, b"other" if fault == "wrong-sidecar" else payload)
-    summary = tmp_path / "summary"
-    verify = step("cos", "Verify the complete COS download")
-    promote = step("cos", "Promote the verified stable release")
-    steps = JOBS["cos"]["steps"]
-    assert steps.index(verify) < steps.index(promote)
-    assert promote["if"] == "${{ needs.source.outputs.prerelease == 'false' }}"
-    result = run(
-        ["bash", "-c", verify["run"]],
-        tmp_path,
-        RELEASE_TAG=TAG,
-        COS_ROOT_PATH="mosswork/release",
-        COS_PUBLIC_BASE_URL=base_url,
-        GITHUB_STEP_SUMMARY=str(summary),
-        NO_PROXY="127.0.0.1",
-    )
-    if fault:
-        assert result.returncode != 0
-        assert not summary.exists()
-    else:
-        success(result)
-        assert NAME + ".sha256" in summary.read_text()
+def test_release_publishes_only_to_github():
+    publish = step("publish", "Publish GitHub Release")
+    assert "gh release upload" in publish["run"]
+    assert "gh release edit" in publish["run"]
+    assert "fetch-bundle.sh" in publish["run"]
+    for job in JOBS.values():
+        for release_step in job.get("steps", []):
+            assert "coscmd" not in release_step.get("run", "")
+    assert not (ROOT / ".github/workflows/mosswork-cos-publish.yml").exists()

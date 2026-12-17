@@ -156,7 +156,7 @@ sudo docker compose --env-file /etc/mosswork.env -f docker/enterprise/compose.ym
 | `MOSSWORK_DEFAULT_TIMEZONE` | 可由环境文件覆盖；默认 Asia/Shanghai，用户日期和定时任务沿用服务器设置 |
 | `MOSSWORK_COMPANY_URL` | 安装时预设的员工登录服务器根地址，例如 `https://ai.example.com/`。留空沿用客户端默认地址。修改部署环境后重新创建服务端容器，新下载的安装包使用新设置。 |
 | `MOSSWORK_ENTERPRISE_RELEASE_SOURCE` | 可由环境文件覆盖；企业客户端安装包目录，默认容器内 `MOSSWORK_HOME/desktop-clients`；目录中应包含当前 server 版本的 Windows `.exe` 和 macOS `.dmg` |
-| `MOSSWORK_DESKTOP_UPDATE_SOURCE` | 企业 Compose 默认为 `local`，从上述目录读取同版桌面更新清单和完整更新包。设为 `cos` 使用官方稳定更新源。 |
+| `MOSSWORK_DESKTOP_UPDATE_SOURCE` | 企业 Compose 默认为 `local`，从上述目录读取同版桌面更新清单和完整更新包。设为 `cos` 可读取此前发布在 COS 上的客户端。 |
 
 迁移已有部署时，先核对原有环境变量、数据库和密钥与上表的对应关系；保留原数据与密钥，按下节执行升级，不运行 `prepare.sh`。
 

@@ -147,11 +147,12 @@ def test_branch_artifact_runs_with_the_offline_installer(tmp_path, installer, mo
     (clients / exe).write_bytes(b"windows")
     if mode != "missing-client":
         (clients / dmg).write_bytes(b"macos")
+    shutil.copytree(images, runner / "installer")
 
     jobs = yaml.safe_load((root / ".github/workflows/mosswork-release.yml").read_bytes())["jobs"]
     assemble = next(
         s
-        for s in jobs["image"]["steps"]
+        for s in jobs["bundle"]["steps"]
         if s.get("name") == "Assemble the branch offline installer"
     )
     result = subprocess.run(
@@ -180,7 +181,7 @@ def test_branch_artifact_runs_with_the_offline_installer(tmp_path, installer, mo
         "clients": {CLIENT_UPDATES},
     }
     delivered = {}
-    for step in jobs["image"]["steps"]:
+    for step in jobs["image"]["steps"] + jobs["bundle"]["steps"]:
         if step.get("uses") != "actions/upload-artifact@v4" or step.get("if") != assemble["if"]:
             continue
         artifact = step["with"]

@@ -7,8 +7,6 @@ import base64
 import hashlib
 import json
 import re
-import urllib.error
-import urllib.request
 from pathlib import Path
 from typing import Any
 
@@ -60,36 +58,12 @@ def verify(directory: Path, tag: str) -> None:
         raise ValueError("Desktop update feed differs from the actual complete release payloads")
 
 
-def can_promote(url: str, tag: str) -> bool:
-    """Keep a recovered older publisher from rolling the native feed backward."""
-    version = tag.removeprefix("v")
-    if not STABLE.fullmatch(version):
-        raise ValueError("Invalid stable promotion version")
-    try:
-        request = urllib.request.Request(url, headers={"Cache-Control": "no-cache"})
-        with urllib.request.urlopen(request, timeout=30) as response:
-            data = response.read(64 * 1024 + 1)
-        if len(data) > 64 * 1024:
-            raise ValueError("Existing desktop feed exceeds its size limit")
-        current = json.loads(data)["version"]
-        if not isinstance(current, str) or not STABLE.fullmatch(current):
-            raise ValueError("Invalid existing stable desktop feed")
-    except urllib.error.HTTPError as error:
-        if error.code == 404:
-            return True
-        raise
-    return tuple(map(int, version.split("."))) >= tuple(map(int, current.split(".")))
-
-
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--directory", type=Path, required=True)
     parser.add_argument("--tag", required=True)
     parser.add_argument("--verify", action="store_true")
-    parser.add_argument("--can-promote")
     args = parser.parse_args()
-    if args.can_promote:
-        raise SystemExit(0 if can_promote(args.can_promote, args.tag) else 10)
     if args.verify:
         verify(args.directory, args.tag)
         return
