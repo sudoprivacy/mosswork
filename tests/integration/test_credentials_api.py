@@ -8,7 +8,6 @@ department-source fail-closed branch (SQLite env has no IM bridge).
 from __future__ import annotations
 
 import json
-import re
 from typing import Any
 
 import httpx
@@ -84,6 +83,35 @@ async def _create_user_credential(
 # --- templates ----------------------------------------------------------------
 
 
+async def test_template_id_required_and_unique(env: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    c, srv, *_ = env
+    admin = await _admin_auth(c)
+    url = "/api/admin/credential-templates"
+    body = _template_body("orders-read", "user")
+    del body["template_id"]
+    for fields in ({}, {"template_id": None}, {"template_id": ""}, {"template_id": " \t "}):
+        res = await c.post(url, headers=admin, json={**body, **fields})
+        assert res.status_code == 422, res.text
+
+    body["template_id"] = " Orders-read "
+    res = await c.post(url, headers=admin, json=body)
+    assert res.status_code == 201, res.text
+    assert res.json()["template_id"] == "Orders-read"
+    for key in ("Orders-read", " Orders-read ", "connector-legacy"):
+        res = await c.post(url, headers=admin, json={**body, "template_id": key})
+        assert res.status_code == 422
+        assert res.json()["error"]["details"]["issue"] == "template_id_exists"
+
+    # Another request has already inserted the ID after this request's availability check.
+    repo = srv.services.credential_template_repo
+    with monkeypatch.context() as patch:
+        patch.setattr(repo, "reserved", lambda key: False)
+        res = await c.post(url, headers=admin, json={**body, "owner_type": "company"})
+    assert res.status_code == 422
+    assert res.json()["error"]["details"]["issue"] == "template_id_exists"
+    assert repo.get("Orders-read").owner_type == "user"
+
+
 async def test_template_round_trip_and_test_policy(
     env: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -91,25 +119,18 @@ async def test_template_round_trip_and_test_policy(
     admin = await _admin_auth(c)
     url = "/api/admin/credential-templates"
     op = {"method": "GET", "path": "/api/me"}
-    body = _template_body(
-        "generated", "user", test_operation=op, description={"zh": "旧", "en": "old"}
-    )
-    del body["template_id"]
-    ids = set()
-    for _ in range(2):
-        res = await c.post(url, headers=admin, json=body)
-        assert res.status_code == 201, res.text
-        tid = res.json()["template_id"]
-        assert re.fullmatch(r"ctpl_[0-9a-z]{26}", tid)
-        ids.add(tid)
-    assert len(ids) == 2
+    tid = "orders-read"
+    body = _template_body(tid, "user", test_operation=op, description={"zh": "旧", "en": "old"})
+    res = await c.post(url, headers=admin, json=body)
+    assert res.status_code == 201, res.text
+    assert res.json()["template_id"] == tid
     url += "/" + tid
     result = await c.patch(
         url, headers=admin, json={"name": {"zh": "新"}, "description": {"en": ""}}
     )
     assert result.json()["test_operation"] == op
     row = srv.services.credential_template_repo.get(tid)
-    assert json.loads(row.name_json) == {"zh": "新", "en": "generated"}
+    assert json.loads(row.name_json) == {"zh": "新", "en": tid}
     assert json.loads(row.description_json) == {"zh": "旧", "en": ""}
     for invalid in [
         {"test_operation": {**op, "path": "/api2/me"}},
@@ -140,10 +161,19 @@ async def test_template_round_trip_and_test_policy(
         assert exc.value.status == 502 and "private" not in exc.value.localized_message("en")
 
     cleared = await c.patch(url, headers=admin, json={"test_operation": None})
+    assert cleared.status_code == 409
+    assert (await c.get("/api/credentials", headers=alice)).json()[0]["testable"]
+    assert (await c.delete(test_url.removesuffix("/test"), headers=alice)).status_code == 200
+    cleared = await c.patch(url, headers=admin, json={"test_operation": None})
     assert cleared.json()["test_operation"] is None
-    assert not (await c.get("/api/credentials", headers=alice)).json()[0]["testable"]
+    other = await _create_user_credential(c, alice, tid, "no-test")
+    assert not other["testable"]
     for locale in ("zh", "en"):
-        result = await c.post(test_url, headers={**alice, "Accept-Language": locale}, json={})
+        result = await c.post(
+            f"/api/credentials/{other['credential_id']}/test",
+            headers={**alice, "Accept-Language": locale},
+            json={},
+        )
         assert result.status_code == 422
         assert "{reason}" not in result.json()["error"]["message"]
 
@@ -252,16 +282,13 @@ async def test_template_listing_scoped_by_permission(env: Any) -> None:
     assert r.status_code == 403
 
 
-async def test_template_allows_removing_preset_field(env: Any) -> None:
-    # Presets are convenience only (requirement: fully editable, no enforcement);
-    # dropping a preset field must succeed — the gap surfaces as an explicit
-    # broker denial at call time instead of a template rejection.
+async def test_template_requires_auth_fields(env: Any) -> None:
     c, _srv, _a, _b, _aid = env
     admin = await _admin_auth(c)
     body = _template_body("t-bad", "user")
     body["fields"] = [body["fields"][0]]  # drop password
     r = await c.post("/api/admin/credential-templates", headers=admin, json=body)
-    assert r.status_code == 201
+    assert r.status_code == 422
 
 
 async def test_template_422_message_is_localized(env: Any) -> None:
@@ -280,7 +307,7 @@ async def test_template_422_message_is_localized(env: Any) -> None:
     assert "must be an https:// origin" not in err["message"]
 
 
-async def test_template_patch_bumps_version_and_disables(env: Any) -> None:
+async def test_template_rename_preserves_version_and_disables(env: Any) -> None:
     c, _srv, _a, _b, _aid = env
     admin = await _admin_auth(c)
     created = await _create_template(c, admin, "t-patch", "user")
@@ -290,9 +317,221 @@ async def test_template_patch_bumps_version_and_disables(env: Any) -> None:
         json={"name": {"zh": "改名", "en": "Renamed"}},
     )
     assert r.status_code == 200
-    assert r.json()["version"] == created["version"] + 1
+    assert r.json()["version"] == created["version"]
     r = await c.post("/api/admin/credential-templates/t-patch/disable", headers=admin)
     assert r.status_code == 200 and r.json()["status"] == "disabled"
+
+
+async def test_template_lifecycle(env: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    c, srv, alice, bob, _ = env
+    admin = await _admin_auth(c)
+    key = "lifecycle"
+    path = f"/api/admin/credential-templates/{key}"
+
+    def unexpected_scan(*args: Any, **kwargs: Any) -> None:
+        pytest.fail("Template operations must not enumerate skills, agents or workspaces")
+
+    monkeypatch.setattr(srv.services.skill_package_repo, "list_all", unexpected_scan)
+    monkeypatch.setattr(srv.services.agent_repo, "list_all", unexpected_scan)
+    monkeypatch.setattr(srv.app_runtime.agent_registry, "workspace_for_agent", unexpected_scan)
+    tpl = await _create_template(c, admin, key, "user")
+    assert (await c.delete(path, headers=admin)).status_code == 409
+    cred = await _create_user_credential(c, alice, key, "demo")
+    second = await _create_user_credential(c, bob, key, "second")
+    assert (await c.get(path, headers=admin)).json()["dependencies"] == {"user": 2}
+    assert (
+        await c.delete("/api/credentials/" + second["credential_id"], headers=bob)
+    ).status_code == 200
+    blocked = await c.post(path + "/disable", headers=admin)
+    assert blocked.status_code == 409
+    assert blocked.json()["error"]["details"]["dependencies"] == {"user": 1}
+    assert (await c.patch(path, headers=admin, json={"fields": []})).status_code == 409
+    assert (await c.patch(path, headers=admin, json={"name": {"en": "new"}})).status_code == 200
+    assert (
+        await c.delete("/api/credentials/" + cred["credential_id"], headers=alice)
+    ).status_code == 200
+    assert (await c.post(path + "/disable", headers=admin)).status_code == 200
+    duplicate = await c.post(
+        "/api/admin/credential-templates", headers=admin, json=_template_body(key, "user")
+    )
+    assert duplicate.status_code == 422
+    assert duplicate.json()["error"]["details"]["issue"] == "template_id_exists"
+    assert (await c.patch(path, headers=admin, json={"fields": []})).json()["status"] == "disabled"
+    assert (await c.patch(path, headers=admin, json={"status": "active"})).status_code == 422
+    assert (await c.patch(path, headers=admin, json={"fields": tpl["fields"]})).json()[
+        "status"
+    ] == "disabled"
+    assert (await c.patch(path, headers=admin, json={"status": "active"})).json()[
+        "status"
+    ] == "active"
+    assert (await c.post(path + "/disable", headers=admin)).status_code == 200
+    assert (await c.delete(path, headers=alice)).status_code == 403
+    assert (await c.delete(path, headers=admin)).status_code == 200
+    assert (await c.get(path, headers=admin)).status_code == 404
+    assert (await c.patch(path, headers=admin, json={"status": "active"})).status_code == 404
+    assert (
+        await c.post(
+            "/api/admin/credential-templates", headers=admin, json=_template_body(key, "user")
+        )
+    ).status_code == 422
+
+
+async def test_disable_during_department_lookup(env: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    import asyncio
+
+    from octop.infra.credentials.service import CredentialService
+
+    c, srv, _, _, _ = env
+    admin = await _admin_auth(c)
+    key = "race-department"
+    await _create_template(c, admin, key, "department")
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def departments(self: Any, user_id: int) -> set[str]:
+        entered.set()
+        await release.wait()
+        return {"dept-a"}
+
+    monkeypatch.setattr(CredentialService, "organization_department_ids", departments)
+    pending = asyncio.create_task(
+        c.post(
+            "/api/admin/credentials",
+            headers=admin,
+            json={
+                "template_id": key,
+                "display_name": "race",
+                "department_ids": ["dept-a"],
+                "field_values": {"username": "u", "password": "p"},
+            },
+        )
+    )
+    try:
+        await asyncio.wait_for(entered.wait(), 10)
+        response = await c.post(f"/api/admin/credential-templates/{key}/disable", headers=admin)
+        assert response.status_code == 200
+    finally:
+        release.set()
+        created = await pending
+    assert created.status_code == 409
+    assert srv.services.credential_repo.list_by_template(key) == []
+
+
+async def test_installed_skill_does_not_block_template_changes(env: Any, tmp_path: Any) -> None:
+    import shutil
+    from pathlib import Path
+
+    from octop.infra.market import packaged_skills
+    from octop.infra.market.skill_installation import LocalSkillMarket
+
+    c, srv, _, _, _ = env
+    archive = Path(packaged_skills.__file__).with_name("bundled_skills") / "shareone-1.9.3.zip"
+    archives = tmp_path / "archives"
+    archives.mkdir()
+    shutil.copyfile(archive, archives / archive.name)
+    packaged_skills.seed_packaged_skills(srv.services, archives)
+    release = srv.services.resource_market_repo.versions("mosswork-skill-shareone")[0]
+    owner = srv.user_manager.get_by_id(srv.services.user_repo.get_by_username("alice").id)
+    LocalSkillMarket(srv.services).install(owner, release["version_id"], "ShareOne")
+    admin = await _admin_auth(c)
+    await _create_template(c, admin, "shareone-api", "user")
+    path = "/api/admin/credential-templates/shareone-api"
+    detail = await c.get(path, headers=admin)
+    assert detail.status_code == 200
+    assert detail.json()["dependencies"] == {}
+    patch = {"rotation_policy": {"remind_after_days": 30}}
+    assert (await c.patch(path, headers=admin, json=patch)).json()["version"] == 2
+    assert (await c.post(path + "/disable", headers=admin)).status_code == 200
+    assert (await c.delete(path, headers=admin)).status_code == 200
+
+
+async def test_pending_request_blocks_template_change_until_cancelled(env: Any) -> None:
+    from octop.infra.db.repos.credential_requests import CredentialRequestRepo
+
+    c, srv, _, _, aid = env
+    admin = await _admin_auth(c)
+    key = "pending-request"
+    path = f"/api/admin/credential-templates/{key}"
+    tpl = await _create_template(c, admin, key, "user")
+    user_id = srv.services.user_repo.get_by_username("alice").id
+    requests = CredentialRequestRepo(srv.services.db)
+    identity = (user_id, aid, "thread", "turn", "call", "demo", "account")
+    pending = requests.open(identity, key, tpl["version"], "digest")
+    assert (await c.get(path, headers=admin)).json()["dependencies"] == {"requests": 1}
+    blocked = await c.post(path + "/disable", headers=admin)
+    assert blocked.status_code == 409
+    assert blocked.json()["error"]["details"]["dependencies"] == {"requests": 1}
+    requests.cancel(pending["request_id"], user_id)
+    assert (await c.post(path + "/disable", headers=admin)).status_code == 200
+
+
+async def test_skill_write_and_lifecycle_conflict(env: Any) -> None:
+    from octop.infra.credentials.declaration_guard import async_guard
+    from octop.infra.errors import MossworkError
+    from octop.infra.skills.skill_package_store import SkillPackageStore
+
+    c, srv, _, _, _ = env
+    admin = await _admin_auth(c)
+    key = "race-skill"
+    path = f"/api/admin/credential-templates/{key}"
+    await _create_template(c, admin, key, "user")
+    store = SkillPackageStore(
+        repo=srv.services.skill_package_repo, root=srv.paths.skill_packages_dir
+    )
+    package = store.create(name="race", description="", created_by="alice")
+    original = b"---\nname: demo\n---\nOriginal"
+    store.write_skill(package.id, "demo", [("SKILL.md", original)])
+    files = [
+        ("SKILL.md", original),
+        ("mosswork-services.json", b'[{"id":"DEMO_API_URL","template_ref":"race-skill"}]'),
+    ]
+
+    async with async_guard(store.root, store.repo, [files]):
+        assert (await c.post(path + "/disable", headers=admin)).status_code == 409
+
+    def rejected_write() -> None:
+        with pytest.raises(MossworkError) as err:
+            store.write_skill(package.id, "demo", files)
+        assert err.value.status == 409
+        assert "service_metadata" not in store.skill_document(package.id, "demo")
+
+    async with srv.credential_service.guard_template(key):
+        rejected_write()
+    assert (await c.post(path + "/disable", headers=admin)).status_code == 200
+    rejected_write()
+    assert (await c.delete(path, headers=admin)).status_code == 200
+    rejected_write()
+
+
+async def test_disabled_history_detail_and_rotation(env: Any) -> None:
+    c, srv, alice, bob, _ = env
+    admin = await _admin_auth(c)
+    key = "disabled-history"
+    path = "/api/admin/credential-templates/" + key
+    await _create_template(c, admin, key, "user")
+    cred = await _create_user_credential(c, alice, key, "my-credential")
+    cid = cred["credential_id"]
+    url = "/api/credentials/" + cid
+    srv.services.credential_template_repo.set_status(key, "disabled")
+    item = (await c.get(url, headers=alice)).json()
+    assert item["template_status"] == "disabled"
+    assert all(f["configured"] and set(f) == {"key", "label", "configured"} for f in item["fields"])
+    assert (await c.get(url, headers=bob)).status_code == 404
+    assert (await c.get("/api/admin/credentials/" + cid, headers=admin)).status_code == 404
+    assert all(
+        row["credential_id"] != cid
+        for row in (await c.get("/api/admin/credentials", headers=admin)).json()
+    )
+    assert (
+        await c.post(
+            url + "/rotate",
+            headers=alice,
+            json={"field_values": {"username": "other", "password": "different"}},
+        )
+    ).status_code == 409
+    assert (await c.post(url + "/test", headers=alice, json={})).status_code >= 400
+    assert (await c.delete(path, headers=admin)).status_code == 409
+    assert (await c.delete(url, headers=alice)).status_code == 200
+    assert (await c.delete(path, headers=admin)).status_code == 200
 
 
 async def test_template_test_path_can_be_set_preserved_and_cleared(env: Any) -> None:
@@ -613,6 +852,48 @@ async def test_admin_credential_audit_lists_events(env: Any) -> None:
     assert r.status_code == 403
 
 
+async def test_two_skills_can_replace_the_same_alias_independently(env: Any) -> None:
+    c, srv, alice, _, agent = env
+    await _create_template(c, await _admin_auth(c), "shared", "user")
+    first = await _create_user_credential(c, alice, "shared", "first")
+    second = await _create_user_credential(c, alice, "shared", "second")
+    ws = srv.app_runtime.agent_registry.workspace_for_agent(agent)
+    url = "/api/credential-bindings"
+    body = {
+        "consumer_type": "agent_skill",
+        "agent_id": agent,
+        "requirement_id": "account",
+        "binding_alias": "account",
+        "credential_id": first["credential_id"],
+    }
+    saved = {}
+    for slug in ("orders", "stock"):
+        await ws.awrite_text(
+            f"skills/{slug}/SKILL.md",
+            f"---\nname: {slug}\nmosswork:\n  credential_requirements:\n    - id: account\n      template_ref: shared\n---\nQuery",
+        )
+        res = await c.post(url, headers=alice, json={**body, "consumer_id": slug})
+        assert res.status_code == 201, res.text
+        saved[slug] = res.json()["binding_id"]
+    assert saved["orders"] != saved["stock"]
+    res = await c.post(
+        url,
+        headers=alice,
+        json={**body, "consumer_id": "orders", "credential_id": second["credential_id"]},
+    )
+    assert res.status_code == 201
+    assert res.json()["binding_id"] == saved["orders"]
+    invalid = await c.post(
+        url, headers=alice, json={**body, "consumer_id": "orders", "requirement_id": "missing"}
+    )
+    assert invalid.status_code == 403
+    assert (await c.delete(f"{url}/{saved['stock']}", headers=alice)).is_success
+    remaining = (await c.get(url, headers=alice, params={"agent_id": agent})).json()
+    assert [item["binding_id"] for item in remaining if item["status"] == "active"] == [
+        saved["orders"]
+    ]
+
+
 async def test_cron_references_bindings_with_validation(env: Any) -> None:
     c, _srv, alice_auth, bob_auth, aid = env
     admin = await _admin_auth(c)
@@ -633,7 +914,39 @@ async def test_cron_references_bindings_with_validation(env: Any) -> None:
     assert r.status_code == 201, r.text
     binding_id = r.json()["binding_id"]
 
-    # Create a cron that references the binding; the row echoes the refs back.
+    url = f"/api/agents/{aid}/cron"
+    initial = (await c.get(url, headers=alice_auth)).json()
+    rejected = await c.post(
+        url,
+        headers=alice_auth,
+        json={
+            "trigger": "interval:3600",
+            "prompt": "wrong task",
+            "credential_binding_ids": [binding_id],
+        },
+    )
+    assert rejected.status_code == 403
+    assert (await c.get(url, headers=alice_auth)).json() == initial
+    assert (await c.delete(f"/api/credential-bindings/{binding_id}", headers=alice_auth)).is_success
+    workspace = _srv.app_runtime.agent_registry.workspace_for_agent(aid)
+    await workspace.awrite_text(
+        "skills/orders/SKILL.md",
+        "---\nname: orders\ndescription: test\nmosswork:\n  credential_requirements:\n    - id: account\n      template_ref: t-cron\n---\nQuery",
+    )
+    bound = await c.post(
+        "/api/credential-bindings",
+        headers=alice_auth,
+        json={
+            "credential_id": cred["credential_id"],
+            "consumer_type": "agent_skill",
+            "consumer_id": "orders",
+            "requirement_id": "account",
+            "agent_id": aid,
+            "binding_alias": "cron-alias",
+        },
+    )
+    assert bound.status_code == 201, bound.text
+    binding_id = bound.json()["binding_id"]
     r = await c.post(
         f"/api/agents/{aid}/cron",
         headers=alice_auth,
@@ -646,6 +959,13 @@ async def test_cron_references_bindings_with_validation(env: Any) -> None:
     assert r.status_code == 201, r.text
     cron = r.json()
     assert cron["credential_binding_ids"] == [binding_id]
+
+    path = "/api/admin/credential-templates/t-cron"
+    counts = {"user": 1, "bindings": 1, "tasks": 1}
+    assert (await c.get(path, headers=admin)).json()["dependencies"] == counts
+    blocked = await c.post(path + "/disable", headers=admin)
+    assert blocked.status_code == 409
+    assert blocked.json()["error"]["details"]["dependencies"] == counts
 
     # Unknown binding ids are rejected before the cron is created.
     r = await c.post(
@@ -671,7 +991,18 @@ async def test_cron_references_bindings_with_validation(env: Any) -> None:
     )
     assert r.status_code == 403
 
-    # PATCH can update the reference list; GET reflects it.
+    rejected = await c.patch(
+        f"{url}/{cron['id']}",
+        headers=alice_auth,
+        json={
+            "prompt": "must not persist",
+            "credential_binding_ids": ["bind_missing"],
+        },
+    )
+    assert rejected.status_code == 403
+    unchanged = (await c.get(f"{url}/{cron['id']}", headers=alice_auth)).json()
+    assert unchanged["prompt"] == cron["prompt"]
+    assert unchanged["credential_binding_ids"] == [binding_id]
     r = await c.patch(
         f"/api/agents/{aid}/cron/{cron['id']}",
         headers=alice_auth,
@@ -710,6 +1041,10 @@ async def test_connector_credential_migration(env: Any) -> None:
     assert r.status_code == 200, r.text
     body = r.json()
     assert body["verified"] is True and body["credential_ref"]
+
+    path = "/api/admin/credential-templates/connector-legacy"
+    assert (await c.get(path, headers=admin)).json()["dependencies"]["system"] == 1
+    assert (await c.post(path + "/disable", headers=admin)).status_code == 409
 
     # Idempotent: a second call is rejected.
     r = await c.post("/api/connectors/inst-e2e-legacy/migrate-credential", headers=admin)

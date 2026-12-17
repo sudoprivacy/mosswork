@@ -198,7 +198,7 @@ async def queued_original(application, environment):
     )
 
 
-@pytest.mark.parametrize("watermark", [39, 45])
+@pytest.mark.parametrize("watermark", [39, 45, 46])
 async def test_upgrade_retains_native_agent_route(application, environment, watermark):
     existing = await retained_original(application, environment)
     repo = AgentRepo(environment.product)

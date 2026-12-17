@@ -27,6 +27,7 @@ from octop.infra.credentials.models import (
     TemplatePatchBody,
 )
 from octop.infra.credentials.requirements import (
+    refresh_effective_bindings,
     skill_requirement_info,
 )
 from octop.infra.credentials.service import CredentialService
@@ -354,6 +355,16 @@ async def list_bindings(
     _: Any = Depends(require_permission("credentials")),
     agent_id: str | None = Query(default=None),
 ) -> list[dict[str, Any]]:
+    if agent_id:
+        rows = await offload(
+            server.services.credential_binding_repo.list_by_agent, agent_id, user_id=user.id
+        )
+        for slug in {
+            r.consumer_id
+            for r in rows
+            if r.consumer_type == "agent_skill" and r.status == "active" and not r.scope_key
+        }:
+            await refresh_effective_bindings(server, agent_id, slug)
     return await _svc(server).list_bindings(user.id, agent_id=agent_id)
 
 
@@ -444,8 +455,7 @@ async def admin_get_template(
     _: Any = Depends(require_permission("credential_templates")),
 ) -> dict[str, Any]:
     svc = _svc(server)
-    row = svc._require_template(template_id)
-    return svc.template_out(row, resolve_request_locale(request))
+    return await svc.template_detail(template_id, resolve_request_locale(request))
 
 
 @admin_router.patch("/credential-templates/{template_id}", summary="Versioned template update")
@@ -456,7 +466,7 @@ async def admin_patch_template(
     server: Any = Depends(get_server),
     _: Any = Depends(require_permission("credential_templates")),
 ) -> dict[str, Any]:
-    return _svc(server).patch_template(template_id, body, user.username)
+    return await _svc(server).patch_template(template_id, body, user.username)
 
 
 @admin_router.post("/credential-templates/{template_id}/disable", summary="Disable a template")
@@ -465,8 +475,37 @@ async def admin_disable_template(
     user: Any = Depends(current_user),
     server: Any = Depends(get_server),
     _: Any = Depends(require_permission("credential_templates")),
+    revision: int | None = Query(default=None),
 ) -> dict[str, Any]:
-    return _svc(server).disable_template(template_id)
+    return await _svc(server).disable_template(template_id, revision)
+
+
+@admin_router.delete(
+    "/credential-templates/{template_id}", summary="Delete a disabled, unreferenced template"
+)
+async def admin_delete_template(
+    template_id: str,
+    server: Any = Depends(get_server),
+    _: Any = Depends(require_permission("credential_templates")),
+    revision: int | None = Query(default=None),
+) -> dict[str, bool]:
+    await _svc(server).delete_template(template_id, revision)
+    return {"ok": True}
+
+
+@admin_router.get(
+    "/credentials/{credential_id}", summary="Department or company credential metadata"
+)
+async def admin_get_credential(
+    request: Request,
+    credential_id: str,
+    user: Any = Depends(current_user),
+    server: Any = Depends(get_server),
+    _: Any = Depends(require_permission("credential_templates")),
+) -> dict[str, Any]:
+    return await offload(
+        _svc(server).admin_detail, user.id, resolve_request_locale(request), credential_id
+    )
 
 
 @admin_router.post("/credentials", status_code=201, summary="Create department/company credential")

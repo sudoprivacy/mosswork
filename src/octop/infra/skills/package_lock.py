@@ -22,7 +22,13 @@ def package_lock(root: Path, package_id: str) -> Iterator[None]:
     path = directory / f"{hashlib.sha256(package_id.encode()).hexdigest()}.lock"
     with _guard:
         lock = _locks.setdefault(str(path.resolve()), threading.RLock())
-    with lock, path.open("a+b") as handle:
+    with lock, file_lock(path):
+        yield
+
+
+@contextmanager
+def file_lock(path: Path, *, blocking: bool = True) -> Iterator[None]:
+    with path.open("a+b") as handle:
         if sys.platform == "win32":
             import msvcrt
 
@@ -31,11 +37,11 @@ def package_lock(root: Path, package_id: str) -> Iterator[None]:
                 handle.write(b"\0")
                 handle.flush()
             handle.seek(0)
-            msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK if blocking else msvcrt.LK_NBLCK, 1)
         else:
             import fcntl
 
-            fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | (0 if blocking else fcntl.LOCK_NB))
         try:
             yield
         finally:

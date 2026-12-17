@@ -14,6 +14,7 @@ import httpx
 import pytest
 from langgraph.config import var_child_runnable_config
 
+from octop.infra.credentials.execution import CronAuthorization, cron_authorization
 from tests.support.credential_test_server import ControlledCredentialServer
 
 pytestmark = pytest.mark.anyio
@@ -114,19 +115,40 @@ async def _mk_credential(
 
 
 async def _mk_binding(env: dict, auth: dict[str, str], credential_id: str, alias: str) -> str:
+    base = f"/api/agents/{env['aid']}/cron"
+    task = await env["client"].post(
+        base,
+        headers=auth,
+        json={
+            "trigger": "interval:3600",
+            "task_type": "agent",
+            "prompt": "test",
+            "enabled": False,
+        },
+    )
+    assert task.status_code == 201, task.text
+    job_id = task.json()["id"]
     r = await env["client"].post(
         "/api/credential-bindings",
         headers=auth,
         json={
             "credential_id": credential_id,
             "consumer_type": "cron_job",
-            "consumer_id": "cron-tools",
+            "consumer_id": job_id,
             "agent_id": env["aid"],
             "binding_alias": alias,
         },
     )
     assert r.status_code == 201, r.text
-    return r.json()["binding_id"]
+    binding = r.json()["binding_id"]
+    patched = await env["client"].patch(
+        f"{base}/{job_id}", headers=auth, json={"credential_binding_ids": [binding]}
+    )
+    assert patched.status_code == 200, patched.text
+    env["task"] = CronAuthorization(
+        job_id, env["aid"], _user_id(env["srv"], "alice"), (binding,), env["srv"].services.cron_repo
+    )
+    return binding
 
 
 # --------------------------------------------------------- real tool invocation
@@ -148,9 +170,13 @@ async def test_credential_http_tool_invoked_with_session_identity(env: dict) -> 
         {"configurable": {"agent_id": env["aid"], "user": _user_id(env["srv"], "alice")}}
     )
     try:
-        result = await tool.ainvoke(
-            {"binding_alias": "tools", "method": "GET", "path": "/api/basic"}
-        )
+        args = {"binding_alias": "tools", "method": "GET", "path": "/api/basic"}
+        assert str(await tool.ainvoke(args)).startswith("Error:")
+        active = cron_authorization.set(env["task"])
+        try:
+            result = await tool.ainvoke(args)
+        finally:
+            cron_authorization.reset(active)
     finally:
         var_child_runnable_config.reset(token)
     assert "ok" in str(result).lower(), result
@@ -238,9 +264,11 @@ async def test_oauth2_authorize_and_callback_endpoints(env: dict) -> None:
     token = var_child_runnable_config.set(
         {"configurable": {"agent_id": env["aid"], "user": _user_id(env["srv"], "alice")}}
     )
+    active = cron_authorization.set(env["task"])
     try:
         result = await tool.ainvoke({"binding_alias": "oa", "method": "GET", "path": "/api/bearer"})
     finally:
+        cron_authorization.reset(active)
         var_child_runnable_config.reset(token)
     assert "ok" in str(result).lower(), result
     assert env["mock"].auth_of("/api/bearer")["authorization"] == "Bearer oauth-at"

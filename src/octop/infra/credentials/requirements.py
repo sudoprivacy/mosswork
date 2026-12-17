@@ -10,9 +10,8 @@ from __future__ import annotations
 
 import hashlib
 import json
-import logging
 import re
-from collections.abc import Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
@@ -23,12 +22,12 @@ from octop.infra.credentials.policy_digest import canonical_policy_snapshot
 from octop.infra.credentials.script_services import SERVICE_FILE, ScriptService, service_metadata
 from octop.infra.db.repos.credentials import (
     CredentialBindingRepo,
+    CredentialBindingRow,
     CredentialTemplateRepo,
     CredentialTemplateRow,
 )
+from octop.infra.errors import ErrorCode, MossworkError
 from octop.infra.utils.frontmatter import parse_frontmatter
-
-logger = logging.getLogger(__name__)
 
 REQUIREMENT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 
@@ -44,40 +43,41 @@ class CredentialRequirement:
 def parse_credential_requirements(
     frontmatter: Mapping[str, Any] | None,
 ) -> list[CredentialRequirement]:
-    """Read ``mosswork.credential_requirements``; malformed data yields []."""
-    raw_list: Any = None
-    if isinstance(frontmatter, Mapping):
-        namespace = frontmatter.get("mosswork")
-        if isinstance(namespace, Mapping):
-            raw_list = namespace.get("credential_requirements")
-    if raw_list is None:
-        return []
-    if not isinstance(raw_list, list):
-        logger.warning("credential_requirements must be a list; ignoring")
-        return []
+    def invalid(field: str) -> MossworkError:
+        return MossworkError.localized(
+            ErrorCode.CREDENTIAL_BINDING_INVALID,
+            details={"field": "mosswork.credential_requirements" + field},
+        )
+
+    namespace = (frontmatter or {}).get("mosswork", {})
+    if not isinstance(namespace, Mapping):
+        raise invalid("")
+    entries = namespace.get("credential_requirements", [])
+    if not isinstance(entries, list):
+        raise invalid("")
     out: list[CredentialRequirement] = []
     seen: set[str] = set()
-    for item in raw_list:
+    for index, item in enumerate(entries):
+        loc = f"[{index}]"
         if not isinstance(item, Mapping):
-            logger.warning("credential requirement entry must be a mapping; ignoring")
-            continue
-        req_id = str(item.get("id") or "").strip()
-        template_ref = str(item.get("template_ref") or "").strip()
-        if not REQUIREMENT_ID_RE.match(req_id) or not template_ref or req_id in seen:
-            logger.warning(
-                "invalid credential requirement id=%r template_ref=%r", req_id, template_ref
-            )
-            continue
+            raise invalid(loc)
         service = item.get("script_service")
+        allowed = {"id", "template_ref", "required"}
+        if isinstance(service, ScriptService):
+            allowed.add("script_service")
+        if item.keys() - allowed:
+            raise invalid(loc)
+        req_id = item.get("id")
+        ref = item.get("template_ref")
+        required = item.get("required", False)
+        if not isinstance(req_id, str) or not REQUIREMENT_ID_RE.fullmatch(req_id) or req_id in seen:
+            raise invalid(loc + ".id")
+        if not isinstance(ref, str) or not ref.strip():
+            raise invalid(loc + ".template_ref")
+        if not isinstance(required, bool):
+            raise invalid(loc + ".required")
         seen.add(req_id)
-        out.append(
-            CredentialRequirement(
-                id=req_id,
-                template_ref=template_ref,
-                required=bool(item.get("required")),
-                service=service if isinstance(service, ScriptService) else None,
-            )
-        )
+        out.append(CredentialRequirement(req_id, ref.strip(), required, service))
     return out
 
 
@@ -142,18 +142,10 @@ def skill_requirement_info(
     requirement_id: str | None,
 ) -> tuple[str | None, str, list[CredentialRequirement]]:
     """Return (template_ref, digest, requirements) for binding/re-check."""
-    from octop.infra.errors import ErrorCode, MossworkError  # noqa: PLC0415
-
     requirements = parse_credential_requirements(meta)
-    if requirement_id is not None:
-        chosen = [r for r in requirements if r.id == requirement_id]
-        if not chosen:
-            raise MossworkError(
-                ErrorCode.CREDENTIAL_BINDING_INVALID,
-                "requirement not found on this skill",
-            )
-    else:
-        chosen = requirements[:1]
+    chosen = [r for r in requirements if r.id == requirement_id]
+    if not chosen:
+        raise MossworkError.localized(ErrorCode.CREDENTIAL_BINDING_INVALID)
     snapshots = {
         row.template_id: template_snapshot(row)
         for row in template_repo.list()
@@ -170,9 +162,14 @@ def refresh_skill_bindings(
     templates: CredentialTemplateRepo,
     agent_id: str,
     slug: str,
+    *,
+    legacy_ids: set[str] | None = None,
 ) -> int:
     """Compare each active binding to the template snapshot used when it was approved."""
-    requirements = parse_credential_requirements(meta)
+    try:
+        requirements = parse_credential_requirements(meta)
+    except MossworkError:
+        requirements = []
     by_id = {req.id: req for req in requirements}
     rows = bindings.list_by_consumer(
         consumer_type="agent_skill", consumer_id=slug, agent_id=agent_id
@@ -182,15 +179,100 @@ def refresh_skill_bindings(
     snapshots = {row.template_id: template_snapshot(row) for row in templates.list()}
     count = 0
     for row in rows:
+        if legacy_ids is not None and (
+            row.binding_id not in legacy_ids or row.requirement_id or row.scope_key
+        ):
+            continue
         if row.status != "active":
             continue
         chosen = (
-            by_id.get(row.requirement_id) if row.requirement_id else next(iter(requirements), None)
+            by_id.get(row.requirement_id)
+            if row.requirement_id
+            else requirements[0]
+            if len(requirements) == 1
+            else None
         )
         ref = chosen.template_ref if chosen else None
         current = requirement_digest(
             requirements, {ref: snapshots[ref]} if ref and ref in snapshots else {}
         )
-        if current != row.requirement_digest or (row.requirement_id and not chosen):
-            count += bindings.mark_needs_review_if_unchanged(row.binding_id, row.requirement_digest)
+        if current == row.requirement_digest and chosen and ref in snapshots:
+            if row.requirement_id or row.scope_key:
+                continue
+            if bindings.repair_requirement(row, chosen.id, chosen.template_ref):
+                continue
+            if bindings.get(row.binding_id) != row:
+                continue
+        count += bindings.mark_needs_review_if_unchanged(row.binding_id, row.requirement_digest)
     return count
+
+
+async def runtime_bindings(
+    bindings: CredentialBindingRepo,
+    templates: CredentialTemplateRepo,
+    metadata: Callable[[str, str], Awaitable[Mapping[str, Any] | None]] | None,
+    agent: str,
+    user: int,
+    *,
+    slug: str | None = None,
+    ids: tuple[str, ...] | None = None,
+) -> list[CredentialBindingRow]:
+    """Reconcile legacy rows before filtering on a requirement ID."""
+    from octop.infra.utils.asyncio import offload
+
+    async def load() -> list[CredentialBindingRow]:
+        if slug is not None:
+            return await offload(
+                bindings.list_by_consumer,
+                consumer_type="agent_skill",
+                consumer_id=slug,
+                agent_id=agent,
+            )
+        return await offload(bindings.list_by_agent, agent, user_id=user)
+
+    rows = await load()
+    pending: dict[str, set[str]] = {}
+    for row in rows:
+        if (
+            row.consumer_type == "agent_skill"
+            and row.user_id == user
+            and row.status == "active"
+            and not row.scope_key
+            and not row.requirement_id
+            and (ids is None or row.binding_id in ids)
+        ):
+            pending.setdefault(row.consumer_id, set()).add(row.binding_id)
+    if not pending or metadata is None:
+        return rows
+    for name, keys in pending.items():
+        meta = await metadata(agent, name)
+        await offload(
+            refresh_skill_bindings, meta, bindings, templates, agent, name, legacy_ids=keys
+        )
+    return await load()
+
+
+async def refresh_effective_bindings(server: Any, agent_id: str, slug: str) -> None:
+    from octop.infra.skills.documents import agent_skill_document
+    from octop.infra.utils.asyncio import offload
+
+    services = server.services
+    doc = await agent_skill_document(server, agent_id, slug)
+    if doc is None and server.app_runtime.agent_registry.workspace_for_agent(agent_id) is None:
+        return
+    meta = doc.get("service_metadata", doc["frontmatter"]) if doc else None
+    count = await offload(
+        refresh_skill_bindings,
+        meta,
+        services.credential_binding_repo,
+        services.credential_template_repo,
+        agent_id,
+        slug,
+    )
+    if count:
+        await offload(
+            services.audit_repo.system_event,
+            "credential.binding.needs_review",
+            target=slug,
+            payload=json.dumps({"affected": count, "agent_id": agent_id, "cause": "skill_update"}),
+        )

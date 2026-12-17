@@ -7,12 +7,14 @@ and audit stay in one place. Routers never touch the vault or repos directly.
 from __future__ import annotations
 
 import json
-import logging
+from collections.abc import Callable, Iterator
+from contextlib import AbstractAsyncContextManager, contextmanager, nullcontext
 from typing import Any
 
 from octop.infra.communication.bridge import CommunicationBridge
 from octop.infra.credentials.fields import (
     expires_at_from_policy,
+    require_auth_fields,
     validate_consumer_types,
     validate_field_values,
     validate_kind,
@@ -43,11 +45,10 @@ from octop.infra.db.repos.credentials import (
     CredentialRow,
     CredentialTemplateRepo,
     CredentialTemplateRow,
+    TemplateChanged,
+    TemplateIdExists,
 )
 from octop.infra.errors import ErrorCode, MossworkError
-from octop.infra.utils.ulid import new_ulid
-
-logger = logging.getLogger(__name__)
 
 
 def _localized(raw: str, locale: str) -> str:
@@ -79,6 +80,23 @@ def _parse_fields(fields_json: str | None) -> list[TemplateField]:
     return out
 
 
+def conflict(issue: str, **details: Any) -> MossworkError:
+    return MossworkError(
+        ErrorCode.CREDENTIAL_TEMPLATE_INVALID,
+        issue,
+        status=409,
+        details={"issue": issue, "reason": issue, **details},
+    )
+
+
+@contextmanager
+def checked_write() -> Iterator[None]:
+    try:
+        yield
+    except TemplateChanged:
+        raise conflict("template_changed") from None
+
+
 class CredentialService:
     def __init__(
         self,
@@ -96,6 +114,9 @@ class CredentialService:
         self._vault = vault
         self._audit = audit
         self._bridge = bridge
+        self.guard_template: Callable[[str], AbstractAsyncContextManager[None]] = lambda _: (
+            nullcontext()
+        )
 
     # ------------------------------------------------------------------ dept
     async def department_id_of(self, user_id: int) -> str | None:
@@ -137,14 +158,34 @@ class CredentialService:
         return row
 
     def create_template(self, body: TemplateCreateBody, actor: str) -> dict[str, Any]:
-        template_id = body.template_id or f"ctpl_{new_ulid().lower()}"
+        template_id = body.template_id
         validate_kind(body.kind)
         validate_owner_type(body.owner_type)
         fields = validate_template_fields(body.kind, body.fields)
         validate_target_policy(body.kind, body.target_policy)
         validate_test_operation(body.target_policy, body.test_operation)
         consumers = validate_consumer_types(list(body.consumer_types))
-        if self._templates.get(template_id) is not None:
+        require_auth_fields(body.kind, fields)
+        try:
+            if template_id == self._LEGACY_TEMPLATE_ID or self._templates.reserved(template_id):
+                raise TemplateIdExists(template_id)
+            row = self._templates.create(
+                template_id=template_id,
+                owner_type=body.owner_type,
+                name_json=body.name.model_dump_json(),
+                description_json=body.description.model_dump_json(),
+                kind=body.kind,
+                delivery="brokered_http",
+                fields_json=json.dumps([f.model_dump() for f in fields], ensure_ascii=False),
+                target_policy_json=body.target_policy.model_dump_json(),
+                consumer_types_json=json.dumps(consumers),
+                test_operation_json=(
+                    body.test_operation.model_dump_json() if body.test_operation else None
+                ),
+                rotation_policy_json=body.rotation_policy.model_dump_json(),
+                created_by=actor,
+            )
+        except TemplateIdExists:
             raise MossworkError(
                 ErrorCode.CREDENTIAL_TEMPLATE_INVALID,
                 f"template_id already exists: {template_id}",
@@ -152,23 +193,7 @@ class CredentialService:
                     "reason": "template_id already exists",
                     "issue": "template_id_exists",
                 },
-            )
-        row = self._templates.create(
-            template_id=template_id,
-            owner_type=body.owner_type,
-            name_json=body.name.model_dump_json(),
-            description_json=body.description.model_dump_json(),
-            kind=body.kind,
-            delivery="brokered_http",
-            fields_json=json.dumps([f.model_dump() for f in fields], ensure_ascii=False),
-            target_policy_json=body.target_policy.model_dump_json(),
-            consumer_types_json=json.dumps(consumers),
-            test_operation_json=(
-                body.test_operation.model_dump_json() if body.test_operation else None
-            ),
-            rotation_policy_json=body.rotation_policy.model_dump_json(),
-            created_by=actor,
-        )
+            ) from None
         self._audit.admin_event(
             "credential.template.create",
             target=row.template_id,
@@ -178,67 +203,143 @@ class CredentialService:
         )
         return self.template_out(row, "zh")
 
-    def patch_template(
+    async def template_detail(self, key: str, locale: str) -> dict[str, Any]:
+        row = self._require_template(key)
+        counts = self._templates.dependencies(key)
+        if row.template_id == self._LEGACY_TEMPLATE_ID:
+            counts["system"] = 1
+        return {**self.template_out(row, locale), "dependencies": counts}
+
+    def _editable(self, key: str, revision: int | None) -> CredentialTemplateRow:
+        row = self._require_template(key)
+        if row.template_id == self._LEGACY_TEMPLATE_ID:
+            raise conflict("template_system")
+        if revision is not None and revision != row.revision:
+            raise conflict("template_changed")
+        return row
+
+    async def _change(
+        self,
+        row: CredentialTemplateRow,
+        changes: dict[str, Any],
+        *,
+        check: bool,
+        event: str,
+        fields: list[TemplateField] | None = None,
+    ) -> None:
+        async with self.guard_template(row.template_id) if check else nullcontext():
+            with checked_write(), self._templates.change(row, changes, check) as counts:
+                if counts:
+                    raise conflict("template_used", dependencies=counts)
+                if (
+                    fields is not None
+                    and (check or event == "enable")
+                    and changes.get("status", row.status) == "active"
+                ):
+                    require_auth_fields(row.kind, fields)
+        self._audit.admin_event(
+            "credential.template." + event,
+            target=row.template_id,
+            payload=json.dumps(
+                {
+                    "version": changes.get("version", row.version),
+                    "status": changes.get("status", row.status),
+                }
+            ),
+        )
+
+    async def patch_template(
         self, template_id: str, body: TemplatePatchBody, actor: str
     ) -> dict[str, Any]:
-        row = self._require_template(template_id)
-        old_policy = TargetPolicy.model_validate_json(row.target_policy_json or "{}")
-        old_digest = policy_digest(row.kind, old_policy)
+        row = self._editable(template_id, body.revision)
         updates: dict[str, Any] = {}
-        if body.name is not None:
-            updates["name_json"] = _patch_text(row.name_json, body.name)
-        if body.description is not None:
-            updates["description_json"] = _patch_text(row.description_json, body.description)
-        if body.fields is not None:
-            validate_template_fields(row.kind, body.fields)
-            updates["fields_json"] = json.dumps(
-                [f.model_dump() for f in body.fields], ensure_ascii=False
-            )
-        if body.target_policy is not None:
-            validate_target_policy(row.kind, body.target_policy)
-            updates["target_policy_json"] = body.target_policy.model_dump_json()
-        if body.consumer_types is not None:
-            updates["consumer_types_json"] = json.dumps(
-                validate_consumer_types(list(body.consumer_types))
-            )
-        if "test_operation" in body.model_fields_set:
-            updates["test_operation_json"] = (
-                body.test_operation.model_dump_json() if body.test_operation else None
-            )
-        test_json = updates.get("test_operation_json", row.test_operation_json)
-        if test_json:
-            validate_test_operation(
-                body.target_policy or old_policy, TestOperation.model_validate_json(test_json)
-            )
-        if body.rotation_policy is not None:
-            updates["rotation_policy_json"] = body.rotation_policy.model_dump_json()
         if body.status is not None:
-            updates["status"] = body.status
-        updated = self._templates.update(template_id, version=row.version + 1, **updates)
-        assert updated is not None
-        new_policy = TargetPolicy.model_validate_json(updated.target_policy_json or "{}")
-        new_digest = policy_digest(updated.kind, new_policy)
-        if new_digest != old_digest:
-            count = self._bindings.mark_needs_review_by_template(template_id)
-            if count:
-                self._audit.system_event(
-                    "credential.binding.needs_review",
-                    target=template_id,
-                    payload=json.dumps({"affected": count, "cause": "policy_change"}),
-                )
-        self._audit.admin_event(
-            "credential.template.update",
-            target=template_id,
-            payload=json.dumps({"version": updated.version}),
+            if (
+                body.model_fields_set - {"status", "revision"}
+                or body.status != "active"
+                or row.status not in {"disabled", "deprecated"}
+            ):
+                raise conflict("template_changed")
+            updates["status"] = "active"
+        for attr in ("name", "description"):
+            value = getattr(body, attr)
+            if value is not None:
+                col = attr + "_json"
+                updates[col] = _patch_text(getattr(row, col), value)
+        fields = (
+            body.fields
+            if body.fields is not None
+            else [TemplateField.model_validate(f) for f in json.loads(row.fields_json)]
         )
-        return self.template_out(updated, "zh")
+        policy = body.target_policy or TargetPolicy.model_validate_json(row.target_policy_json)
+        test = (
+            body.test_operation
+            if "test_operation" in body.model_fields_set
+            else (
+                TestOperation.model_validate_json(row.test_operation_json)
+                if row.test_operation_json
+                else None
+            )
+        )
+        core: dict[str, Any] = {}
+        for attr in (
+            "fields",
+            "target_policy",
+            "consumer_types",
+            "test_operation",
+            "rotation_policy",
+        ):
+            if attr not in body.model_fields_set:
+                continue
+            raw = body.model_dump(mode="json")[attr]
+            if raw is None and attr != "test_operation":
+                continue
+            col = attr + "_json"
+            old = json.loads(getattr(row, col) or "null")
+            if attr == "fields":
+                old = [TemplateField.model_validate(f).model_dump() for f in old]
+            elif attr == "target_policy":
+                old = TargetPolicy.model_validate(old).model_dump()
+            elif attr == "rotation_policy":
+                old = RotationPolicy.model_validate(old or {}).model_dump()
+            if raw != old:
+                core[col] = json.dumps(raw, ensure_ascii=False) if raw is not None else None
+        if core:
+            updates.update(core)
+            updates["version"] = row.version + 1
+        if core or body.status:
+            validate_template_fields(row.kind, fields)
+            validate_target_policy(row.kind, policy)
+            validate_test_operation(policy, test)
+            validate_consumer_types(
+                list(body.consumer_types)
+                if body.consumer_types is not None
+                else json.loads(row.consumer_types_json)
+            )
+        if updates:
+            await self._change(
+                row,
+                updates,
+                check=bool(core),
+                event="enable" if body.status else "update",
+                fields=fields,
+            )
+        return self.template_out(self._require_template(template_id), "zh")
 
-    def disable_template(self, template_id: str) -> dict[str, Any]:
-        row = self._require_template(template_id)
-        self._templates.set_status(template_id, "disabled")
-        self._audit.admin_event("credential.template.disable", target=template_id)
-        row = self._require_template(template_id)
-        return self.template_out(row, "zh")
+    async def disable_template(
+        self, template_id: str, revision: int | None = None
+    ) -> dict[str, Any]:
+        row = self._editable(template_id, revision)
+        if row.status != "active":
+            raise conflict("template_changed")
+        await self._change(row, {"status": "disabled"}, check=True, event="disable")
+        return self.template_out(self._require_template(template_id), "zh")
+
+    async def delete_template(self, template_id: str, revision: int | None = None) -> None:
+        row = self._editable(template_id, revision)
+        if row.status != "disabled":
+            raise conflict("template_disable_first")
+        await self._change(row, {"deleted_at": now_ts()}, check=True, event="delete")
 
     def template_out(self, row: CredentialTemplateRow, locale: str) -> dict[str, Any]:
         try:
@@ -256,6 +357,7 @@ class CredentialService:
         return {
             "template_id": row.template_id,
             "version": row.version,
+            "revision": row.revision,
             "owner_type": row.owner_type,
             "name": _localized(row.name_json, locale),
             "description": _localized(row.description_json, locale),
@@ -390,14 +492,16 @@ class CredentialService:
             rotation = RotationPolicy.model_validate_json(template.rotation_policy_json or "{}")
         except Exception:
             rotation = RotationPolicy()
-        row = self._creds.create(
-            template_id=template.template_id,
-            owner_user_id=owner_user_id,
-            display_name=body.display_name.strip()[:200],
-            scope_type=scope,
-            expires_at=expires_at_from_policy(rotation, now_ts()),
-            created_by=actor,
-        )
+        with checked_write():
+            row = self._creds.create(
+                template_id=template.template_id,
+                owner_user_id=owner_user_id,
+                display_name=body.display_name.strip()[:200],
+                scope_type=scope,
+                expires_at=expires_at_from_policy(rotation, now_ts()),
+                created_by=actor,
+                template_version=template.version,
+            )
         if department_ids:
             self._creds.set_department_links(row.id, department_ids)
         self._vault.put_version(row.id, 1, dict(values))
@@ -434,11 +538,15 @@ class CredentialService:
                 ErrorCode.CREDENTIAL_SCOPE_DENIED, "not allowed for this credential scope"
             )
         template = self._require_template(row.template_id)
+        if template.status != "active":
+            raise conflict("template_not_active")
         parsed_fields = _parse_fields(template.fields_json)
         values = validate_field_values(parsed_fields, field_values)
         new_version = row.current_version + 1
-        self._vault.put_version(row.id, new_version, dict(values))
-        self._creds.set_current_version(row.id, new_version, manual=True)
+        with checked_write():
+            self._vault.put_version(
+                row.id, new_version, dict(values), advance=template, manual=True
+            )
         self._audit.user_event(
             username,
             "credential.rotate",
@@ -571,11 +679,35 @@ class CredentialService:
         row = self._require_credential(
             credential_id, visible_to=user_id, department_id=department_id
         )
+        return self._detail(row, user_id, locale)
+
+    def admin_detail(self, user_id: int, locale: str, credential_id: str) -> dict[str, Any]:
+        row = self._creds.get(credential_id)
+        if not row or row.scope_type not in {"company", "department"} or row.status == "deleted":
+            raise MossworkError.localized(ErrorCode.CREDENTIAL_NOT_FOUND)
+        return self._detail(row, user_id, locale)
+
+    def _detail(self, row: CredentialRow, user_id: int, locale: str) -> dict[str, Any]:
         template = self._require_template(row.template_id)
         out = self.credential_out(row, template, locale)
+        fields = _parse_fields(template.fields_json)
+        states = self._vault.field_status(row.id, row.current_version, [f.key for f in fields])
+        out["fields"] = [
+            {
+                "key": f.key,
+                "label": getattr(f.label, locale, "") or f.label.zh or f.label.en or f.key,
+                "configured": states[f.key],
+            }
+            for f in fields
+        ]
         if row.scope_type == "department":
             out["department_ids"] = self._creds.list_department_links(row.id)
-        out["bindings"] = [self.binding_out(b) for b in self._bindings.list_by_credential(row.id)]
+        out["bindings"] = [
+            self.binding_out(b)
+            for b in self._bindings.list_by_credential(row.id)
+            if b.user_id == user_id and not b.scope_key
+        ]
+        out["binding_count"] = sum(b["status"] == "active" for b in out["bindings"])
         return out
 
     def list_admin_credentials(
@@ -585,6 +717,8 @@ class CredentialService:
         templates = {t.template_id: t for t in self._templates.list()}
         out = []
         for r in rows:
+            if r.scope_type == "user":
+                continue
             item = self.credential_out(r, templates.get(r.template_id), locale)
             if r.scope_type == "department":
                 item["department_ids"] = self._creds.list_department_links(r.id)
@@ -622,6 +756,8 @@ class CredentialService:
             "company": [],
         }
         now = now_ts()
+        if not template or template.status != "active":
+            return {"template_id": template_id, "options": groups}
         for r in matching:
             if r.status != "active" or (r.expires_at is not None and r.expires_at <= now):
                 continue
@@ -670,28 +806,46 @@ class CredentialService:
                 template.kind,
                 TargetPolicy.model_validate_json(template.target_policy_json or "{}"),
             )
-        # write-side ambiguity guard: one active binding per (agent, alias)
-        if agent_id and self._bindings.has_active_alias_conflict(
+        previous = None
+        if consumer_type == "agent_skill":
+            if (
+                not agent_id
+                or not requirement_id
+                or not expected_template_id
+                or not requirement_digest
+            ):
+                raise MossworkError.localized(ErrorCode.CREDENTIAL_BINDING_INVALID)
+            for existing in self._bindings.list_by_consumer(
+                consumer_type=consumer_type, consumer_id=consumer_id, agent_id=agent_id
+            ):
+                if existing.user_id != user_id or existing.scope_key:
+                    continue
+                if existing.binding_alias == binding_alias:
+                    if existing.requirement_id != requirement_id:
+                        raise MossworkError.localized(ErrorCode.CREDENTIAL_BINDING_INVALID)
+                    previous = existing
+                elif existing.requirement_id == requirement_id and existing.status == "active":
+                    raise MossworkError.localized(ErrorCode.CREDENTIAL_BINDING_INVALID)
+        elif agent_id and self._bindings.has_active_alias_conflict(
             agent_id=agent_id, binding_alias=binding_alias, user_id=user_id
         ):
-            raise MossworkError(
-                ErrorCode.CREDENTIAL_BINDING_INVALID,
-                "binding_alias already in use for this agent",
+            raise MossworkError.localized(ErrorCode.CREDENTIAL_BINDING_INVALID)
+        with checked_write():
+            binding = self._bindings.create_or_replace(
+                credential_db_id=row.id,
+                consumer_type=consumer_type,
+                consumer_id=consumer_id,
+                agent_id=agent_id,
+                user_id=user_id,
+                requirement_id=requirement_id,
+                requirement_digest=requirement_digest,
+                binding_alias=binding_alias,
+                created_by=username,
+                template=template,
             )
-        binding = self._bindings.create_or_replace(
-            credential_db_id=row.id,
-            consumer_type=consumer_type,
-            consumer_id=consumer_id,
-            agent_id=agent_id,
-            user_id=user_id,
-            requirement_id=requirement_id,
-            requirement_digest=requirement_digest,
-            binding_alias=binding_alias,
-            created_by=username,
-        )
         self._audit.user_event(
             username,
-            "credential.binding.create",
+            "credential.binding.replace" if previous else "credential.binding.create",
             target=binding.binding_id,
             payload=json.dumps(
                 {

@@ -280,10 +280,36 @@ async def test_pause_submit_and_reopen_graph(env_alice_bob_agent, tmp_path, deci
                 assert [(b["binding_id"], b["binding_alias"]) for b in bindings] == [
                     (bound.json()["binding_id"], "manual-orders")
                 ]
-            if saved:
-                assert denied == '{"ok": true}' and seen == [True, True]
-            else:
-                assert denied.startswith("Error:") and seen == [True]
+            # A persisted binding does not identify the calling skill.
+            assert denied.startswith("Error:") and seen == [True]
+            if decision == "save":
+                from langgraph.checkpoint.memory import InMemorySaver
+
+                with server.services.db.transaction() as conn:
+                    conn.execute(
+                        "UPDATE credential_bindings SET requirement_id=NULL WHERE agent_id=? AND consumer_id='orders'",
+                        (agent,),
+                    )
+                configured = {
+                    "configurable": {**config["configurable"], "credential_dispatch": "orders"}
+                }
+                graph = query_graph(broker, agent, InMemorySaver())
+                dispatch_run = execution_run_id.set("run-dispatch")
+                try:
+                    result = await graph.ainvoke(
+                        {"messages": [HumanMessage(content="/orders query")]}, configured
+                    )
+                finally:
+                    execution_run_id.reset(dispatch_run)
+                assert not result.get("__interrupt__")
+                assert seen == [True, True]
+                rows = server.services.credential_binding_repo.list_by_agent(agent, user_id=uid)
+                assert [(row.requirement_id, row.status) for row in rows] == [("account", "active")]
+                configured["configurable"]["credential_dispatch"] = "stock"
+                await graph.ainvoke(
+                    {"messages": [HumanMessage(content="/stock query")]}, configured
+                )
+                assert seen == [True, True]
         finally:
             execution_run_id.reset(token)
 

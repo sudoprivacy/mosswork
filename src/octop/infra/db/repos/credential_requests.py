@@ -7,6 +7,7 @@ from typing import Any
 
 from octop.infra.db.pool import DatabasePool
 from octop.infra.db.repos._base import insert_returning_id, now_ts
+from octop.infra.db.repos.credentials import TemplateChanged, require_active_template
 from octop.infra.utils.ulid import new_ulid
 
 
@@ -44,6 +45,8 @@ class CredentialRequestRepo:
         self, identity: tuple[Any, ...], template: str, version: int, digest: str
     ) -> dict[str, Any]:
         with self.db.transaction() as conn:
+            if not identity[5].startswith("mcp:"):
+                require_active_template(self.db, conn, template, version)
             now = now_ts()
             conn.execute(
                 "DELETE FROM credential_versions WHERE credential_id IN "
@@ -85,6 +88,10 @@ class CredentialRequestRepo:
         now = now_ts()
         scope = "" if save else row["scope_key"]
         with self.db.transaction() as conn:
+            try:
+                require_active_template(self.db, conn, row["template_id"], row["template_version"])
+            except TemplateChanged:
+                return "expired"
             claimed = conn.execute(
                 "UPDATE credential_requests SET status='submitted' WHERE request_id=? AND user_id=? "
                 "AND status='pending' AND expires_at>? AND EXISTS (SELECT 1 FROM credential_templates "

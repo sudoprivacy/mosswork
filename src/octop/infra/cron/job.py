@@ -35,8 +35,10 @@ class CronJob:
         delivery_service: CronDeliveryService,
         cron_repo: CronJobRepo,
         audit_repo: AuditRepo,
+        credential_binding_ids: tuple[str, ...] = (),
     ) -> None:
         self._cron_id = cron_id
+        self._credential_binding_ids = credential_binding_ids
         self._name = name
         self._agent_id = agent_id
         self._prompt = prompt
@@ -73,6 +75,7 @@ class CronJob:
             delivery_service=delivery_service,
             cron_repo=cron_repo,
             audit_repo=audit_repo,
+            credential_binding_ids=tuple(row.credential_binding_ids),
         )
 
     async def run(self, *, raise_on_error: bool = False, scheduled_at: str | None = None) -> None:
@@ -95,13 +98,24 @@ class CronJob:
                     model=self._model,
                     mcp_servers=tuple(self._mcp_servers),
                     scheduled_at=scheduled_at,
+                    credential_binding_ids=self._credential_binding_ids,
                 )
             )
         except Exception as exc:
             METRICS.inc("cron_errors_total")
             logger.exception("cron job %s failed", self._cron_id)
             err = str(exc)
-            self._cron_repo.set_run_status(self._cron_id, ts=ts, status="error", error=err)
+            current = self._cron_repo.get(self._cron_id)
+            review = (
+                current is not None
+                and current.last_status == "needs_review"
+                and (current.last_run_at or 0) >= ts
+            )
+            if review and current and current.last_error:
+                err = current.last_error
+            self._cron_repo.set_run_status(
+                self._cron_id, ts=ts, status="needs_review" if review else "error", error=err
+            )
             self._audit_repo.write(
                 actor=ACTOR_SYSTEM,
                 action="cron.run_failed",

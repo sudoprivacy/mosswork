@@ -63,7 +63,14 @@ export interface TargetPolicy {
   token_url?: string | null;
 }
 
+export interface CredentialDetail extends CredentialRow {
+  fields: { key: string; label: string; configured: boolean | null }[];
+  bindings: CredentialBinding[];
+}
+
 export interface CredentialTemplate {
+  revision?: number;
+  dependencies?: Record<string, number>;
   template_id: string;
   version: number;
   owner_type: OwnerType;
@@ -104,6 +111,7 @@ export interface CredentialRow {
   binding_count: number;
   kind?: CredentialKind;
   template_name?: string;
+  template_status?: CredentialTemplate["status"];
   department_ids?: string[];
   /** oauth2 only: whether the current version carries an access token. */
   oauth2_authorized?: boolean | null;
@@ -212,7 +220,9 @@ export function missingAuthRoles(
   const carried = new Set(
     fields.filter((f) => f.auth_role).map((f) => f.auth_role),
   );
-  return REQUIRED_AUTH_ROLES_BY_KIND[kind].filter((r) => !carried.has(r));
+  return REQUIRED_AUTH_ROLES_BY_KIND[kind].filter(
+    (r) => !carried.has(r) && !fields.some((f) => !f.auth_role && f.key === r),
+  );
 }
 
 /**
@@ -307,9 +317,7 @@ export const credentialApi = {
   listCredentials: () => request<CredentialRow[]>("/credentials"),
 
   getCredential: (credentialId: string) =>
-    request<CredentialRow & { bindings: CredentialBinding[] }>(
-      `/credentials/${credentialId}`,
-    ),
+    request<CredentialDetail>(`/credentials/${credentialId}`),
 
   createCredential: (body: {
     template_id: string;
@@ -411,14 +419,35 @@ export const credentialAdminApi = {
     }),
 
   patchTemplate: (templateId: string, body: Record<string, unknown>) =>
-    request<CredentialTemplate>(`/admin/credential-templates/${templateId}`, {
-      method: "PATCH",
-      body: JSON.stringify(body),
-    }),
-
-  disableTemplate: (templateId: string) =>
     request<CredentialTemplate>(
-      `/admin/credential-templates/${templateId}/disable`,
+      `/admin/credential-templates/${encodeURIComponent(templateId)}`,
+      {
+        method: "PATCH",
+        body: JSON.stringify(body),
+      },
+    ),
+
+  getTemplate: (id: string) =>
+    request<CredentialTemplate>(
+      `/admin/credential-templates/${encodeURIComponent(id)}`,
+    ),
+
+  getCredential: (id: string) =>
+    request<CredentialDetail>(`/admin/credentials/${encodeURIComponent(id)}`),
+
+  deleteTemplate: (tpl: CredentialTemplate) =>
+    request<{ ok: boolean }>(
+      `/admin/credential-templates/${encodeURIComponent(
+        tpl.template_id,
+      )}?revision=${tpl.revision}`,
+      { method: "DELETE" },
+    ),
+
+  disableTemplate: (templateId: string, revision?: number) =>
+    request<CredentialTemplate>(
+      `/admin/credential-templates/${encodeURIComponent(templateId)}/disable${
+        revision ? `?revision=${revision}` : ""
+      }`,
       { method: "POST" },
     ),
 

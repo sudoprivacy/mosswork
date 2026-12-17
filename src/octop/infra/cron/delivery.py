@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -47,6 +48,7 @@ class CronDeliveryCommand:
     model: str | None
     mcp_servers: tuple[str, ...]
     scheduled_at: str | None = None
+    credential_binding_ids: tuple[str, ...] = ()
 
 
 class CronDeliveryService:
@@ -94,7 +96,31 @@ class CronDeliveryService:
             if command.task_type == "text":
                 await self._deliver_text(command, session)
             else:
-                await self._deliver_agent(command, session)
+                from octop.infra.credentials.execution import CronAuthorization, cron_authorization
+                from octop.infra.errors import ErrorCode, MossworkError
+
+                auth = CronAuthorization(
+                    command.cron_id,
+                    command.agent_id,
+                    command.user_id,
+                    tuple(command.credential_binding_ids),
+                    self._repos.cron_repo,
+                )
+                token = cron_authorization.set(auth)
+                try:
+                    if auth.binding_ids:
+                        await auth.validate(self._repos)
+                    await self._deliver_agent(command, session)
+                finally:
+                    cron_authorization.reset(token)
+                    if auth.failure == ErrorCode.CREDENTIAL_REQUIREMENT_CHANGED:
+                        await asyncio.to_thread(
+                            self._repos.cron_repo.set_run_status,
+                            command.cron_id,
+                            ts=int(time.time()),
+                            status="needs_review",
+                            error=MossworkError.localized(auth.failure).message,
+                        )
 
         await self._gateway.run_in_session(
             command.agent_id,
@@ -179,6 +205,12 @@ class CronDeliveryService:
                         parts.append(str(chunk.get("content") or chunk.get("text") or ""))
                     elif kind == "hitl_required":
                         interaction_required = True
+            from octop.infra.credentials.execution import cron_authorization
+            from octop.infra.errors import MossworkError
+
+            auth = cron_authorization.get()
+            if auth and auth.failure:
+                raise MossworkError.localized(auth.failure)
             if interaction_required:
                 raise RuntimeError("cron agent run requires user interaction")
             outbound = strip_thinking("".join(parts)).strip()
@@ -345,6 +377,7 @@ def command_from_row(row: Any) -> CronDeliveryCommand:
         task_type=normalize_cron_task_type(str(row.task_type)),
         model=str(row.model) if row.model else None,
         mcp_servers=tuple(str(name) for name in row.mcp_servers),
+        credential_binding_ids=tuple(row.credential_binding_ids),
     )
 
 

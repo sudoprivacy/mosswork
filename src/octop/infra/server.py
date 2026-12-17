@@ -322,7 +322,9 @@ class MossworkServer:
 
         services = self.services
         assert services is not None
-        return CredentialService(
+        from octop.infra.credentials.declaration_guard import async_guard
+
+        service = CredentialService(
             template_repo=services.credential_template_repo,
             credential_repo=services.credential_repo,
             binding_repo=services.credential_binding_repo,
@@ -330,6 +332,10 @@ class MossworkServer:
             audit=services.audit_repo,
             bridge=self.communication,
         )
+        service.guard_template = lambda key: async_guard(
+            self.paths.skill_packages_dir, None, template=key
+        )
+        return service
 
     @property
     def credential_broker(self) -> CredentialBrokerT:

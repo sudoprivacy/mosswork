@@ -6,6 +6,9 @@ the vault adapter alone; rows here carry metadata only.
 
 from __future__ import annotations
 
+import json
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any
 
@@ -57,11 +60,14 @@ class CredentialTemplateRow:
     created_at: int
     updated_at: int
 
+    revision: int = 1
+
     @classmethod
     def from_row(cls, r: DbRow) -> CredentialTemplateRow:
         return cls(
             id=r["id"],
             template_id=r["template_id"],
+            revision=r["revision"],
             version=r["version"],
             owner_type=r["owner_type"],
             name_json=r["name_json"],
@@ -182,6 +188,31 @@ class CredentialBindingRow:
         )
 
 
+class TemplateChanged(Exception):
+    """A previously checked template is no longer writable."""
+
+
+class TemplateIdExists(Exception):
+    """The template ID is already in use or reserved."""
+
+
+def lock_template(db: DatabasePool, conn: Any, key: str) -> CredentialTemplateRow:
+    lock = " FOR UPDATE" if db.dialect == "postgresql" else ""
+    row = conn.execute(
+        "SELECT * FROM credential_templates WHERE template_id=? AND deleted_at IS NULL" + lock,
+        (key,),
+    ).fetchone()
+    if not row:
+        raise TemplateChanged
+    return CredentialTemplateRow.from_row(row)
+
+
+def require_active_template(db: DatabasePool, conn: Any, key: str, version: int) -> None:
+    current = lock_template(db, conn, key)
+    if current.status != "active" or current.version != version:
+        raise TemplateChanged
+
+
 class CredentialTemplateRepo:
     def __init__(self, db: DatabasePool) -> None:
         self._db = db
@@ -204,14 +235,14 @@ class CredentialTemplateRepo:
     ) -> CredentialTemplateRow:
         now = now_ts()
         with self._db.transaction() as conn:
-            new_id = insert_returning_id(
-                conn,
+            inserted = conn.execute(
                 "INSERT INTO credential_templates"
                 " (template_id, version, owner_type, name_json, description_json, kind,"
                 "  delivery, fields_json, target_policy_json, consumer_types_json,"
                 "  test_operation_json, rotation_policy_json, status, created_by,"
                 "  created_at, updated_at)"
-                " VALUES (?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?)",
+                " VALUES (?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?)"
+                " ON CONFLICT (template_id) DO NOTHING RETURNING id",
                 (
                     template_id,
                     owner_type,
@@ -228,24 +259,86 @@ class CredentialTemplateRepo:
                     now,
                     now,
                 ),
-            )
+            ).fetchone()
+            if inserted is None:
+                raise TemplateIdExists(template_id)
         row = self.get(template_id)
-        assert row is not None and row.id == new_id
+        assert row is not None and row.id == inserted["id"]
         return row
+
+    def reserved(self, template_id: str) -> bool:
+        with self._db.connect() as conn:
+            return (
+                conn.execute(
+                    "SELECT 1 FROM credential_templates WHERE template_id=?", (template_id,)
+                ).fetchone()
+                is not None
+            )
+
+    def dependencies(self, template_id: str) -> dict[str, int]:
+        with self._db.connect() as conn:
+            return self._counts(conn, template_id)
+
+    @staticmethod
+    def _counts(conn: Any, key: str) -> dict[str, int]:
+        now = now_ts()
+        rows = conn.execute(
+            "SELECT CASE WHEN task_only=1 THEN 'temporary' ELSE scope_type END AS category, count(*) AS n "
+            "FROM credentials WHERE template_id=? AND status<>'deleted' AND (task_only=0 OR expires_at>?) GROUP BY 1",
+            (key, now),
+        ).fetchall()
+        counts = {str(r["category"]): int(r["n"]) for r in rows}
+        bindings = conn.execute(
+            "SELECT b.binding_id,b.status FROM credential_bindings b JOIN credentials c ON c.id=b.credential_id "
+            "WHERE c.template_id=? AND (b.valid_until IS NULL OR b.valid_until>?)",
+            (key, now),
+        ).fetchall()
+        counts["bindings"] = sum(b["status"] in ("active", "needs_review") for b in bindings)
+        if bindings:
+            ids = {b["binding_id"] for b in bindings}
+            jobs = conn.execute(
+                "SELECT credential_binding_ids FROM cron_jobs WHERE credential_binding_ids <> '[]'"
+            ).fetchall()
+            counts["tasks"] = sum(
+                bool(ids.intersection(json.loads(job["credential_binding_ids"]))) for job in jobs
+            )
+        counts["requests"] = int(
+            conn.execute(
+                "SELECT count(*) AS n FROM credential_requests WHERE template_id=? AND closed=0 AND status='pending' AND expires_at>? AND consumer_id NOT LIKE ?",
+                (key, now, "mcp:%"),
+            ).fetchone()["n"]
+        )
+        return {name: n for name, n in counts.items() if n}
+
+    @contextmanager
+    def change(
+        self, row: CredentialTemplateRow, changes: dict[str, Any], check: bool
+    ) -> Iterator[dict[str, int]]:
+        with self._db.transaction() as conn:
+            current = lock_template(self._db, conn, row.template_id)
+            if current != row:
+                raise TemplateChanged
+            yield self._counts(conn, row.template_id) if check else {}
+            if changes:
+                assignments = ", ".join(f"{k}=?" for k in changes)
+                conn.execute(
+                    f"UPDATE credential_templates SET {assignments}, revision=revision+1, updated_at=? WHERE template_id=?",
+                    (*changes.values(), now_ts(), row.template_id),
+                )
 
     def get(self, template_id: str) -> CredentialTemplateRow | None:
         with self._db.connect() as conn:
             r = conn.execute(
-                "SELECT * FROM credential_templates WHERE template_id = ?",
+                "SELECT * FROM credential_templates WHERE template_id = ? AND deleted_at IS NULL",
                 (template_id,),
             ).fetchone()
         return CredentialTemplateRow.from_row(r) if r else None
 
     def list(self, *, status: str | None = None) -> list[CredentialTemplateRow]:
-        sql = "SELECT * FROM credential_templates"
+        sql = "SELECT * FROM credential_templates WHERE deleted_at IS NULL"
         params: tuple[Any, ...] = ()
         if status:
-            sql += " WHERE status = ?"
+            sql += " AND status = ?"
             params = (status,)
         sql += " ORDER BY created_at DESC, id DESC"
         with self._db.connect() as conn:
@@ -288,10 +381,13 @@ class CredentialRepo:
         scope_type: str,
         expires_at: int | None,
         created_by: str,
+        template_version: int | None = None,
     ) -> CredentialRow:
         credential_id = f"cred_{new_ulid().lower()}"
         now = now_ts()
         with self._db.transaction() as conn:
+            if template_version is not None:
+                require_active_template(self._db, conn, template_id, template_version)
             insert_returning_id(
                 conn,
                 "INSERT INTO credentials"
@@ -474,9 +570,25 @@ class CredentialBindingRepo:
         requirement_digest: str,
         binding_alias: str,
         created_by: str,
+        template: CredentialTemplateRow | None = None,
     ) -> CredentialBindingRow:
         now = now_ts()
         with self._db.transaction() as conn:
+            if template is not None:
+                require_active_template(self._db, conn, template.template_id, template.version)
+                if not conn.execute(
+                    "SELECT 1 FROM credentials WHERE id=? AND template_id=? AND status='active' AND (expires_at IS NULL OR expires_at>?)",
+                    (credential_db_id, template.template_id, now),
+                ).fetchone():
+                    raise TemplateChanged
+            if consumer_type == "agent_skill":
+                existing_skill = conn.execute(
+                    "SELECT requirement_id FROM credential_bindings WHERE user_id=? AND agent_id=? "
+                    "AND consumer_type='agent_skill' AND consumer_id=? AND binding_alias=? AND scope_key=''",
+                    (user_id, agent_id, consumer_id, binding_alias),
+                ).fetchone()
+                if existing_skill and existing_skill["requirement_id"] != requirement_id:
+                    raise TemplateChanged
             # Non-agent consumers can have a NULL agent_id, which SQL treats as distinct.
             existing = None
             if agent_id is None:
@@ -501,7 +613,10 @@ class CredentialBindingRepo:
                     "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?) "
                     "ON CONFLICT (user_id,consumer_type,consumer_id,agent_id,binding_alias,scope_key) "
                     "DO UPDATE SET credential_id=excluded.credential_id, requirement_id=excluded.requirement_id, "
-                    "requirement_digest=excluded.requirement_digest, status='active', updated_at=excluded.updated_at",
+                    "requirement_digest=excluded.requirement_digest, status='active', updated_at=excluded.updated_at "
+                    "WHERE excluded.consumer_type <> 'agent_skill' OR "
+                    "credential_bindings.requirement_id = excluded.requirement_id OR "
+                    "(credential_bindings.requirement_id IS NULL AND excluded.requirement_id IS NULL)",
                     (
                         f"bind_{new_ulid().lower()}",
                         credential_db_id,
@@ -605,6 +720,26 @@ class CredentialBindingRepo:
             params.append(exclude_binding_id)
         with self._db.connect() as conn:
             return conn.execute(sql, tuple(params)).fetchone() is not None
+
+    def repair_requirement(
+        self, row: CredentialBindingRow, requirement: str, template: str
+    ) -> bool:
+        with self._db.transaction() as conn:
+            return bool(
+                conn.execute(
+                    "UPDATE credential_bindings SET requirement_id=?, updated_at=? WHERE binding_id=? "
+                    "AND credential_id=? AND status='active' AND requirement_id IS NULL AND scope_key='' "
+                    "AND requirement_digest=? AND credential_id IN (SELECT id FROM credentials WHERE template_id=?)",
+                    (
+                        requirement,
+                        now_ts(),
+                        row.binding_id,
+                        row.credential_id,
+                        row.requirement_digest,
+                        template,
+                    ),
+                ).rowcount
+            )
 
     def mark_needs_review_if_unchanged(self, binding_id: str, previous_digest: str) -> int:
         with self._db.transaction() as conn:

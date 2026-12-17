@@ -10,10 +10,11 @@ from octop.infra.connectors.dialog import ConnectorDialog
 from octop.infra.credentials.crypto import encrypt_payload
 from octop.infra.credentials.fields import expires_at_from_policy, validate_field_values
 from octop.infra.credentials.models import RotationPolicy, TemplateField
-from octop.infra.credentials.requirements import skill_requirement_info
+from octop.infra.credentials.requirements import runtime_bindings, skill_requirement_info
 from octop.infra.credentials.vault import CREDENTIAL_FERNET_KEY
 from octop.infra.db.repos._base import now_ts
 from octop.infra.db.repos.credential_requests import CredentialRequestRepo
+from octop.infra.db.repos.credentials import TemplateChanged
 from octop.infra.errors import ErrorCode, MossworkError
 from octop.infra.utils.asyncio import offload
 
@@ -50,21 +51,25 @@ class CredentialDialog:
             raise MossworkError.localized(ErrorCode.CREDENTIAL_BINDING_INVALID)
         return template, digest
 
-    async def prepare(self, identity: tuple[Any, ...]) -> dict[str, Any] | None:
+    async def prepare(
+        self, identity: tuple[Any, ...], *, confirm_call: bool = False
+    ) -> dict[str, Any] | None:
         uid, agent, _thread, scope, _call_id, slug, requirement = identity
         if self.connectors and slug.startswith("mcp:"):
             return await offload(self.connectors.prepare, identity)
         row = await offload(self.repo.for_step, identity)
         if row:
             return row
-        template, digest = await self.requirement(agent, slug, requirement)
-        bindings = await offload(
-            self.services.credential_binding_repo.list_by_consumer,
-            consumer_type="agent_skill",
-            consumer_id=slug,
-            agent_id=agent,
+        bindings = await runtime_bindings(
+            self.services.credential_binding_repo,
+            self.services.credential_template_repo,
+            self.skill_metadata,
+            agent,
+            uid,
+            slug=slug,
         )
-        for binding in bindings:
+        template, digest = await self.requirement(agent, slug, requirement)
+        for binding in [] if confirm_call else bindings:
             if (
                 binding.user_id != uid
                 or binding.requirement_id != requirement
@@ -93,9 +98,12 @@ class CredentialDialog:
             elif credential.scope_type == "user" and credential.owner_user_id != uid:
                 continue
             return None
-        return await offload(
-            self.repo.open, identity, template.template_id, template.version, digest
-        )
+        try:
+            return await offload(
+                self.repo.open, identity, template.template_id, template.version, digest
+            )
+        except TemplateChanged:
+            raise MossworkError.localized(ErrorCode.CREDENTIAL_REQUIREMENT_CHANGED) from None
 
     async def checked(self, row: dict[str, Any]) -> Any:
         if self.connectors and row["consumer_id"].startswith("mcp:"):

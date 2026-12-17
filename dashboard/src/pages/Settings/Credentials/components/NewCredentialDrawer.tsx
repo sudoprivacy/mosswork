@@ -26,7 +26,7 @@ export type DrawerMode =
 interface Props {
   mode: DrawerMode | null;
   onClose: () => void;
-  onSaved: () => void;
+  onSaved: (id?: string) => void;
 }
 
 /** Secret fields are never pre-filled — rotate shows blank inputs only. */
@@ -80,15 +80,16 @@ export function NewCredentialDrawer({ mode, onClose, onSaved }: Props) {
         const v = values[`f_${f.key}`];
         if (typeof v === "string" && v.length > 0) fieldValues[f.key] = v;
       }
+      let created: CredentialRow | undefined;
       if (mode.kind === "create") {
         if (mode.scope === "user") {
-          await credentialApi.createCredential({
+          created = await credentialApi.createCredential({
             template_id: mode.template.template_id,
             display_name: values.display_name,
             field_values: fieldValues,
           });
         } else {
-          await credentialAdminApi.createCredential({
+          created = await credentialAdminApi.createCredential({
             template_id: mode.template.template_id,
             display_name: values.display_name,
             field_values: fieldValues,
@@ -111,7 +112,7 @@ export function NewCredentialDrawer({ mode, onClose, onSaved }: Props) {
           );
         }
       }
-      onSaved();
+      onSaved(created?.credential_id);
       onClose();
     } catch (exc) {
       const server = (exc as Error & { serverMessage?: string }).serverMessage;

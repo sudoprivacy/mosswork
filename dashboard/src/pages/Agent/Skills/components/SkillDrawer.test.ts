@@ -29,6 +29,23 @@ describe("isValidSkillName", () => {
   });
 });
 
+it("preserves structured credential declarations after an ordinary edit", () => {
+  const content =
+    "---\nname: demo\ndescription: old\nmosswork:\n  credential_requirements:\n    - id: orders\n      template_ref: prod\n      required: false\n---\nold";
+  const edited = buildSkillMarkdown({
+    name: "demo",
+    description: "new",
+    body: "updated",
+    emoji: "",
+    metadata: [],
+    content,
+  });
+  expect(edited).toContain("credential_requirements:");
+  expect(edited).toContain("required: false");
+  expect(edited).toContain("template_ref: prod");
+  expect(edited).toContain("updated");
+});
+
 describe("SkillDrawer emoji metadata", () => {
   it("writes mosswork.emoji into frontmatter from the emoji field", () => {
     const md = buildSkillMarkdown({

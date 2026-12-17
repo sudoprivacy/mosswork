@@ -9,6 +9,7 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
+from octop.infra.credentials.declaration_guard import guard_declarations
 from octop.infra.db.services import SharedServices
 from octop.infra.market.expert_installation import LocalExpertMarket
 from octop.infra.market.packages import add_latest_versions, invalid
@@ -88,9 +89,12 @@ class LocalSkillMarket:
         target = self.store.root / package_id
         # Stage the entire dependency closure before the row becomes visible to
         # package lists or Agent mount requests. A failed install exposes no partial package.
-        with tempfile.TemporaryDirectory(
-            prefix=".market-install-", dir=self.store.root
-        ) as temporary:
+        with (
+            guard_declarations(self.store.root, self.store.repo, grouped.values()),
+            tempfile.TemporaryDirectory(
+                prefix=".market-install-", dir=self.store.root
+            ) as temporary,
+        ):
             staged = SkillPackageStore(
                 repo=self.store.repo, root=Path(temporary), lock_root=self.store.root
             )

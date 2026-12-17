@@ -49,7 +49,8 @@ def _pg_payload_from_url(url: str) -> dict[str, object]:
 
 @requires_postgresql
 @pytest.mark.postgresql
-def test_pg_migrate_and_user_roundtrip(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("history", ["045", "main-046", "credential-046"])
+def test_pg_migrate_and_user_roundtrip(monkeypatch: pytest.MonkeyPatch, history: str) -> None:
     from octop.infra.db import migrate
     from octop.infra.db.pool import PostgresPool
     from octop.infra.db.repos.agents import AgentRepo
@@ -59,9 +60,8 @@ def test_pg_migrate_and_user_roundtrip(monkeypatch: pytest.MonkeyPatch) -> None:
     pool = PostgresPool(_conninfo())
     try:
         _reset_public_schema(pool)
-        previous = [
-            (version, path) for version, path in migrate._discover("postgresql") if version <= 45
-        ]
+        steps = migrate._discover("postgresql")
+        previous = [(version, path) for version, path in steps if version <= 45]
         with monkeypatch.context() as old_schema:
             old_schema.setattr(migrate, "_discover", lambda dialect: previous)
             migrate.run_migrations(pool)
@@ -91,6 +91,16 @@ def test_pg_migrate_and_user_roundtrip(monkeypatch: pytest.MonkeyPatch) -> None:
                 VALUES ('existing-thread','existing','authority','org','owner','app-session',
                         'native-agent','original-native-session','/workspace',1)"""
             )
+            conn.execute(
+                "INSERT INTO credential_templates (template_id,owner_type,name_json,kind,"
+                "created_by,created_at,updated_at) VALUES ('kept','user','{}','http_basic','1',1,1)"
+            )
+            if history != "045":
+                version = 46 if history == "main-046" else 47
+                migrate._apply_postgresql_migration(conn, dict(steps)[version].read_text("utf-8"))
+                if history == "credential-046":
+                    conn.execute("UPDATE _schema_version SET version = 46")
+                    conn.execute("UPDATE credential_templates SET deleted_at = 123, revision = 7")
 
         migrate.run_migrations(pool)
         assert agents.managed_agent_ids() == {"existing"}
@@ -98,11 +108,62 @@ def test_pg_migrate_and_user_roundtrip(monkeypatch: pytest.MonkeyPatch) -> None:
         migrate.run_migrations(pool)
         assert agents.managed_agent_ids() == {"existing", "new"}
         with pool.connect() as conn:
+            assert conn.execute("SELECT version FROM _schema_version").fetchone()[0] == 47
+            template = conn.execute(
+                "SELECT deleted_at, revision FROM credential_templates WHERE template_id = 'kept'"
+            ).fetchone()
+            expected = (123, 7) if history == "credential-046" else (None, 1)
+            assert (template["deleted_at"], template["revision"]) == expected
             original = conn.execute(
                 "SELECT durable_session_id FROM retained_session_projections WHERE thread_id = ?",
                 ("existing-thread",),
             ).fetchone()
             assert original["durable_session_id"] == "original-native-session"
+    finally:
+        pool.close()
+
+
+@requires_postgresql
+@pytest.mark.postgresql
+def test_pg_credential_template_dependency_counts() -> None:
+    from octop.infra.db.migrate import run_migrations
+    from octop.infra.db.pool import PostgresPool
+    from octop.infra.db.repos._base import now_ts
+    from octop.infra.db.repos.credentials import CredentialTemplateRepo
+
+    pool = PostgresPool(_conninfo())
+    try:
+        _reset_public_schema(pool)
+        run_migrations(pool)
+        template_id = f"pg-credential-template-{uuid.uuid4().hex}"
+        now = now_ts()
+        with pool.transaction() as conn:
+            for request_id, consumer_id in (
+                ("request-normal", "orders"),
+                ("request-mcp", "mcp:orders"),
+            ):
+                conn.execute(
+                    "INSERT INTO credential_requests "
+                    "(request_id,user_id,agent_id,thread_id,scope_key,call_id,consumer_id,"
+                    "requirement_id,template_id,template_version,digest,expires_at) "
+                    "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (
+                        request_id,
+                        1,
+                        "agent",
+                        "thread",
+                        "",
+                        request_id,
+                        consumer_id,
+                        "requirement",
+                        template_id,
+                        1,
+                        "digest",
+                        now + 3600,
+                    ),
+                )
+
+        assert CredentialTemplateRepo(pool).dependencies(template_id) == {"requests": 1}
     finally:
         pool.close()
 

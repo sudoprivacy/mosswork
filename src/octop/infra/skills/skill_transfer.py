@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from contextlib import nullcontext
 from typing import Any
 
+from octop.infra.credentials.declaration_guard import async_guard
 from octop.infra.skills.skill_package_store import SkillPackageStore
 from octop.infra.skills.skill_packages import (
     MAX_SKILL_BYTES,
@@ -182,8 +184,9 @@ async def copy_package_skills_to_workspace(
             if _is_live_manifest(existing):
                 raise SkillTransferConflict(slug)
 
-    for slug in selected:
-        await _write_workspace_skill(workspace, slug, sources[slug])
+    async with async_guard(store.root, store.repo, sources.values()):
+        for slug in selected:
+            await _write_workspace_skill(workspace, slug, sources[slug])
     return selected
 
 
@@ -191,6 +194,7 @@ async def copy_workspace_skill_to_workspace(
     *,
     source: Any,
     destination: Any,
+    store: SkillPackageStore | None = None,
     slug: str,
     overwrite: bool = True,
 ) -> str:
@@ -201,7 +205,8 @@ async def copy_workspace_skill_to_workspace(
         existing = await destination.aread_text(f"skills/{safe_slug}/SKILL.md")
         if _is_live_manifest(existing):
             raise SkillTransferConflict(safe_slug)
-    await _write_workspace_skill(destination, safe_slug, files)
+    async with async_guard(store.root, store.repo, [files]) if store else nullcontext():
+        await _write_workspace_skill(destination, safe_slug, files)
     return safe_slug
 
 

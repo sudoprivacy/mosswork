@@ -56,6 +56,39 @@ def test_overwrite_last_user_text_keeps_human_kwargs() -> None:
     assert last.additional_kwargs == {"composer": True}
 
 
+@pytest.mark.parametrize(
+    ("text", "skills", "expected"),
+    [
+        ("query", ["orders"], None),
+        ("/orders query", ["orders"], "orders"),
+        ("/orders query", ["stock"], None),
+        ("/orders query", [], None),
+        ("/orders query", None, "orders"),
+    ],
+)
+async def test_dashboard_credential_dispatch(text, skills, expected):
+    from moss_harness.request import ChatRequest
+
+    processor = _processor(thread=None)
+    msg = InboundMessage(
+        channel_id="ws",
+        channel_type="dashboard",
+        tenant_id="agent-1",
+        channel_subject=ChannelSubject(subject_id="1"),
+        content=[TextContent(text=text)],
+    )
+    request = await processor._build_dashboard_request(
+        msg,
+        agent_id="agent-1",
+        user_id=1,
+        session_key="sk",
+        thread_id="thr",
+        meta={"skills": skills} if skills is not None else {},
+    )
+    cfg = ChatRequest.coerce(request).to_runnable_config()["configurable"]
+    assert cfg.get("credential_dispatch") == expected
+
+
 @pytest.mark.asyncio
 async def test_dashboard_execute_overwrites_user_text() -> None:
     processor = _processor(
