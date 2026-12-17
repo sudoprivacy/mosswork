@@ -19,7 +19,6 @@ import {
   runnerToFormValues,
 } from "./components/ACPDrawer";
 import { BUILTIN_RUNNER_ORDER, isBuiltinRunner } from "./constants";
-import channelStyles from "../Channels/index.module.less";
 import styles from "./index.module.less";
 
 const EMPTY_RUNNERS: Record<string, ACPRunnerConfig> = {};
@@ -312,7 +311,7 @@ export function ACPPanel({ agentId: agentIdProp }: ACPPanelProps = {}) {
       {runnersLoading && cards.length === 0 ? (
         <CardSkeleton count={4} />
       ) : (
-        <div className={channelStyles.channelsGrid}>
+        <div className={styles.runnerGrid}>
           {cards.map(({ key, cfg }) => (
             <ACPCard
               key={key}
