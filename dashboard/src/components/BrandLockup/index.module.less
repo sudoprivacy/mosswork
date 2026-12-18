@@ -60,3 +60,8 @@ html[data-theme="dark"] .wordmark {
   width: var(--mosswork-brand-mark-width, 50px);
   height: auto;
 }
+
+html[data-theme="dark"] .mark[data-brand="mark"],
+html[data-theme="dark"] .mark[data-brand="login"] {
+  filter: brightness(0) invert(1);
+}

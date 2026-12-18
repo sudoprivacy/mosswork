@@ -386,7 +386,7 @@ def main() -> None:
             shutil.copyfile(brand / "native" / name, assets / name)
         shutil.copyfile(brand / "native/appicon.png", assets / "mosswork-icon.png")
         for name in (
-            "brand-login.jpg",
+            "brand-login.png",
             "logo_vertical_dark.svg",
             "mosswork-mascot-peek.webp",
             "mosswork-mascot-type.webp",

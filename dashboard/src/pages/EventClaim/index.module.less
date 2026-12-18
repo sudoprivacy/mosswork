@@ -203,6 +203,25 @@
   .form input::placeholder {
     color: #8e8890;
   }
+
+  :global(html[data-theme="dark"]) & .form input,
+  :global(html[data-theme="dark"]) & .smsRow button,
+  :global(html[data-theme="dark"]) & .smsRow button:hover,
+  :global(html[data-theme="dark"]) & .smsRow button:focus-visible {
+    background: #fff !important;
+    border-color: #dfdddc !important;
+    color: #362f35 !important;
+  }
+
+  :global(html[data-theme="dark"]) & .form input::placeholder {
+    color: #8e8890 !important;
+  }
+
+  :global(html[data-theme="dark"]) & .smsRow button:disabled {
+    background: #f8f6f3 !important;
+    border-color: #dfdddc !important;
+    color: #716874 !important;
+  }
   .form input:focus,
   .smsRow button:focus-visible {
     outline: 2px solid #be570e;

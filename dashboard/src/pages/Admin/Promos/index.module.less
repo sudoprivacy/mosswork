@@ -94,5 +94,21 @@
 }
 
 .unpriced > td {
-  background: var(--ant-color-warning-bg, #fffbe6);
+  background: var(--fn-bg-warning-light, var(--ant-color-warning-bg, #fffbe6));
+  color: var(--fn-text-primary);
+}
+
+:global(html[data-theme="dark"]) .unpriced > td,
+:global(html[data-theme="dark"])
+  .unpriced:global(.mosswork-table-row:hover)
+  > td,
+:global(html[data-theme="dark"]) .unpriced:global(.ant-table-row:hover) > td,
+:global(html[data-theme="dark"])
+  .unpriced
+  > :global(.mosswork-table-cell-row-hover),
+:global(html[data-theme="dark"])
+  .unpriced
+  > :global(.ant-table-cell-row-hover) {
+  background-color: var(--fn-bg-warning-light) !important;
+  color: var(--fn-text-primary) !important;
 }

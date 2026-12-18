@@ -23,7 +23,7 @@ ENV PATH="/opt/enterprise/venv/bin:/app/.venv/bin:${PATH}" \
 COPY services/enterprise/manage.py .
 COPY services/enterprise/enterprise ./enterprise
 COPY --from=chat-assets /build/services/enterprise/enterprise/static/run-chat ./enterprise/static/run-chat
-RUN if [ -f /app/src/octop/dashboard/brand-login.jpg ]; then cp /app/src/octop/dashboard/brand-login.jpg /app/src/octop/dashboard/brand-mark.png /app/src/octop/dashboard/favicon.ico ./enterprise/static/; fi
+RUN if [ -f /app/src/octop/dashboard/brand-login.png ]; then cp /app/src/octop/dashboard/brand-login.png /app/src/octop/dashboard/brand-mark.png /app/src/octop/dashboard/favicon.ico ./enterprise/static/; fi
 RUN ENTERPRISE_SECRET=build ENTERPRISE_ORIGIN=http://localhost POSTGRES_PASSWORD=build python manage.py collectstatic --noinput
 RUN install -d -o 1000 -g 1000 -m 0700 /data/enterprise-workspaces
 USER 1000:1000
