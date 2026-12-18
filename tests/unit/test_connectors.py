@@ -1090,6 +1090,55 @@ def test_mcp_args_model_drops_nulls_before_validation():
     assert ok.model_dump() == {"query": "天安门附近停车场", "region": "北京"}
 
 
+def test_mcp_args_model_preserves_array_arguments():
+    from moss_harness.mcp import mcp_args_model
+
+    model = mcp_args_model(
+        "parallel_search_web_search",
+        {
+            "type": "object",
+            "required": ["objective", "search_queries"],
+            "properties": {
+                "objective": {"type": "string"},
+                "search_queries": {"type": "array", "items": {"type": "string"}},
+            },
+        },
+    )
+
+    parsed = model.model_validate(
+        {"objective": "Find current MCP news", "search_queries": ["Bing", "MCP"]}
+    )
+    assert parsed.model_dump() == {
+        "objective": "Find current MCP news",
+        "search_queries": ["Bing", "MCP"],
+    }
+
+
+def test_mcp_tool_validation_errors_return_tool_results():
+    from langchain_core.tools import StructuredTool
+    from moss_harness.mcp import _postprocess_mcp_tools
+
+    async def invoke(**_kwargs: object) -> str:
+        return "ok"
+
+    tool = StructuredTool.from_function(
+        coroutine=invoke,
+        name="parallel_search_web_search",
+        description="search",
+        args_schema={
+            "type": "object",
+            "required": ["query"],
+            "properties": {
+                "query": {"type": "string"},
+            },
+        },
+    )
+    _postprocess_mcp_tools([tool], server_name="parallel", tool_arg_aliases={})
+
+    result = asyncio.run(tool.ainvoke({"objective": "search"}))
+    assert "query" in str(result)
+
+
 def test_new_gateway_probe_rejects_bad_credentials(monkeypatch: pytest.MonkeyPatch):
     from octop.infra.connectors.probe import probe_connector
 

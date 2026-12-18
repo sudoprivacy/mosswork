@@ -87,6 +87,8 @@ def wrap_tools_for_shared_use(tools: list[Any], lock: asyncio.Lock) -> list[Any]
             "args_schema": args_schema,
             "coroutine": _acall,
             "func": _call,
+            "handle_validation_error": str,
+            "handle_tool_error": True,
         }
         if isinstance(metadata, dict) and metadata:
             st_kwargs["metadata"] = dict(metadata)

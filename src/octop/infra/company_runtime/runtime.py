@@ -663,6 +663,7 @@ class EnterpriseRuntime:
 
             connector_tools: list[dict[str, Any]] = []
             company_connector_call: Any = None
+            structured_connector_tools: list[Any] = []
             modules = snapshot.get("capabilities", {})
             if modules.get("connectors", True) and request.get("mcp_servers"):
                 if task_id not in self._connector_tools_cache:
@@ -945,6 +946,9 @@ class EnterpriseRuntime:
                     ``server::tool`` token.
                     Read and external-query operations run directly. Operations
                     that can change external state require explicit user approval.
+                    The arguments object must follow the selected connector's
+                    input_schema from the system prompt. Do not substitute a
+                    generic query field when the schema names another field.
                     Never retry a call whose result is reported as unknown.
                     """
                     call_id = tool_call_id.strip() or f"local-{secrets.token_hex(16)}"
@@ -1000,6 +1004,47 @@ class EnterpriseRuntime:
                     return str(result.get("content") or "")
 
                 company_connector_call.handle_tool_error = True
+                from langchain_core.tools import StructuredTool
+
+                for connector_item in connector_tools:
+                    if not connector_item.get("available") or not connector_item.get("tool_name"):
+                        continue
+                    input_schema = connector_item.get("input_schema")
+                    if not isinstance(input_schema, dict):
+                        continue
+                    server_name = str(connector_item["server_name"])
+                    tool_name = str(connector_item["tool_name"])
+                    model_tool_name = f"{server_name}_{tool_name}"
+
+                    async def invoke(
+                        _server_name: str = server_name,
+                        _tool_name: str = tool_name,
+                        **arguments: Any,
+                    ) -> str:
+                        return str(
+                            await company_connector_call.ainvoke(
+                                {
+                                    "server_name": _server_name,
+                                    "tool_name": _tool_name,
+                                    "arguments": arguments,
+                                }
+                            )
+                        )
+
+                    structured_connector_tools.append(
+                        StructuredTool.from_function(
+                            name=model_tool_name,
+                            description=str(connector_item.get("description") or tool_name),
+                            coroutine=invoke,
+                            args_schema=input_schema,
+                            handle_validation_error=str,
+                            handle_tool_error=True,
+                            metadata={
+                                "company_connector_server": server_name,
+                                "company_connector_tool": tool_name,
+                            },
+                        )
+                    )
             else:
                 company_connector_call = None
 
@@ -1020,7 +1065,9 @@ class EnterpriseRuntime:
                         instructions += (
                             f"- server_name={connector_item['server_name']} "
                             f"tool_name={connector_item['tool_name']} "
-                            f"({effect}): {connector_item.get('description', '')}\n"
+                            f"({effect}): {connector_item.get('description', '')}; "
+                            "arguments must match input_schema="
+                            f"{json.dumps(connector_item.get('input_schema') or {}, ensure_ascii=False, sort_keys=True)}\n"
                         )
                     else:
                         instructions += f"- {connector_item.get('server_name')}: unavailable ({connector_item.get('reason', 'unknown')})\n"
@@ -1159,7 +1206,13 @@ class EnterpriseRuntime:
                         if snapshot.get("capabilities", {}).get(key, False)
                     ],
                     send_local_file,
-                    *([company_connector_call] if company_connector_call is not None else []),
+                    *(
+                        structured_connector_tools
+                        if structured_connector_tools
+                        else (
+                            [company_connector_call] if company_connector_call is not None else []
+                        )
+                    ),
                 ],
                 middleware=[
                     CompanyCapabilitiesMiddleware(capabilities=snapshot.get("capabilities", {})),
@@ -1182,6 +1235,7 @@ class EnterpriseRuntime:
                         OperationJournal(self.state / "threads" / thread / "operations"),
                         saver,
                         authorize,
+                        connector_tool_names={tool.name for tool in structured_connector_tools},
                     ),
                 ],
                 system_prompt=instructions,
