@@ -501,6 +501,45 @@ def test_operator_order_references_and_invoice_response(ops_db: Any) -> None:
         assert wallet_summary(db, payer)["available_micro_cny"] == 0
 
 
+def test_invoice_explains_fully_refunded_order(ops_db: Any) -> None:
+    db, creator, reviewer = ops_db
+    payer = UserRepo(db).create(username="invoice-refunded", role="external_event_user")
+    service = RechargeService(db)
+    order = service.create_offline(
+        user_id=payer,
+        principal_micro=10_000_000,
+        paid_micro=10_000_000,
+        method="bank_transfer",
+        payment_ref="invoice-refunded-ref",
+        payer_name="Invoice Refunded",
+        proof_file_ids=["proof"],
+        idempotency_key="invoice-refunded-order",
+        actor_id=creator,
+    )
+    service.confirm_paid(order["id"], actor_id=reviewer)
+    refund = service.request_refund(
+        order["id"],
+        amount_micro=10_000_000,
+        reason="customer refunded",
+        actor_id=creator,
+        idempotency_key="invoice-refunded-request",
+    )
+    service.approve_refund(refund["id"], actor_id=reviewer)
+    with pytest.raises(MossworkError) as error:
+        register_invoice(
+            db,
+            user_id=payer,
+            order_no=order["order_no"],
+            mode="A",
+            month=None,
+            amount=1_000_000,
+            title="Invoice Refunded",
+            tax_id="",
+        )
+    assert error.value.details["billing_issue"] == "invoice_order_refunded"
+    assert "退款" in error.value.localized_message("zh")
+
+
 def test_locked_workbook_and_cost_are_stable(ops_db: Any) -> None:
     from octop.infra.credits.billing import grant_credit, upsert_pricing
     from octop.infra.credits.finance import export_month, month_report

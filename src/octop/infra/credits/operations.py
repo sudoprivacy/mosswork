@@ -32,7 +32,8 @@ def import_recharges(
     rows = list(csv.DictReader(io.StringIO(text.lstrip("\ufeff"))))
     if not 1 <= len(rows) <= 5000:
         raise MossworkError(
-            ErrorCode.RECHARGE_STATE_INVALID, "batch must contain 1–5000 rows", status=422
+            ErrorCode.RECHARGE_STATE_INVALID, "batch must contain 1–5000 rows", status=422,
+            details={"billing_issue": "batch_size"},
         )
     results = []
     ts = now_ts()

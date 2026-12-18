@@ -505,6 +505,7 @@ export function WalletTools({
                 "debt",
                 "debt_repay",
                 "refund",
+                "reversal",
                 "writeoff",
               ].map((value) => ({
                 value,

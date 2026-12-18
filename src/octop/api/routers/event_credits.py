@@ -207,6 +207,7 @@ async def ledger(
         "topup",
         "bonus",
         "refund",
+        "reversal",
         "debt",
         "debt_repay",
         "writeoff",

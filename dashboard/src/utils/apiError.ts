@@ -82,6 +82,9 @@ export function apiErrorMessage(
   t?: TFunction,
 ): string {
   const parsed = parseApiError(error);
+  if (parsed?.details?.billing_issue && parsed.message?.trim()) {
+    return parsed.message.trim();
+  }
   const reason = parsed?.details?.reason;
   if (t && typeof reason === "string") {
     const key = `expertAccess.errors.${reason}`;

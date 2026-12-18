@@ -213,7 +213,14 @@ class RechargeService:
                 low = cny_to_micro(self._recharge.min_amount_cny)
             if amount_micro < low or amount_micro > high:
                 raise MossworkError(
-                    ErrorCode.RECHARGE_LIMIT_EXCEEDED, "recharge amount out of range", status=429
+                    ErrorCode.RECHARGE_LIMIT_EXCEEDED,
+                    "recharge amount out of range",
+                    status=429,
+                    details={
+                        "billing_issue": "amount_range",
+                        "low_cny": format_cny(low),
+                        "high_cny": format_cny(high),
+                    },
                 )
             day_start = shanghai_day_start(ts)
             spent = conn.execute(
@@ -225,9 +232,16 @@ class RechargeService:
                 """,
                 (user_id, day_start),
             ).fetchone()
-            if int(spent["total"]) + amount_micro > daily_online_cap_micro(conn):
+            daily_cap = daily_online_cap_micro(conn)
+            if int(spent["total"]) + amount_micro > daily_cap:
                 raise MossworkError(
-                    ErrorCode.RECHARGE_LIMIT_EXCEEDED, "daily recharge cap", status=429
+                    ErrorCode.RECHARGE_LIMIT_EXCEEDED,
+                    "daily recharge cap",
+                    status=429,
+                    details={
+                        "billing_issue": "daily_cap",
+                        "remaining_cny": format_cny(max(0, daily_cap - int(spent["total"]))),
+                    },
                 )
             account = conn.execute(
                 "SELECT status FROM credit_accounts WHERE user_id = ?",
@@ -289,7 +303,10 @@ class RechargeService:
             )
         if not payment_ref.strip() or not payer_name.strip() or not proof_file_ids:
             raise MossworkError(
-                ErrorCode.RECHARGE_STATE_INVALID, "payment proof is required", status=400
+                ErrorCode.RECHARGE_STATE_INVALID,
+                "payment proof is required",
+                status=400,
+                details={"billing_issue": "payment_proof_required"},
             )
         if principal_micro <= 0 or paid_micro < 0 or bonus_micro < 0:
             raise MossworkError(
@@ -370,7 +387,10 @@ class RechargeService:
                 return _order_dict(order)
             if str(order["status"]) != "pending":
                 raise MossworkError(
-                    ErrorCode.RECHARGE_STATE_INVALID, "order is not pending", status=409
+                    ErrorCode.RECHARGE_STATE_INVALID,
+                    "order is not pending",
+                    status=409,
+                    details={"billing_issue": "order_not_pending"},
                 )
             ref = payment_ref or order["payment_ref"]
             if not ref:
@@ -539,7 +559,10 @@ class RechargeService:
             )
             if updated.rowcount != 1:
                 raise MossworkError(
-                    ErrorCode.RECHARGE_STATE_INVALID, "order cannot be voided", status=409
+                    ErrorCode.RECHARGE_STATE_INVALID,
+                    "order cannot be voided",
+                    status=409,
+                    details={"billing_issue": "cannot_void"},
                 )
             _audit(conn, ts, str(actor_id), "credits.recharge.void", str(order_id), {})
             row = conn.execute("SELECT * FROM recharge_orders WHERE id = ?", (order_id,)).fetchone()
@@ -569,7 +592,10 @@ class RechargeService:
             amount = self.refundable(conn, order)
             if amount <= 0:
                 raise MossworkError(
-                    ErrorCode.REFUND_EXCEEDS_REFUNDABLE, "nothing to reverse", status=409
+                    ErrorCode.REFUND_EXCEEDS_REFUNDABLE,
+                    "nothing to reverse",
+                    status=409,
+                    details={"billing_issue": "no_reversible_principal"},
                 )
             return self.request_refund(
                 order_id,
@@ -642,7 +668,10 @@ class RechargeService:
                 "refunding",
             }:
                 raise MossworkError(
-                    ErrorCode.RECHARGE_STATE_INVALID, "order is not refundable", status=409
+                    ErrorCode.RECHARGE_STATE_INVALID,
+                    "order is not refundable",
+                    status=409,
+                    details={"billing_issue": "not_refundable"},
                 )
             allowed = self.refundable(conn, order)
             if amount_micro > allowed:
@@ -650,7 +679,11 @@ class RechargeService:
                     ErrorCode.REFUND_EXCEEDS_REFUNDABLE,
                     "refund exceeds refundable principal",
                     status=409,
-                    details={"refundable_micro_cny": allowed},
+                    details={
+                        "billing_issue": "refundable_limit",
+                        "refundable_micro_cny": allowed,
+                        "refundable_cny": format_cny(allowed),
+                    },
                 )
             number = f"RF{order_no(ts)[2:]}"
             conn.execute(
@@ -708,13 +741,17 @@ class RechargeService:
                 }
             if str(refund["status"]) != "requested":
                 raise MossworkError(
-                    ErrorCode.RECHARGE_STATE_INVALID, "refund cannot be approved", status=409
+                    ErrorCode.RECHARGE_STATE_INVALID,
+                    "refund cannot be approved",
+                    status=409,
+                    details={"billing_issue": "refund_reviewed"},
                 )
             if refund["requested_by"] is not None and int(refund["requested_by"]) == actor_id:
                 raise MossworkError(
                     ErrorCode.FORBIDDEN,
                     "approver must differ from requester",
                     status=403,
+                    details={"billing_issue": "self_review"},
                 )
             order = conn.execute(
                 "SELECT * FROM recharge_orders WHERE id = ?" + for_update(self._db.dialect),
@@ -727,7 +764,11 @@ class RechargeService:
                     ErrorCode.REFUND_EXCEEDS_REFUNDABLE,
                     "refund exceeds refundable principal",
                     status=409,
-                    details={"refundable_micro_cny": allowed},
+                    details={
+                        "billing_issue": "refundable_limit",
+                        "refundable_micro_cny": allowed,
+                        "refundable_cny": format_cny(allowed),
+                    },
                 )
             user_id = int(order["user_id"])
             lock_account(conn, user_id, ts, self._db.dialect)
@@ -745,6 +786,7 @@ class RechargeService:
                     kind="refund",
                     now=ts,
                     bucket="paid",
+                    refund_id=refund_id,
                     recharge_order_id=int(order["id"]),
                     dialect=self._db.dialect,
                     meta={"reason": "debt_before_refund", "order_id": int(order["id"])},
@@ -775,6 +817,7 @@ class RechargeService:
                     kind="refund",
                     now=ts,
                     bucket="paid",
+                    refund_id=refund_id,
                     recharge_order_id=int(order["id"]),
                     dialect=self._db.dialect,
                     meta={"reason": "refund", "order_id": int(order["id"]), "refund_id": refund_id},
@@ -837,7 +880,10 @@ class RechargeService:
             )
             if updated.rowcount != 1:
                 raise MossworkError(
-                    ErrorCode.RECHARGE_STATE_INVALID, "refund is not approved", status=409
+                    ErrorCode.RECHARGE_STATE_INVALID,
+                    "refund is not approved",
+                    status=409,
+                    details={"billing_issue": "refund_payout_invalid"},
                 )
             _audit(
                 conn,
@@ -859,7 +905,10 @@ class RechargeService:
             ).fetchone()
             if refund is None or str(refund["status"]) != "requested":
                 raise MossworkError(
-                    ErrorCode.RECHARGE_STATE_INVALID, "refund cannot be rejected", status=409
+                    ErrorCode.RECHARGE_STATE_INVALID,
+                    "refund cannot be rejected",
+                    status=409,
+                    details={"billing_issue": "refund_reviewed"},
                 )
             conn.execute(
                 "UPDATE credit_refunds SET status = 'rejected', approved_by = ?, approved_at = ? WHERE id = ?",
@@ -896,7 +945,10 @@ class RechargeService:
             debt = int(account["debt_micro_cny"])
             if amount_micro <= 0 or amount_micro > debt:
                 raise MossworkError(
-                    ErrorCode.RECHARGE_STATE_INVALID, "writeoff exceeds debt", status=400
+                    ErrorCode.RECHARGE_STATE_INVALID,
+                    "writeoff exceeds debt",
+                    status=400,
+                    details={"billing_issue": "writeoff_amount", "debt_cny": format_cny(debt)},
                 )
             if (
                 amount_micro >= writeoff_threshold_micro(conn)
@@ -1124,12 +1176,20 @@ class RechargeService:
             raise MossworkError(ErrorCode.NOT_FOUND, "approval not found")
         if int(row["requested_by"]) == actor_id:
             raise MossworkError(
-                ErrorCode.FORBIDDEN, "reviewer must differ from requester", status=403
+                ErrorCode.FORBIDDEN,
+                "reviewer must differ from requester",
+                status=403,
+                details={"billing_issue": "self_review"},
             )
         if str(row["status"]) != "pending":
             return {"id": approval_id, "status": str(row["status"])}
         if int(row["created_at"]) <= now_ts() - 72 * 3600:
-            raise MossworkError(ErrorCode.RECHARGE_STATE_INVALID, "review expired", status=409)
+            raise MossworkError(
+                ErrorCode.RECHARGE_STATE_INVALID,
+                "review expired",
+                status=409,
+                details={"billing_issue": "review_expired"},
+            )
         if row["kind"] in {"wallet_adjust", "writeoff"}:
             from octop.infra.credits.operations import approve_wallet_review
 
@@ -1164,7 +1224,10 @@ class RechargeService:
                 raise MossworkError(ErrorCode.NOT_FOUND, "approval not found")
             if int(row["requested_by"]) == actor_id:
                 raise MossworkError(
-                    ErrorCode.FORBIDDEN, "reviewer must differ from requester", status=403
+                    ErrorCode.FORBIDDEN,
+                    "reviewer must differ from requester",
+                    status=403,
+                    details={"billing_issue": "self_review"},
                 )
             if str(row["status"]) != "pending":
                 return {"id": approval_id, "status": str(row["status"])}

@@ -421,7 +421,8 @@ def pay_original_refund(
             or order["channel"] != "online"
         ):
             raise MossworkError(
-                ErrorCode.RECHARGE_STATE_INVALID, "original payout unavailable", status=409
+                ErrorCode.RECHARGE_STATE_INVALID, "original payout unavailable", status=409,
+                details={"billing_issue": "original_payout_unavailable"},
             )
         order = {
             **dict(order),
@@ -545,7 +546,8 @@ def import_statement(
     required = {"provider_txn_id", "kind", "amount_cny", "currency"}
     if not required.issubset(source.fieldnames or []):
         raise MossworkError(
-            ErrorCode.RECHARGE_STATE_INVALID, "missing statement columns", status=422
+            ErrorCode.RECHARGE_STATE_INVALID, "missing statement columns", status=422,
+            details={"billing_issue": "statement_columns", "columns": ", ".join(sorted(required.difference(source.fieldnames or [])))},
         )
     received: dict[tuple[str, str], int] = {}
     for idx, line in enumerate(source, 2):
@@ -566,7 +568,7 @@ def import_statement(
                 ErrorCode.RECHARGE_STATE_INVALID,
                 "invalid channel statement",
                 status=422,
-                details={"line": idx},
+                details={"line": idx, "billing_issue": "statement_row"},
             ) from error
         received[key] = amount
     ts = now_ts()

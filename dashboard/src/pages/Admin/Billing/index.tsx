@@ -22,6 +22,7 @@ import PageShell from "../../../layouts/PageShell";
 import TabBar, { type TabBarItem } from "../../../components/TabLabel/TabBar";
 import { saveDownload } from "../../../api/nativeFileSave";
 import { request, requestBlob } from "../../../api/request";
+import { formatMicroCny } from "../../../utils/formatMicroCny";
 import { apiErrorMessage } from "../../../utils/apiError";
 import { message } from "../../../utils/antdMessage";
 
@@ -166,14 +167,6 @@ type ReconcileReport = {
   buckets?: Record<string, ReconcileBucket>;
   card_revenue?: CardRevenue;
 };
-
-function formatMicroCny(value: number | null | undefined): string {
-  if (value == null || !Number.isFinite(value)) return "—";
-  return `¥${(value / 1_000_000).toLocaleString("en-US", {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 6,
-  })}`;
-}
 
 function accountStatusLabel(status: string | undefined): string {
   if (status === "active") return "正常";
