@@ -804,7 +804,7 @@ jobs:
                 echo "- [$name]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts/$id)" >> "$GITHUB_STEP_SUMMARY" ;;
             esac
           done
-          echo '解压五项到同一目录后，在 Linux amd64 主机运行 `sudo bash install-moss-server.sh --offline`。' >> "$GITHUB_STEP_SUMMARY"
+          printf '%s\n' "解压五项到同一目录后，在 Linux amd64 主机运行 \`sudo bash install-moss-server.sh --offline\`。" >> "$GITHUB_STEP_SUMMARY"
 
   prepare-release:
     if: ${{ github.ref_type == 'tag' && !inputs.qualify_clients_only && !inputs.offline_bundle_only }}
