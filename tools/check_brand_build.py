@@ -22,7 +22,7 @@ def verify(brand: str) -> None:
             assert delivered.read_bytes() == reference.read_bytes(), asset.name
         else:
             assert not delivered.exists(), asset.name
-    assert ("brand-login.jpg" in precache) == (brand == "shubao")
+    assert ("brand-login.png" in precache) == (brand == "shubao")
     for size in (192, 512):
         with Image.open(output / f"pwa-{size}.png") as icon:
             assert icon.size == (size, size)

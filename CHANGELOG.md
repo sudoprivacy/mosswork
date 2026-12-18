@@ -16,6 +16,7 @@
 
 ### Fixed
 
+- Remove the white background from Shubao logos and keep event claim inputs and unpriced model rows readable in dark mode.
 - Detect model context capacity for chat usage from the provider and model catalogs, and show token counts when the capacity is unknown.
 - Keep chat sidebar controls clear of the conversation timeline and provide visible buttons to hide or show the sidebars.
 - Resume enterprise desktop tasks after an interrupted model response by retrying the current model step and clearing its incomplete output.

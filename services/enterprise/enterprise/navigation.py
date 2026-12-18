@@ -1,6 +1,6 @@
 from pathlib import Path
 
-SHUBAO_BRAND = (Path(__file__).parent / "static" / "brand-login.jpg").is_file()
+SHUBAO_BRAND = (Path(__file__).parent / "static" / "brand-login.png").is_file()
 
 
 def navigation(request):

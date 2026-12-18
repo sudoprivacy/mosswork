@@ -189,7 +189,7 @@ export default defineConfig(({ mode }) => {
           includeAssets: [
             "offline.html",
             ...(brand === "shubao"
-              ? ["brand-login.jpg", "brand-mark.png", "favicon.ico"]
+              ? ["brand-login.png", "brand-mark.png", "favicon.ico"]
               : []),
             "logo_vertical_dark.svg",
             "logo_vertical_white.svg",

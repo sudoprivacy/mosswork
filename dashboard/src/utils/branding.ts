@@ -4,7 +4,7 @@ export const PRODUCT_NAME =
 
 export const shubaoBrand = import.meta.env.VITE_BUILD_BRAND === "shubao";
 export const loginLogo = shubaoBrand
-  ? "/brand-login.jpg"
+  ? "/brand-login.png"
   : "/logo_vertical_dark.svg";
 
 export function productLogo(isDark: boolean): string {
