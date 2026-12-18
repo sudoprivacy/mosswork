@@ -267,11 +267,17 @@ async def test_template_listing_scoped_by_permission(env: Any) -> None:
     r = await c.get("/api/credential-templates", headers=alice_auth)
     assert r.status_code == 200
     ids = {t["template_id"] for t in r.json()}
-    assert ids == {"t-user-1"}
+    assert ids == {"t-user-1", "shareone-api", "zentao-api"}
 
     # Admins see everything.
     r = await c.get("/api/credential-templates", headers=admin)
-    assert {t["template_id"] for t in r.json()} == {"t-user-1", "t-dept-1", "t-co-1"}
+    assert {t["template_id"] for t in r.json()} == {
+        "t-user-1",
+        "t-dept-1",
+        "t-co-1",
+        "shareone-api",
+        "zentao-api",
+    }
 
     # Regular users cannot reach admin template APIs.
     r = await c.post(
@@ -433,7 +439,6 @@ async def test_installed_skill_does_not_block_template_changes(env: Any, tmp_pat
     owner = srv.user_manager.get_by_id(srv.services.user_repo.get_by_username("alice").id)
     LocalSkillMarket(srv.services).install(owner, release["version_id"], "ShareOne")
     admin = await _admin_auth(c)
-    await _create_template(c, admin, "shareone-api", "user")
     path = "/api/admin/credential-templates/shareone-api"
     detail = await c.get(path, headers=admin)
     assert detail.status_code == 200
@@ -747,6 +752,42 @@ async def test_rotate_revoke_delete_lifecycle(env: Any) -> None:
 
 
 # --- bindings -----------------------------------------------------------------
+
+
+async def test_rotation_only_invalidates_grant_on_site_change(env: Any) -> None:
+    client, srv, auth, _, agent = env
+    initial = {"base_url": "https://example.com/site/", "api_key": "fixture-first"}
+    created = await client.post(
+        "/api/credentials",
+        headers=auth,
+        json={"template_id": "shareone-api", "display_name": "Site", "field_values": initial},
+    )
+    created.raise_for_status()
+    cid = created.json()["credential_id"]
+    bound = await client.post(
+        "/api/credential-bindings",
+        headers=auth,
+        json={
+            "credential_id": cid,
+            "consumer_type": "cron_job",
+            "consumer_id": "site-job",
+            "agent_id": agent,
+            "binding_alias": "site",
+        },
+    )
+    bound.raise_for_status()
+    binding_id = bound.json()["binding_id"]
+    for address, expected in (
+        ("https://EXAMPLE.COM:443/site", "active"),
+        ("https://example.com/other", "needs_review"),
+    ):
+        rotated = await client.post(
+            f"/api/credentials/{cid}/rotate",
+            headers=auth,
+            json={"field_values": {"base_url": address, "api_key": "fixture-next"}},
+        )
+        rotated.raise_for_status()
+        assert srv.services.credential_binding_repo.get(binding_id).status == expected
 
 
 async def test_binding_options_and_cron_binding_rules(env: Any) -> None:

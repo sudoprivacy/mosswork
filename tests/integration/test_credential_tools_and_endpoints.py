@@ -21,7 +21,10 @@ pytestmark = pytest.mark.anyio
 
 
 @pytest.fixture
-async def env(env_alice_bob_agent):
+async def env(env_alice_bob_agent, monkeypatch):
+    from octop.infra.credentials.service import CredentialService
+
+    monkeypatch.setattr(CredentialService, "_check_network", lambda self, policy: None)
     client, srv, alice_auth, bob_auth, aid = env_alice_bob_agent
     server = ControlledCredentialServer()
     await server.start()

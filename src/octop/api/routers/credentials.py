@@ -127,12 +127,14 @@ async def oauth2_callback(
     resolved = broker.consume_oauth2_state(state) if state else None
     if resolved is None:
         raise MossworkError(ErrorCode.CREDENTIAL_BROKER_DENIED, "invalid or expired state")
-    credential_db_id, bound_user_id = resolved
+    credential_db_id, bound_user_id, version = resolved
     if user.id != bound_user_id:
         raise MossworkError(ErrorCode.CREDENTIAL_SCOPE_DENIED, "state user mismatch")
     credential = server.services.credential_repo.get_by_db_id(credential_db_id)
     if credential is None:
         raise MossworkError(ErrorCode.CREDENTIAL_NOT_FOUND, "credential missing")
+    if credential.current_version != version or credential.status != "active":
+        raise MossworkError.localized(ErrorCode.CREDENTIAL_BINDING_INVALID)
     await broker.complete_authorization(credential, code=code)
     return RedirectResponse(url="/credentials", status_code=303)
 
@@ -240,6 +242,7 @@ async def delete_credential(
 
 
 class DialogSubmitBody(BaseModel):
+    credential_version: int | None = Field(default=None, ge=1)
     credential_id: str | None = None
     field_values: dict[str, str] = Field(default_factory=dict)
     save: bool = Field(
@@ -248,6 +251,8 @@ class DialogSubmitBody(BaseModel):
 
 
 class DialogCredentialOption(BaseModel):
+    base_url: str | None = None
+    current_version: int
     credential_id: str
     display_name: str
 
@@ -327,7 +332,12 @@ async def submit_credential_request(
 ) -> dict[str, str]:
     dialog, row = await _dialog_request(server, user, request_id)
     status = await dialog.submit(
-        row, user.username, body.credential_id, body.field_values, body.save
+        row,
+        user.username,
+        body.credential_id,
+        body.field_values,
+        body.save,
+        body.credential_version,
     )
     return {"status": status}
 

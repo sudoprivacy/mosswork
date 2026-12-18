@@ -1210,7 +1210,10 @@ class BackendWorkspace:
         else:
             extras = [entry for entry in extra]
         for entry in extras:
-            paths.append(self._deepagents_source_path(str(entry)))
+            if Path(entry).drive and Path(entry).is_absolute():
+                paths.append(Path(entry).as_posix())
+            else:
+                paths.append(self._deepagents_source_path(str(entry)))
         return paths
 
     def skill_catalog_roots(
@@ -1233,7 +1236,11 @@ class BackendWorkspace:
 
         entries: list[str | Path] = [extra] if isinstance(extra, str | Path) else list(extra)
         for entry in entries:
-            resolved = self.resolve_path(str(entry))
+            resolved = (
+                Path(entry).as_posix()
+                if Path(entry).drive and Path(entry).is_absolute()
+                else self.resolve_path(str(entry))
+            )
             # Keep host-absolute roots outside the workspace as absolute paths.
             # ``_present_workspace_path`` strips the leading slash for foreign
             # absolutes, which would make catalog ``als`` look under workspace.

@@ -51,6 +51,34 @@ async def native_channel() -> AsyncIterator[tuple[Any, Any]]:
         await process.wait()
 
 
+class _PipeStream:
+    """docker-py exposes a Windows named pipe, not an asyncio socket."""
+
+    def __init__(self, pipe: Any) -> None:
+        self.pipe = pipe
+        self.pending = b""
+
+    async def readexactly(self, size: int) -> bytes:
+        data = bytearray(size)
+        offset = 0
+        while offset < size:
+            count = await offload(self.pipe.recv_into, memoryview(data)[offset:])
+            if not count:
+                raise asyncio.IncompleteReadError(bytes(data[:offset]), size)
+            offset += count
+        return bytes(data)
+
+    def write(self, data: bytes) -> None:
+        self.pending += data
+
+    async def drain(self) -> None:
+        while self.pending:
+            count = await offload(self.pipe.send, self.pending)
+            if not count:
+                raise ConnectionError
+            self.pending = self.pending[count:]
+
+
 @asynccontextmanager
 async def docker_channel(container: Any) -> AsyncIterator[tuple[Any, Any]]:
     # docker exec has separate stdin and multiplexed stdout/stderr. Never give
@@ -65,10 +93,19 @@ async def docker_channel(container: Any) -> AsyncIterator[tuple[Any, Any]]:
     )
     owned = await offload(api.exec_start, spec["Id"], socket=True)
     try:
-        raw = owned if isinstance(owned, socket.socket) else owned._sock
-        # The SDK may return SocketIO wrapping the upgraded HTTP connection.
-        # dup() gives asyncio ownership without invalidating docker-py's handle.
-        reader, writer = await asyncio.open_connection(sock=raw.dup(), limit=MAX_FRAME)
+        reader: Any
+        writer: Any
+        pipe = (
+            sys.platform == "win32"
+            and not isinstance(owned, socket.socket)
+            and hasattr(owned, "recv_into")
+            and not hasattr(owned, "_sock")
+        )
+        if pipe:
+            reader = writer = _PipeStream(owned)
+        else:
+            raw = owned if isinstance(owned, socket.socket) else owned._sock
+            reader, writer = await asyncio.open_connection(sock=raw.dup(), limit=MAX_FRAME)
         try:
 
             class DockerOutput:
@@ -87,12 +124,13 @@ async def docker_channel(container: Any) -> AsyncIterator[tuple[Any, Any]]:
 
             yield DockerOutput(), writer
         finally:
-            if writer.can_write_eof():
+            if not pipe:
+                if writer.can_write_eof():
+                    with contextlib.suppress(OSError):
+                        writer.write_eof()
+                writer.close()
                 with contextlib.suppress(OSError):
-                    writer.write_eof()
-            writer.close()
-            with contextlib.suppress(OSError):
-                await writer.wait_closed()
+                    await writer.wait_closed()
     finally:
         response = getattr(owned, "_response", None)
         if response is not None:

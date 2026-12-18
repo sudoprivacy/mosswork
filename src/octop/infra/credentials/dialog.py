@@ -8,8 +8,8 @@ from typing import Any
 
 from octop.infra.connectors.dialog import ConnectorDialog
 from octop.infra.credentials.crypto import encrypt_payload
-from octop.infra.credentials.fields import expires_at_from_policy, validate_field_values
-from octop.infra.credentials.models import RotationPolicy, TemplateField
+from octop.infra.credentials.fields import credential_values, expires_at_from_policy
+from octop.infra.credentials.models import RotationPolicy, TargetPolicy, TemplateField
 from octop.infra.credentials.requirements import runtime_bindings, skill_requirement_info
 from octop.infra.credentials.vault import CREDENTIAL_FERNET_KEY
 from octop.infra.db.repos._base import now_ts
@@ -128,6 +128,7 @@ class CredentialDialog:
         credential_id: str | None,
         fields: dict[str, str],
         save: bool,
+        credential_version: int | None = None,
     ) -> str:
         if self.connectors and row["consumer_id"].startswith("mcp:"):
             if credential_id:
@@ -145,6 +146,7 @@ class CredentialDialog:
             )
             if (
                 item.template_id != template.template_id
+                or item.current_version != credential_version
                 or item.status != "active"
                 or (item.expires_at and item.expires_at <= now_ts())
             ):
@@ -157,7 +159,9 @@ class CredentialDialog:
             and template.kind != "oauth2"
         ):
             schema = [TemplateField.model_validate(f) for f in json.loads(template.fields_json)]
-            values = validate_field_values(schema, fields)
+            values = credential_values(
+                schema, TargetPolicy.model_validate_json(template.target_policy_json), fields
+            )
             blob = await offload(
                 encrypt_payload, self.services.secret_repo, CREDENTIAL_FERNET_KEY, values
             )
@@ -171,6 +175,7 @@ class CredentialDialog:
             row,
             blob=blob,
             credential=credential,
+            credential_version=credential_version,
             username=username,
             save=save,
             expires=expires,

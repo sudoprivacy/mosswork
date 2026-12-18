@@ -572,9 +572,11 @@ class MossworkServer:
             self._managed_backend = self.canonical.backend
         # Canonical mode does not expose the standalone resource-market API.
         if self.role != "worker" and self.canonical_configuration is None:
+            from octop.infra.credentials.builtins import seed_templates
             from octop.infra.market.packaged_skills import seed_startup_market
             from octop.infra.utils.asyncio import offload
 
+            await offload(seed_templates, self.credential_service)
             await offload(seed_startup_market, self.services)
         if self.role == "monolith" and self.services.execution_repo.mode() == "distributed-v1":
             db.close()
@@ -687,9 +689,11 @@ class MossworkServer:
             raise
         self.services = build_shared_services(db=db, paths=self.paths, config=config)
         if self.role != "worker":
+            from octop.infra.credentials.builtins import seed_templates
             from octop.infra.market.packaged_skills import seed_startup_market
             from octop.infra.utils.asyncio import offload
 
+            await offload(seed_templates, self.credential_service)
             await offload(seed_startup_market, self.services)
         from octop.infra.auth.captcha import boot_from_services  # noqa: PLC0415
 

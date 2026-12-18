@@ -17,6 +17,7 @@ from typing import Any
 
 from pydantic import ValidationError
 
+from octop.infra.credentials.builtins import compatible_service
 from octop.infra.credentials.models import TargetPolicy
 from octop.infra.credentials.policy_digest import canonical_policy_snapshot
 from octop.infra.credentials.script_services import SERVICE_FILE, ScriptService, service_metadata
@@ -151,6 +152,11 @@ def skill_requirement_info(
         for row in template_repo.list()
         if any(r.template_ref == row.template_id for r in chosen)
     }
+    for requirement in chosen:
+        if requirement.service and requirement.template_ref in {"shareone-api", "zentao-api"}:
+            template = template_repo.get(requirement.template_ref)
+            if not template or not compatible_service(requirement.template_ref, template):
+                raise MossworkError.localized(ErrorCode.CREDENTIAL_BINDING_INVALID)
     digest = requirement_digest(requirements, snapshots)
     template_ref = chosen[0].template_ref if chosen else None
     return template_ref, digest, requirements

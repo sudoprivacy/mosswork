@@ -40,16 +40,27 @@ const tpl: CredentialTemplate = {
   dependencies: { user: 1 },
 };
 const getTemplate = vi.fn(async () => tpl);
+const listTemplates = vi.fn(async (): Promise<CredentialTemplate[]> => [tpl]);
 const createTemplate = vi.fn();
 vi.mock("../../../api/modules/credentials", async (original) => ({
   ...(await original<typeof import("../../../api/modules/credentials")>()),
   credentialAdminApi: {
-    listTemplates: async () => [tpl],
+    listTemplates: () => listTemplates(),
     getTemplate: () => getTemplate(),
     createTemplate: (body: unknown) => createTemplate(body),
     audit: async () => [],
   },
 }));
+
+it("shows standard authentication kinds for both built-ins", async () => {
+  listTemplates.mockResolvedValueOnce([
+    { ...tpl, template_id: "zentao-api", delivery: "zentao_token" },
+    { ...tpl, template_id: "shareone-api", kind: "api_key_header" },
+  ]);
+  render(<CredentialTemplatesPanel />);
+  expect(await screen.findByText("Basic 认证")).toBeTruthy();
+  expect(screen.getByText("API Key（Header）")).toBeTruthy();
+});
 
 it("requires a nonblank template ID and submits the trimmed ID", async () => {
   render(<CredentialTemplatesPanel />);
@@ -62,8 +73,9 @@ it("requires a nonblank template ID and submits the trimmed ID", async () => {
   fireEvent.change(drawer.getByLabelText("credentials.templateName"), {
     target: { value: "Orders" },
   });
-  fireEvent.change(drawer.getByLabelText("credentials.baseUrl"), {
-    target: { value: "https://orders.example.com" },
+  expect(drawer.queryByLabelText("credentials.baseUrl")).toBeNull();
+  fireEvent.change(drawer.getByDisplayValue("base_url"), {
+    target: { value: "service_url" },
   });
   fireEvent.click(save);
   await waitFor(() => expect(id).toHaveAttribute("aria-invalid", "true"));
@@ -78,7 +90,12 @@ it("requires a nonblank template ID and submits the trimmed ID", async () => {
   fireEvent.click(save);
   await waitFor(() =>
     expect(createTemplate).toHaveBeenCalledWith(
-      expect.objectContaining({ template_id: "Orders-v1" }),
+      expect.objectContaining({
+        template_id: "Orders-v1",
+        fields: expect.arrayContaining([
+          expect.objectContaining({ key: "service_url", input_type: "url" }),
+        ]),
+      }),
     ),
   );
   expect(createTemplate).toHaveBeenCalledTimes(1);
@@ -137,7 +154,7 @@ it("shows the configured API key header and closes the drawer", async () => {
   fireEvent.click(await screen.findByRole("button", { name: "Orders" }));
   const drawer = within(await screen.findByRole("dialog"));
   expect(drawer.getByText("X-API-Key")).toBeTruthy();
-  expect(drawer.getByText("credentials.scopeLoopbackTest")).toBeTruthy();
+  expect(drawer.queryByText("credentials.scopeLoopbackTest")).toBeNull();
   expect(drawer.getByText("nav.connectors")).toBeTruthy();
   fireEvent.click(drawer.getByRole("button", { name: /close/i }));
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
@@ -206,10 +223,7 @@ it("keeps the field attributes, target policy and rotation details visible", asy
     "客户端密钥",
     "credentials.secretField",
     "credentials.fieldOptional",
-    "https://orders.example.com",
-    "/orders, /me",
     "GET, POST",
-    "credentials.scopePublicHttps",
     "nav.skills、nav.cronJobs",
     "https://id.example.com/auth",
     "https://id.example.com/token",

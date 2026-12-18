@@ -275,6 +275,7 @@ def publish_packaged_release(
     payload: bytes,
     *,
     recommend_update: bool = True,
+    upgrade_from: str | None = None,
 ) -> bool:
     """Register one offline market archive without installing it into a skill package."""
     package = release.package
@@ -296,6 +297,7 @@ def publish_packaged_release(
         file_count=len(package.files),
         total_bytes=sum(map(len, package.files.values())),
         recommend_update=recommend_update,
+        upgrade_from=upgrade_from,
     )
 
 

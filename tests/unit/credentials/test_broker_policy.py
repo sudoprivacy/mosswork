@@ -85,7 +85,7 @@ def _mk_template(env: dict, template_id: str, *, policy_extra: dict[str, Any] | 
     )
 
 
-def _mk_credential_and_binding(env: dict, template_id: str, alias="orders"):
+def _mk_credential_and_binding(env: dict, template_id: str, alias="orders", *, payload=None):
     row = env["creds"].create(
         template_id=template_id,
         owner_user_id=env["user_id"],
@@ -94,7 +94,9 @@ def _mk_credential_and_binding(env: dict, template_id: str, alias="orders"):
         expires_at=None,
         created_by="alice",
     )
-    env["broker"]._vault.put_version(row.id, 1, {"username": "u", "password": "p"})
+    env["broker"]._vault.put_version(
+        row.id, 1, payload if payload is not None else {"username": "u", "password": "p"}
+    )
     from unittest.mock import AsyncMock
 
     env["broker"]._skill_digest = AsyncMock(return_value=(template_id, "d"))
@@ -152,7 +154,17 @@ async def test_token_failures_are_distinct(
         fields_json='[{"key":"client_id"},{"key":"client_secret"}]',
         test_operation_json='{"path":"/api/v1/orders/1"}',
     )
-    row = _mk_credential_and_binding(env, "token")
+    row = _mk_credential_and_binding(
+        env,
+        "token",
+        payload={
+            "client_id": "client",
+            "client_secret": "private-secret",
+            "access_token": "old",
+            "refresh_token": "refresh",
+            "expires_at": 1,
+        },
+    )
     monkeypatch.setattr(
         "octop.infra.credentials.broker.validate_brokered_url",
         lambda *a, **kw: "https://orders.example.com/api/v1/orders/1",
@@ -173,13 +185,6 @@ async def test_token_failures_are_distinct(
         await env["broker"].execute_test(
             credential=row,
             username="alice",
-            field_values={
-                "client_id": "client",
-                "client_secret": "private-secret",
-                "access_token": "old",
-                "refresh_token": "refresh",
-                "expires_at": 1,
-            },
         )
     err = caught.value
     if expected:
@@ -213,15 +218,13 @@ async def test_auth_configuration_errors(
         fields_json=fields,
         test_operation_json='{"path":"/api/v1/orders/1"}',
     )
-    row = _mk_credential_and_binding(env, "auth")
+    row = _mk_credential_and_binding(env, "auth", payload={"username": ""})
     monkeypatch.setattr(
         "octop.infra.credentials.broker.validate_brokered_url",
         lambda *a, **kw: "https://orders.example.com/api/v1/orders/1",
     )
     with pytest.raises(MossworkError) as caught:
-        await env["broker"].execute_test(
-            credential=row, username="alice", field_values={"username": ""}
-        )
+        await env["broker"].execute_test(credential=row, username="alice")
     assert caught.value.details["issue"] == issue
     assert text in caught.value.localized_message("zh")
     assert "authentication failed" not in caught.value.localized_message("en")
@@ -337,3 +340,99 @@ def test_deny_audited_without_secrets(env: dict, monkeypatch: pytest.MonkeyPatch
     for row in rows:
         payload = row.payload or ""
         assert payload != "u" or "password" not in payload
+
+
+async def test_zentao_login_is_scoped_to_owner_version_and_site(env, monkeypatch):
+    from dataclasses import replace
+
+    from octop.infra.credentials.builtins import compatible_service
+    from octop.infra.credentials.fields import DEFAULT_FIELDS_BY_KIND
+    from octop.infra.credentials.models import TargetPolicy
+
+    template = _mk_template(env, "zentao-api")
+    assert not compatible_service(template.template_id, template)
+    template = replace(
+        template,
+        delivery="zentao_token",
+        fields_json=json.dumps([f.model_dump() for f in DEFAULT_FIELDS_BY_KIND["http_basic"]]),
+    )
+    assert compatible_service(template.template_id, template)
+    row = _mk_credential_and_binding(env, "zentao-api")
+    calls = []
+
+    def login(request):
+        calls.append(str(request.url))
+        assert request.method == "POST" and "authorization" not in request.headers
+        assert json.loads(request.content) == {"account": "demo", "password": "private"}
+        if len(calls) == 4:
+            return httpx.Response(
+                200,
+                json={"status": "success", "token": "at_test"},
+                headers={"Set-Cookie": "zentaosid=testsession; HttpOnly"},
+            )
+        return httpx.Response(200, json={"status": "success", "token": f"token-{len(calls)}"})
+
+    monkeypatch.setattr(
+        "octop.infra.credentials.broker.service_transport", lambda url: httpx.MockTransport(login)
+    )
+
+    async def headers(owner, version, site, upload=False):
+        return await env["broker"]._auth_headers(
+            template,
+            TargetPolicy(base_url=site),
+            replace(row, current_version=version),
+            {"username": "demo", "password": "private"},
+            user_id=owner,
+            file_upload=upload,
+        )
+
+    site = "https://example.com:8443/zentao"
+    assert await headers(1, 1, site) == {"Token": "token-1"}
+    assert await headers(1, 1, site) == {"Token": "token-1"}
+    assert await headers(2, 1, site) == {"Token": "token-2"}
+    assert await headers(2, 2, site) == {"Token": "token-3"}
+    assert await headers(2, 2, site, upload=True) == {"Token": "token-3"}
+    assert await headers(2, 2, site + "/other") == {"Token": "at_test"}
+    assert await headers(2, 2, site + "/other", upload=True) == {"Token": "ss_testsession"}
+    assert await headers(2, 2, site + "/other") == {"Token": "at_test"}
+    assert calls[0] == site + "/api.php/v2/users/login"
+
+
+@pytest.mark.parametrize("collision", [False, True])
+def test_legacy_test_and_business_requests_share_destination(env, monkeypatch, collision):
+    import asyncio
+    from unittest.mock import AsyncMock
+
+    _mk_template(env, "site", policy_extra={"base_url": "https://1.1.1.1"})
+    fields = [{"key": "username"}, {"key": "password"}]
+    if collision:
+        fields.append({"key": "base_url", "input_type": "password", "secret": True})
+    env["templates"].update(
+        "site",
+        version=2,
+        fields_json=json.dumps(fields),
+        test_operation_json='{"path":"/api/v1/orders/1"}',
+    )
+    row = _mk_credential_and_binding(
+        env,
+        "site",
+        payload={
+            "username": "alice",
+            "password": "pass",
+            "base_url": "private" if collision else "https://8.8.8.8:8443/site/",
+        },
+    )
+    urls = []
+
+    def respond(request):
+        urls.append(str(request.url))
+        return httpx.Response(200, json={"ok": True})
+
+    monkeypatch.setattr(
+        "octop.infra.credentials.broker.pinned_https_transport",
+        AsyncMock(return_value=httpx.MockTransport(respond)),
+    )
+    assert asyncio.run(env["broker"].execute_test(credential=row, username="alice"))[0] == 200
+    assert json.loads(_execute(env)) == {"ok": True}
+    site = "https://1.1.1.1" if collision else "https://8.8.8.8:8443/site"
+    assert urls == [site + "/api/v1/orders/1"] * 2

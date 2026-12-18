@@ -47,6 +47,14 @@ const TEMPLATE: CredentialTemplate = {
   kind: "http_basic",
   fields: [
     {
+      key: "service_url",
+      label: { zh: "服务地址", en: "Service URL" },
+      input_type: "url",
+      required: true,
+      secret: false,
+      default_value: "https://orders.example.com",
+    },
+    {
       key: "username",
       label: { zh: "用户名", en: "Username" },
       input_type: "text",
@@ -90,10 +98,9 @@ describe("NewCredentialDrawer", () => {
     expect(screen.getByText("用户名 *")).toBeTruthy();
     expect(screen.getByText("密码 *")).toBeTruthy();
     expect(screen.getByText("用于订单查询")).toBeTruthy();
-    // no pre-filled values anywhere on open
-    const inputs = document.querySelectorAll("input");
-    for (const input of inputs) {
-      expect((input as HTMLInputElement).value).toBe("");
+    expect(screen.getByDisplayValue("https://orders.example.com")).toHaveAttribute("type", "url");
+    for (const input of document.querySelectorAll('input:not([type="url"])')) {
+      expect(input).toHaveValue("");
     }
   });
 
@@ -115,6 +122,7 @@ describe("NewCredentialDrawer", () => {
       template: TEMPLATE,
       credential: {
         credential_id: "cred_9",
+        base_url: "https://current.example.com",
         template_id: "orders-v1",
         owner_user_id: 1,
         display_name: "我的订单账号",
@@ -128,6 +136,7 @@ describe("NewCredentialDrawer", () => {
         binding_count: 0,
       },
     });
+    expect(screen.getByDisplayValue("https://current.example.com")).toBeTruthy();
     expect(screen.getByText(/credentials\.rotateTitle/)).toBeTruthy();
     expect(screen.queryByText(/credentials\.displayName/)).toBeNull();
   });

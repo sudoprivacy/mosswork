@@ -11,7 +11,7 @@ CredentialKind = Literal[
     "http_basic", "api_key_header", "bearer_token", "oauth2", "client_credentials"
 ]
 ConsumerType = Literal["agent_skill", "cron_job", "connector_instance"]
-FieldInputType = Literal["text", "password"]
+FieldInputType = Literal["text", "password", "url"]
 AuthRole = Literal["username", "password", "api_key", "token", "client_id", "client_secret"]
 
 OWNER_TYPES: tuple[str, ...] = ("user", "department", "company")
@@ -42,6 +42,7 @@ class TemplateField(BaseModel):
     key: str
     label: LocalizedText = Field(default_factory=LocalizedText)
     input_type: FieldInputType = "text"
+    default_value: str = ""
     required: bool = False
     secret: bool = False
     help: LocalizedText = Field(default_factory=LocalizedText)

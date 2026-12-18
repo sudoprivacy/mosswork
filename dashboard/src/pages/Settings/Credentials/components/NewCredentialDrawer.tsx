@@ -49,6 +49,13 @@ export function NewCredentialDrawer({ mode, onClose, onSaved }: Props) {
     setTestInfo(null);
     form.resetFields();
     if (!mode) return;
+    const address = mode.template.fields.find(f=>f.input_type==="url");
+    if (address) {
+      form.setFieldValue(
+        `f_${address.key}`,
+        mode.kind === "rotate" ? mode.credential.base_url : address.default_value,
+      );
+    }
     if (mode.kind === "create" && mode.scope === "department") {
       communicationApi.organization
         .departments()
@@ -235,7 +242,7 @@ export function NewCredentialDrawer({ mode, onClose, onSaved }: Props) {
                 f.required ? " *" : ""
               }`}
               extra={
-                f.help ? f.help[locale] || f.help.zh || undefined : undefined
+                f.input_type==="url" && mode.kind==="rotate" ? t("credentials.changeUrl") : f.help ? f.help[locale] || f.help.zh || undefined : undefined
               }
               rules={f.required ? [{ required: true }] : undefined}
             >
@@ -245,7 +252,7 @@ export function NewCredentialDrawer({ mode, onClose, onSaved }: Props) {
                   placeholder={t("credentials.secretPlaceholder")}
                 />
               ) : (
-                <Input autoComplete="off" />
+                <Input type={f.input_type} autoComplete="off" />
               )}
             </Form.Item>
           ))}

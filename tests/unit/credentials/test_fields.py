@@ -7,6 +7,8 @@ import pytest
 from octop.infra.credentials.fields import (
     DEFAULT_FIELDS_BY_KIND,
     REQUIRED_AUTH_ROLES_BY_KIND,
+    auth_key,
+    credential_values,
     expires_at_from_policy,
     missing_auth_roles,
     validate_consumer_types,
@@ -42,9 +44,9 @@ def test_default_field_sets_cover_all_kinds():
         "oauth2",
         "client_credentials",
     }
-    # Every preset field carries its auth role; nothing is mandatory.
     for kind, fields in DEFAULT_FIELDS_BY_KIND.items():
-        roles = {f.auth_role for f in fields}
+        assert fields[0].input_type == "url"
+        roles = {f.auth_role for f in fields[1:]}
         assert roles == set(REQUIRED_AUTH_ROLES_BY_KIND[kind])
 
 
@@ -56,6 +58,29 @@ def test_admin_can_add_and_remove_optional_fields():
 
 def _DEFAULT_FIELDS(kind: str) -> list[TemplateField]:
     return [f.model_copy() for f in DEFAULT_FIELDS_BY_KIND[kind]]
+
+
+def test_custom_address_uses_policy_default_and_validates_overrides():
+    fields = _DEFAULT_FIELDS("api_key_header")
+    fields[0].key = "site"
+    policy = _policy()
+    values = {"api_key": "key"}
+    assert credential_values(fields, policy, values) == {**values, "base_url": policy.base_url}
+    assert credential_values(fields, policy, {**values, "site": "https://example.com/app/"}) == {
+        **values,
+        "base_url": "https://example.com/app",
+    }
+    for invalid in ({"site": "http://insecure"}, {"base_url": "https://example.com"}):
+        with pytest.raises(MossworkError):
+            credential_values(fields, policy, {**values, **invalid})
+
+
+def test_address_cannot_supply_auth_role_or_overwrite_another_field():
+    address = _field("token", input_type="url", required=True)
+    assert auth_key([address], "token") is None
+    with pytest.raises(MossworkError) as exc:
+        validate_template_fields("bearer_token", [address, _field("base_url")])
+    assert exc.value.details["issue"] == "field_key_reserved"
 
 
 def test_removing_preset_field_is_allowed_and_reported_via_missing_roles():
@@ -70,7 +95,7 @@ def test_removing_preset_field_is_allowed_and_reported_via_missing_roles():
 
 def test_renaming_preset_key_keeps_auth_role():
     fields = _DEFAULT_FIELDS("http_basic")
-    fields[0] = fields[0].model_copy(update={"key": "user_name"})
+    fields[1] = fields[1].model_copy(update={"key": "user_name"})
     assert validate_template_fields("http_basic", fields) == fields
     assert missing_auth_roles("http_basic", fields) == []
 

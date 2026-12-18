@@ -37,7 +37,15 @@ def seed_packaged_skills(services: SharedServices, root: Path | None = None) -> 
         if (manifest.kind, manifest.slug, manifest.version) != ("skill", slug, version):
             raise ValueError(f"Bundled market archive does not match its filename: {archive.name}")
         release = DefaultRelease(resource_id, slug, "skill", package)
-        seeded += publish_packaged_release(services, release, payload, recommend_update=False)
+        seeded += publish_packaged_release(
+            services,
+            release,
+            payload,
+            recommend_update=False,
+            upgrade_from={("zentao-cli", "1.0.3"): "1.0.2", ("shareone", "1.9.4"): "1.9.3"}.get(
+                (slug, version)
+            ),
+        )
     return seeded
 
 

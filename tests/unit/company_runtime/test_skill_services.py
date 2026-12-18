@@ -315,8 +315,16 @@ async def test_imported_script_resumes_with_task_scoped_service(bound, tmp_path)
     request_id = paused["__interrupt__"][0].value["action_requests"][0]["args"]["request_id"]
     row = broker.dialog.repo.get(request_id, owner)
     assert row["requirement_id"] == "METER_BASE_URL" and not upstream.count_at("/api/header")
+    from octop.infra.errors import MossworkError
+
+    with pytest.raises(MossworkError):
+        await broker.dialog.submit(
+            row, "employee", credential.credential_id, {}, False, credential.current_version + 1
+        )
     assert (
-        await broker.dialog.submit(row, "employee", credential.credential_id, {}, False)
+        await broker.dialog.submit(
+            row, "employee", credential.credential_id, {}, False, credential.current_version
+        )
         == "submitted"
     )
     final = await graph.ainvoke(

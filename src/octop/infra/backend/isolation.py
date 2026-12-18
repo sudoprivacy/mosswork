@@ -299,7 +299,7 @@ def create_isolated_backend(
             return container
 
         def _put_file(self, container_path: str, data: bytes) -> None:
-            parent, name = str(Path(container_path).parent), Path(container_path).name
+            parent, name = posixpath.split(container_path)
             result = self._container.exec_run(["mkdir", "-p", parent])
             if result.exit_code:
                 raise OSError("cannot create sandbox directory")

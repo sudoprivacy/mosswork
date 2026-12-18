@@ -1,12 +1,4 @@
-"""Broker-only URL validation (CWE-918).
-
-Distinct from the harness agent-fetch guard on purpose: brokered URLs come
-from admin-defined templates (a fixed https origin), so this module pins the
-request to that origin, re-resolves DNS on every hop and follows no implicit
-redirects. ``network_scope="loopback_test"`` additionally permits plain-http
-loopback targets so the E2E suite can use a local server; production templates
-stay on ``public_https``.
-"""
+"""Validate credential destinations separately from general public web requests."""
 
 from __future__ import annotations
 
@@ -14,6 +6,14 @@ import ipaddress
 import re
 import socket
 from urllib.parse import urljoin, urlsplit
+
+from octop.infra.utils.ssrf_guard import PinnedIPTransport
+
+SERVICE_HTTPS = "service_https"
+_PRIVATE = tuple(
+    ipaddress.ip_network(net)
+    for net in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7")
+)
 
 _BLOCKED_HOSTNAMES = frozenset(
     {"localhost", "metadata.google.internal", "metadata.goog", "host.docker.internal"}
@@ -57,18 +57,6 @@ def _check_dns(host: str, *, allow_loopback: bool) -> None:
             raise UnsafeBrokerUrlError(f"{host} resolves to a blocked address")
 
 
-def _origin_of(base_url: str) -> tuple[str, str, int]:
-    """Return (scheme, host, port) of the fixed template origin."""
-    parsed = urlsplit(base_url)
-    if parsed.scheme not in ("https",):
-        raise UnsafeBrokerUrlError("template base_url must be https")
-    host = (parsed.hostname or "").lower().rstrip(".")
-    if not host or parsed.username or parsed.path not in ("", "/"):
-        raise UnsafeBrokerUrlError("template base_url must be a bare origin")
-    port = parsed.port or 443
-    return parsed.scheme, host, port
-
-
 def normalize_path(path: str) -> str:
     text = (path or "").strip()
     if not text.startswith("/"):
@@ -77,13 +65,15 @@ def normalize_path(path: str) -> str:
         ord(c) < 32 or c in "?#;" for c in text
     ):
         raise UnsafeBrokerUrlError("ambiguous request path")
-    if ".." in text or "\\" in text or "//" in text:
+    if "." in text.split("/") or ".." in text or "\\" in text or "//" in text:
         raise UnsafeBrokerUrlError("path must not contain traversal sequences")
     return text
 
 
 def validate_brokered_url(base_url: str, path: str, *, network_scope: str) -> str:
     """Validate + join the request URL against the pinned template origin."""
+    if network_scope == SERVICE_HTTPS:
+        return service_base(base_url) + normalize_path(path)
     allow_loopback = network_scope == LOOPBACK_TEST
     if network_scope not in (PUBLIC_HTTPS, LOOPBACK_TEST):
         raise UnsafeBrokerUrlError(f"unsupported network_scope: {network_scope}")
@@ -91,7 +81,8 @@ def validate_brokered_url(base_url: str, path: str, *, network_scope: str) -> st
         scheme = "http"
         default_port = 80
     else:
-        scheme, _host, _port = _origin_of(base_url)
+        base_url = service_base(base_url)
+        scheme = "https"
         default_port = 443
     parsed_base = urlsplit(base_url)
     host = (parsed_base.hostname or "").lower().rstrip(".")
@@ -108,7 +99,7 @@ def validate_brokered_url(base_url: str, path: str, *, network_scope: str) -> st
     else:
         if _ip_is_blocked(host) and not (allow_loopback and ipaddress.ip_address(host).is_loopback):
             raise UnsafeBrokerUrlError("blocked address")
-    url = urljoin(base_url.rstrip("/"), normalize_path(path))
+    url = base_url.rstrip("/") + normalize_path(path)
     parsed = urlsplit(url)
     if (parsed.hostname or "").lower().rstrip(".") != host:
         raise UnsafeBrokerUrlError("request escaped the template origin")
@@ -121,7 +112,7 @@ def validate_brokered_url(base_url: str, path: str, *, network_scope: str) -> st
 
 def validate_redirect(location: str, base_url: str, *, network_scope: str) -> str | None:
     """Resolve a redirect target; None when it must be refused."""
-    if not location:
+    if not location or "\\" in location or any(ord(c) < 32 for c in location):
         return None
     target = urljoin(base_url, location)
     parsed, base = urlsplit(target), urlsplit(base_url)
@@ -141,3 +132,67 @@ def validate_redirect(location: str, base_url: str, *, network_scope: str) -> st
     except ValueError:
         return None
     return target
+
+
+def _service_ip(value: str) -> None:
+    addr = ipaddress.ip_address(value)
+    if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped:
+        addr = addr.ipv4_mapped
+    if str(addr) in {"fd00:ec2::254", "168.63.129.16"} or (
+        _ip_is_blocked(str(addr)) and not any(addr in net for net in _PRIVATE)
+    ):
+        raise UnsafeBrokerUrlError("blocked service address")
+
+
+def service_base(raw: str) -> str:
+    """Canonical HTTPS site, including its optional deployment directory."""
+    try:
+        parts = urlsplit(raw)
+        host = (parts.hostname or "").rstrip(".").encode("idna").decode().lower()
+        port = parts.port
+    except ValueError as exc:
+        raise UnsafeBrokerUrlError("invalid address") from exc
+    if (
+        parts.scheme != "https"
+        or not host
+        or port == 0
+        or parts.netloc.endswith(":")
+        or parts.username is not None
+        or any(c in raw for c in "?#\\")
+        or any(ord(c) <= 32 or ord(c) == 127 for c in raw)
+        or host in _BLOCKED_HOSTNAMES
+        or host.endswith(".localhost")
+        or not re.fullmatch(r"[a-z0-9_.:-]+", host)
+    ):
+        raise UnsafeBrokerUrlError("invalid address")
+    try:
+        ipaddress.ip_address(host)
+    except ValueError:
+        if ":" in host or re.fullmatch(r"[0-9.]+", host):
+            raise UnsafeBrokerUrlError("invalid host") from None
+    else:
+        _service_ip(host)
+    authority = f"[{host}]" if ":" in host else host
+    if port and port != 443:
+        authority += f":{port}"
+    return "https://" + authority + normalize_path(parts.path or "/").rstrip("/")
+
+
+def service_transport(url: str) -> PinnedIPTransport:
+    host = urlsplit(url).hostname
+    if not host:
+        raise UnsafeBrokerUrlError("invalid host")
+    try:
+        ips = [str(item[4][0]) for item in socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)]
+    except OSError as exc:
+        raise UnsafeBrokerUrlError("unresolved host") from exc
+    if not ips:
+        raise UnsafeBrokerUrlError("unresolved host")
+    for ip in ips:
+        _service_ip(ip)
+        family = socket.AF_INET6 if ":" in ip else socket.AF_INET
+        with socket.socket(family, socket.SOCK_DGRAM) as probe:
+            probe.connect((ip, 443))
+            if probe.getsockname()[0] == ip:
+                raise UnsafeBrokerUrlError("local service address")
+    return PinnedIPTransport(host, ips[0])

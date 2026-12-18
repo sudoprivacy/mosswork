@@ -16,10 +16,16 @@ import urllib.parse
 from pathlib import Path
 from typing import Any
 
+import httpx
 import pytest
 
 from octop.infra.credentials.broker import CredentialBroker
-from octop.infra.credentials.models import CredentialCreateBody
+from octop.infra.credentials.builtins import seed_templates
+from octop.infra.credentials.models import (
+    CredentialCreateBody,
+    TemplateCreateBody,
+    TemplatePatchBody,
+)
 from octop.infra.credentials.service import CredentialService
 from octop.infra.credentials.ssrf_guard import LOOPBACK_TEST
 from octop.infra.credentials.vault import LocalEncryptedAdapter
@@ -326,6 +332,132 @@ async def test_full_chain_all_scopes_all_kinds(
         assert auth["authorization"] == "Bearer oauth-at"
     else:
         assert auth["authorization"] == "Bearer cc-at"
+
+
+@pytest.fixture
+def service_requests(monkeypatch):
+    requests = []
+
+    def respond(request):
+        requests.append(request)
+        if request.url.path == "/oauth2/token":
+            data = urllib.parse.parse_qs(request.content.decode())
+            grant = data["grant_type"][0]
+            return httpx.Response(
+                200,
+                json={
+                    "access_token": grant,
+                    "refresh_token": "refresh",
+                    "expires_in": 0 if grant == "authorization_code" else 3600,
+                },
+            )
+        if request.url.path.endswith("/users/login"):
+            return httpx.Response(200, json={"status": "success", "token": "zen-token"})
+        return httpx.Response(200, json={"ok": True})
+
+    transport = httpx.MockTransport(respond)
+    monkeypatch.setattr("octop.infra.credentials.broker.service_transport", lambda url: transport)
+    # OAuth token exchanges use their own client without a service transport.
+    monkeypatch.setattr(
+        httpx.AsyncHTTPTransport, "handle_async_request", transport.handle_async_request
+    )
+    return requests
+
+
+@pytest.mark.parametrize("key", ["base_url", "service_url"])
+@pytest.mark.parametrize("kind", KINDS)
+async def test_service_address_through_skill(env, service_requests, kind, key):
+    service, broker = env["service"], env["broker"]
+    fields = _fields_for(kind)
+    fields[0]["key"] = key
+    policy = dict(KIND_POLICY[kind])
+    for name, suffix in _ENDPOINT_PATHS.items():
+        if name in policy:
+            policy[name] = "https://id.example.com" + suffix
+    body = TemplateCreateBody.model_validate(
+        {
+            "template_id": "orders",
+            "name": {"en": "Orders"},
+            "owner_type": "user",
+            "kind": kind,
+            "fields": fields,
+            "target_policy": policy,
+            "test_operation": {"path": "/api/check"},
+        }
+    )
+    template = service.create_template(body, "admin")
+    assert template["target_policy"]["network_scope"] == "service_https"
+    assert template["fields"][0]["key"] == key
+    base = "https://orders.example.com/site"
+    values = {key: base + "/", **KIND_FIELD_VALUES[kind]}
+    result = await service.create_user_credential(
+        env["user_id"],
+        "alice",
+        CredentialCreateBody(template_id="orders", display_name="Orders", field_values=values),
+    )
+    assert result["base_url"] == base
+    row = env["creds"].get(result["credential_id"])
+    if kind == "oauth2":
+        await broker.complete_authorization(row, code="code")
+        row = env["creds"].get(row.credential_id)
+    _bind(env, row)
+    assert "ok" in await _call(env, path="/api/check")
+    request = service_requests[-1]
+    assert str(request.url) == base + "/api/check"
+    if kind == "api_key_header":
+        assert request.headers["X-Api-Key"] == "e2e-key"
+    else:
+        assert (
+            request.headers["Authorization"]
+            == {
+                "http_basic": "Basic " + base64.b64encode(b"e2e-user:e2e-pass").decode(),
+                "bearer_token": "Bearer e2e-token",
+                "oauth2": "Bearer refresh_token",
+                "client_credentials": "Bearer client_credentials",
+            }[kind]
+        )
+
+
+@pytest.mark.parametrize("template_id", ["shareone-api", "zentao-api"])
+async def test_builtin_address_edit_and_rotation(env, service_requests, template_id):
+    service = env["service"]
+    seed_templates(service)
+    template = await service.template_detail(template_id, "zh")
+    template["fields"][0]["key"] = "site"
+    await service.patch_template(
+        template_id,
+        TemplatePatchBody(revision=template["revision"], fields=template["fields"]),
+        "admin",
+    )
+    base = "https://orders.example.com/site"
+    values = {"site": base, **KIND_FIELD_VALUES[template["kind"]]}
+    result = await service.create_user_credential(
+        env["user_id"],
+        "alice",
+        CredentialCreateBody(template_id=template_id, display_name="Site", field_values=values),
+    )
+    row = env["creds"].get(result["credential_id"])
+    binding = _bind(env, row)
+    updated = {**values, "site": base + "2"}
+    status, _ = await env["broker"].execute_test(
+        credential=row, username="alice", field_values=updated
+    )
+    assert status == 200
+    assert str(service_requests[-1].url) == updated["site"] + template["test_operation"]["path"]
+    service.rotate_credential(env["user_id"], "alice", row.credential_id, updated, None)
+    assert env["bindings"].get(binding.binding_id).status == "needs_review"
+    _bind(env, env["creds"].get(row.credential_id))
+    path = "/api/v1/me" if template_id == "shareone-api" else "/api.php/v2/projects"
+    assert "ok" in await _call(env, path=path)
+    request = service_requests[-1]
+    assert str(request.url) == updated["site"] + path
+    if template_id == "shareone-api":
+        assert request.headers["X-API-Key"] == "e2e-key"
+    else:
+        login = service_requests[-2]
+        assert str(login.url) == updated["site"] + "/api.php/v2/users/login"
+        assert json.loads(login.content) == {"account": "e2e-user", "password": "e2e-pass"}
+        assert request.headers["Token"] == "zen-token"
 
 
 # -------------------------------------------------------------- cron consumer
