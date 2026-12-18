@@ -92,6 +92,8 @@ def cny_to_micro(value: Decimal | str | int | float) -> int:
 
 
 def format_cny(micro: int) -> str:
+    if micro % 10_000:
+        return format_precise_cny(micro)
     sign = "-" if micro < 0 else ""
     whole = abs(int(micro))
     return f"{sign}{whole // 1_000_000}.{whole % 1_000_000 // 10_000:02d}"
@@ -433,6 +435,7 @@ def fefo_debit(
     bucket: str | None = None,
     cost_micro_cny: int | None = None,
     recharge_order_id: int | None = None,
+    refund_id: int | None = None,
 ) -> int:
     """Debit ``amount`` micro-CNY. Non-paid buckets go first, then FEFO. Returns the amount taken."""
     if amount <= 0:
@@ -523,6 +526,8 @@ def fefo_debit(
             bucket=str(row["bucket"]) if row["bucket"] is not None else None,
             cost_micro_cny=cost_micro_cny if index == len(parts) - 1 else None,
             hold_id=hold_id,
+            recharge_order_id=recharge_order_id,
+            refund_id=refund_id,
         )
     if not parts and (overflow or kind == "adjust"):
         _insert_ledger(
@@ -1598,32 +1603,47 @@ def ledger_page(
     start: int | None = None,
     end: int | None = None,
 ) -> dict[str, Any]:
-    where = "user_id = ?"
+    # Older refunds only recorded their id in meta_json. Keep the accounting
+    # kind unchanged and classify each movement by its own payout method.
+    legacy_id = (
+        "CAST(l.meta_json::json->>'refund_id' AS BIGINT)"
+        if db.dialect == "postgresql"
+        else "json_extract(l.meta_json, '$.refund_id')"
+    )
+    source = f"""credit_ledger l LEFT JOIN credit_refunds r
+        ON r.id = CASE WHEN l.kind='refund' THEN COALESCE(l.refund_id, {legacy_id}) END
+        AND r.user_id=l.user_id"""
+    display_kind = "CASE WHEN r.payout_method='reversal' THEN 'reversal' ELSE l.kind END"
+    where = "l.user_id = ?"
     params: list[Any] = [user_id]
     if start is not None:
-        where += " AND created_at >= ?"
+        where += " AND l.created_at >= ?"
         params.append(start)
     if end is not None:
-        where += " AND created_at < ?"
+        where += " AND l.created_at < ?"
         params.append(end)
-    if kind != "all":
-        where += " AND kind = ?"
+    if kind in {"refund", "reversal"}:
+        where += f" AND l.kind='refund' AND {display_kind} = ?"
+        params.append(kind)
+    elif kind != "all":
+        where += " AND l.kind = ?"
         params.append(kind)
     if bucket:
-        where += " AND bucket = ?"
+        where += " AND l.bucket = ?"
         params.append(bucket)
     offset = (page - 1) * page_size
     with db.connect() as conn:
+        count_source = source
         total = int(
             conn.execute(
-                f"SELECT COUNT(*) AS n FROM credit_ledger WHERE {where}", params
+                f"SELECT COUNT(*) AS n FROM {count_source} WHERE {where}", params
             ).fetchone()["n"]
         )
         rows = conn.execute(
             f"""
-            SELECT * FROM credit_ledger
+            SELECT l.*, {display_kind} AS display_kind FROM {source}
             WHERE {where}
-            ORDER BY created_at DESC, id DESC
+            ORDER BY l.created_at DESC, l.id DESC
             LIMIT ? OFFSET ?
             """,
             (*params, page_size, offset),
@@ -1635,7 +1655,7 @@ def ledger_page(
         "items": [
             {
                 "id": int(row["id"]),
-                "kind": str(row["kind"]),
+                "kind": str(row["display_kind"]),
                 "bucket": row["bucket"],
                 "delta_micro_cny": int(row["delta_micro_cny"]),
                 "delta_cny": format_cny(int(row["delta_micro_cny"])),

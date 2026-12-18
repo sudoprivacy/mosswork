@@ -10,6 +10,7 @@ import { formatServerDateTime } from "../../utils/formatMessageTime";
 import { request } from "../../api/request";
 import { apiErrorMessage } from "../../utils/apiError";
 import { message } from "../../utils/antdMessage";
+import { formatMicroCny } from "../../utils/formatMicroCny";
 
 type Summary = {
   billing_enabled?: boolean;
@@ -262,13 +263,13 @@ export default function WalletPage() {
             <div>
               {t("billingOps.reserved")}
               <strong>
-                ¥{((summary?.reserved_micro_cny ?? 0) / 1_000_000).toFixed(2)}
+                {formatMicroCny(summary?.reserved_micro_cny ?? 0)}
               </strong>
             </div>
             <div>
               {t("billingOps.debt")}
               <strong>
-                ¥{((summary?.debt_micro_cny ?? 0) / 1_000_000).toFixed(2)}
+                {formatMicroCny(summary?.debt_micro_cny ?? 0)}
               </strong>
             </div>
           </div>
@@ -457,14 +458,14 @@ export default function WalletPage() {
                   </Form>
                   {monthly && (
                     <div style={{ marginTop: 12 }}>
-                      {monthly.month} · {t("billingOps.opening")} ¥
-                      {(monthly.opening_micro_cny / 1e6).toFixed(2)} ·{" "}
-                      {t("billingOps.closing")} ¥
-                      {(monthly.closing_micro_cny / 1e6).toFixed(2)}
+                      {monthly.month} · {t("billingOps.opening")} {" "}
+                      {formatMicroCny(monthly.opening_micro_cny)} ·{" "}
+                      {t("billingOps.closing")} {" "}
+                      {formatMicroCny(monthly.closing_micro_cny)}
                       {Object.entries(monthly.models || {}).map(
                         ([model, amount]) => (
                           <div key={model}>
-                            {model} · ¥{(amount / 1e6).toFixed(6)}
+                            {model} · {formatMicroCny(amount)}
                           </div>
                         ),
                       )}
@@ -605,7 +606,7 @@ export default function WalletPage() {
                     n.kind === "debt" ? "billingOps.debt" : "opsUI." + n.kind,
                     { defaultValue: n.kind },
                   )}{" "}
-                  ¥{(n.amount_micro_cny / 1e6).toFixed(2)}
+                  {formatMicroCny(n.amount_micro_cny)}
                 </p>
               ))}
             </>

@@ -18,10 +18,11 @@ import { message } from "../../../utils/antdMessage";
 import { apiErrorMessage } from "../../../utils/apiError";
 import { useServerTimezone } from "../../../hooks/useServerTimezone";
 import { formatServerDateTime } from "../../../utils/formatMessageTime";
+import { formatMicroCny } from "../../../utils/formatMicroCny";
 
 type Row = Record<string, unknown>;
 export const yuan = (v: unknown) =>
-  v == null ? "—" : "¥" + (Number(v) / 1e6).toFixed(2);
+  formatMicroCny(v == null ? null : Number(v));
 
 export function Action({
   path,

@@ -6,16 +6,19 @@ import base64
 import json
 from typing import Any, Literal
 
-from octop.infra.credits.billing import for_update, lock_account
+from octop.infra.credits.billing import for_update, format_cny, lock_account
 from octop.infra.credits.recharge import shanghai_month_bounds
 from octop.infra.db.pool import DatabasePool
 from octop.infra.db.repos._base import now_ts
 from octop.infra.errors import ErrorCode, MossworkError
 
 
-def _conflict(reason: str) -> MossworkError:
+def _conflict(reason: str, **details: object) -> MossworkError:
     return MossworkError(
-        ErrorCode.RECHARGE_STATE_INVALID, reason, status=409, details={"reason": reason}
+        ErrorCode.RECHARGE_STATE_INVALID,
+        reason,
+        status=409,
+        details={"reason": reason, "billing_issue": reason, **details},
     )
 
 
@@ -219,10 +222,25 @@ def register_invoice(
         lock_account(conn, user_id, now_ts(), db.dialect)
         order = conn.execute(
             "SELECT * FROM recharge_orders WHERE user_id=? AND order_no=?" + for_update(db.dialect),
-            (user_id, order_no),
+            (user_id, order_no.strip().upper()),
         ).fetchone()
-        if order is None or order["status"] not in {"credited", "partially_refunded", "refunding"}:
-            raise _conflict("credited_order_required")
+        if order is None:
+            raise _conflict("invoice_order_missing")
+        if order["status"] == "refunded":
+            reversal = conn.execute(
+                """SELECT 1 FROM credit_refunds WHERE order_id=? AND payout_method='reversal'
+                   AND status IN ('approved','paid') LIMIT 1""",
+                (order["id"],),
+            ).fetchone()
+            raise _conflict("invoice_order_reversed" if reversal else "invoice_order_refunded")
+        if order["status"] not in {"credited", "partially_refunded", "refunding"}:
+            raise _conflict(
+                {
+                    "closed": "invoice_order_closed",
+                    "voided": "invoice_order_voided",
+                    "pending": "invoice_order_pending",
+                }.get(order["status"], "credited_order_required")
+            )
         if order["channel"] == "card":
             raise _conflict("invoice_at_card_sale_only")
         orders = conn.execute(
@@ -246,8 +264,13 @@ def register_invoice(
                 (order["id"], start, end),
             ).fetchone()
             cap = int(row["earned"]) // 1_000_000
-        if amount > cap - sum(int(row["total"]) for row in orders if row["month"] == month):
-            raise _conflict("invoice_amount_exceeded")
+        available = max(0, cap - sum(int(row["total"]) for row in orders if row["month"] == month))
+        if amount > available:
+            if mode == "B" and cap == 0:
+                raise _conflict("invoice_no_consumption")
+            if not available:
+                raise _conflict("invoice_quota_used" if orders else "invoice_no_balance")
+            raise _conflict("invoice_amount_exceeded", available_cny=format_cny(available))
         row = conn.execute(
             """INSERT INTO credit_invoice_requests
                 (order_id,user_id,mode,month,title,tax_id,amount_micro_cny,status,created_at)
@@ -497,7 +520,10 @@ def record_collection(
                 pending -= applied
         if amount <= 0 or pending:
             raise MossworkError(
-                ErrorCode.CARD_STATE_INVALID, "invalid outstanding amount", status=409
+                ErrorCode.CARD_STATE_INVALID,
+                "invalid outstanding amount",
+                status=409,
+                details={"billing_issue": "collection_amount_invalid"},
             )
         due = (
             sum(
@@ -524,8 +550,10 @@ def register_red_invoice(
         row = conn.execute(
             "SELECT * FROM credit_refunds WHERE id=?" + for_update(db.dialect), (refund_id,)
         ).fetchone()
-        if not row or not row["invoice_reversal"] or row["status"] not in ("approved", "paid"):
+        if not row or row["status"] not in ("approved", "paid"):
             raise _conflict("refund_not_approved")
+        if not row["invoice_reversal"]:
+            raise _conflict("red_invoice_not_required")
         old = conn.execute(
             "SELECT payload FROM audit_log WHERE target=? AND action='credits.refund.red_invoice'",
             (row["refund_no"],),

@@ -20,8 +20,10 @@ from octop.api.deps import is_jwt_exempt_path
 from octop.api.routers.auth_phone import _login_hits, _prune_hits
 from octop.api.routers.event_credits import AdjustBody
 from octop.infra.credits.billing import (
+    fefo_debit,
     for_update,
     grant_credit,
+    ledger_page,
     lookup_pricing,
     manual_adjust,
     upsert_pricing,
@@ -129,6 +131,89 @@ def test_schema_reaches_052_and_keeps_grant_rows(tmp_path: Path) -> None:
     assert version == 52
     assert fk == []
     assert bucket == "promo"
+
+
+def test_ledger_preserves_micro_precision_and_splits_refund_reversal(
+    tmp_path: Path,
+) -> None:
+    pool, admin = _db(tmp_path)
+    user = _user(pool, "ledger-user")
+    reviewer = _user(pool, "ledger-reviewer")
+    _enable(pool, user)
+    with pool.transaction() as conn:
+        grant_credit(
+            conn,
+            user_id=user,
+            amount=1_000_000,
+            expires_at=2_200_000_000,
+            source="topup",
+            kind="topup",
+            now=1,
+            bucket="paid",
+            dialect=pool.dialect,
+        )
+    RechargeService(pool).create_offline(
+        user_id=user,
+        principal_micro=100_000,
+        paid_micro=100_000,
+        method="bank_transfer",
+        payment_ref="ledger-ref",
+        payer_name="Ledger User",
+        proof_file_ids=["proof"],
+        idempotency_key="ledger-order",
+        actor_id=admin,
+        now=1,
+    )
+    service = RechargeService(pool)
+    order = service.list_orders(query="ledger-ref")[0]
+    service.confirm_paid(order["id"], actor_id=reviewer, now=2)
+    refund = service.request_refund(
+        order["id"],
+        amount_micro=10_000,
+        reason="ledger refund",
+        actor_id=admin,
+        idempotency_key="ledger-refund",
+        now=3,
+    )
+    service.approve_refund(refund["id"], actor_id=reviewer, now=4)
+    with pool.transaction() as conn:
+        fefo_debit(
+            conn,
+            user_id=user,
+            amount=1,
+            kind="consume",
+            now=5,
+            model_ref="demo/m",
+            dialect=pool.dialect,
+        )
+        conn.execute(
+            "INSERT INTO credit_refunds(order_id,user_id,amount_micro_cny,payout_method,status,"
+            "reason,refund_no,idempotency_key,requested_by,created_at) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?)",
+            (
+                order["id"],
+                user,
+                10_000,
+                "reversal",
+                "approved",
+                "reversal",
+                "RF-REVERSAL",
+                "ledger-reversal",
+                admin,
+                6,
+            ),
+        )
+        conn.execute(
+            "INSERT INTO credit_ledger(user_id,kind,delta_micro_cny,balance_after_micro_cny,"
+            "meta_json,created_at,refund_id) VALUES(?,?,?,?,?,?,?)",
+            (user, "refund", -10_000, 0, "{}", 7, 2),
+        )
+    page = ledger_page(pool, user_id=user, page=1, page_size=20, kind="all")
+    kinds = [item["kind"] for item in page["items"]]
+    assert "refund" in kinds and "reversal" in kinds and "refund" != "reversal"
+    consume = next(item for item in page["items"] if item["kind"] == "consume")
+    assert consume["delta_cny"] == "-0.000001"
+    assert all("退款或冲红" not in item["kind"] for item in page["items"])
 
 
 def test_hold_stops_when_balance_cannot_cover_another_reservation(tmp_path: Path) -> None:

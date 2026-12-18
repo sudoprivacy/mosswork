@@ -139,10 +139,11 @@ export default function RechargePanel({
       });
       setShowQr(true);
     } catch (exc) {
-      const code = parseApiError(exc)?.code;
+      const error = parseApiError(exc);
+      const code = error?.code;
       message.error(
         code === "RECHARGE_LIMIT_EXCEEDED" || code === "CREDIT_ACCOUNT_FROZEN"
-          ? t("apiErrors." + code)
+          ? error?.message || t("apiErrors." + code)
           : t("walletPayment.failed"),
       );
       return;

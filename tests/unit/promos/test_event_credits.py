@@ -107,6 +107,8 @@ def test_schema_defaults_and_user_delete_is_restricted(tmp_path: Path) -> None:
     assert claimed["auto_redeemed"] is True
     assert claimed["status"] == "redeemed"
     assert format_cny(1_000_000_000) == "1000.00"
+    assert format_cny(1) == "0.000001"
+    assert format_cny(-1) == "-0.000001"
     with pytest.raises(RetainedResourceError):
         UserRepo(pool).delete(int(claimed["user_id"]))
     del batch

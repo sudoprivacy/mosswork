@@ -469,6 +469,10 @@ class MossworkError(Exception):
     def localized_message(self, locale: str | Locale, **kwargs: object) -> str:
         loc = normalize_locale(str(locale))
         merged: dict[str, object] = {**self.details, **kwargs}
+        billing_issue = merged.get("billing_issue")
+        if isinstance(billing_issue, str) and billing_issue:
+            with contextlib.suppress(KeyError):
+                return i18n_error_message(f"{self.code.value}__{billing_issue}", loc, **merged)
         issue = merged.get("issue")
         if isinstance(issue, str) and issue:
             # Structured sub-reason key, e.g. errors.CREDENTIAL_TEMPLATE_INVALID__base_url_https,

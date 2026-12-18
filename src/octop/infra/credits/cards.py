@@ -154,7 +154,10 @@ class CardService:
         ts = now if now is not None else now_ts()
         if not (brand_code.isdigit() and len(brand_code) == 4):
             raise MossworkError(
-                ErrorCode.CARD_STATE_INVALID, "brand code must be 4 digits", status=400
+                ErrorCode.CARD_STATE_INVALID,
+                "brand code must be 4 digits",
+                status=400,
+                details={"billing_issue": "brand_code"},
             )
         with self._db.transaction() as conn:
             minimum = card_window_min_days(conn)
@@ -163,7 +166,7 @@ class CardService:
                     ErrorCode.CARD_STATE_INVALID,
                     "redeem window must be at least 3 years",
                     status=400,
-                    details={"min_days": minimum},
+                    details={"min_days": minimum, "billing_issue": "redeem_window"},
                 )
             if sales_channel not in {"direct", "partner", "gift"}:
                 raise MossworkError(
@@ -184,6 +187,7 @@ class CardService:
                         ErrorCode.CARD_STATE_INVALID,
                         "partner discount does not match sale price",
                         status=422,
+                        details={"billing_issue": "partner_discount"},
                     )
             batch_no = f"CB{order_no(ts)[2:]}"
             payment = "not_applicable" if sales_channel == "gift" else "unpaid"
@@ -355,6 +359,7 @@ class CardService:
                     ErrorCode.FORBIDDEN,
                     "card export and activation require separate operators",
                     status=403,
+                    details={"billing_issue": "card_separate_operator"},
                 )
             if (
                 str(batch["sales_channel"]) == "direct"
@@ -362,7 +367,10 @@ class CardService:
                 and amount_received_micro <= 0
             ):
                 raise MossworkError(
-                    ErrorCode.CARD_STATE_INVALID, "direct sale requires receipt", status=409
+                    ErrorCode.CARD_STATE_INVALID,
+                    "direct sale requires receipt",
+                    status=409,
+                    details={"billing_issue": "receipt_required"},
                 )
             rows = conn.execute(
                 """
@@ -374,7 +382,10 @@ class CardService:
             ).fetchall()
             if not rows:
                 raise MossworkError(
-                    ErrorCode.CARD_STATE_INVALID, "no inactive cards in range", status=409
+                    ErrorCode.CARD_STATE_INVALID,
+                    "no inactive cards in range",
+                    status=409,
+                    details={"billing_issue": "no_inactive_cards"},
                 )
             stock_id = int(
                 conn.execute(
@@ -582,7 +593,10 @@ class CardService:
         ts = now if now is not None else now_ts()
         if not identity_verified or not payee_name.strip():
             raise MossworkError(
-                ErrorCode.CARD_STATE_INVALID, "identity verification required", status=400
+                ErrorCode.CARD_STATE_INVALID,
+                "identity verification required",
+                status=400,
+                details={"billing_issue": "verify_identity"},
             )
         if payout_method not in {"original", "offline", "cash"}:
             raise MossworkError(
@@ -603,7 +617,10 @@ class CardService:
             order_id = card["recharge_order_id"]
             if amount > 100_000_000 and payout_method == "cash":
                 raise MossworkError(
-                    ErrorCode.CARD_STATE_INVALID, "cash return is limited to 100 CNY", status=400
+                    ErrorCode.CARD_STATE_INVALID,
+                    "cash return is limited to 100 CNY",
+                    status=400,
+                    details={"billing_issue": "cash_return_limit"},
                 )
             account_name = ""
             if status == "frozen" and order_id is not None:
@@ -611,6 +628,7 @@ class CardService:
                     ErrorCode.CARD_STATE_INVALID,
                     "verify the holder before returning a lost card",
                     status=409,
+                    details={"billing_issue": "lost_card"},
                 )
             if status in {"draft", "inactive", "active", "expired", "frozen"}:
                 conn.execute(
@@ -627,6 +645,7 @@ class CardService:
                         ErrorCode.CARD_STATE_INVALID,
                         "redeemed principal must return to the same account name",
                         status=400,
+                        details={"billing_issue": "payee_mismatch"},
                     )
                 outcome = "refund_requested"
             else:

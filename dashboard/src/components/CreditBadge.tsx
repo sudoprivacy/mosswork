@@ -1,7 +1,7 @@
 import { Link } from "react-router-dom";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Alert, Button, Drawer, Input, Modal, Table, Tag } from "antd";
+import { Alert, Button, Drawer, Input, Modal } from "antd";
 import { useLocation } from "react-router-dom";
 import { useCurrentUser } from "../hooks/useCurrentUser";
 import { isExternalEventUser } from "../utils/permissions";
@@ -40,30 +40,7 @@ type Summary = {
   active_grants: Grant[];
 };
 
-type LedgerItem = {
-  id: number;
-  kind: string;
-  delta_cny: string;
-  created_at: number;
-  model_ref?: string | null;
-};
-
-type Ledger = {
-  items: LedgerItem[];
-  total: number;
-  page: number;
-  page_size: number;
-};
-
 const WEEK_SECONDS = 7 * 24 * 60 * 60;
-
-function kindColor(kind: string): string {
-  if (kind === "redeem") return "success";
-  if (kind === "consume") return "processing";
-  if (kind === "adjust") return "warning";
-  if (kind === "expire") return "error";
-  return "default";
-}
 
 export default function CreditBadge() {
   const user = useCurrentUser();
@@ -79,9 +56,6 @@ function WalletBadge({ userId }: { userId: number }) {
   const handoffCode: unknown = location.state?.voucherCode;
   const [summary, setSummary] = useState<Summary | null>(null);
   const [open, setOpen] = useState(false);
-  const [ledger, setLedger] = useState<LedgerItem[]>([]);
-  const [total, setTotal] = useState(0);
-  const [page, setPage] = useState(1);
   const [code, setCode] = useState("");
   const [redeeming, setRedeeming] = useState(false);
   const [pending, setPending] = useState<
@@ -99,16 +73,7 @@ function WalletBadge({ userId }: { userId: number }) {
         if (revision === sequence.current) setSummary(data);
       })
       .catch(() => {});
-    if (open) {
-      void request<Ledger>(`/credits/ledger?page=${page}&page_size=20`)
-        .then((data) => {
-          if (revision !== sequence.current) return;
-          setLedger(data.items);
-          setTotal(data.total);
-        })
-        .catch(() => {});
-    }
-  }, [open, page]);
+  }, []);
 
   useEffect(() => {
     refresh();
@@ -159,7 +124,6 @@ function WalletBadge({ userId }: { userId: number }) {
       });
       setCode("");
       setPending(null);
-      setPage(1);
       message.success(t("credits.redeemOk"));
       refresh();
     } catch (exc) {
@@ -206,13 +170,6 @@ function WalletBadge({ userId }: { userId: number }) {
       grant.expires_at > 0 &&
       grant.expires_at - Math.floor(Date.now() / 1000) < WEEK_SECONDS,
   );
-  const kindLabel = (kind: string) => {
-    if (kind === "redeem") return t("credits.kindRedeem");
-    if (kind === "consume") return t("credits.kindConsume");
-    if (kind === "adjust") return t("credits.kindAdjust");
-    if (kind === "expire") return t("credits.kindExpire");
-    return t("walletUi.kind." + kind, { defaultValue: kind });
-  };
 
   return (
     <div className={styles.wrap}>
@@ -228,7 +185,7 @@ function WalletBadge({ userId }: { userId: number }) {
         aria-label={t("credits.badgeLabel", { amount: summary.available_cny })}
         onClick={() => {
           setOpen(true);
-          setPage(1);
+          refresh();
         }}
       >
         <Wallet size={15} />
@@ -276,7 +233,9 @@ function WalletBadge({ userId }: { userId: number }) {
             <span className={styles.balanceUnit}>¥</span>
             {summary.available_cny}
           </p>
-          <Link to="/wallet">{t("credits.openWallet", "钱包")}</Link>
+          <Link to="/wallet" onClick={() => setOpen(false)}>
+            {t("credits.openWallet", "钱包")}
+          </Link>
           {summary.available_micro_cny <= 0 ? (
             <Alert
               type="warning"
@@ -312,43 +271,6 @@ function WalletBadge({ userId }: { userId: number }) {
               {t("credits.redeem")}
             </Button>
           </form>
-          <Table
-            size="small"
-            rowKey="id"
-            dataSource={ledger}
-            pagination={{
-              current: page,
-              pageSize: 20,
-              total,
-              showSizeChanger: false,
-              onChange: setPage,
-            }}
-            locale={{ emptyText: t("credits.emptyLedger") }}
-            columns={[
-              {
-                title: t("promos.colKind"),
-                dataIndex: "kind",
-                render: (kind: string) => (
-                  <Tag color={kindColor(kind)}>{kindLabel(kind)}</Tag>
-                ),
-              },
-              {
-                title: t("promos.colDelta"),
-                dataIndex: "delta_cny",
-                render: (value: string) => (
-                  <span className={styles.ledgerAmount}>
-                    {value.startsWith("-") ? value : `+${value}`}
-                  </span>
-                ),
-              },
-              {
-                title: t("promos.colTime"),
-                dataIndex: "created_at",
-                render: (value: number) =>
-                  formatServerDateTime(value, timeZone),
-              },
-            ]}
-          />
         </div>
       </Drawer>
     </div>
