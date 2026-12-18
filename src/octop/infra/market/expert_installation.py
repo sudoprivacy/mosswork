@@ -15,12 +15,12 @@ from octop.infra.agents.manager import AgentCreateSpec
 from octop.infra.db.services import SharedServices
 from octop.infra.errors import ErrorCode, MossworkError
 from octop.infra.history.trajectory.settings import apply_enable_trajectory
+from octop.infra.market.object_store import read_market_object
 from octop.infra.market.packages import MAX_BYTES, MAX_FILES, Package, invalid, parse_package
 from octop.infra.market.skill_titles import market_skill_title
 from octop.infra.users.expert_access import ExpertAccess
 from octop.infra.users.identity import User
 from octop.infra.utils.asyncio import offload
-from octop.infra.utils.immutable_files import read_object
 from octop.infra.utils.locale import Locale
 
 
@@ -63,7 +63,7 @@ class LocalExpertMarket:
 
     def _package(self, row: dict[str, Any]) -> Package:
         try:
-            payload = read_object(self.objects, row["object_sha256"], limit=MAX_BYTES)
+            payload = read_market_object(self.objects, row["object_sha256"], limit=MAX_BYTES)
         except (OSError, ValueError) as exc:
             raise MossworkError.localized(ErrorCode.MARKET_CONTENT_CORRUPT) from exc
         return parse_package(payload)

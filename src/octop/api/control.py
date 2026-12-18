@@ -43,6 +43,8 @@ from octop.infra.execution.control_tasks import (
 from octop.infra.execution.node_channel import authenticate_node
 from octop.infra.execution.runtime_grants import issue_runtime_grant
 from octop.infra.execution.service import ExecutionConflict
+from octop.infra.market.packages import MAX_BYTES
+from octop.infra.utils.immutable_files import read_object
 
 
 class TaskSubmission(BaseModel):
@@ -134,6 +136,12 @@ class WorkerRequest(BaseModel):
     final_frames: list[dict[str, Any]] = Field(default_factory=list)
 
 
+class MarketObjectRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    node: str = Field(min_length=1, max_length=128)
+    digest: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
 @cache
 def shared_catalogs() -> list[tuple[str, APIRouter, list[tuple[re.Pattern[str], set[str]]]]]:
     from octop.api.routers import (
@@ -195,13 +203,24 @@ def shared_catalogs() -> list[tuple[str, APIRouter, list[tuple[re.Pattern[str], 
             settings.router,
             {"get_upload_settings", "get_captcha_settings", "put_captcha_settings"},
         ),
-        ("/api", resource_market.router, {"resources", "detail", "listing", "recommend"}),
+        (
+            "/api",
+            resource_market.router,
+            {route.name for route in resource_market.router.routes if isinstance(route, APIRoute)},
+        ),
         ("/api", skill_packages.router, {"list_skill_packages"}),
-        ("/api", skill_market.router, {"catalog"}),
+        ("/api", skill_market.router, {"catalog", "detail", "icon"}),
         (
             "/api",
             experts.router,
-            {"list_experts", "list_expert_hub", "get_expert_hub_item", "local_expert_catalog"},
+            {
+                "list_experts",
+                "list_expert_hub",
+                "get_expert_hub_item",
+                "local_expert_catalog",
+                "local_expert_icon",
+                "local_expert_detail",
+            },
         ),
     ]
     result = []
@@ -299,6 +318,33 @@ def build_control_app(server: Any) -> FastAPI:
         )
         response.headers["Cache-Control"] = "no-store"
         return RuntimeGrantResponse(**grant)
+
+    @app.post("/_cluster/market/object", response_class=Response, include_in_schema=False)
+    async def market_object(
+        body: MarketObjectRequest, authorization: str = Header(default="")
+    ) -> Response:
+        registry = os.environ.get("MOSSWORK_NODE_REGISTRY_FILE")
+        if not registry or not await management_read(
+            server, authenticate_node, body.node, authorization, Path(registry)
+        ):
+            raise HTTPException(403)
+        if body.node not in await management_read(server, server.services.execution_repo.topology):
+            raise HTTPException(403)
+        try:
+            payload = await management_read(
+                server,
+                read_object,
+                server.services.paths.root / "resource-market" / "objects",
+                body.digest,
+                limit=MAX_BYTES,
+            )
+        except (OSError, ValueError) as exc:
+            raise HTTPException(404) from exc
+        return Response(
+            payload,
+            media_type="application/octet-stream",
+            headers={"X-Mosswork-Object-SHA256": body.digest},
+        )
 
     @app.post(
         "/api/executions/{run_id}/approval",

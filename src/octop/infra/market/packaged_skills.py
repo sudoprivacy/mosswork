@@ -18,6 +18,8 @@ def seed_packaged_skills(services: SharedServices, root: Path | None = None) -> 
     seeded = 0
     objects = services.paths.root / "resource-market" / "objects"
     for archive in sorted((root or PACKAGES).glob("*.zip")):
+        if archive.name.startswith("."):
+            continue
         slug, _, version = archive.stem.rpartition("-")
         resource_id = f"mosswork-skill-{slug}"
         state = services.resource_market_repo.bundled_version_state(slug, version)

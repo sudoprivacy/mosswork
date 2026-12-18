@@ -64,6 +64,9 @@ def initialize(home: Path) -> None:
             )
         run_migrations(db)
         assert isinstance(db, PostgresPool)
+        from octop.infra.market.packaged_skills import seed_startup_market
+
+        seed_startup_market(services)
         initialize_checkpoints(db, config.database.postgresql_conninfo())
         # Never change an existing secret or any provider credentials.
         if services.secret_repo.get("jwt") is None:
@@ -184,6 +187,7 @@ class ControlProcess(ManagementProcess):
 
     async def start(self) -> None:
         from octop.infra.cron.control import ControlScheduler
+        from octop.infra.market.packaged_skills import seed_startup_market
 
         if self._started:
             return
@@ -194,6 +198,7 @@ class ControlProcess(ManagementProcess):
             is None
         ):
             raise ValueError("Control requires initialized instance placements")
+        await self.management_io.run(seed_startup_market, self.services)
         await self.communication.start(background=False)
         self._sweeper = asyncio.create_task(self._expire_leases(), name="control-lease-sweep")
         self._scheduler = asyncio.create_task(

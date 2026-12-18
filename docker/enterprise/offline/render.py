@@ -24,6 +24,14 @@ def health(url):
 
 def proxy(settings, role_root):
     blocks = ["map $http_upgrade $connection_upgrade { default upgrade; '' close; }"]
+    proxy_directives = [
+        "proxy_set_header Host $http_host;",
+        "proxy_http_version 1.1;",
+        "proxy_buffering off;",
+        "proxy_request_buffering off;",
+        "proxy_next_upstream off;",
+        "proxy_read_timeout 3600s;",
+    ]
     for side in ("public", "control"):
         url = urlsplit(settings[side.upper() + "_URL"])
         tls = url.scheme == "https"
@@ -55,29 +63,23 @@ def proxy(settings, role_root):
                 "proxy_set_header X-Forwarded-Proto $scheme;",
                 "proxy_set_header X-Forwarded-For $remote_addr;",
             ]
+            lines += proxy_directives + ["}"]
         else:
-            lines += (
-                ["location / { return 404; }", "location ^~ /_cluster/worker/ {"]
-                + [
-                    f"allow {host};"
-                    for host in sorted({item["ip"] for item in settings["WORKERS"].values()})
-                ]
-                + [
+            allowed_workers = [
+                f"allow {host};"
+                for host in sorted({item["ip"] for item in settings["WORKERS"].values()})
+            ]
+            lines.append("location / { return 404; }")
+            for location in ("^~ /_cluster/worker/", "= /_cluster/market/object"):
+                lines.append(f"location {location} {{")
+                lines += allowed_workers
+                lines += [
                     "deny all;",
                     "client_max_body_size 2m;",
                     f"proxy_pass http://{settings['CONTROL_ENDPOINT']};",
                 ]
-            )
-        lines += [
-            "proxy_set_header Host $http_host;",
-            "proxy_http_version 1.1;",
-            "proxy_buffering off;",
-            "proxy_request_buffering off;",
-            "proxy_next_upstream off;",
-            "proxy_read_timeout 3600s;",
-            "}",
-            "}",
-        ]
+                lines += proxy_directives + ["}"]
+        lines.append("}")
         blocks.extend(lines)
     atomic(role_root / "nginx" / "site.conf", ("\n".join(blocks) + "\n").encode(), 0o644)
 
