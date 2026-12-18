@@ -399,6 +399,14 @@ def test_operator_order_references_and_invoice_response(ops_db: Any) -> None:
     with TestClient(app) as client:
         assert client.get("/api/admin/wallets?q=operator").json()["items"] == []
         assert client.get("/api/admin/wallets?q=pay").json()["items"][0]["user_id"] == payer
+        matches = client.get("/api/admin/wallets", params={"q": order["order_no"]}).json()["items"]
+        assert [row["user_id"] for row in matches] == [payer]
+        detail = client.get(f"/api/admin/wallets/{matches[0]['user_id']}")
+        assert detail.status_code == 200
+        profile = detail.json()
+        assert profile["summary"]["available_micro_cny"] == 12_340_000
+        assert profile["recharge_orders"][0]["order_no"] == order["order_no"]
+        assert any(row["action"] == "credits.recharge.credit" for row in profile["history"])
         blocked = client.post(
             "/api/admin/recharge-orders",
             json={
