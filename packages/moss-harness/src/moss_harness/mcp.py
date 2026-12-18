@@ -6,8 +6,10 @@ import asyncio
 import concurrent.futures
 import inspect
 import logging
+import operator
 import re
 from collections.abc import Callable
+from functools import reduce
 from typing import TYPE_CHECKING, Any
 
 from langchain_mcp_adapters.client import MultiServerMCPClient
@@ -103,6 +105,42 @@ def _strip_nullables_from_json_schema(schema: dict[str, Any]) -> None:
             prop.pop("default", None)
 
 
+def _schema_python_type(spec: Any) -> Any:
+    """Map the JSON Schema types used by MCP tools to Python annotations."""
+    if not isinstance(spec, dict):
+        return Any
+
+    python_type: Any = Any
+    variants = spec.get("anyOf") or spec.get("oneOf")
+    if isinstance(variants, list):
+        types = [_schema_python_type(item) for item in variants if isinstance(item, dict)]
+        types = [item for item in types if item is not type(None)]
+        unique_types = list(dict.fromkeys(types))
+        if len(unique_types) == 1:
+            python_type = unique_types[0]
+        elif unique_types:
+            python_type = reduce(operator.or_, unique_types)
+    else:
+        json_type = spec.get("type")
+        if isinstance(json_type, list):
+            python_type = _schema_python_type({"anyOf": [{"type": item} for item in json_type]})
+        elif not isinstance(json_type, str):
+            python_type = Any
+        else:
+            python_type = {
+                "string": str,
+                "integer": int,
+                "number": float,
+                "boolean": bool,
+                "null": type(None),
+            }.get(json_type, Any)
+            if json_type == "array":
+                python_type = list[_schema_python_type(spec.get("items"))]  # type: ignore[misc]
+            elif json_type == "object":
+                python_type = dict[str, _schema_python_type(spec.get("additionalProperties"))]  # type: ignore[misc]
+    return python_type
+
+
 class _McpArgsBase(BaseModel):
     """MCP arg models strip nullables from the LLM-facing JSON Schema."""
 
@@ -141,15 +179,7 @@ def mcp_args_model(tool_name: str, input_schema: dict[str, Any]) -> type[Any]:
     used_names: set[str] = set()
     for key, spec in props.items():
         spec_dict: dict[str, Any] = spec if isinstance(spec, dict) else {}
-        json_type = spec_dict.get("type")
-        if json_type == "integer":
-            py_type: Any = int
-        elif json_type == "number":
-            py_type = float
-        elif json_type == "boolean":
-            py_type = bool
-        else:
-            py_type = str
+        py_type = _schema_python_type(spec_dict)
         desc = spec_dict.get("description")
         field_name = _pydantic_field_name(str(key), used_names)
         if field_name != key:
@@ -395,6 +425,10 @@ def _postprocess_mcp_tools(
         # One wrap: optional aliases, then drop None before the MCP call.
         _wrap_tool_arguments(tool, aliases=aliases)
         _coerce_tool_args_schema(tool)
+        # MCP argument mistakes and remote execution failures must return to
+        # the model as tool results so it can correct or retry the call.
+        tool.handle_validation_error = str
+        tool.handle_tool_error = True
         sanitized = sanitize_llm_tool_name(name)
         if sanitized == name:
             used_names.add(name)

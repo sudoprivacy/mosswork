@@ -153,7 +153,7 @@ class ReceiptMiddleware(AgentMiddleware[_ReceiptState]):
             tool
             for tool in request.tools
             if (tool.get("name") if isinstance(tool, dict) else getattr(tool, "name", ""))
-            in self.ALLOWED
+            in self.ALLOWED | self.connector_tool_names
         ]
         response = await handler(request.override(tools=tools))
         if any(isinstance(msg, AIMessage) and msg.tool_calls for msg in response.result):
@@ -166,10 +166,18 @@ class ReceiptMiddleware(AgentMiddleware[_ReceiptState]):
         return response
 
     def __init__(
-        self, journal: OperationJournal, saver: Any, authorize: Callable[..., Any]
+        self,
+        journal: OperationJournal,
+        saver: Any,
+        authorize: Callable[..., Any],
+        connector_tool_names: set[str] | None = None,
     ) -> None:
         self.journal, self.saver, self.authorize = journal, saver, authorize
+        self.connector_tool_names = frozenset(connector_tool_names or ())
         self.locks: dict[_ReceiptKey, asyncio.Lock] = {}
+
+    def _allows(self, name: str) -> bool:
+        return name in self.ALLOWED or name in self.connector_tool_names
 
     async def awrap_tool_call(self, request: Any, handler: Any) -> Any:
         call = request.tool_call
@@ -177,7 +185,7 @@ class ReceiptMiddleware(AgentMiddleware[_ReceiptState]):
             call.get("args", {}).get("file_path", "")
         ).startswith("/company-skills/"):
             raise RuntimeError("company_skill_cache_read_only")
-        if call["name"] not in self.ALLOWED:
+        if not self._allows(str(call["name"])):
             raise RuntimeError("company_tool_not_granted")
         call_id = str(call["id"])
         scope = request.state.get("company_receipt_scope")
@@ -186,7 +194,11 @@ class ReceiptMiddleware(AgentMiddleware[_ReceiptState]):
             json.dumps(call, sort_keys=True, ensure_ascii=False).encode()
         ).hexdigest()
         async with self.locks.setdefault(key, asyncio.Lock()):
-            await self.authorize(call["name"])
+            await self.authorize(
+                "company_connector_call"
+                if str(call["name"]) in self.connector_tool_names
+                else call["name"]
+            )
             old = await offload(self.journal.get, key)
             if old:
                 if old["request_hash"] != digest:

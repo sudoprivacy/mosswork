@@ -2412,6 +2412,8 @@ class AgentManager:
                 description=tool.description,
                 args_schema=tool.args_schema,
                 coroutine=invoke,
+                handle_validation_error=str,
+                handle_tool_error=True,
             )
 
         return [proxy(tool) for tool in tools]

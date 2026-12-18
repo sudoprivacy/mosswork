@@ -54,12 +54,18 @@ async def load_custom_tools(
         schema = tool.args_schema
         if isinstance(schema, type) and hasattr(schema, "model_json_schema"):
             schema = schema.model_json_schema()
+
+        def validation_error(exc: Exception) -> str:
+            return str(redact(str(exc)))
+
         return StructuredTool.from_function(
             name=redact(tool.name),
             description=redact(tool.description),
             coroutine=invoke,
             args_schema=redact(schema),
             metadata={"custom_mcp_server": name},
+            handle_validation_error=validation_error,
+            handle_tool_error=True,
         )
 
     return [filtered(tool) for tool in tools]
