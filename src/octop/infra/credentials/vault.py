@@ -39,6 +39,7 @@ class CredentialVault(Protocol):
         *,
         advance: CredentialTemplateRow | None = None,
         manual: bool = False,
+        invalidate: bool = False,
     ) -> str: ...
 
     def resolve_for_broker(
@@ -88,6 +89,7 @@ class LocalEncryptedAdapter:
         *,
         advance: CredentialTemplateRow | None = None,
         manual: bool = False,
+        invalidate: bool = False,
     ) -> str:
         credential_version_id = new_ulid()
         try:
@@ -113,6 +115,11 @@ class LocalEncryptedAdapter:
                     )
                     if changed.rowcount != 1:
                         raise TemplateChanged
+                    if invalidate:
+                        conn.execute(
+                            "UPDATE credential_bindings SET status='needs_review', updated_at=? WHERE credential_id=? AND status='active'",
+                            (now, credential_db_id),
+                        )
                 conn.execute(
                     "INSERT INTO credential_versions"
                     " (credential_version_id, credential_id, version, secret_blob,"

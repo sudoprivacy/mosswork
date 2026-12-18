@@ -23,6 +23,9 @@ class SkillRequest(BaseModel):
     path: str = Field(min_length=1, max_length=4096)
     query: dict[str, str] | None = None
     body: dict[str, Any] | None = None
+    public: bool = False
+    transfer: dict[str, Any] | None = None
+    idempotency_key: str | None = None
 
 
 async def task_grants(
@@ -63,6 +66,10 @@ async def call_task_service(
         path=body.path,
         query=body.query,
         body=body.body,
+        transfer=body.transfer,
+        public=body.public,
+        idempotency_key=body.idempotency_key,
+        task_id=task_id,
     )
     return reply
 

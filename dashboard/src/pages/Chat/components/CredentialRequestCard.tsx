@@ -43,6 +43,9 @@ export default function CredentialRequestCard({
       active = false;
     };
   }, [id]);
+  const selected=data && Object.values(data.options).flat().find(x=>x.credential_id===choice);
+  const address=data?.template.fields.find(f=>f.input_type==="url");
+  const defaults: Record<string,string>=address?.default_value ? {base_url:address.default_value} : {};
   async function submit() {
     if (busy || !data) return;
     setBusy(true);
@@ -55,8 +58,8 @@ export default function CredentialRequestCard({
               await credentialApi.submitDialog(id, {
                 save,
                 ...(choice
-                  ? { credential_id: choice }
-                  : { field_values: values }),
+                  ? { credential_id: choice, credential_version:selected?.current_version }
+                  : { field_values: {...defaults,...values} }),
               })
             ).status;
       if (status !== "submitted") throw new Error();
@@ -83,7 +86,7 @@ export default function CredentialRequestCard({
       {data && (
         <p>
           {data.skill} · {data.template.name} ·{" "}
-          {data.template.target_policy.base_url}
+          {selected?.base_url ?? values.base_url ?? address?.default_value ?? data.template.target_policy.base_url}
         </p>
       )}
       {pending && data && (
@@ -127,10 +130,10 @@ export default function CredentialRequestCard({
                     field.auth_role ||
                     field.input_type === "password"
                       ? "password"
-                      : "text"
+                      : field.input_type
                   }
                   autoComplete="off"
-                  value={values[field.key] ?? ""}
+                  value={values[field.key] ?? field.default_value ?? ""}
                   onChange={(e) =>
                     setValues({ ...values, [field.key]: e.target.value })
                   }

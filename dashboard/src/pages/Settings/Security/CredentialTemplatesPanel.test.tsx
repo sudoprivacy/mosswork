@@ -62,9 +62,7 @@ it("requires a nonblank template ID and submits the trimmed ID", async () => {
   fireEvent.change(drawer.getByLabelText("credentials.templateName"), {
     target: { value: "Orders" },
   });
-  fireEvent.change(drawer.getByLabelText("credentials.baseUrl"), {
-    target: { value: "https://orders.example.com" },
-  });
+  expect(drawer.queryByLabelText("credentials.baseUrl")).toBeNull();
   fireEvent.click(save);
   await waitFor(() => expect(id).toHaveAttribute("aria-invalid", "true"));
   expect(createTemplate).not.toHaveBeenCalled();
@@ -137,7 +135,7 @@ it("shows the configured API key header and closes the drawer", async () => {
   fireEvent.click(await screen.findByRole("button", { name: "Orders" }));
   const drawer = within(await screen.findByRole("dialog"));
   expect(drawer.getByText("X-API-Key")).toBeTruthy();
-  expect(drawer.getByText("credentials.scopeLoopbackTest")).toBeTruthy();
+  expect(drawer.queryByText("credentials.scopeLoopbackTest")).toBeNull();
   expect(drawer.getByText("nav.connectors")).toBeTruthy();
   fireEvent.click(drawer.getByRole("button", { name: /close/i }));
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
@@ -206,10 +204,7 @@ it("keeps the field attributes, target policy and rotation details visible", asy
     "客户端密钥",
     "credentials.secretField",
     "credentials.fieldOptional",
-    "https://orders.example.com",
-    "/orders, /me",
     "GET, POST",
-    "credentials.scopePublicHttps",
     "nav.skills、nav.cronJobs",
     "https://id.example.com/auth",
     "https://id.example.com/token",

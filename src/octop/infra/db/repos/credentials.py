@@ -571,15 +571,22 @@ class CredentialBindingRepo:
         binding_alias: str,
         created_by: str,
         template: CredentialTemplateRow | None = None,
+        credential_version: int | None = None,
     ) -> CredentialBindingRow:
         now = now_ts()
         with self._db.transaction() as conn:
             if template is not None:
                 require_active_template(self._db, conn, template.template_id, template.version)
-                if not conn.execute(
-                    "SELECT 1 FROM credentials WHERE id=? AND template_id=? AND status='active' AND (expires_at IS NULL OR expires_at>?)",
+                lock = " FOR UPDATE" if self._db.dialect == "postgresql" else ""
+                current = conn.execute(
+                    "SELECT current_version FROM credentials WHERE id=? AND template_id=? AND status='active' AND (expires_at IS NULL OR expires_at>?)"
+                    + lock,
                     (credential_db_id, template.template_id, now),
-                ).fetchone():
+                ).fetchone()
+                if not current or (
+                    credential_version is not None
+                    and current["current_version"] != credential_version
+                ):
                     raise TemplateChanged
             if consumer_type == "agent_skill":
                 existing_skill = conn.execute(

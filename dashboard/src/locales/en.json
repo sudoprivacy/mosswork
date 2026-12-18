@@ -3299,7 +3299,10 @@
     "headerName": "Header name",
     "authorizationUrl": "Authorization URL (https)",
     "tokenUrl": "Token URL (https)",
-    "colTargetService": "Target service",
+    "defaultUrl": "Default service URL (optional)",
+    "serviceUrl": "Service URL",
+    "changeUrl": "Changing the service URL requires new credentials and authorization.",
+    "zenAuth": "ZenTao account",
     "colFieldKey": "Field key",
     "colFieldType": "Input type",
     "pathPrefixesHelp": "Leave blank to allow all paths on the target service.",
@@ -3389,7 +3392,7 @@
     "runtimeTitle": "Runtime notes",
     "runtimeHint": "Running agents reload automatically after save. Tool approval uses HITL; command guard blocks risky shell parameters before tools run.",
     "tabCredentialTemplates": "Credential templates",
-    "credentialTemplatesDesc": "Define configurable credential kinds, user fields and target policies"
+    "credentialTemplatesDesc": "Manage credential types, user fields and authentication rules"
   },
   "observability": {
     "loading": "Loading observability settings…",

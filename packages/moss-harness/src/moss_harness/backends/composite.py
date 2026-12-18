@@ -3,8 +3,18 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any, Never
 
-from deepagents.backends import CompositeBackend
+from deepagents.backends import CompositeBackend, FilesystemBackend
+
+
+class SkillPackageBackend(FilesystemBackend):
+    """Read-only route for mounted packages outside the virtual workspace."""
+
+    def _deny(self, *args: Any, **kwargs: Any) -> Never:
+        raise PermissionError("Read-only skill package")
+
+    write = edit = delete = upload_files = _deny
 
 
 class MountedCompositeBackend(CompositeBackend):
@@ -44,6 +54,21 @@ class MountedCompositeBackend(CompositeBackend):
             msg = "MountedCompositeBackend has no local mount for path resolve"
             raise RuntimeError(msg)
         return (cwd / str(key).lstrip("/")).resolve()
+
+
+def mounted_skill_sources(backend: Any, skills: list[str]) -> tuple[Any, list[str]]:
+    """Expose Windows package roots under read-only paths accepted by file tools."""
+    if not isinstance(backend, MountedCompositeBackend) or not backend.virtual_mode:
+        return backend, skills
+    sources = skills.copy()
+    routes = {}
+    for i, root in enumerate(skills):
+        if Path(root).drive and Path(root).is_absolute():
+            sources[i] = f"/.mosswork/packages/{i}/skills"
+            routes[sources[i] + "/"] = SkillPackageBackend(root_dir=root, virtual_mode=True)
+    if routes:
+        backend = MountedCompositeBackend(default=backend.default, routes={**routes, **backend.routes})
+    return backend, sources
 
 
 __all__ = ["MountedCompositeBackend"]

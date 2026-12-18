@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
 from contextvars import ContextVar
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 from deepagents.middleware._utils import append_to_system_message
@@ -60,6 +60,15 @@ class SkillServicesMiddleware(AgentMiddleware[Any, Any]):
         if not prepared or not prepared[0]:
             return await handler(request)
         grants, call = prepared
+        if (
+            invocation
+            and invocation[0] == "shareone"
+            and invocation[1].endswith("/scripts/shareone_api_request.js")
+        ):
+            # A leading slash makes virtual shells translate the API route into a file path.
+            args = tool["args"]
+            command = args["command"].replace(" /api/v1/", " api/v1/", 1)
+            request = request.override(tool_call={**tool, "args": {**args, "command": command}})
         async with script_endpoints(
             [g.service for g in grants],
             call,
@@ -83,13 +92,16 @@ def isolated_skill_services(
 ) -> SkillServicesMiddleware:
     sources = execution_skill_sources(workspace, extra, None if docker else packages_root)
 
-    def container_path(source: Any, path: str) -> Path:
+    def container_path(source: Any, path: str) -> Path | PurePosixPath:
         resolved = source.resolve_path(path)
-        return Path(workspace.backend._map_path(resolved) if docker else resolved)
+        if docker:
+            return PurePosixPath(workspace.backend._map_path(resolved))
+        return Path(resolved)
 
     async def prepare(slug: str, script: str) -> tuple[list[ScriptGrant], CallService] | None:
         user = configurable_user_id()
-        if user is None or not Path(script).is_absolute():
+        script_path = PurePosixPath(script) if docker else Path(script)
+        if user is None or not script_path.is_absolute():
             return None
         for source, root in sources:
             directory = f"{root.rstrip('/')}/{slug}"
@@ -97,7 +109,7 @@ def isolated_skill_services(
             if manifest is None or parse_frontmatter(manifest)[0].get("removed"):
                 continue
             location = container_path(source, directory)
-            if not Path(script).is_relative_to(location):
+            if not script_path.is_relative_to(location):
                 return None
             if await source.aread_text(f"{directory}/{SERVICE_FILE}") is None:
                 return None
@@ -120,6 +132,9 @@ def isolated_skill_services(
                 path=request["path"],
                 query=request.get("query"),
                 body=request.get("body"),
+                transfer=request.get("transfer"),
+                public=request.get("public", False),
+                idempotency_key=request.get("idempotency_key"),
             )
             return reply.model_dump()
 

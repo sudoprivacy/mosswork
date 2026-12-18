@@ -434,7 +434,7 @@ async def test_shipped_skills_installed_by_choice_on_fresh_setup_and_restart(
     archives = Path(packaged_skills.__file__).with_name("bundled_skills")
     packages = {
         pkg.manifest.slug: pkg
-        for path in archives.glob("*.zip")
+        for path in sorted(archives.glob("*.zip"))
         if (pkg := parse_package(path.read_bytes()))
     }
     assert set(packages) == {

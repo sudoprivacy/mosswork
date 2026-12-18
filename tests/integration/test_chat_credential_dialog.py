@@ -103,7 +103,10 @@ async def pause_worker(home, db_path, path, config, run, metadata):
 
 
 @pytest.mark.parametrize("decision", ["once", "save", "renew", "cancel"])
-async def test_pause_submit_and_reopen_graph(env_alice_bob_agent, tmp_path, decision):
+async def test_pause_submit_and_reopen_graph(env_alice_bob_agent, tmp_path, decision, monkeypatch):
+    from octop.infra.credentials.service import CredentialService
+
+    monkeypatch.setattr(CredentialService, "_check_network", lambda self, policy: None)
     client, server, alice, bob, agent = env_alice_bob_agent
     seen = []
 
@@ -388,8 +391,9 @@ async def test_concurrent_dialog_grants_keep_user_and_task_identity(tmp_path, di
 @pytest.mark.skipif(
     not shutil.which("node"), reason="requires Node for the original ShareOne script"
 )
+@pytest.mark.parametrize("package_version", ["1.9.3", "1.9.4"])
 async def test_original_shareone_skill_shared_expert_reads_each_account(
-    env_alice_bob_agent, tmp_path, monkeypatch
+    package_version, env_alice_bob_agent, tmp_path, monkeypatch
 ):
     from dataclasses import replace
 
@@ -406,13 +410,20 @@ async def test_original_shareone_skill_shared_expert_reads_each_account(
     from tests.support.http import serve_http
 
     client, server, alice, bob, agent = env_alice_bob_agent
-    archive = Path(packaged_skills.__file__).with_name("bundled_skills") / "shareone-1.9.3.zip"
+    archive = (
+        Path(packaged_skills.__file__).with_name("bundled_skills")
+        / f"shareone-{package_version}.zip"
+    )
     archives = tmp_path / "archives"
     archives.mkdir()
     shutil.copyfile(archive, archives / archive.name)
     packaged_skills.seed_packaged_skills(server.services, archives)
     market = LocalSkillMarket(server.services)
-    release = server.services.resource_market_repo.versions("mosswork-skill-shareone")[0]
+    release = next(
+        item
+        for item in server.services.resource_market_repo.versions("mosswork-skill-shareone")
+        if item["version"] == package_version
+    )
     owner = server.user_manager.get_by_id(server.services.user_repo.get_by_username("alice").id)
     pack = market.install(owner, release["version_id"], "ShareOne")["package"]["id"]
     (
@@ -446,7 +457,7 @@ async def test_original_shareone_skill_shared_expert_reads_each_account(
                     tool = {
                         "id": "manifest",
                         "name": "read_file",
-                        "args": {"file_path": str(root / "shareone/SKILL.md")},
+                        "args": {"file_path": manifest},
                     }
                 elif last.tool_call_id == "manifest":
                     assert "ensure_credentials.js" in last.content
@@ -506,36 +517,20 @@ async def test_original_shareone_skill_shared_expert_reads_each_account(
         )
     ).raise_for_status()
     assert "shareone" in await catalog()
+    metadata = (await runtime.graph.aget_state(chat_config("alice"))).values["skills_metadata"]
+    manifest = next(item["path"] for item in metadata if item["name"] == "shareone")
     graph = runtime.graph
     async with serve_http(api) as url:
-        (
-            await client.post(
-                "/api/admin/credential-templates",
-                headers=await _admin_auth(client),
-                json={
-                    "template_id": "shareone-api",
-                    "name": {"en": "ShareOne"},
-                    "owner_type": "user",
-                    "kind": "api_key_header",
-                    "fields": [
-                        {
-                            "key": "api_key",
-                            "input_type": "password",
-                            "secret": True,
-                            "required": True,
-                            "auth_role": "api_key",
-                        }
-                    ],
-                    "target_policy": {
-                        "base_url": url,
-                        "header_name": "X-API-Key",
-                        "network_scope": "loopback_test",
-                        "allowed_methods": ["GET"],
-                        "allowed_path_prefixes": ["/api/v1/me"],
-                    },
-                },
-            )
-        ).raise_for_status()
+        from octop.infra.credentials import broker
+
+        original = broker.validate_brokered_url
+
+        def local_service(base, path, *, network_scope):
+            assert base == "https://test.shareone.app"
+            return original(url, path, network_scope="loopback_test")
+
+        monkeypatch.setattr(broker, "validate_brokered_url", local_service)
+        monkeypatch.setattr(broker, "service_transport", lambda _: None)
 
         async def query(name, auth, token):
             config = chat_config(name)
@@ -549,7 +544,9 @@ async def test_original_shareone_skill_shared_expert_reads_each_account(
             request_id = paused["__interrupt__"][0].value["action_requests"][0]["args"][
                 "request_id"
             ]
-            submission = {"field_values": {"api_key": token}}
+            submission = {
+                "field_values": {"api_key": token, "base_url": "https://test.shareone.app"}
+            }
             if name == "bob":
                 existing = await client.post(
                     "/api/credentials",
@@ -557,11 +554,15 @@ async def test_original_shareone_skill_shared_expert_reads_each_account(
                     json={
                         "template_id": "shareone-api",
                         "display_name": "ShareOne",
-                        "field_values": {"api_key": token},
+                        "field_values": {"api_key": token, "base_url": "https://test.shareone.app"},
                     },
                 )
                 existing.raise_for_status()
-                submission = {"credential_id": existing.json()["credential_id"], "save": True}
+                submission = {
+                    "credential_id": existing.json()["credential_id"],
+                    "credential_version": existing.json()["current_version"],
+                    "save": True,
+                }
             grant = await client.post(
                 f"/api/credential-requests/{request_id}/submit",
                 headers=auth,
@@ -825,7 +826,10 @@ lines.on("line", line => {
         "request_json": json.dumps({"mcp_servers": ["demo"]}),
     }
     broker = ConnectorBroker(
-        service=manager._connector_svc, owner=uid, audit_repo=server.services.audit_repo
+        db=server.services.db,
+        service=manager._connector_svc,
+        owner=uid,
+        audit_repo=server.services.audit_repo,
     )
     assert [t["tool_name"] for t in await broker.list_task_tools(task)] == ["lookup"]
     await configure(alice, "charlie")

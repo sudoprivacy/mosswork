@@ -81,6 +81,7 @@ class CredentialRequestRepo:
         *,
         blob: bytes | None,
         credential: int | None,
+        credential_version: int | None = None,
         username: str,
         save: bool,
         expires: int | None,
@@ -92,6 +93,14 @@ class CredentialRequestRepo:
                 require_active_template(self.db, conn, row["template_id"], row["template_version"])
             except TemplateChanged:
                 return "expired"
+            if credential is not None:
+                lock = " FOR UPDATE" if self.db.dialect == "postgresql" else ""
+                if not conn.execute(
+                    "SELECT 1 FROM credentials WHERE id=? AND template_id=? AND current_version=? "
+                    "AND status='active' AND (expires_at IS NULL OR expires_at>?)" + lock,
+                    (credential, row["template_id"], credential_version, now),
+                ).fetchone():
+                    return "expired"
             claimed = conn.execute(
                 "UPDATE credential_requests SET status='submitted' WHERE request_id=? AND user_id=? "
                 "AND status='pending' AND expires_at>? AND EXISTS (SELECT 1 FROM credential_templates "

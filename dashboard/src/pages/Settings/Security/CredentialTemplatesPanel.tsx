@@ -63,9 +63,6 @@ interface TemplateFormValues {
   description?: string;
   kind: CredentialKind;
   fields: TemplateField[];
-  base_url?: string;
-  network_scope?: string;
-  allowed_path_prefixes?: string;
   allowed_methods?: string[];
   header_name?: string;
   authorization_url?: string;
@@ -84,11 +81,6 @@ function templateToValues(tpl: CredentialTemplate): TemplateFormValues {
     description: tpl.description ?? "",
     kind: tpl.kind,
     fields: tpl.fields ?? [],
-    base_url: tpl.target_policy?.base_url ?? "",
-    network_scope: tpl.target_policy?.network_scope ?? "public_https",
-    allowed_path_prefixes: (
-      tpl.target_policy?.allowed_path_prefixes ?? []
-    ).join("\n"),
     allowed_methods: tpl.target_policy?.allowed_methods ?? ["GET"],
     header_name: tpl.target_policy?.header_name ?? undefined,
     authorization_url: tpl.target_policy?.authorization_url ?? undefined,
@@ -104,9 +96,10 @@ function templateToValues(tpl: CredentialTemplate): TemplateFormValues {
 
 /** moss-style editor: switching the kind replaces the field set wholesale. */
 function applyKindDefaults(kind: CredentialKind, form: FormInstance): void {
+  const address = form.getFieldValue("fields")?.find((f:TemplateField)=>f.input_type==="url");
   form.setFieldValue(
     "fields",
-    DEFAULT_FIELDS_BY_KIND[kind].map((f) => ({ ...f })),
+    DEFAULT_FIELDS_BY_KIND[kind].map((f) => f.input_type==="url" && address ? address : {...f}),
   );
   if (kind === "api_key_header" && !form.getFieldValue("header_name")) {
     form.setFieldValue("header_name", "X-API-Key");
@@ -141,9 +134,7 @@ export default function CredentialTemplatesPanel() {
   const kind = Form.useWatch("kind", form) as CredentialKind | undefined;
   const methods =
     (Form.useWatch("allowed_methods", form) as string[] | undefined) ?? [];
-  const networkScope =
-    (Form.useWatch("network_scope", form) as string | undefined) ??
-    "public_https";
+
 
   const reload = useCallback(async () => {
     setLoading(true);
@@ -228,10 +219,6 @@ export default function CredentialTemplatesPanel() {
       );
       return;
     }
-    const prefixes = (values.allowed_path_prefixes ?? "")
-      .split("\n")
-      .map((line) => line.trim())
-      .filter(Boolean);
     const path = values.test_path?.trim();
     const body: Record<string, unknown> = {
       name: editing
@@ -245,9 +232,6 @@ export default function CredentialTemplatesPanel() {
           : { [locale]: values.description ?? "" },
       fields: values.fields,
       target_policy: {
-        base_url: values.base_url ?? "",
-        network_scope: values.network_scope ?? "public_https",
-        allowed_path_prefixes: prefixes.length ? prefixes : ["/"],
         allowed_methods: values.allowed_methods ?? ["GET"],
         header_name: values.header_name ?? null,
         authorization_url: values.authorization_url ?? null,
@@ -276,10 +260,6 @@ export default function CredentialTemplatesPanel() {
           if (changed("fields")) patch.fields = body.fields;
           if (
             changed(
-              "base_url",
-              "network_scope",
-              "allowed_methods",
-              "allowed_path_prefixes",
               "header_name",
               "authorization_url",
               "token_url",
@@ -367,7 +347,6 @@ export default function CredentialTemplatesPanel() {
       </Tooltip>
     </div>
   );
-  const detailScope = detail?.target_policy.network_scope;
   const info = (key: string, value: React.ReactNode, className?: string) => (
     <div className={className}>
       <dt>{t("credentials." + key)}</dt>
@@ -413,7 +392,7 @@ export default function CredentialTemplatesPanel() {
                 "colKind",
                 locale === "en" && detail.kind === "http_basic"
                   ? "HTTP Basic"
-                  : KIND_OPTIONS.find((option) => option.value === detail.kind)
+                  : detail.delivery==="zentao_token" ? t("credentials.zenAuth") : KIND_OPTIONS.find((option) => option.value === detail.kind)
                       ?.label ?? detail.kind,
               )}
             </dl>
@@ -451,7 +430,7 @@ export default function CredentialTemplatesPanel() {
                             ? t("credentials.inputText")
                             : f.input_type === "password"
                             ? t("credentials.inputPassword")
-                            : f.input_type}
+                            : t("credentials.serviceUrl")}
                         </td>
                         <td>
                           {f.auth_role &&
@@ -464,24 +443,10 @@ export default function CredentialTemplatesPanel() {
               )}
             </section>
             <dl className={styles.policy}>
-              {info("baseUrl", detail.target_policy.base_url, styles.endpoint)}
-              {info(
-                "pathPrefixes",
-                detail.target_policy.allowed_path_prefixes?.join(", "),
-                styles.code,
-              )}
               {info(
                 "allowedMethods",
                 detail.target_policy.allowed_methods?.join(", "),
                 styles.code,
-              )}
-              {info(
-                "networkScope",
-                detailScope === "public_https"
-                  ? t("credentials.scopePublicHttps")
-                  : detailScope === "loopback_test"
-                  ? t("credentials.scopeLoopbackTest")
-                  : detailScope,
               )}
               {info(
                 "consumers",
@@ -577,21 +542,8 @@ export default function CredentialTemplatesPanel() {
             title: t("credentials.colKind", "认证类型"),
             dataIndex: "kind",
             width: 150,
-            render: (v: CredentialKind) =>
+            render: (v: CredentialKind,row:CredentialTemplate) => row.delivery==="zentao_token" ? t("credentials.zenAuth") :
               KIND_OPTIONS.find((o) => o.value === v)?.label ?? v,
-          },
-          {
-            title: t("credentials.colTargetService"),
-            ellipsis: true,
-            render: (_: unknown, tpl: CredentialTemplate) => {
-              const url = tpl.target_policy?.base_url;
-              if (!url) return "—";
-              try {
-                return new URL(url).host;
-              } catch {
-                return url;
-              }
-            },
           },
           {
             title: t("credentials.colVersion", "版本"),
@@ -821,54 +773,6 @@ export default function CredentialTemplatesPanel() {
           </Form.Item>
 
           <Form.Item
-            name="network_scope"
-            label={t("credentials.networkScope", "网络范围")}
-            initialValue="public_https"
-          >
-            <Select
-              options={[
-                {
-                  value: "public_https",
-                  label: t("credentials.scopePublicHttps", "公网服务（https）"),
-                },
-                {
-                  value: "loopback_test",
-                  label: t(
-                    "credentials.scopeLoopbackTest",
-                    "本机回环测试（http 限 127.0.0.1）",
-                  ),
-                },
-              ]}
-            />
-          </Form.Item>
-          <Form.Item
-            name="base_url"
-            label={t("credentials.baseUrl", "目标服务（https）")}
-            rules={[
-              { required: true },
-              {
-                validator: (_: unknown, value: string) => {
-                  const err = validateHttpsUrl(
-                    value ?? "",
-                    networkScope === "loopback_test",
-                  );
-                  return err
-                    ? Promise.reject(new Error(err))
-                    : Promise.resolve();
-                },
-              },
-            ]}
-          >
-            <Input placeholder="https://orders.example.com" />
-          </Form.Item>
-          <Form.Item
-            name="allowed_path_prefixes"
-            label={t("credentials.pathPrefixes", "可访问路径前缀（每行一个）")}
-            extra={t("credentials.pathPrefixesHelp")}
-          >
-            <Input.TextArea rows={2} placeholder={"/api/v1/orders/"} />
-          </Form.Item>
-          <Form.Item
             name="allowed_methods"
             label={t("credentials.allowedMethods", "允许的 HTTP 方法")}
             rules={[{ required: true }]}
@@ -907,7 +811,7 @@ export default function CredentialTemplatesPanel() {
                       validator: (_: unknown, value: string) => {
                         const err = validateHttpsUrl(
                           value ?? "",
-                          networkScope === "loopback_test",
+                          false,
                         );
                         return err
                           ? Promise.reject(new Error(err))
@@ -928,7 +832,7 @@ export default function CredentialTemplatesPanel() {
                     validator: (_: unknown, value: string) => {
                       const err = validateHttpsUrl(
                         value ?? "",
-                        networkScope === "loopback_test",
+                        false,
                       );
                       return err
                         ? Promise.reject(new Error(err))
@@ -1000,7 +904,13 @@ function FieldsEditor({
         <span>{t("credentials.fieldRequired")}</span>
         <span>{t("credentials.colActions")}</span>
       </div>
-      {fields.map((f, idx) => (
+      {fields.map((f, idx) => f.input_type==="url" ? (
+        <div key={idx} style={fieldRowStyle}>
+          <Input value={f.key} disabled />
+          <Input value={f.label[locale] ?? f.label.zh} onChange={e=>update([{...f,label:{...f.label,[locale]:e.target.value}},...fields.slice(1)])}/>
+          <Input type="url" style={{gridColumn:"3/-1"}} placeholder={t("credentials.defaultUrl")} aria-label={t("credentials.defaultUrl")} value={f.default_value ?? ""} onChange={e=>update([{...f,default_value:e.target.value},...fields.slice(1)])}/>
+        </div>
+      ) : (
         <div key={idx} style={fieldRowStyle}>
           <Input
             value={f.key}

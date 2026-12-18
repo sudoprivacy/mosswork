@@ -222,6 +222,7 @@ class ResourceMarketRepo:
         file_count: int,
         total_bytes: int,
         recommend_update: bool = True,
+        upgrade_from: str | None = None,
     ) -> bool:
         """Insert one immutable, system-owned default release if it is absent.
 
@@ -276,7 +277,14 @@ class ResourceMarketRepo:
                 "object_sha256,manifest_json,published_by,published_at) VALUES (?,?,?,?,?,?,?,?)",
                 (version_id, resource_id, version, draft_id, digest, manifest, None, now_ts()),
             )
-            if recommend_update:
+            if upgrade_from:
+                conn.execute(
+                    "UPDATE market_resources SET recommended_version_id=? WHERE resource_id=? "
+                    "AND owner_user_id IS NULL AND recommended_version_id IN "
+                    "(SELECT version_id FROM market_versions WHERE resource_id=? AND version=?)",
+                    (version_id, resource_id, resource_id, upgrade_from),
+                )
+            elif recommend_update:
                 conn.execute(
                     "UPDATE market_resources SET recommended_version_id=? WHERE resource_id=?",
                     (version_id, resource_id),

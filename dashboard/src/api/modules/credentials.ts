@@ -44,7 +44,8 @@ export const REQUIRED_AUTH_ROLES_BY_KIND: Record<CredentialKind, AuthRole[]> = {
 export interface TemplateField {
   key: string;
   label: LocalizedText;
-  input_type: "text" | "password";
+  input_type: "text" | "password" | "url";
+  default_value?: string;
   required: boolean;
   secret: boolean;
   help?: LocalizedText;
@@ -69,6 +70,7 @@ export interface CredentialDetail extends CredentialRow {
 }
 
 export interface CredentialTemplate {
+  delivery?: string;
   revision?: number;
   dependencies?: Record<string, number>;
   template_id: string;
@@ -95,6 +97,7 @@ export function defaultTestMethod(methods: string[]): string | undefined {
 }
 
 export interface CredentialRow {
+  base_url?: string;
   credential_id: string;
   template_id: string;
   owner_user_id: number;
@@ -159,6 +162,7 @@ function field(
 /** Default field sets pre-filled when the admin switches the auth kind. */
 export const DEFAULT_FIELDS_BY_KIND: Record<CredentialKind, TemplateField[]> = {
   http_basic: [
+    field("base_url", "服务地址", "Service URL", {input_type:"url"}),
     field("username", "用户名", "Username", { auth_role: "username" }),
     field("password", "密码", "Password", {
       input_type: "password",
@@ -167,6 +171,7 @@ export const DEFAULT_FIELDS_BY_KIND: Record<CredentialKind, TemplateField[]> = {
     }),
   ],
   api_key_header: [
+    field("base_url", "服务地址", "Service URL", {input_type:"url"}),
     field("api_key", "API 密钥", "API key", {
       input_type: "password",
       secret: true,
@@ -174,6 +179,7 @@ export const DEFAULT_FIELDS_BY_KIND: Record<CredentialKind, TemplateField[]> = {
     }),
   ],
   bearer_token: [
+    field("base_url", "服务地址", "Service URL", {input_type:"url"}),
     field("token", "访问令牌", "Access token", {
       input_type: "password",
       secret: true,
@@ -181,6 +187,7 @@ export const DEFAULT_FIELDS_BY_KIND: Record<CredentialKind, TemplateField[]> = {
     }),
   ],
   oauth2: [
+    field("base_url", "服务地址", "Service URL", {input_type:"url"}),
     field("client_id", "客户端 ID", "Client ID", { auth_role: "client_id" }),
     field("client_secret", "客户端密钥", "Client secret", {
       input_type: "password",
@@ -189,6 +196,7 @@ export const DEFAULT_FIELDS_BY_KIND: Record<CredentialKind, TemplateField[]> = {
     }),
   ],
   client_credentials: [
+    field("base_url", "服务地址", "Service URL", {input_type:"url"}),
     field("client_id", "客户端 ID", "Client ID", { auth_role: "client_id" }),
     field("client_secret", "客户端密钥", "Client secret", {
       input_type: "password",
@@ -260,7 +268,7 @@ export function validateTemplateFields(
   _kind: CredentialKind,
   fields: TemplateField[],
 ): string | null {
-  if (fields.length > 12) return "每个模板最多 12 个字段";
+  if (fields.filter((item)=>item.input_type!=="url").length > 12) return "每个模板最多 12 个字段";
   const seen = new Set<string>();
   const rolesSeen = new Set<string>();
   for (const f of fields) {
@@ -293,7 +301,7 @@ export const credentialApi = {
       };
       options: Record<
         string,
-        Pick<CredentialRow, "credential_id" | "display_name">[]
+        Pick<CredentialRow, "credential_id" | "display_name" | "base_url" | "current_version">[]
       >;
     }>(`/credential-requests/${encodeURIComponent(id)}`),
   submitDialog: (
@@ -301,6 +309,7 @@ export const credentialApi = {
     body: {
       save: boolean;
       credential_id?: string;
+      credential_version?: number;
       field_values?: Record<string, string>;
     },
   ) =>

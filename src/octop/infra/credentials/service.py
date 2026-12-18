@@ -13,10 +13,11 @@ from typing import Any
 
 from octop.infra.communication.bridge import CommunicationBridge
 from octop.infra.credentials.fields import (
+    address_field,
+    credential_values,
     expires_at_from_policy,
     require_auth_fields,
     validate_consumer_types,
-    validate_field_values,
     validate_kind,
     validate_owner_type,
     validate_target_policy,
@@ -35,7 +36,8 @@ from octop.infra.credentials.models import (
 )
 from octop.infra.credentials.policy_digest import policy_digest
 from octop.infra.credentials.rotation_reminder import due_basis
-from octop.infra.credentials.vault import CredentialVault
+from octop.infra.credentials.ssrf_guard import SERVICE_HTTPS
+from octop.infra.credentials.vault import CredentialVault, make_vault_ref
 from octop.infra.db.repos._base import now_ts
 from octop.infra.db.repos.audit import AuditRepo
 from octop.infra.db.repos.credentials import (
@@ -157,11 +159,43 @@ class CredentialService:
             )
         return row
 
-    def create_template(self, body: TemplateCreateBody, actor: str) -> dict[str, Any]:
+    def _check_network(self, policy: TargetPolicy) -> None:
+        if policy.network_scope == "loopback_test":
+            raise MossworkError.localized(
+                ErrorCode.CREDENTIAL_TEMPLATE_INVALID,
+                reason="HTTPS",
+                details={"issue": "base_url_https"},
+            )
+
+    def template_reserved(self, key: str, kind: str, delivery: str) -> bool:
+        row = self._templates.get(key)
+        if row and (row.kind != kind or row.delivery != delivery or row.owner_type != "user"):
+            import logging
+
+            logging.getLogger(__name__).warning("Incompatible skill template %s retained", key)
+        return row is not None or self._templates.reserved(key)
+
+    def create_template(
+        self, body: TemplateCreateBody, actor: str, *, delivery: str = "brokered_http"
+    ) -> dict[str, Any]:
         template_id = body.template_id
         validate_kind(body.kind)
         validate_owner_type(body.owner_type)
         fields = validate_template_fields(body.kind, body.fields)
+        self._check_network(body.target_policy)
+        if not body.target_policy.base_url:
+            if not fields or fields[0].input_type != "url":
+                raise MossworkError.localized(
+                    ErrorCode.CREDENTIAL_TEMPLATE_INVALID,
+                    reason="base_url",
+                    details={"issue": "base_url_https"},
+                )
+            body.target_policy.network_scope = SERVICE_HTTPS
+            body.target_policy.allowed_path_prefixes = body.target_policy.allowed_path_prefixes or [
+                "/"
+            ]
+        elif body.target_policy.network_scope == SERVICE_HTTPS:
+            raise conflict("template_changed")
         validate_target_policy(body.kind, body.target_policy)
         validate_test_operation(body.target_policy, body.test_operation)
         consumers = validate_consumer_types(list(body.consumer_types))
@@ -175,7 +209,7 @@ class CredentialService:
                 name_json=body.name.model_dump_json(),
                 description_json=body.description.model_dump_json(),
                 kind=body.kind,
-                delivery="brokered_http",
+                delivery=delivery,
                 fields_json=json.dumps([f.model_dump() for f in fields], ensure_ascii=False),
                 target_policy_json=body.target_policy.model_dump_json(),
                 consumer_types_json=json.dumps(consumers),
@@ -272,6 +306,24 @@ class CredentialService:
             else [TemplateField.model_validate(f) for f in json.loads(row.fields_json)]
         )
         policy = body.target_policy or TargetPolicy.model_validate_json(row.target_policy_json)
+        prior = TargetPolicy.model_validate_json(row.target_policy_json)
+        self._check_network(policy)
+        if prior.network_scope != SERVICE_HTTPS and policy.network_scope == SERVICE_HTTPS:
+            raise conflict("template_changed")
+        if prior.network_scope == SERVICE_HTTPS:
+            if (
+                not fields
+                or fields[0].input_type != "url"
+                or policy.base_url
+                or policy.network_scope == "loopback_test"
+            ):
+                raise conflict("template_changed")
+            policy.network_scope = SERVICE_HTTPS
+            policy.allowed_path_prefixes = prior.allowed_path_prefixes
+        elif body.target_policy and not policy.base_url:
+            policy.base_url = prior.base_url
+            policy.allowed_path_prefixes = prior.allowed_path_prefixes
+            policy.network_scope = prior.network_scope
         test = (
             body.test_operation
             if "test_operation" in body.model_fields_set
@@ -354,6 +406,13 @@ class CredentialService:
             fields = json.loads(row.fields_json or "[]")
         except (TypeError, ValueError):
             fields = []
+        if (
+            row.delivery != "legacy_connector"
+            and policy.base_url
+            and policy.network_scope != "loopback_test"
+            and not any(f.get("key") == "base_url" for f in fields)
+        ):
+            fields.insert(0, address_field(policy.base_url).model_dump())
         return {
             "template_id": row.template_id,
             "version": row.version,
@@ -487,7 +546,11 @@ class CredentialService:
         actor: str,
     ) -> dict[str, Any]:
         parsed_fields = _parse_fields(template.fields_json)
-        values = validate_field_values(parsed_fields, body.field_values)
+        values = credential_values(
+            parsed_fields,
+            TargetPolicy.model_validate_json(template.target_policy_json),
+            body.field_values,
+        )
         try:
             rotation = RotationPolicy.model_validate_json(template.rotation_policy_json or "{}")
         except Exception:
@@ -541,11 +604,24 @@ class CredentialService:
         if template.status != "active":
             raise conflict("template_not_active")
         parsed_fields = _parse_fields(template.fields_json)
-        values = validate_field_values(parsed_fields, field_values)
+        values = credential_values(
+            parsed_fields,
+            TargetPolicy.model_validate_json(template.target_policy_json),
+            field_values,
+        )
+        changed = (
+            "base_url" in values
+            and not any(f.key == "base_url" and f.input_type != "url" for f in parsed_fields)
+            and self.service_address(row, template) != values["base_url"]
+        )
+        if changed:
+            for f in parsed_fields:
+                if f.auth_role and not values.get(f.key):
+                    raise MossworkError.localized(ErrorCode.CREDENTIAL_FIELD_INVALID)
         new_version = row.current_version + 1
         with checked_write():
             self._vault.put_version(
-                row.id, new_version, dict(values), advance=template, manual=True
+                row.id, new_version, dict(values), advance=template, manual=True, invalidate=changed
             )
         self._audit.user_event(
             username,
@@ -628,6 +704,21 @@ class CredentialService:
         self._creds.delete(row.id)
         self._audit.user_event(username, "credential.delete", target=credential_id)
 
+    def service_address(self, row: CredentialRow, template: CredentialTemplateRow) -> str:
+        policy = TargetPolicy.model_validate_json(template.target_policy_json or "{}")
+        if policy.network_scope == "loopback_test" or any(
+            f.key == "base_url" and f.input_type != "url"
+            for f in _parse_fields(template.fields_json)
+        ):
+            return policy.base_url
+        current = self._creds.get_current_version(row.id)
+        if not current or current.version != row.current_version:
+            raise conflict("template_changed")
+        payload = self._vault.resolve_for_broker(
+            make_vault_ref(current.credential_version_id), row.id
+        )
+        return str(payload.get("base_url", policy.base_url))
+
     def credential_out(
         self,
         row: CredentialRow,
@@ -661,6 +752,8 @@ class CredentialService:
                 and TestOperation.model_validate_json(template.test_operation_json).path.strip()
             )
             out["kind"] = template.kind
+            if row.status == "active" and template.delivery != "legacy_connector":
+                out["base_url"] = self.service_address(row, template)
             out["template_name"] = _localized(template.name_json, locale)
             out["template_status"] = template.status
             if template.kind == "oauth2":
@@ -833,6 +926,7 @@ class CredentialService:
         with checked_write():
             binding = self._bindings.create_or_replace(
                 credential_db_id=row.id,
+                credential_version=row.current_version,
                 consumer_type=consumer_type,
                 consumer_id=consumer_id,
                 agent_id=agent_id,

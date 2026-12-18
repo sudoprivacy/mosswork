@@ -24,7 +24,12 @@ from octop.infra.credentials.models import (
     TemplateField,
     TestOperation,
 )
-from octop.infra.credentials.ssrf_guard import UnsafeBrokerUrlError, normalize_path
+from octop.infra.credentials.ssrf_guard import (
+    SERVICE_HTTPS,
+    UnsafeBrokerUrlError,
+    normalize_path,
+    service_base,
+)
 from octop.infra.errors import ErrorCode, MossworkError
 
 FIELD_KEY_RE = re.compile(r"^[a-z][a-z0-9_]{1,31}$")
@@ -57,9 +62,27 @@ def _field(
     )
 
 
+def address_field(default: str = "") -> TemplateField:
+    return TemplateField(
+        key="base_url",
+        input_type="url",
+        required=True,
+        label=LocalizedText(zh="服务地址", en="Service URL"),
+        default_value=default,
+    )
+
+
+def checked_base(raw: str) -> str:
+    try:
+        return service_base(raw)
+    except UnsafeBrokerUrlError:
+        raise _invalid("invalid service URL", issue="base_url_https") from None
+
+
 # Default field sets per kind — presets only, fully editable/removable.
 DEFAULT_FIELDS_BY_KIND: dict[str, list[TemplateField]] = {
     "http_basic": [
+        address_field(),
         _field("username", "用户名", "Username", auth_role="username"),
         _field(
             "password",
@@ -71,6 +94,7 @@ DEFAULT_FIELDS_BY_KIND: dict[str, list[TemplateField]] = {
         ),
     ],
     "api_key_header": [
+        address_field(),
         _field(
             "api_key",
             "API 密钥",
@@ -81,6 +105,7 @@ DEFAULT_FIELDS_BY_KIND: dict[str, list[TemplateField]] = {
         ),
     ],
     "bearer_token": [
+        address_field(),
         _field(
             "token",
             "访问令牌",
@@ -91,6 +116,7 @@ DEFAULT_FIELDS_BY_KIND: dict[str, list[TemplateField]] = {
         ),
     ],
     "oauth2": [
+        address_field(),
         _field("client_id", "客户端 ID", "Client ID", auth_role="client_id"),
         _field(
             "client_secret",
@@ -102,6 +128,7 @@ DEFAULT_FIELDS_BY_KIND: dict[str, list[TemplateField]] = {
         ),
     ],
     "client_credentials": [
+        address_field(),
         _field("client_id", "客户端 ID", "Client ID", auth_role="client_id"),
         _field(
             "client_secret",
@@ -154,7 +181,23 @@ def validate_consumer_types(values: list[str]) -> list[str]:
 
 
 def validate_template_fields(kind: str, fields: list[TemplateField]) -> list[TemplateField]:
-    if len(fields) > MAX_FIELDS:
+    urls = [f for f in fields if f.input_type == "url"]
+    if urls:
+        f = urls[0]
+        if (
+            len(urls) != 1
+            or fields[0] is not f
+            or f.key != "base_url"
+            or f.secret
+            or not f.required
+            or f.auth_role
+        ):
+            raise _invalid("invalid service field", issue="base_url_https")
+        if f.default_value:
+            checked_base(f.default_value)
+    if any(f.default_value for f in fields if f.input_type != "url"):
+        raise _invalid("only service URLs support defaults")
+    if len(fields) - len(urls) > MAX_FIELDS:
         raise _invalid(f"at most {MAX_FIELDS} fields per template", issue="too_many_fields")
     seen: set[str] = set()
     roles_seen: set[str] = set()
@@ -234,8 +277,12 @@ def validate_test_operation(policy: TargetPolicy, operation: TestOperation | Non
 def validate_target_policy(kind: str, policy: TargetPolicy) -> TargetPolicy:
     http_kinds = ("http_basic", "api_key_header", "bearer_token")
     loopback_test = policy.network_scope == "loopback_test"
-    if (kind in http_kinds or kind == "oauth2") and not _url_ok(
-        policy.base_url, loopback_test=loopback_test
+    if policy.network_scope not in ("public_https", "loopback_test", SERVICE_HTTPS):
+        raise _invalid("invalid network scope")
+    if (
+        policy.network_scope != SERVICE_HTTPS
+        and (kind in http_kinds or kind == "oauth2")
+        and not _url_ok(policy.base_url, loopback_test=loopback_test)
     ):
         raise _invalid("target_policy.base_url must be an https:// origin", issue="base_url_https")
     if kind in http_kinds and not policy.allowed_path_prefixes:
@@ -315,7 +362,7 @@ def validate_field_values(fields: list[TemplateField], values: dict[str, str]) -
                 f"field {f.key} exceeds {MAX_VALUE_LEN} characters",
                 details={"reason": f"field {f.key} too long"},
             )
-        cleaned[f.key] = text
+        cleaned[f.key] = checked_base(text) if f.input_type == "url" else text
     return cleaned
 
 
@@ -323,3 +370,15 @@ def expires_at_from_policy(policy: RotationPolicy, now: int) -> int | None:
     if policy.expires_after_days and policy.expires_after_days > 0:
         return now + policy.expires_after_days * 86400
     return None
+
+
+def credential_values(
+    fields: list[TemplateField], policy: TargetPolicy, values: dict[str, str]
+) -> dict[str, str]:
+    if policy.network_scope == "loopback_test":
+        fields = [f for f in fields if f.input_type != "url"]
+    elif policy.base_url and not any(f.key == "base_url" and f.input_type != "url" for f in fields):
+        if not any(f.input_type == "url" for f in fields):
+            fields = [address_field(policy.base_url), *fields]
+        values = {"base_url": policy.base_url, **values}
+    return validate_field_values(fields, values)

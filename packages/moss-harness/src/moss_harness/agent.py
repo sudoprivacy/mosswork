@@ -1739,11 +1739,14 @@ class HarnessAgent:
         checkpointer = self._resolve_checkpointer()
         self._checkpointer_instance: Any = checkpointer
 
+        from moss_harness.backends.composite import mounted_skill_sources
+
+        backend, skills = mounted_skill_sources(self._backend, skills)
         kwargs: dict[str, Any] = {
             "model": self._build_seed_model(),
             "tools": tools,
             "middleware": middleware,
-            "backend": self._backend,
+            "backend": backend,
             "name": cfg.name,
             "debug": cfg.debug,
         }

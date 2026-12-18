@@ -7,11 +7,13 @@ reviewed_mcp posture) and applies the auth material in memory only.
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 import logging
+import re
 import time
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from dataclasses import replace
 from typing import Any
 from urllib.parse import urlsplit
@@ -21,7 +23,12 @@ from pydantic import BaseModel
 
 from octop.infra.credentials.dialog import CredentialDialog, credential_scope, valid_scope
 from octop.infra.credentials.execution import cron_authorization, skill_call
-from octop.infra.credentials.fields import auth_key, path_allowed, validate_test_operation
+from octop.infra.credentials.fields import (
+    auth_key,
+    credential_values,
+    path_allowed,
+    validate_test_operation,
+)
 from octop.infra.credentials.models import TargetPolicy, TemplateField, TestOperation
 from octop.infra.credentials.oauth2 import (
     OAuth2Flow,
@@ -40,10 +47,14 @@ from octop.infra.credentials.requirements import (
 from octop.infra.credentials.script_services import ScriptService
 from octop.infra.credentials.service import checked_write
 from octop.infra.credentials.ssrf_guard import (
+    SERVICE_HTTPS,
     UnsafeBrokerUrlError,
+    service_base,
+    service_transport,
     validate_brokered_url,
     validate_redirect,
 )
+from octop.infra.credentials.transfers import Chunk, Downloads, Uploads, shareone_upload
 from octop.infra.credentials.vault import CredentialVault, make_vault_ref
 from octop.infra.db.repos._base import now_ts
 from octop.infra.db.repos.audit import AuditRepo
@@ -82,6 +93,19 @@ class ServiceReply(BaseModel):
     status: int
     text: str
     content_type: str = "text/plain"
+    file_size: int | None = None
+    continuation: str = ""
+    disposition: str = ""
+    retry_after: str = ""
+
+
+def _retry_after(response: httpx.Response) -> str:
+    value = response.headers.get("retry-after", "")
+    if re.fullmatch(
+        r"[0-9]{1,10}|[A-Z][a-z]{2}, \d{2} [A-Z][a-z]{2} \d{4} \d{2}:\d{2}:\d{2} GMT", value
+    ):
+        return value
+    return ""
 
 
 class BrokerDenied(Exception):
@@ -108,6 +132,8 @@ class CredentialBroker:
         public_origin: str = "",
         dialog: CredentialDialog | None = None,
     ) -> None:
+        self._uploads = Uploads()
+        self._downloads = Downloads()
         self.dialog = dialog
         self._templates = template_repo
         self._creds = credential_repo
@@ -118,6 +144,7 @@ class CredentialBroker:
         self._skill_metadata = skill_metadata
         self._public_origin = public_origin.rstrip("/")
         self._cc_tokens: dict[tuple[int, int, str], tuple[str, float]] = {}
+        self._zentao_tokens: dict[tuple[int, int, int, str], tuple[str, float, str]] = {}
         self._oauth2_states = OAuth2StateStore()
 
     # ------------------------------------------------------------- helpers
@@ -211,7 +238,7 @@ class CredentialBroker:
 
     def _resolve_payload(self, credential: CredentialRow) -> dict[str, Any]:
         version = self._creds.get_current_version(credential.id)
-        if version is None:
+        if version is None or version.version != credential.current_version:
             raise MossworkError(ErrorCode.CREDENTIAL_VAULT_UNAVAILABLE, "no secret version")
         return self._vault.resolve_for_broker(
             make_vault_ref(version.credential_version_id), credential.id
@@ -266,6 +293,10 @@ class CredentialBroker:
         path: str,
         query: dict[str, str] | None,
         body: dict[str, Any] | None,
+        public: bool = False,
+        transfer: dict[str, Any] | None = None,
+        idempotency_key: str | None = None,
+        task_id: str = "",
     ) -> ServiceReply:
         # A handle is valid for this user, agent, skill, requirement and binding only.
         binding = await offload(self._bindings.get, grant.binding_id)
@@ -288,6 +319,10 @@ class CredentialBroker:
                 user_id=user_id,
                 binding_alias=binding.binding_alias,
                 expected=grant,
+                transfer=transfer,
+                public=public,
+                idempotency_key=idempotency_key,
+                task_id=task_id,
                 method=method,
                 path=path,
                 query=query,
@@ -341,6 +376,10 @@ class CredentialBroker:
         path: str,
         query: dict[str, str] | None,
         body: dict[str, Any] | None,
+        public: bool = False,
+        transfer: dict[str, Any] | None = None,
+        idempotency_key: str | None = None,
+        task_id: str = "",
         expected: ScriptGrant | None = None,
     ) -> ServiceReply:
         method = method.upper()
@@ -504,6 +543,35 @@ class CredentialBroker:
                 method=method,
                 path=path,
             )
+        if (
+            template.template_id == "shareone-api"
+            and path.lower().rstrip("/") in {"/api/v1/files/credential", "/api/v1/agent-guest-key"}
+        ):
+            raise self._deny(ErrorCode.CREDENTIAL_TARGET_DENIED, "reserved operation")
+        if (
+            expected
+            and template.delivery == "zentao_token"
+            and method == "GET"
+            and path == "/.mosswork/account"
+        ):
+            account = self._auth_value(
+                template, await offload(self._resolve_payload, credential), "username"
+            )
+            return ServiceReply(
+                status=200, text=json.dumps({"account": account}), content_type="application/json"
+            )
+        if (
+            template.delivery == "zentao_token"
+            and path.rstrip("/").lower() == "/api.php/v2/users/login"
+        ):
+            raise self._deny(ErrorCode.CREDENTIAL_TARGET_DENIED, "reserved operation")
+        if (
+            template.delivery == "zentao_token"
+            and path == "/"
+            and query == {"mode": "getconfig"}
+            and method == "GET"
+        ):
+            policy.allowed_path_prefixes = ["/"]
         if not path_allowed(path, policy):
             raise self._deny(
                 ErrorCode.CREDENTIAL_TARGET_DENIED,
@@ -520,8 +588,10 @@ class CredentialBroker:
                 binding=binding,
             )
 
+        payload = await offload(self._resolve_payload, credential)
         # 7. URL + SSRF (DNS on every hop; no implicit redirects).
         try:
+            self._apply_service_address(template, policy, payload)
             url = await offload(
                 validate_brokered_url,
                 policy.base_url,
@@ -537,9 +607,6 @@ class CredentialBroker:
                 path=path,
             ) from None
 
-        # 8. resolve the secret only after all policy checks passed.
-        payload = self._resolve_payload(credential)
-
         # Request body limits.
         json_body: str | None = None
         if body is not None:
@@ -552,6 +619,8 @@ class CredentialBroker:
                 )
 
         # revalidate closure: state must still hold right before we hit the wire.
+        expected_version = credential.current_version
+
         async def revalidate() -> None:
             if cron:
                 await cron.check()
@@ -570,14 +639,161 @@ class CredentialBroker:
                 not valid_scope(binding, credential_scope.get())
                 or fresh_binding != binding
                 or not self._unchanged(template)
-                or fresh.current_version != credential.current_version
-                and template.kind != "oauth2"
+                or fresh.current_version != expected_version
             ):
                 raise BrokerDenied(ErrorCode.CREDENTIAL_REVOKED, "binding revoked")
 
+        if idempotency_key and (not expected or not re.fullmatch(r"[!-~]{1,255}", idempotency_key)):
+            raise self._deny(ErrorCode.CREDENTIAL_TARGET_DENIED, "invalid idempotency key")
+        if public and (not expected or template.template_id != "shareone-api"):
+            raise self._deny(ErrorCode.CREDENTIAL_TARGET_DENIED, "invalid public request")
+        download = (
+            expected is not None
+            and template.template_id == "shareone-api"
+            and (
+                (
+                    method == "GET"
+                    and re.fullmatch(r"/api/v1/shares/[^/]+/download", path) is not None
+                )
+                or (method in {"GET", "POST"} and path == "/api/v1/public-download")
+            )
+        )
+        download_scope = (
+            task_id,
+            credential_scope.get(),
+            user_id,
+            binding.binding_id,
+            credential.id,
+            expected_version,
+            method,
+            path,
+            public,
+        )
+        if transfer is not None and download:
+            await revalidate()
+            handle = transfer.get("continuation")
+            if not isinstance(handle, str):
+                raise self._deny(ErrorCode.CREDENTIAL_TARGET_DENIED, "invalid download")
+            try:
+                encoded, next_handle, size = await self._downloads.resume(download_scope, handle)
+            except ValueError:
+                raise self._deny(ErrorCode.CREDENTIAL_TARGET_DENIED, "expired download") from None
+            return ServiceReply(status=200, text=encoded, file_size=size, continuation=next_handle)
+        if transfer is not None:
+            part = Chunk.model_validate(transfer)
+            shareone = (
+                template.template_id == "shareone-api"
+                and path == "/api/v1/files"
+                and method == "POST"
+                and part.mime == "application/octet-stream"
+            )
+            page = (
+                template.template_id == "shareone-api"
+                and part.mime == "application/json"
+                and part.size > MAX_REQUEST_BYTES
+                and (
+                    (method == "POST" and path == "/api/v1/pages")
+                    or (method == "PUT" and re.fullmatch(r"/api/v1/pages/[^/]+", path))
+                )
+            )
+            attachment = (
+                template.delivery == "zentao_token"
+                and method in {"POST", "PUT"}
+                and part.mime.startswith(
+                    ("multipart/form-data;", "application/x-www-form-urlencoded")
+                )
+            )
+            if public or not expected or not (shareone or attachment or page) or body is not None:
+                raise self._deny(ErrorCode.CREDENTIAL_TARGET_DENIED, "invalid upload")
+            await revalidate()
+            file = await self._uploads.append(
+                (
+                    task_id,
+                    credential_scope.get(),
+                    user_id,
+                    binding.binding_id,
+                    expected_version,
+                    method,
+                    path,
+                    tuple(sorted(query.items())),
+                    idempotency_key,
+                ),
+                part,
+            )
+            if file is None:
+                return ServiceReply(status=100, text="")
+            try:
+                headers = await self._auth_headers(
+                    template,
+                    policy,
+                    credential,
+                    payload,
+                    user_id=user_id,
+                    revalidate=revalidate,
+                    file_upload=attachment and path == "/api.php/v2/files" and method == "POST",
+                )
+                if idempotency_key:
+                    headers["Idempotency-Key"] = idempotency_key
+                upload_transport = (
+                    await offload(service_transport, url)
+                    if policy.network_scope == SERVICE_HTTPS
+                    else await pinned_https_transport(url)
+                )
+                async with httpx.AsyncClient(
+                    transport=upload_transport, trust_env=False, timeout=60
+                ) as client:
+                    if shareone:
+                        response = await shareone_upload(
+                            client, url, headers, query, file, part.size, revalidate
+                        )
+                    else:
+
+                        async def chunks() -> AsyncIterator[bytes]:
+                            while data := await offload(file.read, 65536):
+                                yield data
+
+                        await revalidate()
+                        response = await client.request(
+                            method,
+                            url,
+                            params=query,
+                            headers={
+                                **headers,
+                                "Content-Type": part.mime,
+                                "Content-Length": str(part.size),
+                            },
+                            content=chunks(),
+                        )
+                    self._allow(binding, credential, method, path, response.status_code)
+                    if (
+                        (not page and not response.is_success)
+                        or len(response.content) > MAX_RESPONSE_BYTES
+                        or (attachment and path == "/api.php/v2/files" and not response.content)
+                    ):
+                        return ServiceReply(status=502, text="Upload not confirmed")
+                    result_text = response.text
+                    for value in headers.values():
+                        result_text = result_text.replace(value, "[redacted]")
+                    return ServiceReply(
+                        status=response.status_code,
+                        content_type="application/json",
+                        text=redact_diagnostic(result_text),
+                        retry_after=_retry_after(response),
+                    )
+            finally:
+                file.close()
         # 9. apply auth material (in memory only).
         try:
-            headers = await self._auth_headers(template, policy, credential, payload)
+            await revalidate()
+            headers = (
+                {}
+                if public
+                else await self._auth_headers(
+                    template, policy, credential, payload, user_id=user_id, revalidate=revalidate
+                )
+            )
+            if template.kind == "oauth2" and payload.get("_refreshed") is True:
+                expected_version += 1
         except BrokerDenied:
             raise
         except Exception as exc:
@@ -587,14 +803,27 @@ class CredentialBroker:
                 binding=binding,
             ) from None
 
+        if idempotency_key:
+            headers["Idempotency-Key"] = idempotency_key
+        if (
+            template.template_id == "shareone-api"
+            and not public
+            and path in {"/api/v1/auth/email/send-code", "/api/v1/auth/email/verify"}
+            and method == "POST"
+        ):
+            json_body = json.dumps(
+                {**(body or {}), "api_key": self._auth_value(template, payload, "api_key")}
+            )
         # 10. send with explicit redirect hops.
         try:
             transport = (
-                await pinned_https_transport(url)
+                await offload(service_transport, url)
+                if policy.network_scope == SERVICE_HTTPS
+                else await pinned_https_transport(url)
                 if policy.network_scope == "public_https"
                 else None
             )
-        except UnsafeOutboundUrl:
+        except (UnsafeBrokerUrlError, UnsafeOutboundUrl):
             raise self._deny(
                 ErrorCode.CREDENTIAL_TARGET_DENIED, "unsafe service address", binding=binding
             ) from None
@@ -620,6 +849,11 @@ class CredentialBroker:
                                 network_scope=policy.network_scope,
                             )
                             target_path = urlsplit(target).path if target else ""
+                            root = urlsplit(policy.base_url).path.rstrip("/")
+                            if root and target_path.startswith(root + "/"):
+                                target_path = target_path[len(root) :]
+                            elif root:
+                                target = None
                             if (
                                 not target
                                 or hop >= MAX_REDIRECTS
@@ -641,6 +875,30 @@ class CredentialBroker:
                         content_type = (
                             response.headers.get("content-type", "").split(";")[0].strip().lower()
                         )
+                        if download and response.is_success and content_type != "application/json":
+                            try:
+                                async with asyncio.timeout(90):
+                                    encoded, next_handle, size = await self._downloads.start(
+                                        download_scope,
+                                        response,
+                                        self._auth_value(template, payload, "api_key"),
+                                    )
+                            except (TimeoutError, ValueError):
+                                return ServiceReply(status=502, text="Download rejected")
+                            await revalidate()
+                            disposition = response.headers.get("content-disposition", "")
+                            if not re.fullmatch(r"[ -~]{0,512}", disposition) or any(
+                                v in disposition for v in headers.values()
+                            ):
+                                disposition = ""
+                            return ServiceReply(
+                                status=response.status_code,
+                                text=encoded,
+                                content_type=content_type or "application/octet-stream",
+                                file_size=size,
+                                continuation=next_handle,
+                                disposition=disposition,
+                            )
                         if content_type and not content_type.startswith(ALLOWED_CONTENT_PREFIXES):
                             return ServiceReply(status=502, text="Error: unsupported content-type")
                         data = bytearray()
@@ -651,12 +909,22 @@ class CredentialBroker:
                                 )
                             data.extend(chunk)
                         text = data.decode("utf-8", errors="replace")
-                        for secret in (*headers.values(), *payload.values()):
+                        for secret in (
+                            *headers.values(),
+                            *(
+                                payload.get(f.key)
+                                for f in self._template_auth_fields(template)
+                                if f.secret
+                            ),
+                            payload.get("access_token"),
+                            payload.get("refresh_token"),
+                        ):
                             if isinstance(secret, str) and secret:
                                 text = text.replace(secret, "[redacted]")
                         return ServiceReply(
                             status=response.status_code,
                             text=redact_diagnostic(text),
+                            retry_after=_retry_after(response),
                             content_type=content_type or "text/plain",
                         )
                 except httpx.HTTPError as exc:
@@ -686,6 +954,22 @@ class CredentialBroker:
         except Exception:
             return []
 
+    def _apply_service_address(
+        self, template: CredentialTemplateRow, policy: TargetPolicy, payload: dict[str, Any]
+    ) -> None:
+        if policy.network_scope == SERVICE_HTTPS:
+            policy.base_url = service_base(str(payload.get("base_url", "")))
+        elif (
+            policy.network_scope == "public_https"
+            and "base_url" in payload
+            and not any(
+                f.key == "base_url" and f.input_type != "url"
+                for f in self._template_auth_fields(template)
+            )
+        ):
+            # A legacy field with the same name may hold unrelated secret material.
+            policy.base_url = service_base(payload["base_url"])
+
     def _auth_value(
         self, template: CredentialTemplateRow, payload: dict[str, Any], role: str
     ) -> str:
@@ -713,8 +997,55 @@ class CredentialBroker:
         policy: TargetPolicy,
         credential: CredentialRow,
         payload: dict[str, Any],
+        *,
+        user_id: int | None = None,
+        file_upload: bool = False,
+        revalidate: Callable[[], Awaitable[None]] | None = None,
     ) -> dict[str, str]:
         kind = template.kind
+        if template.delivery == "zentao_token":
+            key = (user_id or 0, credential.id, credential.current_version, policy.base_url)
+            cached = self._zentao_tokens.get(key)
+            if user_id and cached and cached[1] > time.monotonic():
+                return {"Token": cached[2] if file_upload else cached[0]}
+            url = policy.base_url + "/api.php/v2/users/login"
+            async with httpx.AsyncClient(
+                transport=await offload(service_transport, url),
+                trust_env=False,
+                timeout=HTTP_TIMEOUT,
+            ) as client:
+                if revalidate:
+                    await revalidate()
+                result = await client.post(
+                    url,
+                    json={
+                        "account": self._auth_value(template, payload, "username"),
+                        "password": self._auth_value(template, payload, "password"),
+                    },
+                )
+                result.raise_for_status()
+                reply = result.json()
+                session = result.cookies.get("zentaosid", "")
+            if (
+                not isinstance(reply, dict)
+                or reply.get("status") != "success"
+                or not isinstance(reply.get("token"), str)
+                or not reply["token"]
+            ):
+                raise BrokerDenied(ErrorCode.CREDENTIAL_BROKER_DENIED, "authentication failed")
+            # ZenTao 23.0 needs a PHP session to name uploaded files.
+            token = reply["token"]
+            upload_token = token
+            if token.startswith("at_") and re.fullmatch(r"[a-zA-Z0-9_]+", session):
+                upload_token = "ss_" + session
+            if user_id:
+                self._zentao_tokens = {
+                    k: v
+                    for k, v in self._zentao_tokens.items()
+                    if v[1] > time.monotonic() and k[1] != credential.id
+                }
+                self._zentao_tokens[key] = (token, time.monotonic() + 300, upload_token)
+            return {"Token": upload_token if file_upload else token}
         if kind == "http_basic":
             raw = f"{self._auth_value(template, payload, 'username')}:{self._auth_value(template, payload, 'password')}"
             token = base64.b64encode(raw.encode("utf-8")).decode("ascii")
@@ -727,7 +1058,7 @@ class CredentialBroker:
         if kind == "oauth2":
             access, refreshed = await self._oauth2_access(template, policy, credential, payload)
             if refreshed is not None:
-                payload = refreshed
+                payload["_refreshed"] = True
             return {"Authorization": f"Bearer {access}"}
         if kind == "client_credentials":
             access = await self._client_credentials_token(template, policy, credential, payload)
@@ -869,21 +1200,54 @@ class CredentialBroker:
         validate_test_operation(policy, operation)
         try:
             self._check_alive(credential)
+
+            async def check_test() -> None:
+                latest = await offload(self._creds.get_by_db_id, credential.id)
+                if latest != credential or not self._unchanged(template):
+                    raise BrokerDenied(ErrorCode.CREDENTIAL_REVOKED, "credential changed")
+                self._check_alive(credential)
+
+            payload: dict[str, Any]
+            if field_values:
+                payload = credential_values(
+                    self._template_auth_fields(template), policy, field_values
+                )
+                if template.kind == "client_credentials":
+                    self._cc_tokens.pop(
+                        (credential.id, credential.current_version, policy.token_url or ""), None
+                    )
+            else:
+                payload = await offload(self._resolve_payload, credential)
+            await check_test()
+            self._apply_service_address(template, policy, payload)
             url = await offload(
                 validate_brokered_url,
                 policy.base_url,
                 operation.path,
                 network_scope=policy.network_scope,
             )
-            payload: dict[str, Any] = (
-                dict(field_values)
-                if field_values
-                else await offload(self._resolve_payload, credential)
-            )
+            if template.delivery == "zentao_token":
+                await self._auth_headers(
+                    template, policy, credential, payload, revalidate=check_test
+                )
+                return 200, ""
             headers = await self._auth_headers(template, policy, credential, payload)
+            if field_values and template.kind == "client_credentials":
+                self._cc_tokens.pop(
+                    (credential.id, credential.current_version, policy.token_url or ""), None
+                )
+            transport = (
+                await offload(service_transport, url)
+                if policy.network_scope == SERVICE_HTTPS
+                else await pinned_https_transport(url)
+                if policy.network_scope == "public_https"
+                else None
+            )
             async with httpx.AsyncClient(
-                trust_env=False, follow_redirects=False, timeout=HTTP_TIMEOUT
+                transport=transport, trust_env=False, follow_redirects=False, timeout=HTTP_TIMEOUT
             ) as client:
+                if not payload.get("_refreshed"):
+                    await check_test()
                 if not self._unchanged(template):
                     raise BrokerDenied(ErrorCode.CREDENTIAL_BROKER_DENIED, "template changed")
                 response = await client.request(operation.method, url, headers=headers)
@@ -897,9 +1261,9 @@ class CredentialBroker:
                     details={"issue": exc.issue or "test_auth", "reason": "authentication failed"},
                 ) from None
             raise MossworkError.localized(exc.code) from None
-        except UnsafeBrokerUrlError:
+        except (UnsafeBrokerUrlError, UnsafeOutboundUrl):
             raise MossworkError.localized(ErrorCode.CREDENTIAL_TARGET_DENIED) from None
-        except httpx.HTTPError:
+        except (httpx.HTTPError, ValueError):
             raise MossworkError.localized(ErrorCode.CREDENTIAL_TEST_REQUEST_FAILED) from None
         await offload(
             self._audit.user_event,
@@ -909,6 +1273,9 @@ class CredentialBroker:
             payload=json.dumps({"status": response.status_code}),
         )
         text = response.content[:MAX_RESPONSE_BYTES].decode("utf-8", errors="replace")
+        for secret in (*headers.values(), *payload.values()):
+            if isinstance(secret, str) and secret:
+                text = text.replace(secret, "[redacted]")
         return response.status_code, redact_diagnostic(text)
 
     # ----------------------------------------------------------- connector
@@ -927,15 +1294,15 @@ class CredentialBroker:
         template = self._load_template(credential.template_id)
         policy = self._policy(template)
         payload = self._resolve_payload(credential)
-        state = self._oauth2_states.issue(credential.id, user_id)
+        state = self._oauth2_states.issue(credential.id, user_id, credential.current_version)
         flow = self._oauth2_flow(template, policy, payload)
         self._audit.user_event(
             username, "credential.oauth2.authorize", target=credential.credential_id
         )
         return build_authorize_url(flow, state)
 
-    def consume_oauth2_state(self, state: str) -> tuple[int, int] | None:
-        """One-shot state → (credential_db_id, user_id); caller checks the user."""
+    def consume_oauth2_state(self, state: str) -> tuple[int, int, int] | None:
+        """One-shot state → (credential_db_id, user_id, version); caller checks the user."""
         return self._oauth2_states.consume(state)
 
     async def complete_authorization(

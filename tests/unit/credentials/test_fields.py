@@ -42,9 +42,9 @@ def test_default_field_sets_cover_all_kinds():
         "oauth2",
         "client_credentials",
     }
-    # Every preset field carries its auth role; nothing is mandatory.
     for kind, fields in DEFAULT_FIELDS_BY_KIND.items():
-        roles = {f.auth_role for f in fields}
+        assert fields[0].input_type == "url"
+        roles = {f.auth_role for f in fields[1:]}
         assert roles == set(REQUIRED_AUTH_ROLES_BY_KIND[kind])
 
 
@@ -70,7 +70,7 @@ def test_removing_preset_field_is_allowed_and_reported_via_missing_roles():
 
 def test_renaming_preset_key_keeps_auth_role():
     fields = _DEFAULT_FIELDS("http_basic")
-    fields[0] = fields[0].model_copy(update={"key": "user_name"})
+    fields[1] = fields[1].model_copy(update={"key": "user_name"})
     assert validate_template_fields("http_basic", fields) == fields
     assert missing_auth_roles("http_basic", fields) == []
 
