@@ -46,11 +46,11 @@ def wallet_profile(
             for r in conn.execute(
                 """SELECT a.id,a.ts,a.action,COALESCE(u.username,a.actor) AS operator
             FROM audit_log a LEFT JOIN users u ON CAST(u.id AS TEXT)=a.actor
-            WHERE (a.target=? AND a.action LIKE 'credits.%') OR a.target IN
+            WHERE (a.target=? AND a.action LIKE ?) OR a.target IN
             (SELECT order_no FROM recharge_orders WHERE user_id=?) OR a.target IN
             (SELECT refund_no FROM credit_refunds WHERE user_id=?)
             ORDER BY a.id DESC LIMIT 100""",
-                (str(user_id), user_id, user_id),
+                (str(user_id), "credits.%", user_id, user_id),
             )
         ]
     return result
