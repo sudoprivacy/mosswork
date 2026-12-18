@@ -5,7 +5,7 @@ import os
 import secrets
 from urllib.parse import urlsplit
 
-from provisioning import STATE, atomic, encode, fingerprint, material, require
+from provisioning import STATE, atomic, encode, fingerprint, material, normalize_worker, require
 
 
 def health_command(command):
@@ -148,10 +148,11 @@ def render(settings, targets, root, bundle, images, gid, *, check_only=False):
                 MOSSWORK_DATABASE_POOL_MIN="1",
                 MOSSWORK_DATABASE_POOL_MAX="4",
                 MOSSWORK_IM_URL="http://" + settings["IM_ENDPOINT"],
-                MOSSWORK_RESOURCE_PROFILE=settings["RESOURCE_PROFILE"],
                 MOSSWORK_COMPANY_RUNTIME_ENABLED="true",
                 MOSSWORK_COMPANY_URL=settings["PUBLIC_URL"],
             )
+            if settings.get("RESOURCE_PROFILE"):
+                env["MOSSWORK_RESOURCE_PROFILE"] = settings["RESOURCE_PROFILE"]
             port = "8088"
             service.update(
                 user="1000:1000",
@@ -160,7 +161,7 @@ def render(settings, targets, root, bundle, images, gid, *, check_only=False):
                 security_opt=["no-new-privileges:true"],
             )
             if worker:
-                entry = value["worker"]
+                entry = normalize_worker(value["worker"], settings.get("RESOURCE_PROFILE") or "4g")
                 service["container_name"] = f"moss-{settings['SITE_ID']}-{target}"
                 env["MOSSWORK_CONTAINER_ID"] = service["container_name"]
                 port = str(entry["port"])
@@ -184,8 +185,10 @@ def render(settings, targets, root, bundle, images, gid, *, check_only=False):
                 env.update(
                     MOSSWORK_NODE_ID=target,
                     MOSSWORK_NODE_INCARNATION=boot.read_text(),
-                    MOSSWORK_NODE_CAPACITY=str(entry["slots"]),
-                    MOSSWORK_NODE_SANDBOX_SLOTS=str(entry["slots"]),
+                    MOSSWORK_NODE_CAPACITY=str(entry["sandbox_slots"] * entry["tasks_per_sandbox"]),
+                    MOSSWORK_NODE_SANDBOX_SLOTS=str(entry["sandbox_slots"]),
+                    MOSSWORK_NODE_TASKS_PER_SANDBOX=str(entry["tasks_per_sandbox"]),
+                    MOSSWORK_NODE_SANDBOX_MEMORY=str(entry["sandbox_memory"]),
                     MOSSWORK_AGENT_ISOLATION="docker",
                     MOSSWORK_SANDBOX_IMAGE=images["app"]["ref"],
                     MOSSWORK_SANDBOX_HOST_DATA_DIR=str(app),
@@ -247,6 +250,17 @@ def render(settings, targets, root, bundle, images, gid, *, check_only=False):
                             name: f"http://{entry['ip']}:{entry['port']}"
                             for name, entry in settings["WORKERS"].items()
                         }
+                    ),
+                    "MOSSWORK_WORKER_RESOURCES": json.dumps(
+                        {
+                            name: {
+                                "sandbox_slots": entry["sandbox_slots"],
+                                "tasks_per_sandbox": entry["tasks_per_sandbox"],
+                                "sandbox_memory": entry["sandbox_memory"],
+                            }
+                            for name, entry in settings["WORKERS"].items()
+                        },
+                        separators=(",", ":"),
                     ),
                     "MOSSWORK_OFFLINE_SITE": settings["SITE_ID"],
                 }

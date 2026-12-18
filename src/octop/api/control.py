@@ -118,8 +118,10 @@ class WorkerRequest(BaseModel):
     node: str = Field(min_length=1, max_length=128)
     incarnation: str = Field(min_length=1, max_length=256)
     container_id: str = Field(default="", max_length=128)
-    capacity: int | None = Field(default=None, strict=True, ge=1, le=4096)
+    capacity: int | None = Field(default=None, strict=True, ge=1, le=65536)
     sandbox_slots: int | None = Field(default=None, strict=True, ge=1, le=4096)
+    tasks_per_sandbox: int | None = Field(default=None, strict=True, ge=1, le=4096)
+    sandbox_memory_bytes: int | None = Field(default=None, strict=True, ge=6 * 1024**2, le=1024**5)
     guarded_claim: bool = False
     checkpoint_resume: bool = False
     seal: CheckpointSeal | None = None
@@ -447,6 +449,8 @@ def build_control_app(server: Any) -> FastAPI:
                 container_id=body.container_id,
                 capacity=body.capacity,
                 sandbox_slots=body.sandbox_slots,
+                tasks_per_sandbox=body.tasks_per_sandbox or 1,
+                sandbox_memory_bytes=body.sandbox_memory_bytes or 256 * 1024**2,
             )
         elif action == "heartbeat":
             await management_read(server, repo.heartbeat, body.node, body.incarnation)

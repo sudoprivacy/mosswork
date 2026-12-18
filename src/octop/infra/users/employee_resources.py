@@ -8,6 +8,7 @@ import copy
 import hashlib
 import json
 import logging
+import os
 import time
 import uuid
 from collections.abc import AsyncIterator, Callable
@@ -66,7 +67,12 @@ class EmployeeResources:
         if getattr(server, "role", None) == "worker":
             from octop.infra.execution.profiles import profile
 
-            self.max_bundle_bytes = profile().running * 32 * 1024 * 1024
+            capacity = os.environ.get("MOSSWORK_NODE_CAPACITY", "").strip()
+            self.max_bundle_bytes = (
+                int(capacity) * 32 * 1024 * 1024
+                if capacity.isdigit() and int(capacity) > 0
+                else profile().running * 32 * 1024 * 1024
+            )
         self._prepare_locks: dict[str, asyncio.Lock] = {}
         # Permission rechecks belong to active model streams too. Apply database
         # backpressure rather than failing those streams during a completion burst.

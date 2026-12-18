@@ -21,6 +21,7 @@ ROOT = Path(__file__).resolve().parent
 SOCKET = Path("/var/run/docker.sock")
 DOCKER = ["docker", "--host", f"unix://{SOCKET}"]
 NODE_ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
+MEMORY = re.compile(r"([1-9][0-9]*)\s*([bkmg]?)", re.IGNORECASE)
 
 
 def credentials(directory: Path, nodes: list[str]) -> None:
@@ -98,7 +99,7 @@ def validate(role: str, model: dict) -> None:
     if not re.fullmatch("[0-9a-f]{64}", service["labels"]["org.mosswork.expected-source"]):
         raise ValueError("Set the trusted SHA-256 of the final source archive")
     env = service["environment"]
-    if env["MOSSWORK_RESOURCE_PROFILE"] not in {"4g", "8g", "16g"}:
+    if env.get("MOSSWORK_RESOURCE_PROFILE", "") not in {"", "4g", "8g", "16g"}:
         raise ValueError("Unsupported resource profile")
     bind = ipaddress.ip_address(
         services["postgres" if role == "control" else "worker"]["ports"][0]["host_ip"]
@@ -110,8 +111,21 @@ def validate(role: str, model: dict) -> None:
         if not NODE_ID.fullmatch(env["MOSSWORK_NODE_ID"]):
             raise ValueError("Invalid worker node ID")
         for key in ("MOSSWORK_NODE_CAPACITY", "MOSSWORK_NODE_SANDBOX_SLOTS"):
-            if not 1 <= int(env[key]) <= 4096:
+            upper = 65536 if key == "MOSSWORK_NODE_CAPACITY" else 4096
+            if not 1 <= int(env[key]) <= upper:
                 raise ValueError(f"{key} must be between 1 and 4096")
+        tasks = int(env.get("MOSSWORK_NODE_TASKS_PER_SANDBOX", "1"))
+        if not 1 <= tasks <= 4096:
+            raise ValueError("MOSSWORK_NODE_TASKS_PER_SANDBOX must be between 1 and 4096")
+        if int(env["MOSSWORK_NODE_CAPACITY"]) != int(env["MOSSWORK_NODE_SANDBOX_SLOTS"]) * tasks:
+            raise ValueError(
+                "MOSSWORK_NODE_CAPACITY must equal sandbox slots multiplied by tasks per sandbox"
+            )
+        match = MEMORY.fullmatch(env.get("MOSSWORK_NODE_SANDBOX_MEMORY", "256m").strip())
+        if not match:
+            raise ValueError(
+                "MOSSWORK_NODE_SANDBOX_MEMORY must be an integer with b, k, m or g suffix"
+            )
     else:
         topology = json.loads(services["initialize"]["environment"]["MOSSWORK_WORKER_URLS"])
         if (

@@ -73,24 +73,43 @@ def initialize(home: Path) -> None:
         plugins = PluginManager(plugins_dir=paths.plugins_dir, config_path=paths.config)
         plugins.seed_bundled()
         plugins.load_installed(install_deps=True)
-        from octop.infra.execution.profiles import memory_bytes, model_concurrency, profile
+        from octop.infra.execution.profiles import (
+            memory_bytes,
+            model_concurrency,
+            profile,
+            resource_profile,
+            worker_resources,
+        )
 
-        limits = profile()
+        raw_resources = os.environ.get("MOSSWORK_WORKER_RESOURCES", "").strip()
+        resources = worker_resources(raw_resources) if raw_resources else {}
+        limits = resource_profile(resources) if resources else profile()
         from octop.infra.execution.shards import worker_topology
 
-        services.execution_repo.configure_topology(worker_topology())
+        topology = worker_topology()
+        if resources and set(resources) != set(topology):
+            raise ValueError("worker resource definitions must match worker topology")
+        services.execution_repo.configure_topology(topology)
         if os.environ.get("MOSSWORK_CONTROL_URL"):
             services.execution_repo.enable_placements()
         services.execution_repo.configure(
             running=limits.running, models=model_concurrency(), queued=limits.queued, user_queued=8
         )
+        sandbox_memory = (
+            max(item.sandbox_memory for item in resources.values())
+            if resources
+            else limits.sandbox_memory
+        )
+        sandbox_value = (
+            str(sandbox_memory)
+            if resources
+            else os.environ.get("MOSSWORK_SANDBOX_MEMORY", str(sandbox_memory))
+        )
         services.execution_repo.configure_sandbox_budget(
             total=memory_bytes(
                 os.environ.get("MOSSWORK_SANDBOX_TOTAL_MEMORY", str(limits.sandbox_total_memory))
             ),
-            sandbox=memory_bytes(
-                os.environ.get("MOSSWORK_SANDBOX_MEMORY", str(limits.sandbox_memory))
-            ),
+            sandbox=memory_bytes(sandbox_value),
         )
         services.settings_repo.set("execution.mode", "distributed-v1")
         services.settings_repo.set("execution.checkpoints_initialized", "1")

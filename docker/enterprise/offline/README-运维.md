@@ -26,7 +26,7 @@ GitHub Actions 的 `offline-compose-v0.0.19-linux-amd64.zip` 是下载外包装�
 | `README-运维.md`、`架构说明.md` | 本手册列操作步骤，架构说明列网络方向、数据归属和依赖关系。 |
 | `VERSION`、`manifest.json` | 查看版本、平台、四个镜像身份、源码归档 SHA-256 和 Git 提交。交接分支候选包时，将 `manifest.json` 的 `revision` 与本次 Actions 运行的提交对照。 |
 | `SHA256SUMS`、`images.tsv`、`clients.sha256` | 分别用于校验包内文件、将四类镜像对应到 Docker 引用和完整 ID、校验两份桌面安装程序。在解包根目录可运行 `sha256sum -c SHA256SUMS`。 |
-| `config/site.env.example` | 首装模板。运维复制为同目录的 `site.env`，填写站点地址、资源档位和 Worker 清单。 |
+| `config/site.env.example` | 首装模板。运维复制为同目录的 `site.env`，填写站点地址和按 Worker 配置的资源清单。 |
 | `deploy.sh`、`init.sh` | 部署本机指定角色，检查连通性或登记新节点。分步部署时用 `init.sh` 签发站点材料、运行迁移和初始化。 |
 | `start.sh`、`stop.sh`、`status.sh`、`upgrade.sh` | 安装后从安装目录调用，分别用于启动、排空并停止、查询、按新包升级本机已登记角色。 |
 | `lifecycle.sh` | 上述四个运维脚本共用的实现，由脚本加载。 |
@@ -185,14 +185,13 @@ PG_ENDPOINT=192.168.10.10:5432
 IM_ENDPOINT=192.168.10.10:8090
 WEB_ENDPOINT=192.168.10.10:18080
 CONTROL_ENDPOINT=192.168.10.10:18081
-RESOURCE_PROFILE=4g
-WORKERS='[{"id":"worker-a","ip":"192.168.10.10","port":18088,"slots":2}]'
+WORKERS='[{"id":"worker-a","ip":"192.168.10.10","port":18088,"sandbox_slots":2,"tasks_per_sandbox":1,"sandbox_memory":"256m"}]'
 ```
 
 **多机首装**使用同一份配置，将上面的 `WORKERS` 行替换为下面一行，再开始 A 的安装。有更多执行机时，在这行中继续追加各自的对象。A 会一次为清单内每个节点签发材料。
 
 ```dotenv
-WORKERS='[{"id":"worker-a","ip":"192.168.10.10","port":18088,"slots":2},{"id":"worker-b","ip":"192.168.10.11","port":18088,"slots":2}]'
+WORKERS='[{"id":"worker-a","ip":"192.168.10.10","port":18088,"sandbox_slots":2,"tasks_per_sandbox":1,"sandbox_memory":"256m"},{"id":"worker-b","ip":"192.168.10.11","port":18088,"sandbox_slots":2,"tasks_per_sandbox":1,"sandbox_memory":"256m"}]'
 ```
 
 | 配置 | 本例如何填写及核对 |
@@ -201,8 +200,7 @@ WORKERS='[{"id":"worker-a","ip":"192.168.10.10","port":18088,"slots":2},{"id":"w
 | `PUBLIC_URL`、`CONTROL_URL`、`EDGE_IP` | PUBLIC_URL 供员工登录，CONTROL_URL 供 Worker 注册，两者都到 A 的 `EDGE_IP`，分别使用 8080、8091。B 必须能访问 A 的节点入口。 |
 | `PG_ENDPOINT`、`IM_ENDPOINT` | 填应用和执行机可达的私网 IP 和端口。自部署 PG 和通信服务在本例分别发布为 `5432:5432`、`8090:8090`。客户提供的 PG 由 DBA 管理监听和访问范围。 |
 | `WEB_ENDPOINT`、`CONTROL_ENDPOINT` | 填 Edge 能访问的私网 IPv4 和端口。本例生成 `18080:8088`（Web）和 `18081:8088`（Control）。Web 通过完整的 `CONTROL_ENDPOINT` 访问 Control。 |
-| `WORKERS` | `id` 对应部署参数和节点包名，`ip` 是节点本机私网地址，`port` 是 Web 必须能访问的监听端口，`slots` 是本节点的任务及沙箱槽位。相同端口可用于不同主机。 |
-| `RESOURCE_PROFILE` | 按站点可用资源选择 `4g`、`8g` 或 `16g`。本例用 `4g`，每个节点声明 2 个槽位。 |
+| `WORKERS` | `id` 对应部署参数和节点包名，`ip` 是节点本机私网地址，`port` 是 Web 必须能访问的监听端口。每项配置 `sandbox_slots`、`tasks_per_sandbox` 和 `sandbox_memory`，执行任务容量为两者乘积，沙箱总内存为沙箱槽位乘以单沙箱内存。旧 `slots` 配置仍按沙箱槽位兼容读取。相同端口可用于不同主机。 |
 
 样例使用 HTTP，可以直接进行 1.4。使用 HTTPS 的站点先完成下方证书配置。配置字段的完整格式和可选项见[架构说明](架构说明.md#站点配置与网络方向)。
 
@@ -343,7 +341,7 @@ sudo /data/moss-server/status.sh
 在同时承担签发和 Control 的 **A** 执行 `sudoedit /data/moss-server/.env`。用管理员权限打开持久配置，只在原有 `WORKERS` 数组末尾追加 B。原站点只有 A 时，更新后的整行如下。
 
 ```dotenv
-WORKERS='[{"id":"worker-a","ip":"192.168.10.10","port":18088,"slots":2},{"id":"worker-b","ip":"192.168.10.11","port":18088,"slots":2}]'
+WORKERS='[{"id":"worker-a","ip":"192.168.10.10","port":18088,"sandbox_slots":2,"tasks_per_sandbox":1,"sandbox_memory":"256m"},{"id":"worker-b","ip":"192.168.10.11","port":18088,"sandbox_slots":2,"tasks_per_sandbox":1,"sandbox_memory":"256m"}]'
 ```
 
 保存后在 **A** 执行以下命令。
@@ -369,7 +367,7 @@ sudo cat /data/moss-server/site.fingerprint
 1. 在已能访问员工入口的电脑上，用浏览器打开 `PUBLIC_URL`。桌面客户端的“服务器地址”也填此完整 URL，保留协议和端口。员工在登录页完成滑块验证。使用内部 CA 的 HTTPS 站点，需让浏览器和原生客户端所用的系统信任库分别信任站点证书链。在两端各登录一次、发送消息，确认能逐步收到回复。
 2. 管理员在模型设置中添加现场模型提供商，填写接入端点、凭据、模型 ID，启用模型并给测试员工开通该模型。用员工账号登录，选择“新建专家”，发送一个有明确预期回答的任务。确认能看到回复、重新打开会话仍可看到历史。
 3. 在专家工作区新建 `deployment-check.txt`，写入本次验收的唯一标记。重新打开该文件并核对内容。记录员工、专家 ID、任务号、入口 URL 和标记。
-4. 若要验收从 A 扩到 B，在扩容前用员工甲完成上述步骤，扩容后先用甲读回同一文件，再用另一名员工创建新专家。为可重复地验证 B，**新建验收站**时可将 A、B 都配置为 `slots=1`。保持甲在 A 的专家沙箱活动，在管理员“高级设置 → 执行节点”确认 A 的沙箱占用为 1/1、B 为 0/1 且就绪，随即让员工乙创建专家。生产站点按实际配置和租约选点，同一员工已有专家的节点享有优先权。
+4. 若要验收从 A 扩到 B，在扩容前用员工甲完成上述步骤，扩容后先用甲读回同一文件，再用另一名员工创建新专家。为可重复地验证 B，**新建验收站**时可将 A、B 都配置为 `sandbox_slots=1`、`tasks_per_sandbox=1`。保持甲在 A 的专家沙箱活动，在管理员“高级设置 → 执行节点”确认 A 的沙箱占用为 1/1、B 为 0/1 且就绪，随即让员工乙创建专家。生产站点按实际配置和租约选点，同一员工已有专家的节点享有优先权。
 
 ```bash
 # 在 A 执行。替换 RUN_ID 为实际任务号。仅在已部署 B 时查询 worker-b。
@@ -451,8 +449,7 @@ PG_ENDPOINT=192.168.10.20:5432
 IM_ENDPOINT=192.168.10.10:8090
 WEB_ENDPOINT=192.168.10.10:18080
 CONTROL_ENDPOINT=192.168.10.10:18081
-RESOURCE_PROFILE=4g
-WORKERS='[{"id":"worker-a","ip":"192.168.10.30","port":18088,"slots":2}]'
+WORKERS='[{"id":"worker-a","ip":"192.168.10.30","port":18088,"sandbox_slots":2,"tasks_per_sandbox":1,"sandbox_memory":"256m"}]'
 ```
 
 | 顺序 | 在哪里执行 | 操作和放行条件 |

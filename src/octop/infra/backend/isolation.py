@@ -355,7 +355,7 @@ def create_isolated_backend(
     from octop.infra.execution.profiles import memory_bytes
 
     memory = (
-        int(tracking[0].sandbox_budget()["sandbox_bytes"])
+        int(tracking[0].sandbox_memory(tracking[1]))
         if tracking is not None
         else memory_bytes(os.environ.get("MOSSWORK_SANDBOX_MEMORY", "1g"))
     )
