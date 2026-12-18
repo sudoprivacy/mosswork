@@ -84,8 +84,8 @@ def test_skill_template_documents_both_supported_credential_contracts():
 
     payload = example_package("skill")
     files = parse_package(payload).files
-    readme = files["README.md"].decode()
-    instructions = files["SKILL.md"].decode()
+    readme = files["README.md"].decode().replace("\r\n", "\n")
+    instructions = files["SKILL.md"].decode().replace("\r\n", "\n")
     frontmatter, _ = parse_frontmatter(instructions)
     assert apply_skill_presentation({}, frontmatter, locale="zh")["name"] == "设备巡检清单"
     assert not parse_credential_requirements(frontmatter)
