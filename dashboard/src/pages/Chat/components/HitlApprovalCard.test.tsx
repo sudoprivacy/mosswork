@@ -149,7 +149,23 @@ describe("chat credential requests", () => {
   }
 
   it("sends the secret through the credential endpoint and only a status through chat", async () => {
-    vi.spyOn(credentialApi, "dialog").mockResolvedValue(request);
+    vi.spyOn(credentialApi, "dialog").mockResolvedValue({
+      ...request,
+      template: {
+        ...request.template,
+        fields: [
+          {
+            key: "site",
+            label: { en: "Site", zh: "Site" },
+            input_type: "url",
+            secret: false,
+            required: true,
+            default_value: "https://orders.example.com",
+          },
+          ...request.template.fields,
+        ],
+      },
+    });
     const submit = vi
       .spyOn(credentialApi, "submitDialog")
       .mockResolvedValue({ status: "submitted" });
@@ -167,7 +183,7 @@ describe("chat credential requests", () => {
     );
     expect(submit).toHaveBeenCalledExactlyOnceWith("r1", {
       save: false,
-      field_values: { token: "private-test-token" },
+      field_values: { site: "https://orders.example.com", token: "private-test-token" },
     });
   });
 

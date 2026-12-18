@@ -22,6 +22,20 @@ function clone(kind: CredentialKind): TemplateField[] {
   return DEFAULT_FIELDS_BY_KIND[kind].map((f) => ({ ...f }));
 }
 
+it.each(KINDS)("accepts a custom service URL key for %s", (kind) => {
+  const fields = clone(kind);
+  fields[0].key = "service_url";
+  expect(validateTemplateFields(kind, fields)).toBeNull();
+  fields[1].key = "base_url";
+  expect(validateTemplateFields(kind, fields)).toContain("base_url");
+});
+
+it("does not count a service URL as a token", () => {
+  const [address] = clone("bearer_token");
+  address.key = "token";
+  expect(missingAuthRoles("bearer_token", [address])).toEqual(["token"]);
+});
+
 it("prefers GET when allowed and never defaults to a disallowed method", () => {
   expect(defaultTestMethod(["POST", "GET"])).toBe("GET");
   expect(defaultTestMethod(["POST", "PATCH"])).toBe("POST");

@@ -40,16 +40,27 @@ const tpl: CredentialTemplate = {
   dependencies: { user: 1 },
 };
 const getTemplate = vi.fn(async () => tpl);
+const listTemplates = vi.fn(async (): Promise<CredentialTemplate[]> => [tpl]);
 const createTemplate = vi.fn();
 vi.mock("../../../api/modules/credentials", async (original) => ({
   ...(await original<typeof import("../../../api/modules/credentials")>()),
   credentialAdminApi: {
-    listTemplates: async () => [tpl],
+    listTemplates: () => listTemplates(),
     getTemplate: () => getTemplate(),
     createTemplate: (body: unknown) => createTemplate(body),
     audit: async () => [],
   },
 }));
+
+it("shows standard authentication kinds for both built-ins", async () => {
+  listTemplates.mockResolvedValueOnce([
+    { ...tpl, template_id: "zentao-api", delivery: "zentao_token" },
+    { ...tpl, template_id: "shareone-api", kind: "api_key_header" },
+  ]);
+  render(<CredentialTemplatesPanel />);
+  expect(await screen.findByText("Basic 认证")).toBeTruthy();
+  expect(screen.getByText("API Key（Header）")).toBeTruthy();
+});
 
 it("requires a nonblank template ID and submits the trimmed ID", async () => {
   render(<CredentialTemplatesPanel />);
@@ -63,6 +74,9 @@ it("requires a nonblank template ID and submits the trimmed ID", async () => {
     target: { value: "Orders" },
   });
   expect(drawer.queryByLabelText("credentials.baseUrl")).toBeNull();
+  fireEvent.change(drawer.getByDisplayValue("base_url"), {
+    target: { value: "service_url" },
+  });
   fireEvent.click(save);
   await waitFor(() => expect(id).toHaveAttribute("aria-invalid", "true"));
   expect(createTemplate).not.toHaveBeenCalled();
@@ -76,7 +90,12 @@ it("requires a nonblank template ID and submits the trimmed ID", async () => {
   fireEvent.click(save);
   await waitFor(() =>
     expect(createTemplate).toHaveBeenCalledWith(
-      expect.objectContaining({ template_id: "Orders-v1" }),
+      expect.objectContaining({
+        template_id: "Orders-v1",
+        fields: expect.arrayContaining([
+          expect.objectContaining({ key: "service_url", input_type: "url" }),
+        ]),
+      }),
     ),
   );
   expect(createTemplate).toHaveBeenCalledTimes(1);

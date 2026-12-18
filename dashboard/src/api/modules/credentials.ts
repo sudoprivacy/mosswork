@@ -229,7 +229,9 @@ export function missingAuthRoles(
     fields.filter((f) => f.auth_role).map((f) => f.auth_role),
   );
   return REQUIRED_AUTH_ROLES_BY_KIND[kind].filter(
-    (r) => !carried.has(r) && !fields.some((f) => !f.auth_role && f.key === r),
+    (r) =>
+      !carried.has(r) &&
+      !fields.some((f) => f.input_type !== "url" && !f.auth_role && f.key === r),
   );
 }
 
@@ -271,9 +273,13 @@ export function validateTemplateFields(
   if (fields.filter((item)=>item.input_type!=="url").length > 12) return "每个模板最多 12 个字段";
   const seen = new Set<string>();
   const rolesSeen = new Set<string>();
+  const hasAddress = fields.some((f) => f.input_type === "url");
   for (const f of fields) {
     if (!FIELD_KEY_RE.test(f.key)) return `字段标识 ${f.key} 不合法`;
-    if (RESERVED_FIELD_KEYS.includes(f.key))
+    if (
+      RESERVED_FIELD_KEYS.includes(f.key) ||
+      (hasAddress && f.input_type !== "url" && f.key === "base_url")
+    )
       return `字段标识 ${f.key} 为保留字`;
     if (seen.has(f.key)) return `字段标识 ${f.key} 重复`;
     seen.add(f.key);

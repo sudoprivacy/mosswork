@@ -410,7 +410,7 @@ class CredentialService:
             row.delivery != "legacy_connector"
             and policy.base_url
             and policy.network_scope != "loopback_test"
-            and not any(f.get("key") == "base_url" for f in fields)
+            and not any(f.get("input_type") == "url" or f.get("key") == "base_url" for f in fields)
         ):
             fields.insert(0, address_field(policy.base_url).model_dump())
         return {

@@ -50,7 +50,12 @@ export function NewCredentialDrawer({ mode, onClose, onSaved }: Props) {
     form.resetFields();
     if (!mode) return;
     const address = mode.template.fields.find(f=>f.input_type==="url");
-    if(address) form.setFieldValue("f_base_url",mode.kind==="rotate"?mode.credential.base_url:address.default_value);
+    if (address) {
+      form.setFieldValue(
+        `f_${address.key}`,
+        mode.kind === "rotate" ? mode.credential.base_url : address.default_value,
+      );
+    }
     if (mode.kind === "create" && mode.scope === "department") {
       communicationApi.organization
         .departments()

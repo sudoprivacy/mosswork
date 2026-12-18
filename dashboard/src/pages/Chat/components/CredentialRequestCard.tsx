@@ -45,7 +45,9 @@ export default function CredentialRequestCard({
   }, [id]);
   const selected=data && Object.values(data.options).flat().find(x=>x.credential_id===choice);
   const address=data?.template.fields.find(f=>f.input_type==="url");
-  const defaults: Record<string,string>=address?.default_value ? {base_url:address.default_value} : {};
+  const defaults: Record<string, string> = address?.default_value
+    ? { [address.key]: address.default_value }
+    : {};
   async function submit() {
     if (busy || !data) return;
     setBusy(true);
@@ -86,7 +88,10 @@ export default function CredentialRequestCard({
       {data && (
         <p>
           {data.skill} · {data.template.name} ·{" "}
-          {selected?.base_url ?? values.base_url ?? address?.default_value ?? data.template.target_policy.base_url}
+          {selected?.base_url ??
+            (address && values[address.key]) ??
+            address?.default_value ??
+            data.template.target_policy.base_url}
         </p>
       )}
       {pending && data && (

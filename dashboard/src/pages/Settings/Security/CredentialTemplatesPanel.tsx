@@ -542,7 +542,7 @@ export default function CredentialTemplatesPanel() {
             title: t("credentials.colKind", "认证类型"),
             dataIndex: "kind",
             width: 150,
-            render: (v: CredentialKind,row:CredentialTemplate) => row.delivery==="zentao_token" ? t("credentials.zenAuth") :
+            render: (v: CredentialKind) =>
               KIND_OPTIONS.find((o) => o.value === v)?.label ?? v,
           },
           {
@@ -894,6 +894,17 @@ function FieldsEditor({
   const locale = i18n.language?.startsWith("zh") ? "zh" : "en";
   const fields = value ?? [];
   const update = (next: TemplateField[]) => onChange?.(next);
+  const keyInput = (field: TemplateField, index: number) => (
+    <Input
+      value={field.key}
+      placeholder="key"
+      onChange={(e) => {
+        const next = [...fields];
+        next[index] = { ...field, key: e.target.value };
+        update(next);
+      }}
+    />
+  );
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 8, overflowX: "auto" }}>
@@ -906,21 +917,13 @@ function FieldsEditor({
       </div>
       {fields.map((f, idx) => f.input_type==="url" ? (
         <div key={idx} style={fieldRowStyle}>
-          <Input value={f.key} disabled />
+          {keyInput(f, idx)}
           <Input value={f.label[locale] ?? f.label.zh} onChange={e=>update([{...f,label:{...f.label,[locale]:e.target.value}},...fields.slice(1)])}/>
           <Input type="url" style={{gridColumn:"3/-1"}} placeholder={t("credentials.defaultUrl")} aria-label={t("credentials.defaultUrl")} value={f.default_value ?? ""} onChange={e=>update([{...f,default_value:e.target.value},...fields.slice(1)])}/>
         </div>
       ) : (
         <div key={idx} style={fieldRowStyle}>
-          <Input
-            value={f.key}
-            placeholder="key"
-            onChange={(e) => {
-              const next = [...fields];
-              next[idx] = { ...f, key: e.target.value };
-              update(next);
-            }}
-          />
+          {keyInput(f, idx)}
           <Input
             value={f.label?.[locale] ?? f.label?.zh ?? ""}
             placeholder={t("credentials.fieldLabel", "显示名")}

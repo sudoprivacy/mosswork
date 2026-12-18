@@ -184,14 +184,7 @@ def validate_template_fields(kind: str, fields: list[TemplateField]) -> list[Tem
     urls = [f for f in fields if f.input_type == "url"]
     if urls:
         f = urls[0]
-        if (
-            len(urls) != 1
-            or fields[0] is not f
-            or f.key != "base_url"
-            or f.secret
-            or not f.required
-            or f.auth_role
-        ):
+        if len(urls) != 1 or fields[0] is not f or f.secret or not f.required or f.auth_role:
             raise _invalid("invalid service field", issue="base_url_https")
         if f.default_value:
             checked_base(f.default_value)
@@ -207,7 +200,7 @@ def validate_template_fields(kind: str, fields: list[TemplateField]) -> list[Tem
                 f"field key {f.key!r} must match {FIELD_KEY_RE.pattern}",
                 issue="field_key_invalid",
             )
-        if f.key in RESERVED_FIELD_KEYS:
+        if f.key in RESERVED_FIELD_KEYS or (urls and f.input_type != "url" and f.key == "base_url"):
             raise _invalid(f"field key {f.key!r} is reserved", issue="field_key_reserved")
         if f.key in seen:
             raise _invalid(f"duplicate field key {f.key!r}", issue="field_key_duplicate")
@@ -228,7 +221,10 @@ def validate_template_fields(kind: str, fields: list[TemplateField]) -> list[Tem
 
 def auth_key(fields: list[TemplateField], role: str) -> str | None:
     explicit = next((f.key for f in fields if f.auth_role == role), None)
-    return explicit or next((f.key for f in fields if f.key == role and not f.auth_role), None)
+    return explicit or next(
+        (f.key for f in fields if f.input_type != "url" and f.key == role and not f.auth_role),
+        None,
+    )
 
 
 def require_auth_fields(kind: str, fields: list[TemplateField]) -> None:
@@ -376,9 +372,15 @@ def credential_values(
     fields: list[TemplateField], policy: TargetPolicy, values: dict[str, str]
 ) -> dict[str, str]:
     if policy.network_scope == "loopback_test":
-        fields = [f for f in fields if f.input_type != "url"]
-    elif policy.base_url and not any(f.key == "base_url" and f.input_type != "url" for f in fields):
-        if not any(f.input_type == "url" for f in fields):
-            fields = [address_field(policy.base_url), *fields]
-        values = {"base_url": policy.base_url, **values}
-    return validate_field_values(fields, values)
+        return validate_field_values([f for f in fields if f.input_type != "url"], values)
+    address = next((f for f in fields if f.input_type == "url"), None)
+    if policy.base_url and not any(f.key == "base_url" and f.input_type != "url" for f in fields):
+        if address is None:
+            address = address_field(policy.base_url)
+            fields = [address, *fields]
+        values = {address.key: policy.base_url, **values}
+    cleaned = validate_field_values(fields, values)
+    # Only the form uses the configurable key. Vault and broker share one address key.
+    if address and address.key != "base_url":
+        cleaned["base_url"] = cleaned.pop(address.key)
+    return cleaned
