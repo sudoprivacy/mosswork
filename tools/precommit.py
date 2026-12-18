@@ -83,7 +83,7 @@ WINDOWS_VALIDATION_INPUTS = frozenset(
     }
 )
 WINDOWS_VALIDATION_RECIPE_SHA256 = (
-    "e7b9820eb2b578c18ece2b06dc04ba6f8998284b2df099705f75df5f09838737"
+    "a94c7605d81b234ec3ed8746a4b1b6f410df2f2c28cfbe33805dc0c3d64d832d"
 )
 WINDOWS_VALIDATION_RECIPE_ACTIONS = (".github/actions/canonical-product-checks/action.yml",)
 

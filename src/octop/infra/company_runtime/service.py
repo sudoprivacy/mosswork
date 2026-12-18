@@ -34,6 +34,11 @@ from octop.infra.db.repos.company_runtime import CompanyRuntimeRepo, RuntimeConf
 from octop.infra.db.repos.execution import ExecutionConflict
 from octop.infra.db.repos.thread_messages import ThreadMessageInput
 from octop.infra.errors import ErrorCode, MossworkError
+from octop.infra.model_retry import (
+    is_non_retryable_model_error,
+    model_error_chain,
+    model_error_status,
+)
 from octop.infra.users.resource_policy import (
     assert_credit_precheck_available,
     assert_token_quota_available,
@@ -83,15 +88,15 @@ def authenticate_company_device(services: Any, credential: str, origin: str | No
 
 def model_failure(exc: Exception) -> dict[str, Any]:
     """Expose a stable failure category without provider payloads or credentials."""
-    current: BaseException | None = exc
-    seen: set[int] = set()
-    while current is not None and id(current) not in seen:
-        seen.add(id(current))
+    first_failure = None
+    for current in model_error_chain(exc):
         failure = _known_model_failure(current)
         if failure is not None:
-            return failure
-        current = current.__cause__ or current.__context__
-    return {"error": "company_model_failed", "retryable": True}
+            if not failure["retryable"]:
+                return failure
+            if first_failure is None:
+                first_failure = failure
+    return first_failure or {"error": "company_model_failed", "retryable": True}
 
 
 def _known_model_failure(exc: BaseException) -> dict[str, Any] | None:
@@ -103,27 +108,27 @@ def _known_model_failure(exc: BaseException) -> dict[str, Any] | None:
                 if exc.code == ErrorCode.MODEL_NOT_ASSIGNED
                 else "company_model_failed"
             ),
-            "retryable": False,
+            "retryable": not is_non_retryable_model_error(exc),
         }
-    status = (
-        exc.response.status_code
-        if isinstance(exc, httpx.HTTPStatusError)
-        else getattr(exc, "status_code", None)
-    )
-    if isinstance(exc, ContextOverflowError) or (
-        status in {400, 413, 422}
-        and any(
-            marker in str(exc).lower()
-            for marker in (
-                "context_length_exceeded",
-                "contextwindowexceedederror",
-                "maximum context length",
-                "exceeds the context window",
-                "exceeds the available context size",
-                "context window exceeded",
-                "context limit exceeded",
-                "input tokens exceed the configured limit",
-                "prompt is too long",
+    status = model_error_status(exc)
+    if (
+        isinstance(exc, ContextOverflowError)
+        or getattr(exc, "code", None) == "context_length_exceeded"
+        or (
+            status in {400, 413, 422}
+            and any(
+                marker in str(exc).lower()
+                for marker in (
+                    "context_length_exceeded",
+                    "contextwindowexceedederror",
+                    "maximum context length",
+                    "exceeds the context window",
+                    "exceeds the available context size",
+                    "context window exceeded",
+                    "context limit exceeded",
+                    "input tokens exceed the configured limit",
+                    "prompt is too long",
+                )
             )
         )
     ):
@@ -138,8 +143,10 @@ def _known_model_failure(exc: BaseException) -> dict[str, Any] | None:
     if isinstance(status, int):
         return {
             "error": f"company_model_http_{status}",
-            "retryable": status in {408, 429} or status >= 500,
+            "retryable": not is_non_retryable_model_error(exc),
         }
+    if is_non_retryable_model_error(exc):
+        return {"error": "company_model_failed", "retryable": False}
     return None
 
 

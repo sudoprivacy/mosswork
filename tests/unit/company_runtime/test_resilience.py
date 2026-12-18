@@ -428,11 +428,12 @@ async def test_unknown_model_failure_retries_without_replaying_tools(company, tm
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("recovers", [True, False])
+@pytest.mark.parametrize(("recovers", "overloaded"), [(True, False), (False, False), (True, True)])
 async def test_model_disconnect_retries_only_current_step(
-    streaming_company, tmp_path, monkeypatch, recovers
+    streaming_company, tmp_path, monkeypatch, recovers, overloaded
 ):
     from langchain_core.messages import AIMessageChunk, ToolMessage
+    from openai import APIError
 
     monkeypatch.setattr(
         "octop.infra.company_runtime.model_retry.calculate_delay", lambda *a, **k: 0
@@ -460,6 +461,12 @@ async def test_model_disconnect_retries_only_current_step(
                         }
                     ],
                 )
+                if overloaded:
+                    raise APIError(
+                        "Our servers are currently overloaded. Please try again later.",
+                        request=httpx.Request("POST", "https://provider.invalid"),
+                        body=None,
+                    )
                 raise httpx.RemoteProtocolError("incomplete chunked read")
             async for chunk in super().astream(messages):
                 yield chunk

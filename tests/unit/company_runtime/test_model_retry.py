@@ -20,6 +20,29 @@ class _DelayedStream(httpx.AsyncByteStream):
             yield chunk
 
 
+@pytest.mark.parametrize(
+    ("status", "body", "retryable"),
+    [
+        (400, {"error": {"message": "upstream error"}}, True),
+        (401, {"error": {"message": "invalid token"}}, False),
+        (200, {"error": "company_model_failed"}, True),
+        (200, {"error": "company_model_failed", "retryable": False}, False),
+    ],
+)
+async def test_model_response_retries_by_default(status, body, retryable):
+    def respond(_request):
+        return httpx.Response(status, json=body)
+
+    client = CompanyClient("http://company.test", "device", transport=httpx.MockTransport(respond))
+    model = CompanyChatModel(client=client, task_id="task", model_ref="test/model")
+    try:
+        with pytest.raises(CompanyModelError) as raised:
+            await model.ainvoke("hello")
+        assert raised.value.retryable is retryable
+    finally:
+        await client.close()
+
+
 async def test_lease_rotation_preserves_open_stream_and_changes_next_request():
     seen = []
 

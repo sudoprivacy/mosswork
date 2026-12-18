@@ -18,7 +18,6 @@ from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
-from langchain_core.exceptions import ModelError
 from moss_harness import HarnessAgent, HarnessAgentConfig, HarnessAgentManager
 from moss_harness.registry import AgentEntry
 from moss_harness.security.models import SecurityPolicy
@@ -85,10 +84,10 @@ from octop.infra.connectors.builder import (
     inject_missing_gateway_tools,
 )
 from octop.infra.connectors.service import ConnectorService
-from octop.infra.credits import is_credit_admission_error
 from octop.infra.db.repos.audit import ACTOR_SYSTEM
 from octop.infra.errors import ErrorCode, MossworkError
 from octop.infra.identity.request_principal import CanonicalAuthenticatedRequest
+from octop.infra.model_retry import is_non_retryable_model_error, model_error_chain
 from octop.infra.native_host.context import HostUnavailable, _require_completion
 from octop.infra.skills.presentation import apply_skill_presentation, localize_skill_summary
 from octop.infra.skills.skill_package_store import SkillPackageStore
@@ -115,9 +114,9 @@ logger = logging.getLogger(__name__)
 
 
 def _retry_model_error(exc: BaseException) -> bool:
-    if is_credit_admission_error(exc):
-        return False
-    return exc.is_retryable if isinstance(exc, ModelError) else isinstance(exc, Exception)
+    return isinstance(exc, Exception) and not any(
+        is_non_retryable_model_error(error) for error in model_error_chain(exc)
+    )
 
 
 def _model_retry_on_failure(
