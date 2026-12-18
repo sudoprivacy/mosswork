@@ -121,7 +121,7 @@ const LEGACY_SESSION_STORAGE_KEY = "mosswork:remote-browser:session-id";
 /** Whether the user left the remote-browser stream open last time. */
 const STREAM_ACTIVE_KEY = "mosswork:remote-browser:stream-active";
 const DEFAULT_REFRESH_INTERVAL = 500;
-const DEFAULT_START_URL = "https://cloud.tencent.com";
+const DEFAULT_START_URL = "https://sudowork.sudoprivacy.com";
 const BROWSER_AI_PANEL_KEY = "mosswork:remote-browser:ai-panel-open";
 const BROWSER_AI_PANEL_WIDTH_KEY = "mosswork:remote-browser:ai-panel-width";
 const BROWSER_AI_PANEL_HEIGHT_KEY = "mosswork:remote-browser:ai-panel-height";
