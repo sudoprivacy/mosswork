@@ -77,6 +77,16 @@ def test_unrelated_bad_request_does_not_trigger_compaction():
     assert model_failure(error) == {"error": "company_model_http_400", "retryable": False}
 
 
+@pytest.mark.parametrize(("status", "retryable"), [(400, True), (401, False), (409, True)])
+def test_model_http_failure_requires_a_known_reason_to_skip_retry(status, retryable):
+    error = httpx.HTTPStatusError(
+        "provider rejected request",
+        request=httpx.Request("POST", "http://provider.invalid"),
+        response=httpx.Response(status),
+    )
+    assert model_failure(error) == {"error": f"company_model_http_{status}", "retryable": retryable}
+
+
 def test_unknown_model_failure_is_retryable_before_the_first_chunk():
     assert model_failure(RuntimeError("transient provider failure")) == {
         "error": "company_model_failed",

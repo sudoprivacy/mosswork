@@ -26,6 +26,7 @@ from octop.infra.company_runtime import (
     event_access_error,
 )
 from octop.infra.company_runtime.model_context import calibrated_prompt_tokens
+from octop.infra.model_retry import is_non_retryable_model_response
 from octop.infra.utils.error_context import context_fields, valid_identifier
 
 _FIRST_BYTE_TIMEOUT_SECONDS = 240.0
@@ -276,7 +277,8 @@ class CompanyChatModel(BaseChatModel):
                     if "error" in value:
                         failure = CompanyModelError(
                             value["error"],
-                            retryable=bool(value.get("retryable")),
+                            retryable=value.get("retryable") is not False
+                            and value["error"] != "company_model_context_overflow",
                             request_id=value.get("request_id", ""),
                             stage=value.get("stage", ""),
                         )
@@ -312,8 +314,7 @@ class CompanyChatModel(BaseChatModel):
             raise CompanyModelError(
                 access_error or f"company_model_http_{status}",
                 retryable=access_error is None
-                and not received
-                and (status in {408, 429} or status >= 500),
+                and not is_non_retryable_model_response(status, error),
                 request_id=request_id,
                 stage=stage if isinstance(stage, str) else "model.server.request",
             ) from exc

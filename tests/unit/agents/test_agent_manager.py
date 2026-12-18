@@ -1559,6 +1559,25 @@ async def test_model_retry_propagates_credit_admission_failure(
     handler.assert_awaited_once()
 
 
+async def test_model_retry_propagates_sdk_authentication_error(manager: AgentManager) -> None:
+    from langchain.agents.middleware import ModelRetryMiddleware
+    from openai import AuthenticationError
+
+    cfg = manager._build_harness_config(_row())
+    retry = next(m for m in cfg.middleware or [] if isinstance(m, ModelRetryMiddleware))
+    retry.initial_delay = 0
+    request = httpx.Request("POST", "https://provider.invalid")
+    error = AuthenticationError(
+        "invalid API key", response=httpx.Response(401, request=request), body=None
+    )
+    handler = AsyncMock(side_effect=error)
+
+    with pytest.raises(AuthenticationError) as caught:
+        await retry.awrap_model_call(None, handler)
+    assert caught.value is error
+    handler.assert_awaited_once()
+
+
 def test_model_retry_sync_failure_and_recovery(manager: AgentManager, caplog) -> None:
     from langchain.agents.middleware import ModelResponse, ModelRetryMiddleware
     from langchain_core.messages import AIMessage
