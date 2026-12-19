@@ -613,7 +613,7 @@ class MossworkServer:
                 role="worker",
                 conninfo=config.database.postgresql_conninfo(),
                 container_id=container_id,
-                capacity=profile().running,
+                capacity=int(os.environ.get("MOSSWORK_NODE_CAPACITY", profile().running)),
             )
             control_url = os.environ.get("MOSSWORK_CONTROL_URL")
             placed = self.services.settings_repo.get("execution.placement_cutoff") is not None

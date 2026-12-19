@@ -2,7 +2,7 @@
   "executionNodes": {
     "title": "执行节点",
     "workers": "Worker 节点",
-    "slotsHelp": "槽位按“已用 / 空余”显示。空余数按配置容量计算，调度还取决于节点状态和租约。",
+    "slotsHelp": "槽位按“已用 / 总容量”显示，调度还取决于节点状态和租约。",
     "asOf": "读取时间 {{time}}（{{timezone}}）",
     "loadError": "读取失败，可刷新重试。",
     "node": "节点",
@@ -12,6 +12,8 @@
     "lease": "租约截止",
     "runningSlots": "执行槽位",
     "sandboxSlots": "沙箱槽位",
+    "tasksPerSandbox": "每沙箱任务并发",
+    "sandboxMemory": "沙箱内存已用 / 上限",
     "employees": "受影响员工数",
     "workspaces": "工作区",
     "queued": "排队任务数",

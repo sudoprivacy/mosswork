@@ -25,7 +25,7 @@ def backup(
     no_volumes: bool,
     *,
     roles: bool = False,
-    profile: str = "4g",
+    profile: str | None = None,
 ) -> None:
     if not volumes and not no_volumes:
         raise SystemExit(
@@ -35,17 +35,17 @@ def backup(
         not re.fullmatch(r"mosswork_workspace_[a-f0-9]{24}", v) for v in volumes
     ):
         raise SystemExit("Invalid or duplicate sandbox volume name")
-    if profile not in {"4g", "8g", "16g"}:
+    if profile is not None and profile not in {"4g", "8g", "16g"}:
         raise SystemExit("Unknown resource profile")
     directory = Path(__file__).parent
-    profile_file = directory / "profiles" / f"{profile}.env"
+    profile_file = directory / "profiles" / f"{profile}.env" if profile else None
     compose = [
         "docker",
         "compose",
         "--env-file",
         str(env_file.resolve()),
     ]
-    if roles:
+    if roles and profile_file is not None:
         compose += ["--env-file", str(profile_file)]
     compose += ["-f", str(directory / ("compose.roles.yml" if roles else "compose.yml"))]
     config = json.loads(subprocess.check_output([*compose, "config", "--format", "json"]))
@@ -117,7 +117,9 @@ def backup(
         "files": {},
     }
     if roles:
-        manifest.update(process_roles=True, resource_profile=profile, automatic_restart=False)
+        manifest.update(process_roles=True, automatic_restart=False)
+        if profile is not None:
+            manifest["resource_profile"] = profile
     try:
         if services:
             subprocess.run([*compose, "stop", *services], check=True)
@@ -156,7 +158,7 @@ def backup(
             for name in ("app", "media", "secrets"):
                 archive.add(root / name, arcname=name)
         shutil.copy2(env_file, destination / "deployment.env")
-        if roles:
+        if roles and profile_file is not None:
             shutil.copy2(profile_file, destination / "resource-profile.env")
         for volume in volumes:
             with (destination / f"{volume}.tar").open("wb") as stream:
@@ -215,7 +217,7 @@ if __name__ == "__main__":
         action="store_true",
         help="Use the role deployment and leave writers stopped for verified restart",
     )
-    parser.add_argument("--profile", choices=("4g", "8g", "16g"), default="4g")
+    parser.add_argument("--profile", choices=("4g", "8g", "16g"))
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument("--volume", action="append")
     group.add_argument("--no-sandbox-volumes", action="store_true")

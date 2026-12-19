@@ -126,6 +126,18 @@ def test_package_contents_identity_and_failure_cleanup(tmp_path, fault):
                 )
             archive.extractall(out, filter="data")
         bundle = out / NAME.removesuffix(".tar.gz")
+        template = (bundle / "config/site.env.example").read_text()
+        assert "RESOURCE_PROFILE=" not in template
+        workers = next(line for line in template.splitlines() if line.startswith("WORKERS="))
+        (worker,) = json.loads(workers.removeprefix("WORKERS=").strip("'"))
+        assert set(worker) == {
+            "id",
+            "ip",
+            "port",
+            "sandbox_slots",
+            "tasks_per_sandbox",
+            "sandbox_memory",
+        }
         success(run(["sha256sum", "-c", "SHA256SUMS"], bundle))
         for handbook in ("README-运维.md", "架构说明.md"):
             source = ROOT / "docker/enterprise/offline" / handbook

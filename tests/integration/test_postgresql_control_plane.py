@@ -108,7 +108,7 @@ def test_pg_migrate_and_user_roundtrip(monkeypatch: pytest.MonkeyPatch, history:
         migrate.run_migrations(pool)
         assert agents.managed_agent_ids() == {"existing", "new"}
         with pool.connect() as conn:
-            assert conn.execute("SELECT version FROM _schema_version").fetchone()[0] == 47
+            assert conn.execute("SELECT version FROM _schema_version").fetchone()[0] == 48
             template = conn.execute(
                 "SELECT deleted_at, revision FROM credential_templates WHERE template_id = 'kept'"
             ).fetchone()

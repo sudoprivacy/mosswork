@@ -82,11 +82,11 @@ async def run_foreground(
     if role in {"web", "control", "worker"}:
         from concurrent.futures import ThreadPoolExecutor
 
-        from octop.infra.execution.profiles import profile
+        from octop.infra.execution.profiles import worker_threads
 
         asyncio.get_running_loop().set_default_executor(
             ThreadPoolExecutor(
-                max_workers=profile().threads if role == "worker" else 4,
+                max_workers=worker_threads() if role == "worker" else 4,
                 thread_name_prefix="mosswork-io",
             )
         )

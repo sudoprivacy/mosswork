@@ -101,8 +101,7 @@ PG_ENDPOINT=10.20.0.10:5432
 IM_ENDPOINT=10.20.0.10:8090
 WEB_ENDPOINT=10.20.0.10:18080
 CONTROL_ENDPOINT=10.20.0.10:18081
-RESOURCE_PROFILE=4g
-WORKERS='[{"id":"worker-a","ip":"10.20.0.11","port":18088,"slots":2},{"id":"worker-b","ip":"10.20.0.12","port":18088,"slots":2}]'
+WORKERS='[{"id":"worker-a","ip":"10.20.0.11","port":18088,"sandbox_slots":2,"tasks_per_sandbox":1,"sandbox_memory":"256m"},{"id":"worker-b","ip":"10.20.0.12","port":18088,"sandbox_slots":2,"tasks_per_sandbox":1,"sandbox_memory":"256m"}]'
 ```
 
 Worker 签名包绑定站点、节点、Control 入口、Edge 地址和后端端点，携带本节点 token、运行时授权公钥、通信身份及应用库凭据。内部 Control CA 随节点包分发。站点签发私钥留在管理机，Control 接收独立的运行时签名私钥和节点 token 摘要，PG 管理员密码只交给 PG。接收机独立核对站点指纹并验签。Worker 服务挂载本机 Docker socket 以管理沙箱。

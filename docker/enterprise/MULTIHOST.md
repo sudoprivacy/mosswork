@@ -1,6 +1,6 @@
 # 三层多机部署
 
-A 运行 Web、Control、一次性初始化、PostgreSQL 和通信服务。B、C 各运行一个 Worker，只有 Worker 挂载本机 Docker socket。员工始终使用 A 的一个 HTTPS 入口。A 停机会影响登录、管理和新任务。以下命令在对应主机的本地终端运行，示例采用双 Worker 的 `8g` 档位。
+A 运行 Web、Control、一次性初始化、PostgreSQL 和通信服务。B、C 各运行一个 Worker，只有 Worker 挂载本机 Docker socket。员工始终使用 A 的一个 HTTPS 入口。A 停机会影响登录、管理和新任务。以下命令在对应主机的本地终端运行，两个 Worker 的资源参数分别按现场配置。
 
 ## 离线材料与网络
 
@@ -125,7 +125,7 @@ curl -fsS http://127.0.0.1:8088/api/health/ready
 
 ## B、C 执行机
 
-各机使用自己的私网地址、节点 ID、启动随机值，以及实际应用镜像标签和私网 Control HTTPS 域名。`MOSSWORK_DATABASE_URL` 填 `postgresql://mosswork_app:<应用密码>@<A私网IP>:5432/mosswork`，使用 A 的应用库凭据。节点 ID 对应 A 拓扑和注册表中的同一个键。三机使用相同的 `MOSSWORK_RESOURCE_PROFILE`。在主机受保护的暂存目录中接收文件后执行以下步骤。
+各机使用自己的私网地址、节点 ID、启动随机值，以及实际应用镜像标签和私网 Control HTTPS 域名。`MOSSWORK_DATABASE_URL` 填 `postgresql://mosswork_app:<应用密码>@<A私网IP>:5432/mosswork`，使用 A 的应用库凭据。节点 ID 对应 A 拓扑和注册表中的同一个键。每台 Worker 单独填写本机的沙箱资源参数。在主机受保护的暂存目录中接收文件后执行以下步骤。
 
 ```sh
 sudo install -d -m 0700 /srv/mosswork
@@ -149,7 +149,7 @@ sudo python3 multihost.py start worker /etc/mosswork-worker.env
 
 若 Worker 所在服务器报告 `SwapLimit=false`，本包的 `preflight` 和 `start worker` 会在启动服务前退出。直接用 Compose 启动本版本 Worker 时，应用在确认容器身份、注册和续租之前检查 Docker 能力，启动失败并记录 `Docker sandbox isolation requires MemoryLimit=true and SwapLimit=true`。该节点无法进入 `ready`，其本地工作区保持原位。A 单独运行 Web、Control、PostgreSQL 和通信服务时无需此能力。由宿主机运维启用内存与交换空间计量，重启后执行 `docker info --format 'MemoryLimit={{.MemoryLimit}} SwapLimit={{.SwapLimit}}'`，两项均为 `true` 后再重新运行预检和现场唤醒验收。
 
-`MOSSWORK_NODE_CAPACITY` 和 `MOSSWORK_NODE_SANDBOX_SLOTS` 分别是本机申报的执行并发数和沙箱槽位数。按各机实际内存和任务负载填写，两项默认均为 2。可在原机用下列命令核对 token 摘要与 A 注册表中本节点的记录。
+`MOSSWORK_NODE_SANDBOX_SLOTS`、`MOSSWORK_NODE_TASKS_PER_SANDBOX` 和 `MOSSWORK_NODE_SANDBOX_MEMORY` 分别是本机的沙箱数量、每个沙箱的任务并发和单沙箱内存。`MOSSWORK_NODE_CAPACITY` 必须填写三者中的前两项乘积。各 Worker 可以按本机实际资源独立配置，旧环境未设置任务并发时按 1 兼容读取。可在原机用下列命令核对 token 摘要与 A 注册表中本节点的记录。
 
 ```sh
 sudo python3 -c 'import hashlib,pathlib; print(hashlib.sha256(pathlib.Path("/srv/mosswork/secrets/node.token").read_bytes().strip()).hexdigest())'

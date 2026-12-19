@@ -112,6 +112,66 @@ async def test_steer_continuation_gets_a_new_execution_key(setup, origin_field):
         await service.close()
 
 
+@pytest.mark.parametrize(
+    ("stream_end", "expected"),
+    [("last", 7), ("openai-trailer", 7), ("partial", None), ("empty", None), ("error-receipt", 7)],
+)
+async def test_interrupted_model_stream_settles_only_final_usage(setup, stream_end, expected):
+    from langchain_core.language_models.fake_chat_models import FakeMessagesListChatModel
+    from langchain_core.messages import AIMessageChunk
+    from langchain_core.outputs import ChatGenerationChunk
+
+    from octop.infra.agents.middleware.execution_budget import ExecutionBudgetMiddleware
+    from octop.infra.execution.service import ActiveExecution, current_execution
+    from tests.unit.db.test_execution import submit
+
+    class BrokenStream(FakeMessagesListChatModel):
+        async def _astream(self, messages, **kwargs):
+            usage = {"input_tokens": 4, "output_tokens": 3, "total_tokens": 7}
+            if stream_end == "openai-trailer":
+                yield ChatGenerationChunk(
+                    message=AIMessageChunk(
+                        content="", response_metadata={"model_provider": "openai"}
+                    ),
+                    generation_info={"finish_reason": "stop"},
+                )
+            if stream_end in {"last", "openai-trailer", "partial"}:
+                yield ChatGenerationChunk(
+                    message=AIMessageChunk(
+                        content="",
+                        usage_metadata=usage,
+                        chunk_position="last" if stream_end == "last" else None,
+                    )
+                )
+            error = ValueError("interrupted stream")
+            if stream_end == "error-receipt":
+                error.body = {"usage": usage}
+            raise error
+
+    pool, repo, user = setup
+    submit(repo, user)
+    run = repo.claim("worker", "boot1")
+    service = ExecutionService(repo, node="worker", incarnation="boot1", role="worker")
+    token = current_execution.set(ActiveExecution(service, run))
+    request = ModelRequest(model=BrokenStream(responses=[]), messages=[], tools=[])
+
+    async def handler(request):
+        async for _ in request.model.astream("hello"):
+            pass
+
+    try:
+        with pytest.raises(ValueError, match="interrupted stream"):
+            await ExecutionBudgetMiddleware().awrap_model_call(request, handler)
+        with pool.connect() as conn:
+            row = conn.execute(
+                "SELECT state, actual FROM execution_reservations WHERE run_id=?", (run["run_id"],)
+            ).fetchone()
+        assert tuple(row) == ("unknown" if expected is None else "settled", expected)
+    finally:
+        current_execution.reset(token)
+        await service.close()
+
+
 async def test_model_budget_settles_usage_and_keeps_unknown_requests_reserved(setup):
     from octop.infra.agents.middleware.execution_budget import ExecutionBudgetMiddleware
     from octop.infra.execution.service import (

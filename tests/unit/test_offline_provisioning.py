@@ -226,7 +226,13 @@ def test_independent_listeners_and_material(site, monkeypatch, public, control):
     for key in ("WEB_ENDPOINT", "CONTROL_ENDPOINT"):
         assert f"proxy_pass http://{config[key]};" in conf
     assert "location ^~ /_cluster/ { return 404; }" in conf
+    web_proxy = conf.split("location / {", 1)[1].split("}", 1)[0]
+    assert "proxy_set_header Host $http_host;" in web_proxy
+    assert "proxy_http_version 1.1;" in web_proxy
+    assert "proxy_buffering off;" in web_proxy
+    assert "proxy_read_timeout 3600s;" in web_proxy
     assert "location ^~ /_cluster/worker/ {" in conf
+    assert "location = /_cluster/market/object {" in conf
     assert f"allow {config['WORKERS'][NODE]['ip']};" in conf
     assert "deny all;" in conf
     if public == control == "http":

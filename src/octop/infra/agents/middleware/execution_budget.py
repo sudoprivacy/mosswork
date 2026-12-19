@@ -8,8 +8,10 @@ import uuid
 from contextlib import suppress
 from typing import Any
 
+from anyio import CancelScope
 from langchain.agents.middleware import AgentMiddleware
 
+from octop.infra.agents.middleware.model_receipts import ModelReceipts, current_model_receipts
 from octop.infra.db.repos.execution import ExecutionConflict
 from octop.infra.execution.service import current_execution
 
@@ -73,15 +75,24 @@ class ExecutionBudgetMiddleware(AgentMiddleware[Any, Any]):
             tokens=reservation,
             quota_remaining=None,
         )
+        receipts = ModelReceipts()
+        context_token = current_model_receipts.set(receipts)
         try:
             setting = (
                 "max_completion_tokens" if "max_completion_tokens" in settings else "max_tokens"
             )
             response = await handler(request.override(model_settings={**settings, setting: output}))
         except BaseException:
-            with suppress(Exception):
-                await service.io.run(service.repo.settle_model, *active.fence, key=key, actual=None)
+            with CancelScope(shield=True), suppress(Exception):
+                await service.io.run(
+                    service.repo.settle_model,
+                    *active.fence,
+                    key=key,
+                    actual=receipts.confirmed_total(),
+                )
             raise
+        finally:
+            current_model_receipts.reset(context_token)
         usage = [
             getattr(message, "usage_metadata", None) for message in getattr(response, "result", [])
         ]

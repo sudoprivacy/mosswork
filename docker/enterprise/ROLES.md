@@ -2,7 +2,7 @@
 
 `compose.roles.yml` 提供同一镜像的 `init`、`web` 和 `worker` 入口，使用 PostgreSQL schema 30。产品版本仍为 1.0.1b2。此入口需要在目标环境完成联调后再用于现有实例；本地容器链路验证不等于原生客户端、完整业务负载或容量验收。
 
-拓扑为代理、2–3 个 web、1–3 个运行时 worker、1 个 Go 通信服务和 PostgreSQL。`4g` 启用 2 web + 1 worker，`8g` 启用 2 web + 2 worker，`16g` 启用 3 web + 3 worker。web 本地处理权限和执行状态读取，同事私聊、群聊及实时通知的 `/api/im/` 请求由 web 鉴权后直接转发到 Go 服务，不经过专家 worker。其他 HTTP、设备和专家 WebSocket 请求按数据库保存的用户归属转发；不依赖粘性会话，不自动重试 POST。
+拓扑为代理、2–3 个 web、1–3 个运行时 worker、1 个 Go 通信服务和 PostgreSQL。Worker 数量和每个 Worker 的沙箱资源由环境文件单独配置，不再按整机内存档位推导。web 本地处理权限和执行状态读取，同事私聊、群聊及实时通知的 `/api/im/` 请求由 web 鉴权后直接转发到 Go 服务，不经过专家 worker。其他 HTTP、设备和专家 WebSocket 请求按数据库保存的用户归属转发；不依赖粘性会话，不自动重试 POST。
 
 web 挂载通信身份签名密钥，继续使用原有权限、会话撤销和一次性实时连接票据校验；全局身份后台同步仍只有一个协调者。同事消息不占专家任务或模型槽。两套服务仍共享宿主和数据库，进程分离不能消除整机资源耗尽造成的影响。
 
@@ -15,14 +15,14 @@ worker 按排序后的节点列表和员工用户 ID 分片，同一用户的 Ag
 1. 保存原镜像和可恢复的两库、app/media/secrets、工作区卷及环境文件备份，在临时实例验证恢复。
 2. 停止旧入口接收新任务，排空并核对活动任务，停止旧单体、通信和其工作区容器。旧单体与新 worker 不能同时连接同一执行域；旧版代码不会识别新的执行模式标记。
 3. 为本次启动生成独立标识：`python3 -c 'import uuid; print(uuid.uuid4().hex)'`。将结果保存为现有私有环境文件中的 `MOSSWORK_WORKER_BOOT`，不修改其他密钥。worker 被停止后必须先核实旧代次，再使用新的标识重建。
-4. 在源码根目录执行以下命令。示例选用 `4g`；更换档位时，每条命令使用同一档位文件。三档限额均不承诺容量，环境文件需要引用同次构建的基础、应用和 Go 镜像。
+4. 在源码根目录执行以下命令。环境文件为每个 Worker 填写 `MOSSWORK_NODE_SANDBOX_SLOTS`、`MOSSWORK_NODE_TASKS_PER_SANDBOX` 和 `MOSSWORK_NODE_SANDBOX_MEMORY`，并将 `MOSSWORK_NODE_CAPACITY` 设置为前两项乘积。环境文件需要引用同次构建的基础、应用和 Go 镜像。
 
 ```sh
-sudo docker compose --env-file /etc/mosswork.env --env-file docker/enterprise/profiles/4g.env -f docker/enterprise/compose.roles.yml config -q
-sudo docker compose --env-file /etc/mosswork.env --env-file docker/enterprise/profiles/4g.env -f docker/enterprise/compose.roles.yml build
-sudo docker compose --env-file /etc/mosswork.env --env-file docker/enterprise/profiles/4g.env -f docker/enterprise/compose.roles.yml up -d --wait postgres
-sudo docker compose --env-file /etc/mosswork.env --env-file docker/enterprise/profiles/4g.env -f docker/enterprise/compose.roles.yml run --rm --no-deps communication --migrate
-sudo docker compose --env-file /etc/mosswork.env --env-file docker/enterprise/profiles/4g.env -f docker/enterprise/compose.roles.yml up -d --wait
+sudo docker compose --env-file /etc/mosswork.env -f docker/enterprise/compose.roles.yml config -q
+sudo docker compose --env-file /etc/mosswork.env -f docker/enterprise/compose.roles.yml build
+sudo docker compose --env-file /etc/mosswork.env -f docker/enterprise/compose.roles.yml up -d --wait postgres
+sudo docker compose --env-file /etc/mosswork.env -f docker/enterprise/compose.roles.yml run --rm --no-deps communication --migrate
+sudo docker compose --env-file /etc/mosswork.env -f docker/enterprise/compose.roles.yml up -d --wait
 ```
 
 全新实例需要在上面的 `up -d --wait` 之前，按原指南交互创建一次管理员：将原 `mosswork init` 命令的 Compose 服务名改为 `initialize` 即可。Compose 启动依赖中的初始化角色执行主库及共享检查点迁移、保留或首次生成 JWT、安装插件依赖及保存拓扑和全局限额，成功退出后才启动 worker/web；不需要再手动运行一遍初始化角色。初始化锁避免并发建表/索引冲突。web/worker 校验初始化标记；每个旧 worker 都必须有停止证明，否则初始化拒绝执行。
@@ -31,22 +31,24 @@ sudo docker compose --env-file /etc/mosswork.env --env-file docker/enterprise/pr
 
 ```sh
 curl -fsS http://127.0.0.1:8088/api/health/ready
-sudo docker compose --env-file /etc/mosswork.env --env-file docker/enterprise/profiles/4g.env -f docker/enterprise/compose.roles.yml ps
+sudo docker compose --env-file /etc/mosswork.env -f docker/enterprise/compose.roles.yml ps
 ```
 
 web 就绪检查同时核对自身启动代次、数据库租约和运行时主节点。worker 额外检查数据库、通信与沙箱。健康检查不能替代一次真实隔离工具调用。
 
-## 候选资源限制
+## 资源配置
 
-| 档位 | web / worker 数量 | 服务器任务 / 默认模型并发 | 全局任务排队上限 | web 数据库池（每个） | worker 池（每个） | Go 池 | 默认线程池（web / worker） |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| 4g | 2 / 1 | 2 / 不限制 | 128 | 2 | 4 | 8 | 4 / 8 |
-| 8g | 2 / 2 | 4 / 不限制 | 256 | 3 | 6 | 12 | 4 / 12 |
-| 16g | 3 / 3 | 8 / 不限制 | 512 | 4 | 8 | 16 | 4 / 16 |
+| 配置项 | 作用 |
+| --- | --- |
+| `MOSSWORK_NODE_SANDBOX_SLOTS` | 本 Worker 同时持有的沙箱数量 |
+| `MOSSWORK_NODE_TASKS_PER_SANDBOX` | 单个沙箱同时运行的任务数 |
+| `MOSSWORK_NODE_CAPACITY` | 必须等于前两项乘积，作为执行任务总容量 |
+| `MOSSWORK_NODE_SANDBOX_MEMORY` | 本 Worker 单个沙箱的 Docker 内存和交换内存上限 |
+| `MOSSWORK_SANDBOX_TOTAL_MEMORY` | 站点所有 Worker 沙箱的聚合安全预算 |
 
 模型请求默认没有 mosswork 全局并发上限，API 与本地部署的模型一致，不随内存档位限制为 2/4/8 路。实际可用并发取决于供应商或本地推理服务的配置与容量。需要主动限制时，在部署环境文件中设置 `MOSSWORK_MODEL_CONCURRENCY=100` 等正整数；`0` 或不设置表示不限制。该值由 init 保存至数据库，按上面的维护流程停止旧 worker、记录停止证明并重新初始化后生效。它仅限制同时进行的请求数量，不代替上游的每分钟请求数或 token 速率限制，也不放宽账号 token 配额。
 
-服务器任务仍按上述档位排队，每用户最多 8 个排队/审批等待任务；客户端执行工具的任务不占服务器工具任务槽。桌面模型请求只有在明确启用模型并发上限时才使用等待队列，等待最多 90 秒，待处理上限沿用全局/每用户队列配置。正在调用上游的请求不计入待处理队列。Web 转发连接池不设活动连接数上限，仅保留最多 16 条空闲连接；模型长连接不会被固定的 64 条转发连接额度阻挡。已运行的模型请求进行状态校验和用量结算时等待短事务处理，不因数据库队列瞬间满额而丢失回执。
+服务器任务仍按所有 Worker 的执行容量排队，每用户最多 8 个排队/审批等待任务；客户端执行工具的任务不占服务器工具任务槽。桌面模型请求只有在明确启用模型并发上限时才使用等待队列，等待最多 90 秒，待处理上限沿用全局/每用户队列配置。正在调用上游的请求不计入待处理队列。Web 转发连接池不设活动连接数上限，仅保留最多 16 条空闲连接；模型长连接不会被固定的 64 条转发连接额度阻挡。已运行的模型请求进行状态校验和用量结算时等待短事务处理，不因数据库队列瞬间满额而丢失回执。
 
 每个角色另有一条 LISTEN 连接；初始化另用迁移锁和检查点连接。已加载 Agent 的记忆/检查点有自己的连接池，也需要计入 PostgreSQL 的 80 连接上限，并为备份和维护预留余量。队列满显式拒绝；未知模型请求保留未结算额度，启用模型限制时也保留对应槽位。日志写容器标准输出，由 Docker 限制轮转大小。
 
@@ -54,13 +56,12 @@ web 就绪检查同时核对自身启动代次、数据库租约和运行时主�
 
 ## 沙箱总内存准入
 
-| 档位 | 每个沙箱上限 `MOSSWORK_SANDBOX_MEMORY` | 共享总预算 `MOSSWORK_SANDBOX_TOTAL_MEMORY` |
+| 配置 | 每个 Worker 的单沙箱上限 `MOSSWORK_NODE_SANDBOX_MEMORY` | 站点共享总预算 `MOSSWORK_SANDBOX_TOTAL_MEMORY` |
 | --- | --- | --- |
-| 4g | 256 MiB | 512 MiB |
-| 8g | 384 MiB | 1536 MiB |
-| 16g | 512 MiB | 4096 MiB |
+| 示例 Worker A | 2 GiB | 16 GiB |
+| 示例 Worker B | 512 MiB | 2 GiB |
 
-两个限额由 init 从档位文件写入数据库，worker 从数据库读取，增加 worker 数量不会增加预算。值为正整数字节数或带 `k`/`m`/`g` 后缀的二进制大小，每个沙箱至少 6 MiB，总预算不能小于单个沙箱。更改限额与拓扑切换一样，必须先停止所有旧 worker 及其沙箱并记录停止证明，再运行 init。升级前尚未设置预算的 schema 29 数据库，也必须重新初始化后才能启动新 worker/web；迁移补齐表，不修改产品版本。
+init 根据各 Worker 的单沙箱配置和站点共享总预算写入数据库，worker 从数据库读取，增加 worker 数量不会自动提高共享预算。值为正整数字节数或带 `k`/`m`/`g` 后缀的二进制大小，每个沙箱至少 6 MiB，总预算不能小于单个沙箱。更改限额与拓扑切换一样，必须先停止所有旧 worker 及其沙箱并记录停止证明，再运行 init。升级前尚未设置预算的 schema 29 数据库，也必须重新初始化后才能启动新 worker/web；迁移补齐表，不修改产品版本。
 
 每次创建或恢复容器前，短事务原子预留完整内存上限，不按瞬时 RSS 超卖。卷初始化容器最多使用 128 MiB，与主沙箱共用预留额度，确认初始化退出后才启动主沙箱；两者都限制内存且禁用额外 swap。预算涵盖同一数据库执行域、同一 Docker 主机上的这些沙箱，不包含其他安装实例或宿主其他服务。
 
@@ -107,7 +108,7 @@ mosswork execution drain --node runtime-worker --incarnation INCARNATION
 
 ## 扩缩容
 
-在维护窗口中关闭入口，按恢复步骤逐一排空并停止**所有**旧 worker 及各自沙箱，记录每个节点、完整代次的停止证明。例如 8g 扩到 16g 时，先对 `runtime-worker` 与 `runtime-worker2` 完成核验，再将全部 Compose 命令切换为 `profiles/16g.env`，更新 `MOSSWORK_WORKER_BOOT` 并执行 `up -d --wait`。未单独配置时，worker2/worker3 也使用该启动随机值；若配置了 `MOSSWORK_WORKER2_BOOT`、`MOSSWORK_WORKER3_BOOT`，必须分别更新。缩容后移除已经核验停止且不在新档位中的旧服务容器。
+在维护窗口中关闭入口，按恢复步骤逐一排空并停止**所有**旧 worker 及各自沙箱，记录每个节点、完整代次的停止证明。修改某个 Worker 的沙箱数量、任务并发或单沙箱内存时，只更新该节点的对应环境变量，更新 `MOSSWORK_WORKER_BOOT` 并执行 `up -d --wait`。未单独配置时，worker2/worker3 也使用该启动随机值；若配置了 `MOSSWORK_WORKER2_BOOT`、`MOSSWORK_WORKER3_BOOT`，必须分别更新。缩容后移除已经核验停止且不在新拓扑中的旧服务容器。
 
 init 在确认全部旧执行者停止后更新 `MOSSWORK_WORKER_URLS` 拓扑并重新分配用户。原工作区卷保持不变，旧任务及 unknown 占用保留，任何不确定模型/工具调用都不会自动重放。此流程支持同一 Docker 主机上的停机扩缩容，不提供在线用户迁移或跨主机卷复制。用户角色在管理员与员工之间变化可能改变分片，也应在维护窗口按同一停止核验流程切换。
 
@@ -116,12 +117,12 @@ init 在确认全部旧执行者停止后更新 `MOSSWORK_WORKER_URLS` 拓扑并
 使用同一版本的备份脚本，并完整列出工作区卷：
 
 ```sh
-sudo python3 docker/enterprise/backup.py --roles --profile 4g --env /etc/mosswork.env --output /srv/backups/mosswork-roles-SNAPSHOT --volume ACTUAL_WORKSPACE_VOLUME
+sudo python3 docker/enterprise/backup.py --roles --env /etc/mosswork.env --output /srv/backups/mosswork-roles-SNAPSHOT --volume ACTUAL_WORKSPACE_VOLUME
 ```
 
 仅当确实没有工作区卷时使用 `--no-sandbox-volumes`。脚本停止入口/角色/通信及指定卷的沙箱，核实并记录执行者停止证明，再导出两库、目录和全部指定卷。漏掉仍运行的沙箱会使停止核验失败。`manifest.json` 必须为 `complete=true`，逐文件核对 SHA-256。
 
-**分角色备份结束或失败后都保留写入组件停止状态**，不自动重启旧 worker/沙箱。按上节核对并重建后再开放入口。备份包含环境文件及选定档位文件，须按私有数据保管。新主机恢复使用匹配的两库和卷；恢复后沿用已保存的停止证明，创建新启动代次，不能让旧实例和恢复实例同时写同一安装身份。
+**分角色备份结束或失败后都保留写入组件停止状态**，不自动重启旧 worker/沙箱。按上节核对并重建后再开放入口。备份包含环境文件及可选的兼容档位文件，须按私有数据保管。新主机恢复使用匹配的两库和卷；恢复后沿用已保存的停止证明，创建新启动代次，不能让旧实例和恢复实例同时写同一安装身份。
 
 回退到旧代码必须恢复其支持的 schema 和匹配文件快照，并另行保留新增结果。schema 29 及分角色模式不能通过减少副本数回退到 schema 25/28。版本不因切换拓扑自动升级。
 

@@ -9,6 +9,10 @@ export interface ExecutionNode {
   updated_at: number;
   running_slots: number;
   sandbox_slots: number;
+  tasks_per_sandbox: number;
+  sandbox_memory_bytes: number;
+  sandbox_memory_used_bytes: number;
+  sandbox_memory_limit_bytes: number;
   running_count: number;
   sandbox_count: number;
   employee_count: number;

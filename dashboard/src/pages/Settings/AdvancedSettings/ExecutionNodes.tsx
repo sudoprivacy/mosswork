@@ -311,7 +311,14 @@ const loadWorkers = async () =>
     (node) => node.role === "worker",
   );
 const slots = (used: number, total: number) =>
-  `${used} / ${Math.max(0, total - used)}`;
+  `${used} / ${Math.max(0, total)}`;
+
+const memory = (bytes: number) => {
+  if (bytes >= 1024 ** 3) return `${(bytes / 1024 ** 3).toFixed(1)} GiB`;
+  if (bytes >= 1024 ** 2) return `${(bytes / 1024 ** 2).toFixed(0)} MiB`;
+  if (bytes >= 1024) return `${(bytes / 1024).toFixed(0)} KiB`;
+  return `${bytes} B`;
+};
 
 export default function ExecutionNodes() {
   const { t } = useTranslation();
@@ -370,6 +377,15 @@ export default function ExecutionNodes() {
                 title: t("executionNodes.sandboxSlots"),
                 render: (_, node) =>
                   slots(node.sandbox_count, node.sandbox_slots),
+              },
+              {
+                title: t("executionNodes.tasksPerSandbox"),
+                dataIndex: "tasks_per_sandbox",
+              },
+              {
+                title: t("executionNodes.sandboxMemory"),
+                render: (_, node) =>
+                  `${memory(node.sandbox_memory_used_bytes)} / ${memory(node.sandbox_memory_limit_bytes)}`,
               },
               {
                 title: t("executionNodes.employees"),

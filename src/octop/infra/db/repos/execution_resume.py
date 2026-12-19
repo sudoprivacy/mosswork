@@ -170,7 +170,7 @@ def claim_resume(repo: ExecutionRepo, node: str, boot: str) -> dict[str, Any] | 
                 continue
             if (
                 conn.execute(
-                    "SELECT 1 FROM execution_node_capacity c WHERE c.node_id=? AND c.running_slots>(SELECT COUNT(*) FROM execution_runs r WHERE r.node_id=c.node_id AND r.run_id<>? AND r.operation<>'desktop' AND r.state IN ('running','cancel_requested','unknown'))",
+                    "SELECT 1 FROM execution_node_capacity c WHERE c.node_id=? AND c.running_slots>(SELECT COUNT(*) FROM execution_runs r WHERE r.node_id=c.node_id AND r.run_id<>? AND r.operation<>'desktop' AND r.state IN ('running','awaiting_approval','cancel_requested','unknown'))",
                     (node, row["run_id"]),
                 ).fetchone()
                 is None

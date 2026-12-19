@@ -170,14 +170,28 @@ class ExecutionService:
     async def start_lease(self) -> None:
         if self._loops:
             return
+        from octop.infra.execution.profiles import memory_bytes
+
+        configured_capacity = os.environ.get("MOSSWORK_NODE_CAPACITY", "").strip()
+        sandbox_slots = int(
+            os.environ.get("MOSSWORK_NODE_SANDBOX_SLOTS", configured_capacity or self.capacity)
+        )
+        tasks_per_sandbox = int(os.environ.get("MOSSWORK_NODE_TASKS_PER_SANDBOX", "1"))
+        self.capacity = sandbox_slots * tasks_per_sandbox
+        sandbox_memory = memory_bytes(
+            os.environ.get(
+                "MOSSWORK_NODE_SANDBOX_MEMORY",
+                os.environ.get("MOSSWORK_SANDBOX_MEMORY", "256m"),
+            )
+        )
         if self.node_channel is not None:
-            self.capacity = int(os.environ.get("MOSSWORK_NODE_CAPACITY", self.capacity))
-            sandbox_slots = int(os.environ.get("MOSSWORK_NODE_SANDBOX_SLOTS", self.capacity))
             await self.node_channel.request(
                 "register",
                 container_id=self.container_id,
                 capacity=self.capacity,
                 sandbox_slots=sandbox_slots,
+                tasks_per_sandbox=tasks_per_sandbox,
+                sandbox_memory_bytes=sandbox_memory,
             )
         else:
             await self.io.run(
@@ -186,6 +200,10 @@ class ExecutionService:
                 self.incarnation,
                 self.role,
                 container_id=self.container_id,
+                capacity=self.capacity,
+                sandbox_slots=sandbox_slots,
+                tasks_per_sandbox=tasks_per_sandbox,
+                sandbox_memory_bytes=sandbox_memory,
             )
         self._accepting = True
         self.notifications.start()

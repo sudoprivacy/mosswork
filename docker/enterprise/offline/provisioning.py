@@ -23,6 +23,7 @@ PRIVATE = tuple(map(ipaddress.ip_network, ("10.0.0.0/8", "172.16.0.0/12", "192.1
 ROLES = ("pg", "communication", "control", "web", "edge")
 NODE = re.compile(r"[a-z][a-z0-9-]{0,47}")
 DNS_LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
+MEMORY = re.compile(r"([1-9][0-9]*)\s*([bkmg]?)", re.IGNORECASE)
 STATE = Path("/site")
 
 
@@ -41,6 +42,85 @@ def endpoint(value):
     host, port = value.split(":")
     require(port.isdigit() and 0 < int(port) < 65536, f"Invalid port: {value}")
     return f"{private_ip(host)}:{int(port)}"
+
+
+def memory_bytes(value):
+    match = MEMORY.fullmatch(str(value).strip())
+    require(match, "sandbox_memory must be a positive integer with b, k, m or g suffix")
+    return int(match[1]) * {"": 1, "b": 1, "k": 1024, "m": 1024**2, "g": 1024**3}[match[2].lower()]
+
+
+def normalize_worker(item, resource_profile="4g"):
+    require(isinstance(item, dict), "Invalid worker fields")
+    legacy = set(item) == {"id", "ip", "port", "slots"}
+    modern = set(item) == {
+        "id",
+        "ip",
+        "port",
+        "sandbox_slots",
+        "tasks_per_sandbox",
+        "sandbox_memory",
+    }
+    transitional = set(item) == {
+        "id",
+        "ip",
+        "port",
+        "slots",
+        "tasks_per_sandbox",
+        "sandbox_memory",
+    }
+    canonical = set(item) == {
+        "id",
+        "ip",
+        "port",
+        "slots",
+        "sandbox_slots",
+        "tasks_per_sandbox",
+        "sandbox_memory",
+    }
+    require(legacy or modern or transitional or canonical, "Invalid worker fields")
+    if legacy:
+        sandbox_memory = {"4g": "256m", "8g": "384m", "16g": "512m"}[resource_profile]
+        item = {
+            **item,
+            "sandbox_slots": item["slots"],
+            "tasks_per_sandbox": 1,
+            "sandbox_memory": sandbox_memory,
+        }
+    elif transitional:
+        item = {**item, "sandbox_slots": item["slots"]}
+    require(
+        type(item["sandbox_slots"]) is int
+        and 1 <= item["sandbox_slots"] <= 4096
+        and type(item["tasks_per_sandbox"]) is int
+        and 1 <= item["tasks_per_sandbox"] <= 4096,
+        "Invalid worker slots",
+    )
+    value = memory_bytes(item["sandbox_memory"])
+    require(6 * 1024**2 <= value <= 1024**5, "Invalid sandbox_memory")
+    require(
+        item["sandbox_slots"] * item["tasks_per_sandbox"] <= 65536,
+        "Worker capacity is too large",
+    )
+    return {
+        "id": item["id"],
+        "ip": item["ip"],
+        "port": item["port"],
+        # Keep the old key in the normalized in-memory representation. It lets
+        # existing authority files and operational tooling be read during the
+        # transition while all new material also carries the split fields.
+        "slots": item["sandbox_slots"],
+        "sandbox_slots": item["sandbox_slots"],
+        "tasks_per_sandbox": item["tasks_per_sandbox"],
+        "sandbox_memory": str(item["sandbox_memory"]).strip().lower(),
+    }
+
+
+def equivalent_worker(left, right, resource_profile="4g"):
+    try:
+        return normalize_worker(left, resource_profile) == normalize_worker(right, resource_profile)
+    except (TypeError, KeyError, ValueError):
+        return False
 
 
 def site_origin(value, key, edge):
@@ -101,15 +181,15 @@ def config(path):
         require(addr not in ports, f"Conflicting listener {addr}")
         ports.add(addr)
         settings[key] = value
-    require(settings.get("RESOURCE_PROFILE") in ("4g", "8g", "16g"), "Invalid RESOURCE_PROFILE")
+    resource_profile = settings.get("RESOURCE_PROFILE", "")
+    require(
+        not resource_profile or resource_profile in ("4g", "8g", "16g"), "Invalid RESOURCE_PROFILE"
+    )
     nodes = json.loads(settings["WORKERS"])
     require(isinstance(nodes, list) and 1 <= len(nodes) <= 16, "Expected 1–16 workers")
     workers = {}
     for item in nodes:
-        require(
-            isinstance(item, dict) and item.keys() == {"id", "ip", "port", "slots"},
-            "Invalid worker fields",
-        )
+        item = normalize_worker(item, resource_profile or "4g")
         name = item["id"]
         addr = endpoint(f"{item['ip']}:{item['port']}")
         require(
@@ -119,12 +199,20 @@ def config(path):
             and name not in (*ROLES, "initialize", "im-migrate")
             and not (pg_mode == "customer" and name == "pg-preflight")
             and addr not in ports
-            and type(item["slots"]) is int
-            and 1 <= item["slots"] <= 4096,
+            and type(item["sandbox_slots"]) is int
+            and 1 <= item["sandbox_slots"] <= 4096,
             "Invalid/conflicting worker ID, endpoint or slots",
         )
         workers[name] = item
         ports.add(addr)
+    require(
+        sum(
+            item["sandbox_slots"] * memory_bytes(item["sandbox_memory"])
+            for item in workers.values()
+        )
+        <= 1024**5,
+        "Worker sandbox memory budget is too large",
+    )
     settings["WORKERS"] = workers
     revoked = json.loads(settings.get("REVOKED_WORKERS", "[]"))
     require(
@@ -339,7 +427,10 @@ def issue(settings, action, selected):
         known.keys() == authority["tokens"].keys(), "Incomplete node authority; restore site backup"
     )
     require(
-        all(workers.get(name) == entry for name, entry in known.items()),
+        all(
+            equivalent_worker(workers.get(name), entry, settings.get("RESOURCE_PROFILE") or "4g")
+            for name, entry in known.items()
+        ),
         "Existing worker definition changed; use migration",
     )
     if action == "add-worker":
@@ -449,15 +540,18 @@ def material(settings, target):
         check_edge_tls(settings)
     if target in settings["WORKERS"]:
         require(
-            (
+            equivalent_worker(
                 value["worker"],
+                settings["WORKERS"][target],
+                settings.get("RESOURCE_PROFILE") or "4g",
+            )
+            and (
                 value["control"],
                 value["edge"],
                 value.get("pg_endpoint"),
                 value["im_endpoint"],
             )
             == (
-                settings["WORKERS"][target],
                 settings["CONTROL_URL"],
                 settings["EDGE_IP"],
                 settings.get("PG_ENDPOINT") or None,

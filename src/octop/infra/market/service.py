@@ -9,6 +9,7 @@ from typing import Any, Literal
 from octop.infra.db.repos.resource_market import MarketConflict, MarketDependencyConflict
 from octop.infra.db.services import SharedServices
 from octop.infra.errors import ErrorCode, MossworkError
+from octop.infra.market.object_store import read_market_object
 from octop.infra.market.packages import (
     MAX_BYTES,
     add_latest_versions,
@@ -184,6 +185,11 @@ class ResourceMarket:
     def _read(self, digest: str) -> bytes:
         try:
             return read_object(self.objects, digest, limit=MAX_BYTES)
+        except FileNotFoundError:
+            try:
+                return read_market_object(self.objects, digest, limit=MAX_BYTES)
+            except (OSError, ValueError) as exc:
+                raise MossworkError.localized(ErrorCode.MARKET_CONTENT_CORRUPT) from exc
         except (OSError, ValueError) as exc:
             raise MossworkError.localized(ErrorCode.MARKET_CONTENT_CORRUPT) from exc
 

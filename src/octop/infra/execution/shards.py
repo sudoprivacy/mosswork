@@ -55,12 +55,16 @@ class RuntimeShards:
         self.workers = self.repo.topology()
         if self.node not in self.workers:
             raise ValueError("worker node is absent from the initialized topology")
-        from octop.infra.execution.profiles import profile
-
         if self.service.node_channel is None:
-            self.service.capacity = max(
-                1, (profile().running + len(self.workers) - 1) // len(self.workers)
-            )
+            configured = os.environ.get("MOSSWORK_NODE_CAPACITY", "").strip()
+            if configured.isdigit() and int(configured) > 0:
+                self.service.capacity = int(configured)
+            else:
+                from octop.infra.execution.profiles import profile
+
+                self.service.capacity = max(
+                    1, (profile().running + len(self.workers) - 1) // len(self.workers)
+                )
         self.primary = self.node == self.repo.worker_for(None)
         self.idle_seconds = float(os.environ.get("MOSSWORK_RUNTIME_IDLE_SECONDS", "300"))
         if not 1 <= self.idle_seconds <= 86400:

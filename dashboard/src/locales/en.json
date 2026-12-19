@@ -2,7 +2,7 @@
   "executionNodes": {
     "title": "Execution nodes",
     "workers": "Worker nodes",
-    "slotsHelp": "Slots show used / free capacity. Scheduling also depends on the node state and lease.",
+    "slotsHelp": "Slots show used / total capacity. Scheduling also depends on the node state and lease.",
     "asOf": "Read at {{time}} ({{timezone}})",
     "loadError": "Could not load records. Refresh to try again.",
     "node": "Node",
@@ -12,6 +12,8 @@
     "lease": "Lease expires",
     "runningSlots": "Execution slots",
     "sandboxSlots": "Sandbox slots",
+    "tasksPerSandbox": "Tasks per sandbox",
+    "sandboxMemory": "Sandbox memory used / limit",
     "employees": "Affected employees",
     "workspaces": "Workspaces",
     "queued": "Queued runs",

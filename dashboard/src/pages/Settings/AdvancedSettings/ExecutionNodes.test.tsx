@@ -36,6 +36,10 @@ const worker = {
   running_count: 3,
   sandbox_slots: 2,
   sandbox_count: 3,
+  tasks_per_sandbox: 4,
+  sandbox_memory_bytes: 512 * 1024 * 1024,
+  sandbox_memory_used_bytes: 3 * 512 * 1024 * 1024,
+  sandbox_memory_limit_bytes: 2 * 512 * 1024 * 1024,
   employee_count: 14,
   workspace_count: 19,
   queued_count: 12,
@@ -121,8 +125,10 @@ it("drills down from the admin tab using three scoped reads", async () => {
   const row = within(await screen.findByRole("row", { name: /worker #2/ }));
   for (const value of [
     "Suspect",
-    "3 / 5",
-    "3 / 0",
+    "3 / 8",
+    "3 / 2",
+    "4",
+    "1.5 GiB / 1.0 GiB",
     "14",
     "19",
     "12",
