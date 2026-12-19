@@ -215,9 +215,11 @@ async def test_independent_workers_share_global_capacity_and_never_duplicate(sha
         await asyncio.gather(*(worker.close() for worker in workers))
 
 
-def runtime(services, repo, user):
+def runtime(services, repo, user, incarnation="boot"):
     registry = _make_registry(services)
-    service = ExecutionService(repo, node=repo.worker_for(user), incarnation="boot", role="worker")
+    service = ExecutionService(
+        repo, node=repo.worker_for(user), incarnation=incarnation, role="worker"
+    )
     server = SimpleNamespace(
         execution=service, app_runtime=SimpleNamespace(agent_registry=registry)
     )
@@ -374,6 +376,51 @@ async def test_unresolved_runs_are_never_reclaimed(shards, state):
     try:
         assert await control.reap() == []
         backend.hibernate.assert_not_called()
+    finally:
+        await service.close()
+
+
+@pytest.mark.asyncio
+async def test_proven_stopped_run_does_not_pin_replacement_sandbox(shards):
+    services, repo, users = shards
+    user = users[0]
+    agent = str(user)
+    submit(repo, user)
+    old = repo.claim("worker", "boot")
+    fence = (old["run_id"], "worker", "boot", old["token"])
+    repo.reserve_model(*fence, key="unconfirmed", provider="test", tokens=32, quota_remaining=None)
+    repo.transition(*fence, "unknown")
+    stop(repo, "worker2")  # Same incarnation string on another node.
+    assert repo.agent_busy(agent, workspace_only=True)
+    stop(repo, "worker")
+    repo.register("worker", "next", "worker", container_id="replacement")
+    registry, service, control, backend = runtime(services, repo, user, "next")
+    try:
+        memory = 256 * 1024**2
+        token = repo.reserve_sandbox("worker", "next", agent, "replacement-sandbox", memory)
+        assert token
+        backend.hibernate.side_effect = lambda **_: repo.release_sandbox(
+            "worker", "next", "replacement-sandbox", token
+        )
+        services.thread_repo.insert(
+            thread_id="fresh",
+            agent_id=agent,
+            user_id=user,
+            channel_type="dashboard",
+            session_key="fresh",
+        )
+        repo.submit(
+            user=user, agent=agent, thread="fresh", operation="chat", key="fresh", request={}
+        )
+        current = repo.claim("worker", "next")
+        assert await control.reap() == []
+        repo.transition(current["run_id"], "worker", "next", current["token"], "completed")
+        assert await control.reap() == [agent]
+        backend.hibernate.assert_called_once_with(idle=True)
+        assert repo.sandbox_budget()["used_bytes"] == 0
+        assert repo.active(agent)["run_id"] == old["run_id"]
+        assert repo.get(old["run_id"])["state"] == "unknown"
+        assert repo.reconciliation(old["run_id"])["models"][0]["state"] == "unknown"
     finally:
         await service.close()
 

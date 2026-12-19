@@ -770,16 +770,17 @@ class ExecutionRepo:
         return token
 
     def agent_busy(self, agent: str, *, except_run: str = "", workspace_only: bool = False) -> bool:
-        """Unresolved executions keep their runtime, even without a local coroutine."""
+        """Check outstanding work, including operations with an unconfirmed outcome."""
         with self.db.connect() as conn:
             if workspace_only:
-                # Desktop tools run on the employee's computer. Company model
-                # and memory calls no longer borrow the server harness/workspace.
+                # A stopped executor can still owe receipts, but cannot access
+                # a replacement sandbox. Leave its session and reservations intact.
                 return bool(
                     conn.execute(
-                        "SELECT 1 FROM execution_runs WHERE agent_id=? AND run_id<>? "
-                        "AND operation<>'desktop' "
-                        "AND state NOT IN ('completed','failed','cancelled') LIMIT 1",
+                        "SELECT 1 FROM execution_runs r WHERE r.agent_id=? AND r.run_id<>? "
+                        "AND r.operation<>'desktop' AND r.state NOT IN ('completed','failed','cancelled') "
+                        "AND NOT (r.state='unknown' AND EXISTS (SELECT 1 FROM execution_stops s "
+                        "WHERE s.node_id=r.node_id AND s.incarnation=r.incarnation)) LIMIT 1",
                         (agent, except_run),
                     ).fetchone()
                 )
