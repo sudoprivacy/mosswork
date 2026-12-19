@@ -6,6 +6,34 @@ export default defineConfig({
   title: 'mosswork',
   description: 'AI 在员工电脑上工作，账号、模型与权限留在企业手里。',
   icon: '/mosswork-logo.svg',
+  head: [
+    (route) => {
+      const isEnglish = route.lang === 'en';
+      const isHome = route.pureRoutePath === '/';
+      const title = isEnglish
+        ? 'mosswork · AI work on employee devices'
+        : 'mosswork · AI 在员工电脑上工作';
+      const description = isEnglish
+        ? 'An open-source, self-hosted AI work and collaboration platform for companies.'
+        : '开源、自托管的企业 AI 工作与协作平台。';
+      const image = isEnglish ? '/og-en.png' : '/og-zh.png';
+      const tags = [
+        `<meta property="og:type" content="website">`,
+        `<meta property="og:image" content="${image}">`,
+        `<meta name="twitter:card" content="summary_large_image">`,
+        `<meta name="twitter:image" content="${image}">`,
+      ];
+      if (isHome) {
+        tags.push(
+          `<meta property="og:title" content="${title}">`,
+          `<meta property="og:description" content="${description}">`,
+          `<meta name="twitter:title" content="${title}">`,
+          `<meta name="twitter:description" content="${description}">`,
+        );
+      }
+      return tags.join('');
+    },
+  ],
   logo: {
     light: '/mosswork-logo.svg',
     dark: '/mosswork-logo.svg',
