@@ -237,6 +237,18 @@ body {
   content: '';
 }
 
+.rspress-home-release {
+  max-width: 560px;
+  margin: 15px 0 0;
+  color: #64748b;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.dark .rspress-home-release {
+  color: #94a3b8;
+}
+
 .rspress-home-strip {
   display: grid;
   grid-template-columns: repeat(3, 1fr);

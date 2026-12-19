@@ -1,19 +1,26 @@
 # Download mosswork
 
-mosswork clients are distributed through GitHub Releases. Download a client that matches the version of your company's server.
+The current stable release is **v0.0.19**. Download a client that matches the version of your company's server.
 
 ## Clients
 
-| Platform | Target | Get it |
-| --- | --- | --- |
-| macOS | ARM64, macOS 13+ | [GitHub Releases](https://github.com/sudoprivacy/mosswork/releases) |
-| Windows | x64 | [GitHub Releases](https://github.com/sudoprivacy/mosswork/releases) |
+| Platform | Target | System requirement | Download |
+| --- | --- | --- | --- |
+| macOS | ARM64 | macOS 13+ | [Download DMG](https://github.com/sudoprivacy/mosswork/releases/download/v0.0.19/mosswork-company-macos-arm64-0.0.19.dmg) |
+| Windows | x64 | Windows x64 | [Download EXE](https://github.com/sudoprivacy/mosswork/releases/download/v0.0.19/mosswork-company-windows-amd64-0.0.19.exe) |
+
+The installers come from [GitHub Release v0.0.19](https://github.com/sudoprivacy/mosswork/releases/tag/v0.0.19). For a production deployment, keep the client and company server on the same release.
 
 ## Server
 
-moss-server supports Linux amd64 and runs as a Docker image. Start with the [deployment overview](/en/deployment) and [Docker deployment guide](/en/deployment/docker).
+moss-server supports Linux amd64 and runs as a Docker image.
 
-The website skeleton does not generate version-specific download links yet. Once it is connected to the release workflow, download buttons will be generated from the same GitHub Release artifacts.
+- [Download the server deployment bundle](https://github.com/sudoprivacy/mosswork/releases/download/v0.0.19/moss-server-deploy-v0.0.19.tar.gz)
+- [Download the installer script](https://github.com/sudoprivacy/mosswork/releases/download/v0.0.19/install-moss-server.sh)
+- [View the deployment overview](/en/deployment)
+- [View the Docker deployment guide](/en/deployment/docker)
+
+The server image bundle is large. Get the complete offline deployment materials and SHA-256 manifest from [GitHub Release v0.0.19](https://github.com/sudoprivacy/mosswork/releases/tag/v0.0.19).
 
 ## Open-source license
 
