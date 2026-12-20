@@ -35,14 +35,19 @@ def access_env(tmp_path):
     db.close()
 
 
-def test_old_accounts_stay_legacy_new_accounts_wait_for_assignment(access_env):
+def test_new_accounts_follow_the_explicit_default_mode(access_env):
     env = access_env
     assert not env.access.assigned_only(env.employee)
     fresh = env.services.user_repo.create(username="new", role="user")
-    assert env.access.assigned_only(fresh)
-    with pytest.raises(MossworkError, match="resource_not_assigned"):
-        env.access.assert_use(fresh, "source")
+    assert not env.access.assigned_only(fresh)
     assert env.access.assert_create(env.employee) is False
+    env.access.repo.set_new_user_mode(
+        "assigned_only", env.access.repo.source()["revision"], "admin"
+    )
+    managed = env.services.user_repo.create(username="managed", role="user")
+    assert env.access.assigned_only(managed)
+    with pytest.raises(MossworkError, match="read_only"):
+        env.access.assert_create(managed)
 
 
 def test_personal_memory_continuity_requires_unique_same_owner_predecessor(access_env):
@@ -78,14 +83,13 @@ def test_legacy_personal_profile_is_server_owned_and_never_crosses_accounts(acce
     assert legacy_personal_files(env.services, env.employee, "source") == {}
 
 
-def test_source_removal_does_not_restore_new_employees_self_creation(access_env):
+def test_source_removal_keeps_the_explicit_new_user_default(access_env):
     env = access_env
     with env.db.transaction() as conn:
         conn.execute("UPDATE expert_assignment_source SET source_user_id=NULL WHERE id=1")
     fresh = env.services.user_repo.create(username="after-source-removal", role="user")
-    assert env.access.assigned_only(fresh)
-    with pytest.raises(MossworkError, match="read_only"):
-        env.access.assert_create(fresh)
+    assert not env.access.assigned_only(fresh)
+    assert env.access.assert_create(fresh) is False
 
 
 def test_modules_do_not_grant_assignment_rights_and_selection_is_atomic(access_env):

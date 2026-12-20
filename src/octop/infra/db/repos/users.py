@@ -73,6 +73,7 @@ class UserRow:
     role_name: str | None = None
     avatar_icon: str | None = None
     phone: str | None = None
+    expert_access_mode: str = "legacy"
     promo_registered: bool = False
 
     @classmethod
@@ -108,6 +109,11 @@ class UserRow:
             role_name=role_name or None,
             avatar_icon=avatar_icon or None,
             phone=str(r["phone"]) if "phone" in keys and r["phone"] else None,
+            expert_access_mode=(
+                str(r["expert_access_mode"])
+                if "expert_access_mode" in keys and r["expert_access_mode"]
+                else "legacy"
+            ),
         )
 
 
@@ -135,6 +141,7 @@ class UserRepo:
         permissions: builtins.list[str] | None = None,
         role_name: str | None = None,
         phone: str | None = None,
+        expert_access_mode: str | None = None,
     ) -> int:
         with self._db.transaction() as conn:
             if role == EXTERNAL_EVENT_USER_ROLE_ID:
@@ -153,6 +160,7 @@ class UserRepo:
                 permissions=permissions,
                 role_name=role_name,
                 phone=phone,
+                expert_access_mode=expert_access_mode,
             )
 
     def create_in_transaction(
@@ -170,6 +178,7 @@ class UserRepo:
         permissions: builtins.list[str] | None = None,
         role_name: str | None = None,
         phone: str | None = None,
+        expert_access_mode: str | None = None,
     ) -> int:
         """Use the product allocator inside an already owned transaction."""
         perms_json = json.dumps(permissions or [], ensure_ascii=False)
@@ -194,13 +203,19 @@ class UserRepo:
                 phone,
             ),
         )
-        # Once a source is explicitly configured, new employees wait for assignments.
+        # New employees follow the explicit system default, not source revision history.
         if role != "admin":
+            mode = expert_access_mode
+            if mode is None:
+                row = conn.execute(
+                    "SELECT new_user_expert_access_mode FROM expert_assignment_source WHERE id=1"
+                ).fetchone()
+                mode = str(row[0]) if row and row[0] else "legacy"
+            if mode not in {"legacy", "assigned_only"}:
+                raise ValueError(f"invalid expert access mode: {mode}")
             conn.execute(
-                "UPDATE users SET expert_access_mode='assigned_only' WHERE id=? "
-                "AND EXISTS (SELECT 1 FROM expert_assignment_source "
-                "WHERE id=1 AND revision>0)",
-                (user_id,),
+                "UPDATE users SET expert_access_mode=? WHERE id=?",
+                (mode, user_id),
             )
         return user_id
 

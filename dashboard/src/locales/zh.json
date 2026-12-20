@@ -537,7 +537,8 @@
     "messages": "同事聊天",
     "contacts": "通讯录",
     "resourceMarket": "资源市场",
-    "credentials": "凭证库"
+    "credentials": "凭证库",
+    "default": "默认"
   },
   "skillPackages": {
     "title": "技能包",
@@ -7396,6 +7397,8 @@
     "historyOnlyHint": "此专家保留了你以前的会话和记忆，仅供查看。继续工作请选择当前已分配的专家。",
     "source": "专家资源来源",
     "selectSource": "选择提供专家的管理员",
+    "defaultMode": "新建用户默认专家模式",
+    "defaultModeHint": "只影响之后新建的普通用户，不会修改已有用户。",
     "sourceHint": "选择管理员已安装的专家供员工分配。新安装不会自动授权员工；设置来源后，新员工等待分配。更换来源前请先收回已有分配。",
     "legacy": "原有模式",
     "waiting": "等待管理员分配",
@@ -7420,6 +7423,7 @@
       "resource_source_unavailable": "所选专家已停用、卸载或不属于当前资源来源。请刷新后重新选择。",
       "source_has_assignments": "请先清空旧来源的员工分配、部门资源范围和系统默认技能，再切换。",
       "expert_assignment_admin_required": "只有管理员可以设置专家分配。",
+      "expert_assignment_source_required": "请先设置专家资源来源，再启用仅管理员分配模式。",
       "expert_assignment_employee_required": "请选择一个启用的员工账号。",
       "invalid_expert_assignment": "专家选择无效，请重新选择。",
       "resource_not_assigned": "该专家尚未分配给你，或使用权已被收回。请联系管理员。",

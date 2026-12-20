@@ -24,6 +24,7 @@ export interface UserRow {
   workspace_root_dir?: string | null;
   token_quota?: number | null;
   max_agents?: number | null;
+  expert_access_mode?: "legacy" | "assigned_only";
   agent_count: number;
 }
 

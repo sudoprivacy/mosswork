@@ -44,7 +44,11 @@ export interface EmployeeResourceSelection {
 }
 
 export interface ExpertAssignmentOverview {
-  source: { source_user_id: number | null; revision: number };
+  source: {
+    source_user_id: number | null;
+    revision: number;
+    new_user_expert_access_mode?: "legacy" | "assigned_only";
+  };
   administrators: {
     id: number;
     username: string;
@@ -91,6 +95,11 @@ export const expertAssignmentsApi = {
     request<ExpertAssignmentOverview["source"]>(`${root}/source`, {
       method: "PUT",
       body: JSON.stringify({ source_user_id, expected_revision }),
+    }),
+  defaultMode: (mode: "legacy" | "assigned_only", expected_revision: number) =>
+    request<ExpertAssignmentOverview["source"]>(`${root}/default-mode`, {
+      method: "PUT",
+      body: JSON.stringify({ mode, expected_revision }),
     }),
   pool: (
     scopeId: string,
