@@ -24,18 +24,17 @@ from tests.support.auth import create_user
 from tests.support.http import chat_ws_path, ws_connect
 from tests.unit.agents.test_private_instance import workspace
 
-
-@pytest.mark.parametrize(
-    "path",
-    [
-        "/api/agents",
-        "/api/teams",
-        "/api/agents/from-expert/default",
-        "/api/experts/published/sample/install",
-        "/api/experts/hub/sample/install",
-        "/api/experts/market/sample/install",
-    ],
+_CREATION_PATHS = (
+    "/api/agents",
+    "/api/teams",
+    "/api/agents/from-expert/default",
+    "/api/experts/published/sample/install",
+    "/api/experts/hub/sample/install",
+    "/api/experts/market/sample/install",
 )
+
+
+@pytest.mark.parametrize("path", _CREATION_PATHS)
 def test_creation_paths_do_not_identify_an_existing_agent(path):
     assert creates_agent("POST", path)
     assert grant_agent("POST", path, {"agent_id": "untrusted"}) is None
@@ -344,10 +343,10 @@ async def test_shared_copy_uses_source_placement_and_reuses_employee_instance(
 async def test_employee_creation_and_delegated_admin_boundaries(env):
     client, server, admin = env
     employee = await create_user(client, admin, username="limited", permissions=["users"])
-    denied = await client.post(
-        "/api/agents/from-expert/default", headers=employee, json={"name": "blocked"}
-    )
-    assert denied.status_code == 403
+    for path in _CREATION_PATHS:
+        denied = await client.post(path, headers=employee, json={"name": "blocked"})
+        assert denied.status_code == 403, path
+        assert denied.json()["error"]["details"]["permission"] == "experts", path
     owner = server.services.user_repo.get_by_username("admin").id
     response = await client.post(
         f"/api/users/{owner}/reset-password",

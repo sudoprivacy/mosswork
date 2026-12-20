@@ -73,6 +73,7 @@ def test_categories_match_nav_groups() -> None:
         "groups_create",
         "contacts",
         "resource_market",
+        "monitoring_view",
     }
     assert PERMISSIONS["envs"].page == "advanced"
     assert PERMISSIONS["voice"].page == "models"
