@@ -145,11 +145,15 @@ async def test_template_round_trip_and_test_policy(
     async def fail(*args: Any, **kwargs: Any) -> None:
         raise httpx.ConnectError("private network detail")
 
+    async def test_transport(*args: Any, **kwargs: Any) -> httpx.AsyncHTTPTransport:
+        return httpx.AsyncHTTPTransport()
+
     with monkeypatch.context() as patch:
         patch.setattr(
             "octop.infra.credentials.broker.validate_brokered_url",
             lambda *a, **kw: "https://example.com/api/me",
         )
+        patch.setattr("octop.infra.credentials.broker.pinned_https_transport", test_transport)
         patch.setattr(httpx.AsyncClient, "send", fail)
         # Use the broker directly so the patched transport does not intercept the ASGI client.
         from octop.infra.errors import MossworkError
