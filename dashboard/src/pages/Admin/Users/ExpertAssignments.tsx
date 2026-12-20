@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Alert, Button, Select, Space, Tag } from "antd";
-import { UserRound } from "lucide-react";
+import { UserRound, GraduationCap } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import {
   expertAssignmentsApi,
@@ -143,6 +143,60 @@ export function ExpertAssignmentTags({
         </Tag>
       ))}
     </Space>
+  );
+}
+
+export function ExpertAssignmentDefaultMode({
+  data,
+  onSaved,
+}: {
+  data: ExpertAssignmentOverview;
+  onSaved: () => Promise<void>;
+}) {
+  const { t } = useTranslation();
+  const [mode, setMode] = useState<"legacy" | "assigned_only">(
+    data.source.new_user_expert_access_mode ?? "legacy",
+  );
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    setMode(data.source.new_user_expert_access_mode ?? "legacy");
+    setError("");
+  }, [data.source.new_user_expert_access_mode, data.source.revision]);
+  const save = async (next: "legacy" | "assigned_only") => {
+    setMode(next);
+    setSaving(true);
+    setError("");
+    try {
+      await expertAssignmentsApi.defaultMode(next, data.source.revision);
+      await onSaved();
+    } catch (error) {
+      setError(apiErrorMessage(error, t("common.saveFailed"), t));
+    } finally {
+      setSaving(false);
+    }
+  };
+  return (
+    <section className={styles.source}>
+      <div className={styles.sourceHeading}>
+        <GraduationCap size={16} />
+        <strong>{t("expertAccess.defaultMode")}</strong>
+      </div>
+      <Select
+        aria-label={t("expertAccess.defaultMode")}
+        size="small"
+        style={{ minWidth: 220 }}
+        value={mode}
+        disabled={saving}
+        onChange={(value) => void save(value)}
+        options={[
+          { value: "legacy", label: t("expertAccess.legacy") },
+          { value: "assigned_only", label: t("expertAccess.assignedOnly") },
+        ]}
+      />
+      <span className={styles.hint}>{t("expertAccess.defaultModeHint")}</span>
+      {error && <Alert type="error" showIcon message={error} />}
+    </section>
   );
 }
 

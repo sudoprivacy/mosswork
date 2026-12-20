@@ -22,9 +22,38 @@ class ExpertAssignmentRepo:
         with self._db.connect() as conn:
             return dict(
                 conn.execute(
-                    "SELECT id,source_user_id,revision FROM expert_assignment_source WHERE id=1"
+                    "SELECT id,source_user_id,revision,new_user_expert_access_mode "
+                    "FROM expert_assignment_source WHERE id=1"
                 ).fetchone()
             )
+
+    def set_new_user_mode(self, mode: str, expected_revision: int, actor: str) -> dict[str, Any]:
+        if mode not in {"legacy", "assigned_only"}:
+            raise AssignmentConflict("invalid_expert_assignment")
+        with self._db.transaction() as conn:
+            if mode == "assigned_only":
+                source = conn.execute(
+                    "SELECT source_user_id FROM expert_assignment_source WHERE id=1"
+                ).fetchone()
+                if source is None or source[0] is None:
+                    raise AssignmentConflict("expert_assignment_source_required")
+            changed = conn.execute(
+                "UPDATE expert_assignment_source SET new_user_expert_access_mode=?, "
+                "revision=revision+1 WHERE id=1 AND revision=?",
+                (mode, expected_revision),
+            ).rowcount
+            if not changed:
+                raise AssignmentConflict("policy_revision_conflict")
+            self._audit(conn, actor, "expert_assignment.default_mode", mode, {})
+            return dict(
+                conn.execute(
+                    "SELECT id,source_user_id,revision,new_user_expert_access_mode "
+                    "FROM expert_assignment_source WHERE id=1"
+                ).fetchone()
+            )
+
+    def new_user_mode(self) -> str:
+        return str(self.source()["new_user_expert_access_mode"] or "legacy")
 
     def state(self, user_id: int) -> dict[str, Any] | None:
         with self._db.connect() as conn:

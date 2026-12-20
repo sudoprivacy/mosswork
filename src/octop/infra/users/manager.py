@@ -147,6 +147,7 @@ class UserManager:
         permissions: builtins.list[str] | None = None,
         email: str | None = None,
         role_name: str | None = None,
+        expert_access_mode: str | None = None,
     ) -> User:
         if not username:
             raise MossworkError(ErrorCode.USERNAME_TAKEN, "username must not be empty")
@@ -182,6 +183,7 @@ class UserManager:
                     email=normalized_email,
                     permissions=keys,
                     role_name=role_name,
+                    expert_access_mode=expert_access_mode,
                 )
             except Exception as exc:
                 if _is_unique_violation(exc) and normalized_email is not None:

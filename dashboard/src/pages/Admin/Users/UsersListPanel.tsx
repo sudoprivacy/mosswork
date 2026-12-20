@@ -143,6 +143,7 @@ interface CreateValues extends PolicyFormValues {
   role: string;
   permissions?: string[];
   role_name?: string | null;
+  expert_access_mode?: "legacy" | "assigned_only" | "default";
 }
 
 interface EditValues extends PolicyFormValues {
@@ -1637,6 +1638,10 @@ export default function UsersListPanel() {
             : values.role === "admin"
             ? []
             : values.permissions ?? [],
+          expert_access_mode:
+            values.role === "admin" || values.expert_access_mode === "default"
+              ? undefined
+              : values.expert_access_mode,
           role_name: values.role_name?.trim() || null,
           ...policyPayload(values, { workspaceRootAllowed }),
         }),
@@ -1697,6 +1702,7 @@ export default function UsersListPanel() {
       token_quota: undefined,
       limit_max_agents: false,
       max_agents: undefined,
+      expert_access_mode: "default",
       ...(userRole ? policyFieldsFromRole(userRole, workspaceRootAllowed) : {}),
     });
     setPendingUserAvatar(null);
@@ -2450,6 +2456,33 @@ export default function UsersListPanel() {
               workspaceRootAllowed={workspaceRootAllowed}
               actorIsAdmin={actorIsAdmin}
             />
+            <Form.Item
+              noStyle
+              shouldUpdate={(prev, cur) => prev.role !== cur.role}
+            >
+              {({ getFieldValue }) => {
+                const role = getFieldValue("role") as string;
+                if (role === "admin") return null;
+                return (
+                  <Form.Item
+                    label={t("expertAccess.defaultMode")}
+                    name="expert_access_mode"
+                    extra={t("expertAccess.defaultModeHint")}
+                  >
+                    <Select
+                      options={[
+                        { value: "default", label: t("common.default") },
+                        { value: "legacy", label: t("expertAccess.legacy") },
+                        {
+                          value: "assigned_only",
+                          label: t("expertAccess.assignedOnly"),
+                        },
+                      ]}
+                    />
+                  </Form.Item>
+                );
+              }}
+            </Form.Item>
             <Form.Item
               noStyle
               shouldUpdate={(prev, cur) => prev.role !== cur.role}

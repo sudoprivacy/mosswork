@@ -42,6 +42,10 @@ class UserCreateBody(BaseModel):
     workspace_root_dir: str | None = None
     token_quota: int | None = Field(default=None, ge=0)
     max_agents: int | None = Field(default=None, ge=0)
+    expert_access_mode: Literal["legacy", "assigned_only"] | None = Field(
+        default=None,
+        description="Expert access mode for this new user; omitted means the system default.",
+    )
 
 
 class EmployeeModelsBody(BaseModel):
@@ -170,6 +174,7 @@ def _row_to_dict(r: Any, policy: Any | None = None, server: Any = None) -> dict[
         "role_name": getattr(r, "role_name", None) or None,
         "avatar_icon": getattr(r, "avatar_icon", None) or None,
         "avatar_url": _user_avatar_url(server, int(r.id)) if server is not None else None,
+        "expert_access_mode": getattr(r, "expert_access_mode", "legacy"),
         **public_policy_fields(policy),
     }
 
@@ -437,6 +442,17 @@ async def create_user(
     role_name = (
         _clean_role_name(body.role_name) if "role_name" in body.model_fields_set else template_name
     )
+    expert_access_mode = body.expert_access_mode
+    if role_id == Role.ADMIN:
+        expert_access_mode = None
+    elif expert_access_mode == "assigned_only":
+        source = server.services.expert_assignment_repo.source()
+        if source.get("source_user_id") is None:
+            raise MossworkError(
+                ErrorCode.FORBIDDEN,
+                "an expert resource source is required for assigned-only users",
+                details={"reason": "expert_assignment_source_required"},
+            )
     user = await server.user_manager.create(
         username=body.username,
         password=body.password,
@@ -445,6 +461,7 @@ async def create_user(
         email=body.email,
         permissions=permissions,
         role_name=role_name,
+        expert_access_mode=expert_access_mode,
     )
     await server.user_manager.set_resource_policy(user.username, **policy_kwargs)
     row = server.user_manager.get_row(user.id)

@@ -59,6 +59,7 @@ import { communicationError } from "../../../api/modules/communication";
 import { communicationErrorText } from "../../Messaging/communicationUi";
 import {
   ExpertAssignmentSource,
+  ExpertAssignmentDefaultMode,
   useExpertAssignments,
 } from "./ExpertAssignments";
 import EmployeeResourceDrawer, {
@@ -420,12 +421,18 @@ export default function CompanyStructure({
         />
       )}
       {isAdmin && data && (
-        <ExpertAssignmentSource
-          data={data}
-          onSaved={assignments.reload}
-          onInstalled={() => setInstalled(true)}
-          catalogReady={assignments.catalogReady}
-        />
+        <>
+          <ExpertAssignmentSource
+            data={data}
+            onSaved={assignments.reload}
+            onInstalled={() => setInstalled(true)}
+            catalogReady={assignments.catalogReady}
+          />
+          <ExpertAssignmentDefaultMode
+            data={data}
+            onSaved={assignments.reload}
+          />
+        </>
       )}
       <div className={styles.departmentTiles}>
         {scopes.map((scope, index) => {

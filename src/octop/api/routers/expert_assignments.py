@@ -47,6 +47,13 @@ class AssignmentState(BaseModel):
 class SourceState(BaseModel):
     source_user_id: int | None
     revision: int
+    new_user_expert_access_mode: Literal["legacy", "assigned_only"]
+
+
+class DefaultModeBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    mode: Literal["legacy", "assigned_only"]
+    expected_revision: int = Field(ge=0)
 
 
 class Account(BaseModel):
@@ -219,6 +226,26 @@ async def overview(
         "defaults": catalog["defaults"] if catalog else [],
         "pools": await offload(resources.repo.pools) if resources is not None else [],
     }
+
+
+@router.put(
+    "/default-mode",
+    response_model=SourceState,
+    summary="Set the default expert access mode for new users",
+)
+async def default_mode(
+    body: DefaultModeBody,
+    actor: Any = Depends(require_admin()),
+    server: Any = Depends(get_server),
+) -> dict[str, Any]:
+    state = await offload(
+        ExpertAccess(server.services).repo.set_new_user_mode,
+        body.mode,
+        body.expected_revision,
+        actor.username,
+    )
+    await notify_config_changed(server)
+    return dict(state)
 
 
 @router.put("/source", response_model=SourceState, summary="Select the expert source administrator")

@@ -537,7 +537,8 @@
     "messages": "Messages",
     "contacts": "Contacts",
     "resourceMarket": "Resource market",
-    "credentials": "Credentials"
+    "credentials": "Credentials",
+    "default": "Default"
   },
   "skillPackages": {
     "title": "Skill Packages",
@@ -7396,6 +7397,8 @@
     "historyOnlyHint": "Your earlier conversations and memories are retained here for viewing. Select a currently assigned expert to continue working.",
     "source": "Expert resource source",
     "selectSource": "Select the source administrator",
+    "defaultMode": "Default expert mode for new users",
+    "defaultModeHint": "Only affects new regular users; existing users are unchanged.",
     "sourceHint": "Assign experts installed by this administrator. New installations do not grant access automatically. New employees wait for assignment after a source is configured. Revoke existing assignments before changing the source.",
     "legacy": "Existing access",
     "waiting": "Waiting for expert assignment",
@@ -7420,6 +7423,7 @@
       "resource_source_unavailable": "A selected expert was disabled, uninstalled or does not belong to the current source. Refresh and select again.",
       "source_has_assignments": "Clear employee assignments, department resource limits and default skills before switching sources.",
       "expert_assignment_admin_required": "Only an administrator can assign experts.",
+      "expert_assignment_source_required": "Set an expert resource source before enabling assigned-only mode.",
       "expert_assignment_employee_required": "Select an enabled employee account.",
       "invalid_expert_assignment": "Invalid expert selection. Please select again.",
       "resource_not_assigned": "This expert has not been assigned to you, or access was revoked. Contact your administrator.",

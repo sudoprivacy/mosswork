@@ -33,7 +33,52 @@ async def test_create_list_get_delete(env):
     assert r.status_code == 404
 
 
-async def test_admin_can_save_own_account_with_empty_permissions(env):
+async def test_new_user_expert_mode_follows_default_and_explicit_override(env):
+    c, srv, auth = env
+    default_user = await c.post(
+        "/api/users",
+        headers=auth,
+        json={"username": "default_mode_user", "password": "TestPass12", "role": "user"},
+    )
+    assert default_user.status_code == 201, default_user.text
+    assert default_user.json()["expert_access_mode"] == "legacy"
+
+    source_user = srv.services.user_repo.get_by_username("admin")
+    assert source_user is not None
+    configured = await c.put(
+        "/api/admin/expert-assignments/source",
+        headers=auth,
+        json={"source_user_id": source_user.id, "expected_revision": 0},
+    )
+    assert configured.status_code == 200, configured.text
+    default_mode = await c.put(
+        "/api/admin/expert-assignments/default-mode",
+        headers=auth,
+        json={"mode": "assigned_only", "expected_revision": 1},
+    )
+    assert default_mode.status_code == 200, default_mode.text
+
+    assigned = await c.post(
+        "/api/users",
+        headers=auth,
+        json={"username": "assigned_mode_user", "password": "TestPass12", "role": "user"},
+    )
+    assert assigned.status_code == 201, assigned.text
+    assert assigned.json()["expert_access_mode"] == "assigned_only"
+
+    legacy = await c.post(
+        "/api/users",
+        headers=auth,
+        json={
+            "username": "explicit_legacy_user",
+            "password": "TestPass12",
+            "role": "user",
+            "expert_access_mode": "legacy",
+        },
+    )
+    assert legacy.status_code == 201, legacy.text
+    assert legacy.json()["expert_access_mode"] == "legacy"
+
     """Admin accounts store permissions as []. Saving that list must not 403."""
     c, _srv, auth = env
     me = (await c.get("/api/auth/me", headers=auth)).json()
