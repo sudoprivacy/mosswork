@@ -52,6 +52,8 @@ _JWT_EXEMPT_EXACT = (
     "/api/auth/phone/login",
     "/api/auth/phone/handoff",
     "/api/auth/client-downloads",
+    "/api/auth/client-downloads/challenge",
+    "/api/auth/client-downloads/verify",
     "/api/auth/client-downloads/windows",
     "/api/auth/client-downloads/macos",
     "/api/auth/oidc/status",

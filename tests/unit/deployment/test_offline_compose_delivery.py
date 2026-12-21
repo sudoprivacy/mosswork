@@ -469,7 +469,12 @@ async def test_web_serves_native_downloads_and_local_updates(tmp_path, monkeypat
         _started=True,
         paths=SimpleNamespace(root=tmp_path),
         config=config,
-        services=SimpleNamespace(config=config),
+        services=SimpleNamespace(config=config, settings_repo={}, secret_repo={}),
+    )
+    from octop.api import download_guard
+
+    monkeypatch.setattr(
+        download_guard, "image_challenge", lambda: ("QA123", "data:image/png;base64,...")
     )
 
     def unexpected_upstream(request):
@@ -485,7 +490,21 @@ async def test_web_serves_native_downloads_and_local_updates(tmp_path, monkeypat
             listing = await web.get("/api/auth/client-downloads")
             assert listing.status_code == 200
             for platform, name in (("macos", DMG), ("windows", EXE)):
-                download = await web.get(listing.json()[f"{platform}_url"])
+                assert (await web.get(listing.json()[f"{platform}_url"])).status_code == 403
+                challenge = await web.post(
+                    "/api/auth/client-downloads/challenge",
+                    json={"platform": platform, "version": TAG[1:]},
+                )
+                challenge.raise_for_status()
+                verify = await web.post(
+                    "/api/auth/client-downloads/verify",
+                    json={
+                        "challenge_id": challenge.json()["challenge_id"],
+                        "captcha_token": "QA123",
+                    },
+                )
+                verify.raise_for_status()
+                download = await web.get(verify.json()["url"])
                 assert download.status_code == 200
                 assert download.content == name.encode()
             assert (

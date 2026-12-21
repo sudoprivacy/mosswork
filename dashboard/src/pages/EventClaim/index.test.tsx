@@ -214,21 +214,33 @@ it.each([false, true])(
     ).toHaveAttribute("href", "/login?handoff_token=one");
     if (available) {
       expect(
-        screen.getByRole("link", { name: "eventClaim.downloadWindows" }),
-      ).toHaveAttribute(
-        "href",
-        "/api/auth/client-downloads/windows?version=1.0",
-      );
-      expect(
-        screen.getByRole("link", { name: "eventClaim.downloadMac" }),
-      ).toHaveAttribute("href", "/api/auth/client-downloads/macos?version=1.0");
+        screen.getByRole("button", { name: "eventClaim.downloadWindows" }),
+      ).toBeEnabled();
+      const fetch = vi
+        .spyOn(globalThis, "fetch")
+        .mockResolvedValue(new Response(null, { status: 503 }));
+      try {
+        fireEvent.click(
+          screen.getByRole("button", { name: "eventClaim.downloadMac" }),
+        );
+        expect(await screen.findByRole("dialog")).toBeInTheDocument();
+        expect(fetch).toHaveBeenCalledWith(
+          "/api/auth/client-downloads/challenge",
+          expect.objectContaining({
+            body: JSON.stringify({ platform: "macos", version: "1.0" }),
+          }),
+        );
+        expect(await screen.findByRole("alert")).toBeInTheDocument();
+      } finally {
+        fetch.mockRestore();
+      }
     } else {
       expect(screen.getByText("eventClaim.downloadsUnavailable")).toBeVisible();
       expect(
-        screen.queryByRole("link", { name: "eventClaim.downloadWindows" }),
+        screen.queryByRole("button", { name: "eventClaim.downloadWindows" }),
       ).not.toBeInTheDocument();
       expect(
-        screen.queryByRole("link", { name: "eventClaim.downloadMac" }),
+        screen.queryByRole("button", { name: "eventClaim.downloadMac" }),
       ).not.toBeInTheDocument();
     }
   },
