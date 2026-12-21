@@ -5,10 +5,12 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import logging
 import os
 import posixpath
 import tarfile
 import threading
+import time
 from pathlib import Path
 from typing import Any
 
@@ -130,7 +132,10 @@ def create_isolated_backend(
     from octop.infra.utils.harness_compat import require_supported_harness
 
     require_supported_harness()
+    import docker
     from moss_harness.backends.docker_sandbox import DockerSandbox
+    from requests.exceptions import ConnectionError as DockerConnectionError
+    from requests.exceptions import Timeout
 
     from octop.infra.db.repos.execution import ExecutionConflict
 
@@ -141,12 +146,39 @@ def create_isolated_backend(
         state = container.attrs.get("State", {})
         return all(state.get(key) is False for key in ("Running", "Paused", "Restarting"))
 
-    def verify_memory(container: Any, limit: int) -> None:
+    def verify_limits(container: Any, limit: int, pids: int) -> None:
         host = container.attrs.get("HostConfig", {})
         if host.get("Memory") != limit or host.get("MemorySwap") != limit:
             raise RuntimeError(
                 f"sandbox requires Memory=MemorySwap={limit} "
                 f"(reported Memory={host.get('Memory')}, MemorySwap={host.get('MemorySwap')})"
+            )
+        if host.get("NanoCpus") != nano_cpus or host.get("PidsLimit") != pids:
+            raise RuntimeError(
+                f"sandbox requires NanoCpus={nano_cpus}, PidsLimit={pids} "
+                f"(reported NanoCpus={host.get('NanoCpus')}, PidsLimit={host.get('PidsLimit')})"
+            )
+
+    def start_container(container: Any, stage: str) -> None:
+        started = time.monotonic()
+        try:
+            container.start()
+        except (TimeoutError, Timeout, DockerConnectionError):
+            # A lost response can follow a successful start. Never retry the start
+            # or release its reservation on the strength of a transport error.
+            container.reload()
+            state = container.attrs.get("State", {})
+            running = state.get("Running") is True and not (
+                state.get("Paused") or state.get("Restarting")
+            )
+            if not running and not (stage == "init" and state.get("Status") == "exited"):
+                raise
+        finally:
+            logging.getLogger(__name__).info(
+                "sandbox Docker start stage=%s container=%s elapsed_ms=%d",
+                stage,
+                container.id,
+                (time.monotonic() - started) * 1000,
             )
 
     class IsolatedDockerSandbox(DockerSandbox, ManagedWorkspaceSandbox):
@@ -220,13 +252,14 @@ def create_isolated_backend(
         def _ensure_running(self, container: Any) -> bool:
             with self._lock, container_lock:
                 container.reload()
-                verify_memory(container, memory)
+                verify_limits(container, memory, pids_limit)
                 self._reserve()
                 self._track(container)
                 state = container.attrs.get("State", {})
                 if state.get("Running") is not True:
-                    container.start()
+                    start_container(container, "runtime")
                     container.reload()
+                    verify_limits(container, memory, pids_limit)
                     state = container.attrs.get("State", {})
                 if not state.get("Running") or state.get("Paused") or state.get("Restarting"):
                     raise RuntimeError("sandbox start unconfirmed")
@@ -278,10 +311,10 @@ def create_isolated_backend(
                 helper = self._client.containers.create(**init_options)
             self._track(helper)
             helper.reload()
+            verify_limits(helper, init_memory, init_options["pids_limit"])
             if helper.status == "created":
-                verify_memory(helper, init_memory)
-                helper.start()
-            result = helper.wait(timeout=30)
+                start_container(helper, "init")
+            result = helper.wait(timeout=120)
             if result.get("StatusCode") != 0 or not stopped(helper):
                 raise RuntimeError("sandbox initialization failed")
             try:
@@ -352,8 +385,14 @@ def create_isolated_backend(
     mounts = {spec["volume"]: {"bind": spec["workspace_path"], "mode": mode}}
     for host, target in (package_mounts or {}).items():
         mounts[host] = {"bind": target, "mode": "ro"}
-    from octop.infra.execution.profiles import memory_bytes
+    from octop.infra.execution.profiles import (
+        DEFAULT_NANO_CPUS,
+        DEFAULT_PIDS_LIMIT,
+        memory_bytes,
+        node_sandbox_limits,
+    )
 
+    nano_cpus, pids_limit = node_sandbox_limits()
     memory = (
         int(tracking[0].sandbox_memory(tracking[1]))
         if tracking is not None
@@ -368,6 +407,9 @@ def create_isolated_backend(
         "agent": spec["agent_id"],
         "memory": memory,
     }
+    # Keep existing default-policy names for standalone and legacy deployments.
+    if (nano_cpus, pids_limit) != (DEFAULT_NANO_CPUS, DEFAULT_PIDS_LIMIT):
+        policy.update(nano_cpus=nano_cpus, pids_limit=pids_limit)
     execution_labels = {}
     if tracking is not None:
         _, node, incarnation = tracking
@@ -388,10 +430,10 @@ def create_isolated_backend(
         "cap_drop": ["ALL"],
         "security_opt": ["no-new-privileges:true"],
         "network_mode": "none",
-        "pids_limit": 128,
+        "pids_limit": pids_limit,
         "mem_limit": memory,
         "memswap_limit": memory,
-        "nano_cpus": 1_000_000_000,
+        "nano_cpus": nano_cpus,
         "tmpfs": {"/tmp": "rw,nosuid,nodev,size=268435456,mode=1777"},
         "volumes": mounts,
         "environment": {"HOME": "/tmp"},
@@ -423,6 +465,7 @@ def create_isolated_backend(
     }
     # __init__ acquires the container, so policy must exist before it runs.
     backend = IsolatedDockerSandbox(
+        client=docker.from_env(timeout=120),
         image=spec["image"],
         workspace_dir=Path(spec["workspace_path"]),
         workspace_path=spec["workspace_path"],

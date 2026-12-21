@@ -2,7 +2,7 @@
 set -euo pipefail
 [[ $# == 5 || $# == 6 ]] || { echo 'Usage: package_offline_compose.sh TAG COMMIT SOURCE_SHA256 IMAGE_CACHE OUTPUT_DIR [CLIENT_DIR (default IMAGE_CACHE/desktop-clients)]' >&2; exit 2; }
 version=$1 revision=$2 digest=$3
-[[ $version =~ ^v[0-9A-Za-z._-]+$ && $revision =~ ^[0-9a-f]{40}$ && $digest =~ ^[0-9a-f]{64}$ ]] || {
+[[ $version =~ ^v[0-9A-Za-z._-]+([+]worker[.][0-9a-f]{7,64})?$ && $revision =~ ^[0-9a-f]{40}$ && $digest =~ ^[0-9a-f]{64}$ ]] || {
   echo 'Expected a release tag, a full Git commit and a source archive SHA-256' >&2
   exit 2
 }
@@ -30,11 +30,14 @@ chmod 755 "$dest/"*.sh "$dest/compose/init-databases.sh"
 printf '%s\n' "$version" > "$dest/VERSION"
 cp "$cache/images.tsv" "$dest/"
 # Stage large inputs by reference even when the cache and output are on different filesystems.
-installers=("mosswork-company-macos-arm64-${version#v}.dmg" "mosswork-company-windows-amd64-${version#v}.exe")
+# Build metadata names an independent server directory. The installers retain the product version.
+client_version=${version%%+*}
+client_version=${client_version#v}
+installers=("mosswork-company-macos-arm64-${client_version}.dmg" "mosswork-company-windows-amd64-${client_version}.exe")
 checksum_files=("${installers[@]}")
 for installer in "${installers[@]}"; do
   [[ -f "$clients/$installer" && -s "$clients/$installer" ]] || { echo "Missing or empty desktop installer: $clients/$installer" >&2; exit 1; }
-  python3 "$(dirname -- "$0")/../src/octop/infra/setup/installer_brand.py" "${MOSSWORK_BUILD_BRAND:-mosswork}" "${version#v}" "$clients/$installer"
+  python3 "$(dirname -- "$0")/../src/octop/infra/setup/installer_brand.py" "${MOSSWORK_BUILD_BRAND:-mosswork}" "$client_version" "$clients/$installer"
   ln -s "$clients/$installer" "$dest/desktop-clients/$installer"
   if [[ -f "$clients/$installer.brand.json" ]]; then
     cp "$clients/$installer.brand.json" "$dest/desktop-clients/"

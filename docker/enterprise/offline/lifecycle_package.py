@@ -8,6 +8,7 @@ import tarfile
 from pathlib import Path
 
 CONTROL_ROLES = ("pg", "communication", "control", "web", "edge")
+WORKER_BUILD = r"(?:\+worker\.[0-9a-f]{7,64})?"
 
 
 def require(condition, message):
@@ -38,7 +39,7 @@ def ordered_roles(record, settings):
 def version_key(version):
     match = re.fullmatch(
         r"v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)"
-        r"(?:-([a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)*))?(?:\+[a-zA-Z0-9.-]+)?",
+        r"(?:-([a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)*))?" + WORKER_BUILD,
         version,
     )
     require(match, f"Cannot compare release version {version!r}")
@@ -64,7 +65,8 @@ def unpack(archive, stage):
             if root is None:
                 root = path.parts[0]
                 require(
-                    re.fullmatch(r"moss-server-[\w.-]+-linux-amd64", root), "Invalid bundle root"
+                    re.fullmatch(rf"moss-server-v[0-9A-Za-z._-]+{WORKER_BUILD}-linux-amd64", root),
+                    "Invalid bundle root",
                 )
             require(root == path.parts[0], "Expected one bundle root")
             stream.extract(member, stage, filter="data")

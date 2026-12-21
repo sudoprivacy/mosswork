@@ -7,6 +7,7 @@ import http.server
 import io
 import json
 import os
+import runpy
 import shutil
 import subprocess
 import tarfile
@@ -128,6 +129,8 @@ def test_package_contents_identity_and_failure_cleanup(tmp_path, fault):
         bundle = out / NAME.removesuffix(".tar.gz")
         template = (bundle / "config/site.env.example").read_text()
         assert "RESOURCE_PROFILE=" not in template
+        assert "sandbox_cpus" not in template
+        assert "sandbox_pids_limit" not in template
         workers = next(line for line in template.splitlines() if line.startswith("WORKERS="))
         (worker,) = json.loads(workers.removeprefix("WORKERS=").strip("'"))
         assert set(worker) == {
@@ -159,6 +162,65 @@ def test_package_contents_identity_and_failure_cleanup(tmp_path, fault):
         for name in (DMG, EXE):
             assert (packaged_clients / name).read_bytes() == (clients / name).read_bytes()
     success(run(["sha256sum", "-c", NAME + ".sha256"], out))
+
+
+def test_worker_build_uses_a_separate_release_and_base_desktop_clients(tmp_path, monkeypatch):
+    cache = tmp_path / "cache"
+    clients = cache / "desktop-clients"
+    clients.mkdir(parents=True)
+    for name in (DMG, EXE):
+        payload = name.encode()
+        (clients / name).write_bytes(payload)
+        (clients / (name + ".brand.json")).write_text(
+            json.dumps(
+                {
+                    "installer": name,
+                    "brand": "mosswork",
+                    "version": TAG[1:],
+                    "sha256": hashlib.sha256(payload).hexdigest(),
+                }
+            )
+        )
+    images = []
+    for role in ("app", "im", "pg", "edge"):
+        ref = f"moss-offline/{role}:1.2.3-worker.abcdef012345"
+        ident = docker_save(cache / f"{role}.tar.gz", ref)
+        images.append(f"{role} {ref} {ident}\n")
+    (cache / "images.tsv").write_text("".join(images))
+    tag = TAG + "+worker.abcdef012345"
+    archive = NAME.replace(TAG, tag)
+    out = tmp_path / "delivery"
+    out.mkdir()
+    (out / NAME).write_bytes(b"prior release")
+    pack = ROOT / "tools/package_offline_compose.sh"
+    success(run(["bash", pack, tag, "a" * 40, "b" * 64, cache, out], tmp_path))
+    assert (out / NAME).read_bytes() == b"prior release"
+    success(run(["sha256sum", "-c", archive + ".sha256"], out))
+    fetched = tmp_path / "fetched"
+    success(run(["bash", FETCH, "--tag", tag, "--from-dir", out, "--output", fetched], tmp_path))
+    helpers = ROOT / "docker/enterprise/offline"
+    lifecycle = runpy.run_path(str(helpers / "lifecycle_package.py"))
+    name = lifecycle["unpack"](fetched / archive, tmp_path / "stage")
+    assert name == archive.removesuffix(".tar.gz")
+    bundle = tmp_path / "stage" / name
+    assert lifecycle["verify_bundle"](bundle, TAG) == tag
+    assert lifecycle["verify_bundle"](bundle, tag) == tag
+    with pytest.raises(ValueError, match="Downgrade"):
+        lifecycle["verify_bundle"](bundle, "v1.2.4")
+    monkeypatch.syspath_prepend(str(bundle / "compose"))
+    manage = runpy.run_path(str(bundle / "compose/manage.py"))
+    destination = tmp_path / "installed"
+    manage["install_clients"](bundle, bundle / "desktop-clients", destination)
+    manage["install_clients"](bundle, tmp_path / "no-source", destination)
+    for name in (DMG, EXE):
+        assert (destination / name).read_bytes() == name.encode()
+    for suffix in ("+worker.", "+worker.zzzzzzzz", "+worker.a/../b", "+worker.abcdef0+more"):
+        assert (
+            run(["bash", pack, TAG + suffix, "a" * 40, "b" * 64, cache, out], tmp_path).returncode
+            == 2
+        )
+        with pytest.raises(ValueError, match="Cannot compare"):
+            lifecycle["version_key"](TAG + suffix)
 
 
 @pytest.mark.parametrize("damaged", [False, True])

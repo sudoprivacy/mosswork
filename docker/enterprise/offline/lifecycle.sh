@@ -198,7 +198,7 @@ lifecycle_main() {
   model=$(realpath -e -- "$model")
   release=$(realpath -e -- "$prefix/current")
   current_version=$(cat "$release/VERSION")
-  [[ $current_version =~ ^v[0-9A-Za-z._-]+$ && $release == "$prefix/releases/$current_version" ]] ||
+  [[ $current_version =~ ^v[0-9A-Za-z._-]+([+]worker[.][0-9a-f]{7,64})?$ && $release == "$prefix/releases/$current_version" ]] ||
     die "Unexpected active release directory $release"
   project=$(sed -n 's/^SITE_ID=//p' "$settings")
   [[ $project =~ ^[a-z][a-z0-9-]{0,47}$ ]] || die 'Invalid SITE_ID'

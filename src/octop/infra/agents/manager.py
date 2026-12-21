@@ -12,7 +12,9 @@ import shutil
 import threading
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import AsyncExitStack, asynccontextmanager, suppress
+from contextvars import copy_context
 from dataclasses import dataclass, field, fields, replace
 from functools import partial
 from pathlib import Path
@@ -457,6 +459,8 @@ class AgentManager:
     # Lifecycle — construction, wiring, boot / shutdown
     # ------------------------------------------------------------------
 
+    _runtime_pool: ThreadPoolExecutor | None = None
+
     def __init__(
         self,
         *,
@@ -501,6 +505,9 @@ class AgentManager:
         self._harness_manager: HarnessAgentManager | None = None
         self.memory_slim = MemorySlimCoordinator(self)
         self._lock = asyncio.Lock()
+        # Keep container startup and workspace bootstrap off the pool serving
+        # node leases. Limit submissions too, including parallel reloads.
+        self._runtime_slots = asyncio.Semaphore(2)
         self._shared_instance_lock = asyncio.Lock()
         self._isolated_backends: dict[str, Any] = {}
         self._source_read_lock = asyncio.Lock()
@@ -690,6 +697,9 @@ class AgentManager:
                     logger.exception("harness_manager.aclose() failed")
                 self._harness_manager = None
             await asyncio.to_thread(self._release_isolated_backends)
+            if self._runtime_pool is not None:
+                await asyncio.to_thread(self._runtime_pool.shutdown)
+                self._runtime_pool = None
 
     def _release_isolated_backends(self, agent_id: str | None = None) -> None:
         for key, backend in list(self._isolated_backends.items()):
@@ -921,7 +931,7 @@ class AgentManager:
                 from octop.infra.agents.teams.service import seed_team_template
 
                 try:
-                    workspace = self._backend_workspace_for_row(row)
+                    workspace = await self.open_runtime_workspace(row)
                     await seed_team_template(
                         workspace,
                         member_ids=list(spec.member_ids or []),
@@ -943,7 +953,7 @@ class AgentManager:
                     raise
             if workspace_initializer is not None:
                 try:
-                    workspace = self._backend_workspace_for_row(row)
+                    workspace = await self.open_runtime_workspace(row)
                     await workspace_initializer(row, workspace)
                     row = self._repos.agent_repo.get(agent_id)
                     assert row is not None
@@ -971,7 +981,7 @@ class AgentManager:
                     if self._spec_is_opensandbox(self._backend_spec_for_row(row)):
                         from octop.infra.agents.teams.service import seed_team_template
 
-                        workspace = self._backend_workspace_for_row(row)
+                        workspace = await self.open_runtime_workspace(row)
                         await seed_team_template(
                             workspace,
                             member_ids=list(spec.member_ids or []),
@@ -1259,6 +1269,8 @@ class AgentManager:
                 )
             ):
                 return False
+            if self.runtime_shards is not None and not await self.runtime_shards.can_reclaim():
+                return False
             if not self.try_begin_history_backfill(agent_id):
                 return False
             try:
@@ -1267,7 +1279,7 @@ class AgentManager:
                     await self._harness_manager.aremove_agent(agent_id)  # type: ignore[union-attr]
                 for key, backend in list(self._isolated_backends.items()):
                     if json.loads(key)[0]["agent_id"] == agent_id:
-                        await asyncio.to_thread(backend.hibernate, idle=True)
+                        await self._runtime_io(backend.hibernate, idle=True)
                         self._isolated_backends.pop(key, None)
                 self.runtime_last_used.pop(agent_id, None)
                 logger.info("Idle runtime reclaimed: %s", agent_id)
@@ -1564,7 +1576,7 @@ class AgentManager:
     # Runtime access — live HarnessAgent handle
     # ------------------------------------------------------------------
 
-    def get_agent(self, agent_id: str) -> HarnessAgent:
+    def get_agent(self, agent_id: str, *, touch: bool = True) -> HarnessAgent:
         """Return the live HarnessAgent for agent_id (ULID).
 
         Raises:
@@ -1574,11 +1586,13 @@ class AgentManager:
         """
         if self._harness_manager is None or self.uses_managed_backend_for(agent_id):
             raise self._unavailable_error(agent_id)
-        self.runtime_last_used[agent_id] = time.monotonic()
         try:
-            return self._harness_manager.get_agent(agent_id).agent
+            agent = self._harness_manager.get_agent(agent_id).agent
         except KeyError:
             raise self._unavailable_error(agent_id) from None
+        if touch:
+            self.runtime_last_used[agent_id] = time.monotonic()
+        return agent
 
     async def ensure_runtime(self, agent_id: str) -> HarnessAgent:
         """Reload an enabled, idle-evicted runtime only on its owning worker."""
@@ -3501,6 +3515,57 @@ class AgentManager:
         if callable(reload):
             await asyncio.to_thread(reload)
 
+    @staticmethod
+    async def _settle_runtime[T](operation: Awaitable[T]) -> T:
+        """Keep lifecycle locks and reservations until an in-flight call actually finishes."""
+        future = asyncio.ensure_future(operation)
+        try:
+            return await asyncio.shield(future)
+        except asyncio.CancelledError:
+            while not future.done():
+                with suppress(asyncio.CancelledError, Exception):
+                    await asyncio.shield(future)
+            if not future.cancelled():
+                future.exception()
+            raise
+
+    async def _runtime_io[T](self, operation: Callable[..., T], *args: Any, **kwargs: Any) -> T:
+        async with self._runtime_slots:
+            if self._runtime_pool is None:
+                self._runtime_pool = ThreadPoolExecutor(
+                    max_workers=2, thread_name_prefix="runtime-io"
+                )
+            started = time.monotonic()
+            try:
+                work = partial(copy_context().run, operation, *args, **kwargs)
+                return await self._settle_runtime(
+                    asyncio.get_running_loop().run_in_executor(self._runtime_pool, work)
+                )
+            finally:
+                elapsed = time.monotonic() - started
+                if elapsed >= 1:
+                    logger.info(
+                        "Slow runtime I/O stage=%s elapsed=%.3fs",
+                        getattr(operation, "__name__", "unknown"),
+                        elapsed,
+                    )
+
+    async def _assert_runtime_current(self, row: AgentRow) -> None:
+        if self.runtime_shards is None:
+            return
+        from octop.infra.execution.service import current_execution
+
+        await asyncio.to_thread(self.runtime_shards.assert_agent, row.user_id, row.agent_id)
+        active = current_execution.get()
+        if active is not None:
+            await active.check()
+
+    async def open_runtime_workspace(self, row: AgentRow) -> Any:
+        """Opening an isolated workspace can allocate a volume and start Docker."""
+        workspace = await self._runtime_io(self._backend_workspace_for_row, row)
+        await self._assert_runtime_current(row)
+        return workspace
+
     async def _start_agent(
         self,
         row: AgentRow,
@@ -3513,7 +3578,7 @@ class AgentManager:
             return None
         assert self._harness_manager is not None, "_start_agent called before boot()"
         if self.runtime_shards is not None:
-            await asyncio.to_thread(self.runtime_shards.assert_agent, row.user_id, row.agent_id)
+            await self._assert_runtime_current(row)
             sync_providers_to_harness(
                 self._harness_manager,
                 self._providers.build_harness_configs(),
@@ -3541,18 +3606,25 @@ class AgentManager:
                 if resources is not None:
                     await resources.initialize_workspace(row.agent_id)
                 started = time.perf_counter()
-                cfg, metadata, tags, user_display = self._agent_runtime_bundle(row)
+                cfg, metadata, tags, user_display = await self._runtime_io(
+                    self._agent_runtime_bundle, row
+                )
+                await self._assert_runtime_current(row)
                 # Team hosts already have AGENTS/SOUL/MEMORY from seed_team_template.
                 # Never let harness copy builtin skills just to strip them later.
                 seed_workspace = init_workspace and not is_team_agent(row)
-                entry = await self._harness_manager.acreate_agent(
-                    cfg,
-                    agent_id=row.agent_id,
-                    metadata=metadata,
-                    tags=tags,
-                    init_workspace=seed_workspace,
+                entry = await self._settle_runtime(
+                    self._harness_manager.acreate_agent(
+                        cfg,
+                        agent_id=row.agent_id,
+                        metadata=metadata,
+                        tags=tags,
+                        init_workspace=seed_workspace,
+                    )
                 )
+                await self._assert_runtime_current(row)
                 await self._post_start_agent(row, entry.agent, cfg, user_display=user_display)
+                await self._assert_runtime_current(row)
                 self._repos.agent_repo.set_state(row.agent_id, "running", error=None)
                 logger.info(
                     "Agent %s (%s) started in %.0f ms",
@@ -3562,6 +3634,7 @@ class AgentManager:
                 )
                 return entry.agent
             except Exception as exc:
+                await self._assert_runtime_current(row)
                 recovered = self._mosswork_harness_or_none(row.agent_id)
                 if recovered is not None and self._is_already_registered_error(exc):
                     self._repos.agent_repo.set_state(row.agent_id, "running", error=None)
@@ -3572,7 +3645,7 @@ class AgentManager:
                     return recovered
                 from octop.infra.db.repos.execution import ExecutionConflict
 
-                if isinstance(exc, ExecutionConflict) and str(exc) == "sandbox_memory_exhausted":
+                if isinstance(exc, ExecutionConflict):
                     # Temporary admission failure must not mark an enabled agent broken.
                     raise
                 logger.exception("Failed to start agent %s", row.agent_id)
@@ -3888,13 +3961,7 @@ class AgentManager:
                 )
                 return
         else:
-            # Opening a fresh Docker workspace creates its volume and starts the container.
-            opening = asyncio.create_task(asyncio.to_thread(self._backend_workspace_for_row, row))
-            try:
-                workspace = await asyncio.shield(opening)
-            except asyncio.CancelledError:
-                await opening
-                raise
+            workspace = await self.open_runtime_workspace(row)
         try:
             count = await seed_expert_directory(
                 expert_dir=expert_dir,
@@ -3962,16 +4029,24 @@ class AgentManager:
             if self._harness_manager.shared_factory is None:
                 return
             try:
-                cfg, metadata, tags, user_display = self._agent_runtime_bundle(row)
-                entry = await self._harness_manager.arebuild_agent(
-                    agent_id,
-                    cfg,
-                    metadata=metadata,
-                    tags=tags,
+                cfg, metadata, tags, user_display = await self._runtime_io(
+                    self._agent_runtime_bundle, row
                 )
+                await self._assert_runtime_current(row)
+                entry = await self._settle_runtime(
+                    self._harness_manager.arebuild_agent(
+                        agent_id,
+                        cfg,
+                        metadata=metadata,
+                        tags=tags,
+                    )
+                )
+                await self._assert_runtime_current(row)
                 await self._post_start_agent(row, entry.agent, cfg, user_display=user_display)
+                await self._assert_runtime_current(row)
                 self._repos.agent_repo.set_state(agent_id, "running", error=None)
             except Exception as exc:
+                await self._assert_runtime_current(row)
                 recovered = self._mosswork_harness_or_none(agent_id)
                 if recovered is not None and self._is_already_registered_error(exc):
                     self._repos.agent_repo.set_state(agent_id, "running", error=None)
@@ -3982,7 +4057,7 @@ class AgentManager:
                     return
                 from octop.infra.db.repos.execution import ExecutionConflict
 
-                if isinstance(exc, ExecutionConflict) and str(exc) == "sandbox_memory_exhausted":
+                if isinstance(exc, ExecutionConflict):
                     self._runtime_config_dirty.add(agent_id)
                     raise
                 logger.exception("Background reload failed for agent %s", agent_id)

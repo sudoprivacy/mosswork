@@ -488,7 +488,10 @@ class EmployeeResources:
         if mapping is None or mapping["state"] != "ready":
             return
         await self.authorize(mapping["user_id"], agent_id)
-        workspace = self.registry.workspace_for_agent(agent_id)
+        row = await self._read(self.registry.get_row, agent_id)
+        if row is None:
+            raise denied("resource_source_unavailable", 409)
+        workspace = await self.registry.open_runtime_workspace(row)
         if await workspace.aread_text(".mosswork/.bootstrapped") is not None:
             return
         definition = await self.definition(mapping["source_agent_id"])

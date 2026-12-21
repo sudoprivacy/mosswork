@@ -13,6 +13,8 @@ from contextlib import asynccontextmanager, suppress
 from typing import Any
 from urllib.parse import urlsplit
 
+from octop.infra.db.repos.execution import ExecutionConflict
+
 logger = logging.getLogger(__name__)
 
 
@@ -79,19 +81,22 @@ class RuntimeShards:
 
     def owns_user(self, user: int | None) -> bool:
         return bool(
-            self.repo.worker_for(user) == self.node
+            not self.service.lease_lost
+            and self.repo.worker_for(user) == self.node
             and self.repo.node_ready(self.node, self.incarnation)
         )
 
     def assert_user(self, user: int | None) -> None:
+        if self.service.lease_lost:
+            raise ExecutionConflict("executor_fenced")
         self.repo.own_user(int(user or 0), self.node, self.incarnation)
 
     def assert_agent(self, user: int | None, agent: str) -> None:
+        if self.service.lease_lost:
+            raise ExecutionConflict("executor_fenced")
         self.repo.own_agent(int(user or 0), self.node, self.incarnation, agent)
 
     def owns_agent(self, user: int | None, agent: str) -> bool:
-        from octop.infra.db.repos.execution import ExecutionConflict
-
         try:
             self.assert_agent(user, agent)
         except ExecutionConflict:
@@ -115,8 +120,6 @@ class RuntimeShards:
         self, operation: Callable[[], Awaitable[T]], *, timeout: float = 15
     ) -> T:
         """Retry admission after verified idle reclamation, outside registry locks."""
-        from octop.infra.db.repos.execution import ExecutionConflict
-
         deadline = time.monotonic() + timeout
         while True:
             try:
@@ -162,9 +165,14 @@ class RuntimeShards:
                 registry.harness_manager.set_security_policy(registry.security.harness_policy())
             self._revision = revision
 
+    async def can_reclaim(self) -> bool:
+        ready = await self.service.io.run(self.repo.node_ready, self.node, self.incarnation)
+        return bool(ready and not self.service.lease_lost)
+
     async def reap(self) -> list[str]:
         registry = self.server.app_runtime.agent_registry
         removed = []
+        failed = None
         pressure = await self.service.io.run(self.repo.sandbox_pressure, self.node)
         for agent, used in sorted(registry.runtime_last_used.items(), key=lambda item: item[1]):
             age = 0 if pressure else self.idle_seconds
@@ -179,10 +187,20 @@ class RuntimeShards:
                     or self._agent_pins.get(agent)
                 ):
                     continue
-                if await registry.evict_idle(agent, before=time.monotonic() - age):
-                    removed.append(agent)
+                try:
+                    if await registry.evict_idle(agent, before=min(used, time.monotonic() - age)):
+                        removed.append(agent)
+                except ExecutionConflict:
+                    raise
+                except Exception as exc:
+                    # An unconfirmed stop must keep its reservation, but it
+                    # must not prevent another eligible runtime being freed.
+                    logger.exception("Idle reclamation failed agent=%s", agent)
+                    failed = exc
             if pressure:
                 pressure = await self.service.io.run(self.repo.sandbox_pressure, self.node)
+        if failed is not None and not removed:
+            raise failed
         return removed
 
     async def bootstrap_invited_expert(self) -> None:
@@ -221,12 +239,14 @@ class RuntimeShards:
             await asyncio.sleep(min(5, self.idle_seconds))
             try:
                 # Never mutate a runtime after losing its database fence.
-                if not await self.service.io.run(self.repo.node_ready, self.node, self.incarnation):
+                if not await self.can_reclaim():
                     return
                 registry = self.server.app_runtime.agent_registry
                 # A configuration reload can also need a new sandbox. Reclaim
                 # before retrying it so a budget rejection cannot starve the reaper.
                 await self.reap()
+                if not await self.can_reclaim():
+                    return
                 await self.refresh_configuration()
                 for agent in tuple(registry._runtime_config_dirty):
                     await registry.reload(agent)

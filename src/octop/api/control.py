@@ -42,6 +42,7 @@ from octop.infra.execution.control_tasks import (
 )
 from octop.infra.execution.node_channel import authenticate_node
 from octop.infra.execution.runtime_grants import issue_runtime_grant
+from octop.infra.execution.sandbox_usage import attach_samples
 from octop.infra.execution.service import ExecutionConflict
 from octop.infra.market.packages import MAX_BYTES
 from octop.infra.utils.immutable_files import read_object
@@ -124,6 +125,8 @@ class WorkerRequest(BaseModel):
     sandbox_slots: int | None = Field(default=None, strict=True, ge=1, le=4096)
     tasks_per_sandbox: int | None = Field(default=None, strict=True, ge=1, le=4096)
     sandbox_memory_bytes: int | None = Field(default=None, strict=True, ge=6 * 1024**2, le=1024**5)
+    sandbox_nano_cpus: int = Field(default=1_000_000_000, strict=True, ge=10_000_000, lt=2**63)
+    sandbox_pids_limit: int = Field(default=128, strict=True, ge=1, lt=2**63)
     guarded_claim: bool = False
     checkpoint_resume: bool = False
     seal: CheckpointSeal | None = None
@@ -409,14 +412,16 @@ def build_control_app(server: Any) -> FastAPI:
             ok = False
         return JSONResponse({"ok": ok, "role": "control"}, status_code=200 if ok else 503)
 
+    samples: dict[str, tuple[str, dict[str, int]]] = {}
+
     @app.get(
         "/api/admin/execution-nodes",
         summary="List executor generations and their last known leases",
     )
     async def nodes(_: Any = Depends(require_admin())) -> dict[str, Any]:
-        return {
-            "nodes": await management_read(server, server.services.execution_repo.node_overview)
-        }
+        rows = await management_read(server, server.services.execution_repo.node_overview)
+        attach_samples(rows, samples)
+        return {"nodes": rows}
 
     @app.get(
         "/api/admin/execution-nodes/{node}/review",
@@ -497,9 +502,23 @@ def build_control_app(server: Any) -> FastAPI:
                 sandbox_slots=body.sandbox_slots,
                 tasks_per_sandbox=body.tasks_per_sandbox or 1,
                 sandbox_memory_bytes=body.sandbox_memory_bytes or 256 * 1024**2,
+                sandbox_nano_cpus=body.sandbox_nano_cpus,
+                sandbox_pids_limit=body.sandbox_pids_limit,
             )
         elif action == "heartbeat":
             await management_read(server, repo.heartbeat, body.node, body.incarnation)
+            used = body.payload.get("sandbox_usage_bytes")
+            sampled = body.payload.get("sandbox_sampled_at")
+            if (
+                type(used) is int
+                and 0 <= used < 2**63
+                and type(sampled) is int
+                and 0 < sampled < 2**36
+            ):
+                samples[body.node] = (
+                    body.incarnation,
+                    {"sandbox_usage_bytes": used, "sandbox_sampled_at": sampled},
+                )
         elif action == "drain":
             await management_read(server, repo.drain, body.node, body.incarnation)
         elif action == "claim":

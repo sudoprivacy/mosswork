@@ -132,7 +132,13 @@ class AgentRepo:
             raise ValueError("An Agent cannot use two execution placements")
         ts = now_ts()
         agent_kind = kind if kind in {"expert", "team"} else "expert"
-        with self._db.transaction() as conn:
+        placement = None
+        if creation_executor is not None:
+            from octop.infra.db.repos.execution import ExecutionRepo
+
+            placement = ExecutionRepo(self._db)
+        transaction = placement.placement_transaction() if placement else self._db.transaction()
+        with transaction as conn:
             conn.execute(
                 "INSERT INTO agents(agent_id, user_id, name, description, "
                 "persona_mbti, default_model, system_prompt, enabled, config_json, icon, "
@@ -170,12 +176,8 @@ class AgentRepo:
                     "SELECT id FROM agents WHERE agent_id = ?",
                     (agent_id,),
                 )
-            if creation_executor is not None:
-                from octop.infra.db.repos.execution import ExecutionRepo
-
-                ExecutionRepo(self._db).bind_new_instance(
-                    conn, int(user_id or 0), agent_id, *creation_executor
-                )
+            if placement is not None and creation_executor is not None:
+                placement.bind_new_instance(conn, int(user_id or 0), agent_id, *creation_executor)
         return agent_id
 
     def managed_agent_ids(self) -> frozenset[str]:

@@ -204,6 +204,10 @@ WORKERS='[{"id":"worker-a","ip":"192.168.10.10","port":18088,"sandbox_slots":2,"
 
 样例使用 HTTP，可以直接进行 1.4。使用 HTTPS 的站点先完成下方证书配置。配置字段的完整格式和可选项见[架构说明](架构说明.md#站点配置与网络方向)。
 
+每个 Worker 的任务上限为 `sandbox_slots × tasks_per_sandbox`。例如 2 个沙箱、每箱 2 个并发任务允许同时执行 4 个任务，同一专家最多并行 2 个不同会话，同一会话仍按顺序执行。全站将各节点任务上限相加，沙箱内存预算按各节点的 `sandbox_slots × sandbox_memory` 求和。首装、重跑、升级和扩容会核对这些上限，已有模型并发和排队设置保留。
+
+默认每个主沙箱共享 1 核 CPU 配额，进程和线程合计最多 128 个。可在指定 Worker 的 JSON 对象内单独加 `"sandbox_cpus":1.5` 或 `"sandbox_pids_limit":256`，也可同时添加。省略或移除某一项时该项使用默认值。Docker 对每个沙箱独立实施限制，不改变 Worker 主容器的资源设置。已安装的节点须按[调整 Worker 资源](#worker-resources)重新签发。
+
 #### 使用 HTTPS 时准备证书
 
 Web、Control、通信和自部署 PG 的 Docker 映射均为 `宿主端口:容器端口`，发布范围遵循 Docker 宿主机的默认设置。Edge 和 Worker 用宿主机网络，在本机全部 IPv4 接口监听配置的端口。同一台机器上的角色必须使用不同端口。请按调用方限制端口的入站网段，尤其是数据库、Control 和 Worker。跨机通信、Edge 转发和 Worker 来源校验继续使用配置中的实际地址。
@@ -361,6 +365,18 @@ sudo cat /data/moss-server/site.fingerprint
 3. **在 B 的解包目录启动。** 执行 `sudo ./deploy.sh --install-dir "${ROOT:-/data/moss-server}" --role worker --node worker-b`。安装器选择 B 的凭据、加载应用镜像并启动本机 Worker。出现 `Ready: worker worker-b` 后，执行 `sudo /data/moss-server/deploy.sh check --role worker --node worker-b`，确认连接检查通过。
 4. **在 A 验收。** 执行 `sudo /data/moss-server/deploy.sh check --role web` 验证 Web 到 B 的访问，再执行 `sudo /data/moss-server/status.sh` 查看全站租约。应同时看到 `worker-a` 和 `worker-b` 为 `ready`。
 5. **用员工账号复核。** 从原专家读回扩容前写入的文件，再创建新专家、运行任务并核对实际分配节点。新专家按归属与可用容量选择节点。[员工任务验收](#用员工账号验收首笔任务)
+
+<a id="worker-resources"></a>
+### 2.3 调整 Worker 资源
+
+以下以单独部署在 B 上的 `worker-b` 为例。先确认所有机器均已完成升级，保留原工作区卷和站点材料。
+
+1. 在 B 执行 `sudo /data/moss-server/stop.sh`。仅当 B 只运行目标 Worker 时使用此命令。同机有其他角色时，按[恢复步骤](#中断与-worker-恢复)只排空和停止目标代次及其沙箱，再执行 `"${compose[@]}" run --rm --no-deps -T "$node" mosswork execution confirm-stop --node "$node" --incarnation "$generation"`。此时先不要重启。
+2. 在签发及 Control 机 A 执行 `sudoedit /data/moss-server/.env`，只调整目标节点的资源字段。保留原 ID、IP、端口和其余节点。执行 `sudo /data/moss-server/deploy.sh configure-worker --role control --node worker-b`。脚本核实原代次的停止证明，输出 `Worker capacity` 和 `Registered worker-b` 后再分发材料。
+3. 按 [1.5](#worker-install) 将更新后的配置、该节点的签名包交付 B，核对原指纹。拆分部署的 Web、Edge 若引用了新的节点配置，同步各自的配置和签名包。各机保留本机的持久数据路径。
+4. 在 B 执行 `sudo /data/moss-server/deploy.sh --role worker --node worker-b`，确认新代次为 `ready`。用原专家读取已有文件，在执行机对新启动的主沙箱运行 `sudo docker inspect -f '{{.HostConfig.NanoCpus}} {{.HostConfig.PidsLimit}}' 容器ID`。默认输出为 `1000000000 128`。仅初始化容器的进程上限为 16。
+
+如果停止证明缺失、其他节点配置有变化或现有预留超过新上限，先核对原代次和配置，再重跑同一命令。不要删除容器或工作区卷来消除提示。
 
 ## 用员工账号验收首笔任务
 

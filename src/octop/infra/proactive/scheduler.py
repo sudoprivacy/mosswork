@@ -29,6 +29,7 @@ if TYPE_CHECKING:
     from octop.infra.db.repos.sessions import SessionRepo
     from octop.infra.db.repos.users import UserRepo
     from octop.infra.proactive.service import ProactiveCareService
+from octop.infra.agents.settings.profile import parse_config_json
 from octop.infra.users.preferences import get_timezone_from_preferences_json
 
 _UTC_TZ_NAME = "UTC"
@@ -377,6 +378,43 @@ class ProactiveCareScheduler:
                     exc_info=exc,
                 )
             # Regardless of success or failure, continue to the next scheduling round
+
+    def scheduled_skip_reason(
+        self, *, agent_id: str, user_id: int, thread_id: str, session_key: str, created_at: int
+    ) -> str | None:
+        """Check a queued push using directory records only, without waking a runtime."""
+        cfg = self._config_repo.get(agent_id)
+        if not cfg.enabled:
+            return "disabled"
+        if self._agent_repo is not None:
+            row = self._agent_repo.get(agent_id)
+            if (
+                row is None
+                or row.user_id != user_id
+                or not row.enabled
+                or row.last_state in {"stopped", "failed"}
+            ):
+                return "agent_unavailable"
+            memory = parse_config_json(row.config_json).get("memory")
+            if isinstance(memory, dict) and memory.get("memory_enabled") is False:
+                return "memory_disabled"
+        session = self._session_repo.get(session_key)
+        if session is None or (session.agent_id, session.user_id, session.thread_id) != (
+            agent_id,
+            user_id,
+            thread_id,
+        ):
+            return "session_changed"
+        zone = _resolve_timezone(self._resolve_tz_for_agent(agent_id))
+        now = datetime.now(zone)
+        queued = datetime.fromtimestamp(created_at, zone)
+        start = datetime.combine(now.date(), _parse_hhmm(cfg.active_hours_start), zone)
+        end = datetime.combine(now.date(), _parse_hhmm(cfg.active_hours_end), zone)
+        if not start <= now < end:
+            return "outside_active_hours"
+        if not start <= queued < end:
+            return "expired_window"
+        return None
 
     def _resolve_tz_for_agent(self, agent_id: str) -> str:
         if self._agent_repo is None or self._user_repo is None:

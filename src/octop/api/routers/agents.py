@@ -103,7 +103,7 @@ def _memory_maintenance_status(server: Any, agent_id: str) -> dict[str, Any] | N
         if isinstance(current, dict):
             return current
     try:
-        agent = server.app_runtime.agent_registry.get_agent(agent_id)
+        agent = server.app_runtime.agent_registry.get_agent(agent_id, touch=False)
     except MossworkError:
         return None
     except Exception:

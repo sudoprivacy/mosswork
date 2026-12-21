@@ -106,7 +106,15 @@ async def test_runtime_grant_admission_and_current_placement(control, signing_ke
     claims = jwt.decode(
         grant["token"], signing_key.public_key(), algorithms=["EdDSA"], audience="mosswork-runtime"
     )
+    now = int(time.time())
+    await verify_runtime_grant(
+        server,
+        jwt.encode({**claims, "iat": now + 1, "exp": now + 31}, signing_key, algorithm="EdDSA"),
+        **expected,
+    )
     for changed in (
+        {"iat": now + 5, "exp": now + 35},
+        {"iat": now - 30, "exp": now},
         {"instance_id": claims["instance_id"] + 1},
         {"version": 2},
         {"iat": int(time.time()) - 50, "exp": int(time.time()) - 20},

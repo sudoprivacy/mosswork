@@ -15,7 +15,7 @@ while (($#)); do
     --prepare-site) action=prepare; shift;; *) die "Unknown argument $1";;
   esac
 done
-case $action in deploy|init|prepare|check|status|add-worker|recover-worker) ;; *) die "Unknown action $action";; esac
+case $action in deploy|init|prepare|check|status|add-worker|configure-worker|recover-worker) ;; *) die "Unknown action $action";; esac
 [[ $EUID == 0 && $(uname -s) == Linux ]] || die 'Run with sudo on Linux amd64'
 [[ -z $node || $node =~ ^[a-z][a-z0-9-]{0,47}$ ]] || die 'Invalid node ID'
 if [[ $action == recover-worker ]]; then
@@ -106,7 +106,7 @@ fi
 if selected worker; then
   [[ -n $node && $(docker info -f '{{.MemoryLimit}} {{.SwapLimit}}') == 'true true' ]] || die 'Worker needs --node, Docker MemoryLimit and SwapLimit'
 fi
-version=$(cat "$base/VERSION"); [[ $version =~ ^v[0-9A-Za-z._-]+$ ]] || die 'Invalid package version'
+version=$(cat "$base/VERSION"); [[ $version =~ ^v[0-9A-Za-z._-]+([+]worker[.][0-9a-f]{7,64})?$ ]] || die 'Invalid package version'
 release=$prefix/releases/$version
 if [[ $base != "$release" ]]; then
   (cd "$base" && sha256sum -c --quiet SHA256SUMS)
@@ -271,7 +271,12 @@ if [[ $action == check ]]; then
   fi
   echo "Checks passed on $(hostname) for $role $node"; exit
 fi
-if [[ $action == add-worker ]]; then [[ -n $node ]] || die 'Specify --node'; manage add-worker
+if [[ $action == add-worker || $action == configure-worker ]]; then
+  [[ -n $node && -s $model && $role == control ]] || die "Use $action --role control --node ID on the installed issuer"
+  if [[ $action == configure-worker ]]; then
+    "${compose[@]}" --profile bootstrap run --rm --no-deps -T initialize python /initialize.py --check-worker-stopped "$node"
+  fi
+  manage "$action"
 elif $issue_site; then manage issue; fi
 manage render
 model=$site/docker-compose.yml
@@ -294,9 +299,9 @@ up() {
   done
   die "$target did not become ready within 240 seconds"
 }
-if [[ $action == add-worker ]]; then
-  origin=$(manage origin); "${compose[@]}" exec -T control mosswork execution add-worker --node "$node" --origin "$origin"
-  if [[ -n $("${compose[@]}" ps -q edge 2>/dev/null) ]]; then "${compose[@]}" exec -T edge nginx -t; "${compose[@]}" exec -T edge nginx -s reload; fi
+if [[ $action == add-worker || $action == configure-worker ]]; then
+  "${compose[@]}" --profile bootstrap run --rm --no-deps -T initialize python /initialize.py "--$action" "$node"
+  if [[ $action == add-worker && -n $("${compose[@]}" ps -q edge 2>/dev/null) ]]; then "${compose[@]}" exec -T edge nginx -t; "${compose[@]}" exec -T edge nginx -s reload; fi
   echo "Registered $node. Transfer $site/enrollment/outbox/$node.tar and verify the site fingerprint."; exit
 fi
 if selected pg; then upgrade_step pg; up pg; manage pg-ready; upgrade_step pg done; fi

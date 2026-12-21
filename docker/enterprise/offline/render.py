@@ -7,6 +7,8 @@ from urllib.parse import urlsplit
 
 from provisioning import STATE, atomic, encode, fingerprint, material, normalize_worker, require
 
+from octop.infra.execution.profiles import sandbox_limits
+
 
 def health_command(command):
     return {
@@ -196,6 +198,12 @@ def render(settings, targets, root, bundle, images, gid, *, check_only=False):
                     MOSSWORK_SANDBOX_HOST_DATA_DIR=str(app),
                     MOSSWORK_DEVICE_CHANNEL_ENABLED="true",
                 )
+                if "sandbox_cpus" in entry:
+                    env["MOSSWORK_NODE_SANDBOX_NANO_CPUS"] = str(
+                        sandbox_limits(entry["sandbox_cpus"])[0]
+                    )
+                if "sandbox_pids_limit" in entry:
+                    env["MOSSWORK_NODE_SANDBOX_PIDS_LIMIT"] = str(entry["sandbox_pids_limit"])
                 mount("token", "node.token", "MOSSWORK_NODE_TOKEN_FILE")
                 mount("public", "grant.pem", "MOSSWORK_RUNTIME_GRANT_PUBLIC_KEY_FILE")
                 volumes.append("/var/run/docker.sock:/var/run/docker.sock")
@@ -253,14 +261,25 @@ def render(settings, targets, root, bundle, images, gid, *, check_only=False):
                             for name, entry in settings["WORKERS"].items()
                         }
                     ),
+                    # Preserve workspace routing, but count only credentials accepted by Control.
+                    "MOSSWORK_REVOKED_WORKERS": json.dumps(
+                        sorted(settings["WORKERS"].keys() - value["registry"].keys())
+                    ),
                     "MOSSWORK_WORKER_RESOURCES": json.dumps(
                         {
                             name: {
-                                "sandbox_slots": entry["sandbox_slots"],
-                                "tasks_per_sandbox": entry["tasks_per_sandbox"],
-                                "sandbox_memory": entry["sandbox_memory"],
+                                key: entry[key]
+                                for key in (
+                                    "sandbox_slots",
+                                    "tasks_per_sandbox",
+                                    "sandbox_memory",
+                                    "sandbox_cpus",
+                                    "sandbox_pids_limit",
+                                )
+                                if key in entry
                             }
                             for name, entry in settings["WORKERS"].items()
+                            if name in value["registry"]
                         },
                         separators=(",", ":"),
                     ),
