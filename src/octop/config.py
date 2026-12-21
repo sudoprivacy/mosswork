@@ -177,6 +177,7 @@ class MossworkConfig:
     # Local directory containing version-matched desktop release files.
     # Relative paths are resolved below the configured MOSSWORK_HOME.
     enterprise_release_source: str = "desktop-clients"
+    download_concurrency: int = 8
     desktop_update_source: str = "cos"
     company_url: str = ""
     enable_dashboard: bool = True
@@ -730,6 +731,10 @@ def load_config(path: Path) -> MossworkConfig:
         default_timezone=str(merged.get("default_timezone") or "Asia/Shanghai"),
         company_url=desktop_company_url(),
         enterprise_release_source=str(merged.get("enterprise_release_source") or "desktop-clients"),
+        download_concurrency=max(
+            1,
+            int(os.getenv("MOSSWORK_DOWNLOAD_CONCURRENCY", merged.get("download_concurrency", 8))),
+        ),
         desktop_update_source=str(desktop_update_source),
         enable_dashboard=bool(merged["enable_dashboard"]),
         dashboard_cdn_hosts=list(merged.get("dashboard_cdn_hosts") or []),

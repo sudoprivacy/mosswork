@@ -5,12 +5,16 @@ import {
   rootApi,
   type ClientDownloads as Downloads,
 } from "../../api/modules/root";
+import DownloadVerification, {
+  type DownloadPlatform,
+} from "./DownloadVerification";
 import styles from "./ClientDownloads.module.less";
 
 export default function ClientDownloads() {
   const { t } = useTranslation();
   const [downloads, setDownloads] = useState<Downloads | null>(null);
   const [failed, setFailed] = useState(false);
+  const [platform, selectPlatform] = useState<DownloadPlatform | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -55,29 +59,34 @@ export default function ClientDownloads() {
         {t("login.clientDownloads.installConfigured")}
       </p>
       <div className={styles.links}>
-        <a
-          href={downloads.windows_url}
-          target="_blank"
-          rel="noopener noreferrer"
+        <button
+          type="button"
           className={styles.link}
+          onClick={() => selectPlatform("windows")}
         >
           <Download size={16} aria-hidden="true" />
           <span>
             Windows<small>x64</small>
           </span>
-        </a>
-        <a
-          href={downloads.macos_url}
-          target="_blank"
-          rel="noopener noreferrer"
+        </button>
+        <button
+          type="button"
           className={styles.link}
+          onClick={() => selectPlatform("macos")}
         >
           <Download size={16} aria-hidden="true" />
           <span>
             macOS<small>Apple Silicon · 13+</small>
           </span>
-        </a>
+        </button>
       </div>
+      {platform && (
+        <DownloadVerification
+          platform={platform}
+          version={downloads.version}
+          onClose={() => selectPlatform(null)}
+        />
+      )}
     </section>
   );
 }

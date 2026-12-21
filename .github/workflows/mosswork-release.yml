@@ -762,7 +762,10 @@ jobs:
                   listing.raise_for_status()
                   for platform in ("macos", "windows"):
                       download = await web.get(listing.json()[platform + "_url"], headers={"Range": "bytes=0-0"})
-                      assert download.status_code == 206 and len(download.content) == 1
+                      assert download.status_code == 403
+                      from octop.infra.setup.desktop_release import installer_path
+                      with installer_path(config, home, __version__, platform).open("rb") as installer:
+                          assert installer.read(1)
                   if os.environ["PRERELEASE"] == "false":
                       feed = await web.get("/api/update/desktop/latest/desktop-update.json")
                       feed.raise_for_status()

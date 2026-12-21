@@ -5775,6 +5775,16 @@
   },
   "login": {
     "clientDownloads": {
+      "verifyTitle": "Verify your {{platform}} download",
+      "verifyDownload": "Verify and download",
+      "challengeImage": "Verification image",
+      "enterCode": "Enter the characters in the image",
+      "refreshChallenge": "Get a new challenge",
+      "loadingChallenge": "Loading verification challenge",
+      "challengeUnavailable": "Verification is unavailable. Please try again shortly.",
+      "verificationFailed": "Verification failed or expired. Get a new challenge to try again.",
+      "rateLimited": "Too many requests. Please request a new challenge later.",
+      "retrySeconds": "Too many requests. Try again in {{seconds}} seconds.",
       "installConfigured": "On Windows, open the downloaded EXE. On Mac, open the DMG and double-click the installer.",
       "title": "Download desktop client",
       "loading": "Loading download links…",
