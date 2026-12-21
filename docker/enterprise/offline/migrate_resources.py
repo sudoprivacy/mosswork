@@ -76,7 +76,7 @@ def _local(kind: str, row: Any, path: Path, root: Path) -> Json:
         file = describe_file(path)
         if row.byte_size != file["size"] or row.content_hash not in ("", file["sha256"]):
             raise ValueError("original differs from DB")
-        return file
+        return dict(file)
     tree = describe_tree(path)
     if kind == "published_expert":
         manifest = json.loads((path / "manifest.json").read_text(encoding="utf-8"))
@@ -91,9 +91,9 @@ def _local(kind: str, row: Any, path: Path, root: Path) -> Json:
             and len(Path(name).parts) == 3
             and tree[name] is not None
         )
-        if count != row.skill_count or not any(value for value in tree.values()):
+        if count != row.skill_count or not (path / "skills").is_dir():
             raise ValueError("incomplete skill package")
-    return tree
+    return dict(tree)
 
 
 def scan(services: SharedServices, node: str) -> Json:
@@ -123,7 +123,6 @@ def plan(scans: list[Json]) -> Json:
         raise ValueError("expected exactly one scan for each configured Worker")
     snapshots = {scan["node"]: scan["items"] for scan in scans}
     items: Json = {}
-    chunks: dict[str, int] = {}
     for name in sorted(set().union(*(entries.keys() for entries in snapshots.values()))):
         replicas = {node: snapshots[node].get(name, {}) for node in workers}
         first = replicas[workers[0]]
@@ -151,12 +150,25 @@ def plan(scans: list[Json]) -> Json:
             node = next(iter(candidates))
             local = replicas[node]["local"]
             item.update(state="ready", node=node, metadata=first["metadata"], manifest=local)
-            files = [local] if name.startswith("knowledge:") else local.values()
-            for file in files:
-                if file:
-                    for index, key in enumerate(file["chunks"]):
-                        chunks[key] = min(CHUNK_SIZE, file["size"] - index * CHUNK_SIZE)
-    return {"workers": workers, "items": items, "unique_chunk_bytes": sum(chunks.values())}
+    return {
+        "workers": workers,
+        "items": items,
+        "unique_chunk_bytes": sum(chunk_sizes(items).values()),
+    }
+
+
+def chunk_sizes(items: Json) -> dict[str, int]:
+    chunks: dict[str, int] = {}
+    for name, item in items.items():
+        if item["state"] != "ready":
+            continue
+        local = item["manifest"]
+        files = [local] if name.startswith("knowledge:") else local.values()
+        for file in files:
+            if file:
+                for index, key in enumerate(file["chunks"]):
+                    chunks[key] = min(CHUNK_SIZE, file["size"] - index * CHUNK_SIZE)
+    return chunks
 
 
 def apply(services: SharedServices, node: str, report: Json, approved: str) -> Json:

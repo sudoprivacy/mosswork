@@ -25,10 +25,11 @@ GitHub Actions 的 `offline-compose-v0.0.19-linux-amd64.zip` 是下载外包装�
 | --- | --- |
 | `README-运维.md`、`架构说明.md` | 本手册列操作步骤，架构说明列网络方向、数据归属和依赖关系。 |
 | `VERSION`、`manifest.json` | 查看版本、平台、四个镜像身份、源码归档 SHA-256 和 Git 提交。交接分支候选包时，将 `manifest.json` 的 `revision` 与本次 Actions 运行的提交对照。 |
-| `SHA256SUMS`、`images.tsv`、`clients.sha256` | 分别用于校验包内文件、将四类镜像对应到 Docker 引用和完整 ID、校验两份桌面安装程序。在解包根目录可运行 `sha256sum -c SHA256SUMS`。 |
+| `SHA256SUMS`、`images.tsv`、`clients.sha256` | 分别用于校验包内文件、将四类镜像对应到 Docker 引用和配置摘要、校验两份桌面安装程序。在解包根目录可运行 `sha256sum -c SHA256SUMS`。 |
+| `compose/image-check` | 离线核验主机上的 Linux amd64 镜像。Docker 返回索引或清单 ID 时，首次核验会读取本机镜像归档流。无需修改镜像存储设置。 |
 | `config/site.env.example` | 首装模板。运维复制为同目录的 `site.env`，填写站点地址和按 Worker 配置的资源清单。 |
 | `deploy.sh`、`init.sh` | 部署本机指定角色，检查连通性或登记新节点。分步部署时用 `init.sh` 签发站点材料、运行迁移和初始化。 |
-| `start.sh`、`stop.sh`、`status.sh`、`upgrade.sh` | 安装后从安装目录调用，分别用于启动、排空并停止、查询、按新包升级本机已登记角色。 |
+| `start.sh`、`stop.sh`、`status.sh`、`upgrade.sh` | 日常启停和查询从安装目录调用。升级时在每台主机的**新包解压目录**执行 `upgrade.sh --site`。 |
 | `lifecycle.sh` | 上述四个运维脚本共用的实现，由脚本加载。 |
 | `images/app.tar.gz`、`images/im.tar.gz`、`images/pg.tar.gz`、`images/edge.tar.gz` | 四个离线镜像依次用于应用（Web、Control、Worker、初始化与专家沙箱）、通信服务、PostgreSQL 和 Nginx。安装器按本机角色导入所需镜像。 |
 | `desktop-clients/mosswork-company-macos-arm64-0.0.19.dmg`、`desktop-clients/mosswork-company-windows-amd64-0.0.19.exe` | 随版本交付的两个完整桌面安装程序。Web 安装时校验并复制到本机 `DATA_ROOT/desktop-clients/`，供员工从登录页下载。 |
@@ -95,7 +96,7 @@ ROOT=/srv/moss-server
 | --- | --- | --- |
 | 多角色统一目录 | 默认运维目录为 `/data/moss-server`。本机 `.env` 保存站点配置，`docker-compose.yml` 显示本机角色。核对安装记录中的站点、角色和 Worker ID。 | 该布局的运维入口见下表。 |
 | 历史多角色离线包 | 签发机或角色机有 `/etc/mosswork/site.env`、`site.fingerprint`、`installed.json`、`compose.json`，对应 `/opt/moss-server/current/deploy.sh`。单台 Worker 机的编排可以只有一个节点。 | 升级前保留原 `SITE_ID`、项目名、各机数据根和原卷。在原目录运行原版 `current/deploy.sh status` 核对服务。 |
-| 旧单体企业部署 | Release 编排 `compose.release.yml` 的应用服务名为 `moss-server`，源码编排 `compose.yml` 为 `mosswork`。常见配套服务为 `postgres`、`communication`、`enterprise`。应用容器同时挂载旧应用目录和 Docker socket。 | 进入[旧单体迁移](#monolith)。即使路径也叫 `/opt/moss-server/current`，仍需按单体流程盘点。 |
+| 旧单体企业部署 | Release 编排 `compose.release.yml` 的应用服务名为 `moss-server`，源码编排 `compose.yml` 为 `mosswork`。常见配套服务为 `postgres`、`communication`、`enterprise`。应用容器同时挂载旧应用目录和 Docker socket。 | 原地升级继续使用 `install-moss-server.sh --upgrade`。仅在改为多角色部署时使用[旧单体迁移](#monolith)。 |
 
 以下示例均以新装默认目录为准。自定义安装在部署时传 `--install-dir /绝对路径`，后续在对应目录操作。历史多角色包若只交付 `deploy.sh`、`init.sh`，按原版手册操作。已适配新入口的历史多角色站点可在原安装目录执行脚本，核对链接解析到原来的配置、编排与数据。
 
@@ -104,7 +105,7 @@ ROOT=/srv/moss-server
 | `sudo /data/moss-server/status.sh` | 列出本机角色及容器状态。若本机 Control 运行中，同时列出全站节点、租约与代次。 |
 | `sudo /data/moss-server/stop.sh` | 先关闭员工流量。脚本排空本机 Worker、核对代次和停止证明后停止本机常驻服务。多机时先处理各 Worker，保持 PG、Control 和节点入口可达。 |
 | `sudo /data/moss-server/start.sh` | 按 PG、通信与 Control、Web 与 Edge、Worker 的依赖关系恢复，在原节点读回验收文件。 |
-| `sudo /data/moss-server/upgrade.sh --bundle "/交付目录/moss-server-${TAG}-linux-amd64.tar.gz"` | 先将 `TAG` 设为目标版本；也可传入已解压的同版本包目录。脚本只处理本机已安装的角色。运行前完成[升级备份](#upgrade-backup)。 |
+| 在新包解压目录运行 `sudo bash ./upgrade.sh --site` | 按[升级步骤](#site-upgrade)安排维护窗口。同一批包，每机执行一次，先后顺序不限，默认自动生成同一批次编号。 |
 
 <a id="first-install"></a>
 
@@ -166,7 +167,7 @@ cat VERSION images.tsv
 | `set -e`、`TAG=…`、`BUNDLE=…` | 在这段 Bash 操作中，校验等命令失败时停止。`TAG` 保存发行标签，`BUNDLE` 拼出文件名前缀及解包目录名。 |
 | `sha256sum -c` | 按文件内的摘要与归档名核验内容。应打印归档名和 `OK`。校验文件的来源或摘要应通过可信交付渠道核对。 |
 | `tar -xzf`、`cd` | `-x` 解包，`-z` 解 gzip，`-f` 指定归档。解包后进入同名目录，应能看到 `deploy.sh`、`init.sh`、`images/`、`compose/`、`config/` 和手册。 |
-| `cat VERSION images.tsv` | 第一项是本包版本，其后四行依次按列显示镜像种类、Docker 引用和完整镜像 ID。 |
+| `cat VERSION images.tsv` | 第一项是本包版本，其后四行依次按列显示镜像种类、Docker 引用和配置文件 SHA-256。镜像存储方式不同，本地镜像 ID 可能不同。 |
 
 同一版本号可能有多个分支候选包。交接时同时记录 Actions 运行号、提交和本次整包摘要。同一安装目录已装同版本但包内清单不同时，安装器会停止。平行验收使用独立的站点 ID、安装目录、数据、端口和数据库。
 
@@ -490,7 +491,7 @@ WORKERS='[{"id":"worker-a","ip":"192.168.10.30","port":18088,"sandbox_slots":2,"
 ```bash
 sudo ./init.sh --install-dir "${ROOT:-/data/moss-server}" --prepare-site --role communication,control,web,edge
 sudo install -d -m 0700 /data/moss-server/dba
-APP_ID=$(awk '$1 == "app" {print $3}' images.tsv)
+APP_ID=$(sudo ./compose/image-check images.tsv app)
 sudo docker run --rm --pull never --network none --read-only --cap-drop ALL --user 0 \
   -v "$PWD/compose/external_pg.py:/external_pg.py:ro" \
   -v /data/moss-server/authority.json:/authority.json:ro \
@@ -671,16 +672,19 @@ sudo ./deploy.sh check --install-dir "${ROOT:-/data/moss-server}" --role worker 
 
 ## 多角色升级前的备份与回退
 
-先记录源版本、目标版本、两版整包 SHA-256、各机角色、镜像 ID、站点指纹、PG 所在位置及每个 Worker 的节点、代次和卷名。关闭员工入口和其他写入来源，包括定时任务、通信、执行节点及其沙箱。按[Worker 排空步骤](#中断与-worker-恢复)处理在途和结果未知的任务。保持 PG 可供备份，确保两库和文件取自同一停写窗口。
+升级命令见[维护窗口操作](#site-upgrade)。先记录两版包的 SHA-256、各机角色、镜像 ID、站点指纹、PG 位置和各 Worker 的节点、代次与卷名。关闭员工入口，暂停定时任务、IM 及外部系统写入，按[Worker 排空步骤](#中断与-worker-恢复)处理在途和结果未知的任务。保持节点间网络及 PG 可用。**无需先执行 `stop.sh`**，整机停止可能会同时关闭升级所需的 PG。
+
+各机默认将备份写到站点目录下的 `upgrade-backups/<批次>/`。批次编号由 `auto-` 加新包 `SHA256SUMS` 文件的 SHA-256 摘要组成。提前为各机文件和 Control 上的数据库备份预留空间。备份包含密钥与业务数据，应限制访问并另存到独立介质。
 
 | 对象 | 谁备份、验什么 |
 | --- | --- |
-| 包内 PG（同机或独立 `--role pg`） | PG 管理员在业务写入停止后备份 `mosswork`、`mosswork_im`，保留所用 PG 主版本、库属主、角色和授权。在隔离空实例还原两库并核对版本、表及记录数。原地恢复会核对 PG 集群标识。将逻辑备份还原到原集群，或先还原同一集群的物理备份再恢复两库。全新初始化的 PGDATA 会生成另一标识，原站安装器会拒绝启动。物理备份按该 PG 版本的冷备或一致快照流程执行。 |
-| 外部 PG（DBA 已管理的实例） | DBA 交付两库、角色、授权以及一致的备份编号或可恢复时间点，并在独立副本验证恢复。应用侧核对两库地址、访问控制、TLS 信任及迁移权限。停启应用时由 DBA 管理 PG 生命周期。 |
-| 各主机文件 | 备份站点配置、签发密钥与节点凭据、TLS、安装记录及角色数据目录，包括 Control 应用文件、通信媒体、Worker 应用目录和代次。在原 Worker 主机停机后保存安装目录的停止凭证和原容器检查记录。升级已经轮换 Worker 时，再单独保存安装器实际生成的代次交接文件。旧容器已被替换时，恢复人员需要用原凭证核实这次已批准的轮换，手工填写代次无法证明节点身份。逐一备份各归属机的工作区卷、标签与文件属主。另存自定义挂载及外部存储的恢复点。 |
+| 包内 PG（同机或独立 `--role pg`） | Control 在停写后自动导出并校验业务库和通信库，写入 Control 主机的 `databases/app.dump`、`databases/im.dump`，同时保存清单和摘要。另存 PG 主版本、库属主、角色和授权。逻辑备份不含 PGDATA。原地恢复需沿用原集群标识，不可用全新初始化的 PGDATA 替换。 |
+| 客户提供的外部 PG（`PG_MODE=customer`） | 升级工具核对数据库绑定与迁移权限，跳过两库导出。请 DBA 在升级前确认同一停写窗口内的恢复点，覆盖业务库、通信库、角色与授权，并保持主库在线。外部数据库服务器无需运行升级命令。 |
+| 各主机文件 | 本机自动生成 `files/site.tar.gz`（配置、凭据、TLS、安装记录和停止凭证）、`files/data.tar.gz`（角色目录、媒体和 Worker 代次等）及 `files/volume-<卷名>.tar.gz`（本机工作区）。保留 `volumes.tsv` 和 `files/SHA256SUMS`。已有的系统备份另行保存。若 Worker 已轮换，另存代次交接文件和原容器检查记录。 |
+| 对象存储和自定义挂载 | 另存外部存储和自定义挂载的恢复点。使用 S3 时核对升级环境是否已接入原桶。若生成了引用对象归档 `source-objects.tar.gz`，包内 PG 站点存于 `databases/`，客户供库站点存于 `objects/`。 |
 | 交付和验证 | 在数据根以外保存两版包、备份清单和摘要，保护其中的私钥和口令。用原员工、原专家、原消息或附件和指定工作区文件的摘要建立升级前基线。 |
 
-以下为两库逻辑备份示例。先完成上述停写，让 PG 保持运行。`BACKUP_PARENT` 指向数据根以外、备份账号可写的私有目录。DBA 在外部 PG 的备份机设置 `DB_HOST`、`DB_PORT`、`DBA` 和 TLS 信任；包内 PG 则在 PG 主机使用注释中的 `dump` 命令替换外部命令。整机 `stop.sh` 会停止本机托管的 PG，需在 PG 停止前取得逻辑备份。
+如需独立制作两库逻辑备份，可在停写、PG 在线时使用下例。包内 PG 正常升级无需手动执行。`BACKUP_PARENT` 指向数据根以外、备份账号可写的私有目录。DBA 在外部 PG 的备份机设置 `DB_HOST`、`DB_PORT`、`DBA` 和 TLS 信任，按实际库名和各自的连接地址调整命令。包内 PG 可在 PG 主机使用注释中的 `dump` 命令替换外部命令。
 
 ```bash
 set -e
@@ -695,9 +699,7 @@ done
 (cd "$snapshot" && sha256sum mosswork.dump mosswork_im.dump > SHA256SUMS)
 ```
 
-在备份记录中附上两库的角色和授权、文件与卷的配套备份编号。外部 PG 也可采用 DBA 已演练的恢复点。将两库还原至隔离副本并验证后，再使用升级包；仅有摘要或归档目录可读，仍需完成恢复验证。
-
-按包内版本说明在各目标机升级，同一站点只由 Control 负责两库迁移。恢复依赖后用 `check --role web`、`check --role worker --node ID` 及 Control 节点状态核验跨机连接；在开放入口前复验登录、旧数据读回和新任务。失败时停止新版本写入，保存失败日志、已执行的迁移步骤及切换后新增数据。在隔离环境用旧镜像和同一恢复点的两库、文件、密钥与卷恢复，核对增量后再将入口交回旧站。只切换 `current` 或镜像标签无法撤销已执行的数据库迁移。
+回退时先停写，保留失败日志、已执行的迁移步骤和新增数据。在隔离环境核对 `files/SHA256SUMS` 和数据库备份清单，用旧版本与同一批次恢复双库及对象、站点目录、`DATA_ROOT` 和工作区卷，保留文件属主、权限和卷标签。外部 PG 由 DBA 恢复至配套时间点。用原账号验证旧会话、附件、专家、工作区文件与新任务，确认增量数据处理完毕后再恢复流量。只切换 `current` 或镜像标签无法撤销数据迁移。
 
 ### 多 Worker 站点逐节点交付插件
 
@@ -715,19 +717,25 @@ sudo "$ROOT/deploy.sh" --install-dir "$ROOT" --role worker --node "$NODE"
 
 4. 在管理页刷新，核对每台 Worker 的集合摘要、实际插件摘要和加载结果，再让每个节点上的专家调用该插件。旧集合保存于节点应用目录的 `plugin-releases/`；需要回退时，使用上一份已核验的交付目录及其摘要，重复应用和启动步骤。已采用集合的单 Worker 站点也沿用此流程。
 
+<a id="site-upgrade"></a>
+
 ### 在维护窗口内升级三台主机
 
 升级后，自部署 PG、通信、Control 和 Web 都按端口发布，Edge 和 Worker 在宿主机所有 IPv4 接口监听。请在各机核对其他网卡上的同端口占用和入站规则。员工继续使用 `PUBLIC_URL` 登录。用 `sudo docker compose --project-directory /data/moss-server port web 8088` 查看 Web 的实际映射，自定义安装时替换目录。用 `sudo ss -lntp` 核对 Edge 和 Worker 的监听。
 
-把同一份新包和校验文件交给三台机器。例如将 `NEXT=/srv/delivery/moss-server-v0.0.19-linux-amd64.tar.gz` 设为各机实际路径，在该目录执行 `sha256sum -c "${NEXT##*/}.sha256"`。先记录原员工、专家 ID、旧会话及工作区标记文件的摘要。
+先把同批新包交给每台主机，按[核验和解压命令](#unpack)操作。**从已核验的新包解压目录执行下列命令**。保留原安装目录、配置、站点密钥、节点名和卷。原安装使用 `install-moss-server.sh` 的单体站点沿用其 `--upgrade` 入口。多角色包的 `all-in-one` 适用本节，在本机只执行一次。
 
-在每台机器上先按[安装布局](#installation-layout)设置两个绝对路径。统一安装目录示例为 `ROOT=/data/moss-server`、`OPS=$ROOT`。历史多角色安装若仅有 `deploy.sh` 和 `init.sh`，设置 `ROOT=/opt/moss-server`、`OPS=/srv/delivery/moss-server-v0.0.19-linux-amd64`，其中 `OPS` 指向已校验的新包解压目录。历史布局的脚本读取 `/etc/mosswork/installed.json`、`site.env` 和原版本根的 `current`。若原安装自定义了这两个位置，按原值在 sudo 命令中传入 `MOSS_SITE_DIR`、`MOSS_RELEASE_DIR` 并调整 `ROOT`。看到旧单体的 `compose.release.yml` 时，按[单体迁移](#monolith)操作。
+默认安装目录为 `/data/moss-server`。自定义目录在每条脚本命令后加 `--install-dir 原绝对路径`。历史多角色布局使用 `--install-dir /opt/moss-server`，沿用 `/etc/mosswork/site.env` 和原 `installed.json`。使用自定义分离目录时，保留原 `MOSS_SITE_DIR` 和 `MOSS_RELEASE_DIR`。
 
-1. 逐机运行 `sudo "$OPS/status.sh" --install-dir "$ROOT"`，核对项目、源版本和角色。关闭员工入口和其他写入来源，同时保留 Worker 到节点入口、Control 和 PG 的连接。
-2. 在每台执行机运行 `sudo "$OPS/stop.sh" --install-dir "$ROOT"`，待 Control 确认各节点原代次已停止，再停止应用机。独立数据库机的 PG 保持运行。同机托管 PG 时，按前一节先停写入服务并保留 PG，在停整机前完成逻辑备份。备份两库、媒体、密钥及工作区卷，并在隔离环境验证恢复。
-3. 在独立数据库机运行 `sudo "$OPS/upgrade.sh" --install-dir "$ROOT" --bundle "$NEXT"`，等待 PG 就绪。外部 PG 由 DBA 确认可用。应用机再运行同一命令，由 Control 迁移两库。待通信、Control、Web、Edge 和节点入口就绪后，各执行机再运行同一命令。
-4. 逐机执行 `sudo readlink -f "$ROOT/current"` 和 `sudo "$OPS/status.sh" --install-dir "$ROOT"`。原员工重新登录，打开原专家及旧会话，校验旧文件摘要。在同一专家上创建新任务，确认 Control 记录为 `completed` 并核对承接 Worker。核对两个客户端均匹配目标版本，再开放员工入口。
-5. 中断时用上述状态命令查看进度。存在 `.upgrade-state` 时，用原目标包和原安装目录重跑升级。新版状态记录中的 source、target、active 和 ready 分别是源版本、目标版本、当前步骤及已就绪角色。本机各角色通过后才切换 current。进入维护前执行的旧版状态脚本若只显示日志路径，可从已校验的新包运行 status.sh 或在本机读取该文件。若数据库或卷需回退，停止新版本写入，在隔离环境恢复同一停写点的两库、密钥、媒体及各机工作区卷，完成数据核验后切回。
+**数据库备份责任。** 包内 PG 由升级器备份。客户提供的外部 PG 包括 `PG_MODE=customer` 和沿用 `PG_MODE=issued`、由 DBA 使用旧版 `bootstrap.sql` 建库的站点。升级器核验两库的身份、属主和权限，确认外部部署后跳过两库导出和 PG 启停。DBA 应在升级前确认两库有一致的可恢复时间点。旧库权限与原脚本不一致时先核对部署记录，不要自行改写 `PG_MODE`。
+
+1. 在各机执行 `sudo bash ./upgrade.sh --site --preflight`，提前检查配置、镜像、磁盘和数据库。处理结果未知的任务，按[备份与回退](#upgrade-backup)关闭外部写入并保留恢复点。PG 和节点间网络保持可用。
+2. **每台已部署角色的主机各执行一次 `sudo bash ./upgrade.sh --site`，任意顺序启动，不要等前一台执行完。** 例如 A 为应用机、B 为包内 PG、C 为 Worker，在三个终端分别启动。各节点会互相等待。默认无需输入备份编号或另跑停机命令。
+3. 等所有主机报告 `Ready`，在每台运行 `sudo bash ./status.sh`，核对版本、角色和 Worker 租约。用原账号打开旧会话和附件，验证技能、专家安装、旧知识检索及新任务，通过后再开放流量。
+
+升级器按阶段协调停写和备份。Control 迁移两库，Worker 扫描旧技能包、专家快照和知识库原件，自动去重、导入并校验。Control 确认 Worker 与知识库索引就绪后才恢复 Web。仅部署 Edge 的主机单独备份和更新，仍须等全站通过验收后再开放入口。
+
+**进度与重试。** 在站点目录查看 `.upgrade.log`（本次运行日志）、`.upgrade-state`（尚未完成的本机操作）和 `.upgrade-backup`（包摘要与批次编号）。`upgrade-backups/<批次>/progress` 记录最近完成的同步阶段，独立 Edge 没有该文件。退出码 75 可能表示本机仍有升级进程或正在等待其他节点。先检查日志及各机启动情况。若进程已退出，保留所有进度记录和停止凭据，在受影响主机用同一新包重跑第 2 步。缺件、冲突和容量不足时先按[迁移说明](compose/migrate_resources.md)排障。若误用了旧版 `--bundle` 且本机已停机，先确认 PG 仍可用，保留原目录和记录，从同一新包改用 `--site`。
 
 <a id="monolith"></a>
 

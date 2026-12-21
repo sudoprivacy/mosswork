@@ -210,7 +210,6 @@ def _build_manifest(
         includes_resource_market=(paths.root / _MARKET_OBJECTS_DIR).is_dir(),
         includes_published_experts=paths.published_experts_dir.is_dir(),
         external_components=["desktop_projects", "external_secrets"]
-        + (["worker_local_data"] if pool.dialect == "postgresql" else [])
         + (["sandbox_volumes"] if isolation_enabled() else [])
         + (
             ["communication_database", "communication_media"]
@@ -310,6 +309,8 @@ def create_system_backup(
             manifest.includes_checksums = True
             if pool.dialect == "postgresql":
                 manifest.source_object_backend = export_objects(root / _SOURCE_DIR, pool)
+                if manifest.source_object_backend:
+                    manifest.external_components.append("worker_local_data")
 
             if include_config and paths.config.is_file():
                 cfg_dir = root / _CONFIG_DIR
@@ -644,6 +645,7 @@ def restore_system_backup(
                 db_config.postgresql_conninfo(),
                 db_path,
                 preserve_memory=not manifest.includes_chats,
+                archive_version=manifest.schema_version,
             )
         else:
             if isinstance(pool, SqlitePool):

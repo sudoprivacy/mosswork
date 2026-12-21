@@ -66,7 +66,10 @@ def export_objects(root: Path, pool: DatabasePool | None = None) -> str:
         with closing(PostgresPool(os.environ["MOSSWORK_DATABASE_URL"])) as db:
             return export_objects(root, db)
     with pool.connect() as conn:
-        if not conn.execute("SELECT 1 FROM settings WHERE key='execution.workers'").fetchone():
+        topology = conn.execute(
+            "SELECT value FROM settings WHERE key='execution.workers'"
+        ).fetchone()
+        if not topology or not json.loads(topology[0]):
             return ""
         heads = conn.execute(
             "SELECT manifest_sha256 FROM resource_source_heads WHERE manifest_sha256 IS NOT NULL "

@@ -32,6 +32,38 @@ from octop.infra.utils.bounded_io import BoundedIO
 from octop.infra.utils.paths import PathLayout
 
 
+def require_resources_migrated(db: Any) -> None:
+    """Fence distributed services even when started outside the upgrade driver."""
+    if db.dialect != "postgresql":
+        return
+    with db.connect() as conn:
+        has_batch = conn.execute(
+            "SELECT to_regclass('public.offline_resource_migration')"
+        ).fetchone()[0]
+        if (
+            has_batch
+            and conn.execute(
+                "SELECT 1 FROM offline_resource_migration WHERE state <> 'complete' LIMIT 1"
+            ).fetchone()
+        ):
+            raise ValueError("Incomplete resource migration. Resume upgrade.sh --site")
+        missing = conn.execute(
+            """SELECT 'skill_package', skill_package_id FROM skill_packages p
+               WHERE NOT EXISTS (SELECT 1 FROM shared_resource_heads h
+                   WHERE h.kind='skill_package' AND h.resource_id=p.skill_package_id)
+               UNION ALL
+               SELECT 'published_expert', published_expert_id FROM published_experts e
+               WHERE NOT EXISTS (SELECT 1 FROM shared_resource_heads h
+                   WHERE h.kind='published_expert' AND h.resource_id=e.published_expert_id)
+               UNION ALL
+               SELECT 'knowledge', document_id FROM knowledge_documents d
+               WHERE d.is_dir=0 AND NOT EXISTS (SELECT 1 FROM knowledge_document_sources s
+                   WHERE s.document_id=d.document_id) LIMIT 1"""
+        ).fetchone()
+        if missing:
+            raise ValueError(f"Unmigrated {missing[0]} {missing[1]}. Run upgrade.sh --site")
+
+
 def require_initialized(db: Any) -> None:
     if db.dialect != "postgresql":
         raise ValueError("web/worker roles require PostgreSQL")
@@ -162,6 +194,7 @@ class ManagementProcess:
         )
         try:
             require_initialized(self.services.db)
+            require_resources_migrated(self.services.db)
             if self.services.secret_repo.get("jwt") is None:
                 raise ValueError("JWT secret missing; run the one-time init role")
         except BaseException:

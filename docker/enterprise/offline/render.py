@@ -165,6 +165,23 @@ def render(settings, targets, root, bundle, images, gid, *, check_only=False):
                 security_opt=["no-new-privileges:true"],
             )
             if worker:
+                # The importer reads the original files without access to the
+                # Worker token, Docker socket or writable application volume.
+                services[f"migration_{target}"] = {
+                    "image": service["image"],
+                    "pull_policy": "never",
+                    # Parallel importers on Worker-only hosts must not race to
+                    # create a project network that the host-mode Workers lack.
+                    "network_mode": "host",
+                    "user": "1000:1000",
+                    "profiles": ["bootstrap"],
+                    "environment": {
+                        **business_env,
+                        "MOSSWORK_HOME": "/data/.mosswork",
+                        "MOSSWORK_NODE_ID": target,
+                    },
+                    "volumes": [*business_volumes, f"{app}:/data/.mosswork:ro"],
+                }
                 entry = normalize_worker(value["worker"], settings.get("RESOURCE_PROFILE") or "4g")
                 service["container_name"] = f"moss-{settings['SITE_ID']}-{target}"
                 env["MOSSWORK_CONTAINER_ID"] = service["container_name"]

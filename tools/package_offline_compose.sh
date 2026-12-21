@@ -25,9 +25,17 @@ done
 find "$dest/plugin-catalog" -type d -name __pycache__ -prune -exec rm -rf -- {} +
 cp "$source_dir/offline/"*.py "$source_dir/init-databases.sh" "$dest/compose/"
 cp "$source_dir/offline/"{migrate_resources.md,site_backup.md} "$dest/compose/"
+CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags='-s -w' \
+  -o "$dest/compose/image-check" "$source_dir/offline/image_check.go"
+chmod 755 "$dest/compose/image-check"
 # These public helpers are bind-mounted into containers running as an unprivileged UID.
 chmod 644 "$dest/compose/"*.py "$dest/compose/"*.md
 chmod 755 "$dest/"*.sh "$dest/compose/init-databases.sh"
+for helper in upgrade.sh lifecycle.sh site_upgrade.sh upgrade_files.sh \
+    compose/{image-check,site_migration.py,migrate_resources.py,site_backup.py,upgrade_database.py,upgrade_sync.py,upgrade_host.py}; do
+  [[ -s "$dest/$helper" ]] || { echo "Missing or empty site upgrade tool: $helper" >&2; exit 1; }
+  if [[ $helper == *.sh ]]; then bash -n "$dest/$helper"; fi
+done
 printf '%s\n' "$version" > "$dest/VERSION"
 cp "$cache/images.tsv" "$dest/"
 # Stage large inputs by reference even when the cache and output are on different filesystems.
@@ -112,7 +120,11 @@ for role, image in images.items():
             while stream.read(1024**2):  # Consume the gzip trailer and validate its CRC.
                 pass
         entries = json.loads(metadata["manifest.json"])
-        candidates = [entry for entry in entries if image["ref"] in entry.get("RepoTags", [])]
+        candidates = [
+            entry for entry in entries
+            if any(tag.removeprefix("docker.io/") == image["ref"].removeprefix("docker.io/")
+                   for tag in (entry.get("RepoTags") or []))
+        ]
         if len(candidates) != 1:
             raise ValueError("archive does not contain exactly one matching image tag")
         entry = candidates[0]

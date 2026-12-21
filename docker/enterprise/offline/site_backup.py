@@ -11,6 +11,7 @@ import subprocess
 import tarfile
 import tempfile
 import uuid
+from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -20,14 +21,24 @@ DATABASES = {"app": "MOSSWORK_DATABASE_URL", "im": "MOSSWORK_IM_DATABASE_URL"}
 ROLES = ("control", "web", "edge", "communication")
 
 
+def database_url(database: str) -> str:
+    name = DATABASES[database]
+    path = os.getenv(name + "_FILE")
+    value = Path(path).read_text().strip() if path else os.environ.get(name, "")
+    if not value.startswith(("postgres://", "postgresql://")):
+        raise ValueError(f"missing PostgreSQL URL in {name}")
+    return value
+
+
 def pg_env(database: str) -> dict[str, str]:
     name = DATABASES[database]
-    url = urlsplit(os.environ.get(name, ""))
+    url = urlsplit(database_url(database))
     if url.scheme not in ("postgresql", "postgres") or not url.path.strip("/"):
         raise ValueError(f"missing PostgreSQL URL in {name}")
     env = os.environ.copy()
     for key in DATABASES.values():
         env.pop(key, None)
+        env.pop(key + "_FILE", None)
     for key, value in {
         "PGUSER": url.username,
         "PGPASSWORD": url.password,
@@ -116,16 +127,21 @@ def inventory(site: str) -> dict[str, Any]:
     }
 
 
-def checkpoint() -> dict[str, Any]:
+def checkpoint(*, upgrade: bool = False) -> dict[str, Any]:
+    tables = "pg_stat_user_tables"
+    if upgrade:
+        tables += (
+            " WHERE NOT (schemaname='public' AND starts_with(relname,'moss_offline_upgrade_'))"
+        )
     return {
         db: query(
             db,
-            """
+            f"""
         SELECT json_build_object(
             'database', current_database(), 'version', current_setting('server_version'),
             'stats', current_setting('track_counts'), 'reset', stats_reset,
             'writes', (SELECT coalesce(sum(n_tup_ins+n_tup_upd+n_tup_del),0)
-                       FROM pg_stat_user_tables))
+                       FROM {tables}))
         FROM pg_stat_database WHERE datname=current_database()""",
         )
         for db in DATABASES
@@ -135,6 +151,8 @@ def checkpoint() -> dict[str, Any]:
 def components(plan: dict[str, Any]) -> list[str]:
     files = [f"role-{role}" for role in [*ROLES, *plan["workers"]]]
     files.extend(f"volume-{p['volume_name']}" for p in plan["placements"] if p["volume_name"])
+    if plan.get("scope") == "upgrade-databases":
+        files = []
     if any(not re.fullmatch(r"[a-z]+-[A-Za-z0-9][A-Za-z0-9_.-]*", f) for f in files) or len(
         set(files)
     ) != len(files):
@@ -221,9 +239,11 @@ def collect(plan: dict[str, Any], args: argparse.Namespace) -> None:
                 )
             if plan["s3"]:
                 from octop.infra.backup.source_store import export_objects
+                from octop.infra.db.pool import PostgresPool
 
                 root = stage / "objects"
-                export_objects(root)
+                with closing(PostgresPool(database_url("app"))) as pool:
+                    export_objects(root, pool)
                 pack(root, stage / "source-objects.tar.gz")
             if checkpoint() != plan["databases"]:
                 raise ValueError("database changed during backup, stop writers and re-plan")
@@ -274,8 +294,10 @@ def restore(plan: dict[str, Any], args: argparse.Namespace) -> None:
     if args.databases:
         if plan["s3"]:
             from octop.infra.backup.source_store import import_objects
+            from octop.infra.db.pool import PostgresPool
 
-            import_objects(target / "source-objects")
+            with closing(PostgresPool(database_url("app"), min_size=0)) as db_pool:
+                import_objects(target / "source-objects", db_pool)
         for db in DATABASES:
             env = pg_env(db)
             subprocess.run(

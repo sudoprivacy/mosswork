@@ -29,6 +29,7 @@ def test_shared_file_and_employee_assets(tmp_path: Path, monkeypatch: pytest.Mon
     monkeypatch.setattr(SourceObjects, "upload", uploads)
     db = MagicMock()
     result = db.connect.return_value.__enter__.return_value.execute.return_value
+    result.fetchone.return_value = ('{"worker-a":"http://worker-a"}',)
     result.fetchall.side_effect = [
         [(key,)],
         [(json.dumps({"dir": None, "skill": file}),), (json.dumps([file]),)],
@@ -55,6 +56,7 @@ def test_invalid_assembled_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
     monkeypatch.setattr(SourceObjects, "download", MagicMock(return_value=b"payload"))
     db = MagicMock()
     result = db.connect.return_value.__enter__.return_value.execute.return_value
+    result.fetchone.return_value = ('{"worker-a":"http://worker-a"}',)
     result.fetchall.side_effect = [
         [],
         [(json.dumps([{"sha256": "a" * 64, "size": 7, "chunks": ["b" * 64]}]),)],

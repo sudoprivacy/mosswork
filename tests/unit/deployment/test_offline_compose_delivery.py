@@ -96,7 +96,8 @@ def test_package_contents_identity_and_failure_cleanup(tmp_path, fault):
         ref = f"moss-offline/{role}:example"
         image = cache / f"{role}.tar.gz"
         arch = "arm64" if fault == "arch" and role == "pg" else "amd64"
-        ident = docker_save(image, ref, arch, oci=role != "app")
+        saved_ref = "docker.io/" + ref if role == "pg" else ref
+        ident = docker_save(image, saved_ref, arch, oci=role != "app")
         if fault == "tag" and role == "im":
             ref += "-wrong"
         rows.append(f"{role} {ref} {ident}\n")
@@ -126,8 +127,12 @@ def test_package_contents_identity_and_failure_cleanup(tmp_path, fault):
                 "restore_monolith.py",
                 "migrate_resources.py",
                 "migrate_resources.md",
+                "site_migration.py",
                 "site_backup.py",
                 "site_backup.md",
+                "upgrade_sync.py",
+                "upgrade_database.py",
+                "upgrade_host.py",
             ):
                 assert (
                     archive.getmember(f"{NAME.removesuffix('.tar.gz')}/compose/{helper}").mode
@@ -135,6 +140,25 @@ def test_package_contents_identity_and_failure_cleanup(tmp_path, fault):
                 )
             archive.extractall(out, filter="data")
         bundle = out / NAME.removesuffix(".tar.gz")
+        checker = bundle / "compose/image-check"
+        assert os.access(checker, os.X_OK)
+        with checker.open("rb") as binary:
+            header = binary.read(20)
+        assert header.startswith(b"\x7fELF\x02\x01") and header[18:20] == b"\x3e\x00"
+        sums = (bundle / "SHA256SUMS").read_text()
+        for required in (
+            "upgrade.sh",
+            "site_upgrade.sh",
+            "upgrade_files.sh",
+            "compose/upgrade_sync.py",
+            "compose/upgrade_database.py",
+            "compose/upgrade_host.py",
+            "compose/site_backup.py",
+            "compose/migrate_resources.py",
+            "compose/site_migration.py",
+            "compose/image-check",
+        ):
+            assert f"  ./{required}\n" in sums
         template = (bundle / "config/site.env.example").read_text()
         assert "RESOURCE_PROFILE=" not in template
         assert "sandbox_cpus" not in template
@@ -170,6 +194,24 @@ def test_package_contents_identity_and_failure_cleanup(tmp_path, fault):
         for name in (DMG, EXE):
             assert (packaged_clients / name).read_bytes() == (clients / name).read_bytes()
     success(run(["sha256sum", "-c", NAME + ".sha256"], out))
+
+
+def test_packager_requires_automatic_migration(tmp_path):
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    package = tools / "package_offline_compose.sh"
+    shutil.copy(ROOT / "tools" / package.name, package)
+    enterprise = tmp_path / "docker/enterprise"
+    (enterprise / "offline").mkdir(parents=True)
+    shutil.copytree(ROOT / "docker/enterprise/offline", enterprise / "offline", dirs_exist_ok=True)
+    shutil.copy(ROOT / "docker/enterprise/init-databases.sh", enterprise)
+    (tmp_path / "src").symlink_to(ROOT / "src", target_is_directory=True)
+    (enterprise / "offline/site_migration.py").unlink()
+    (tmp_path / "desktop-clients").mkdir()
+    result = run(["bash", package, TAG, "a" * 40, "b" * 64, tmp_path, tmp_path / "out"], tmp_path)
+    assert result.returncode != 0
+    assert "Missing or empty site upgrade tool: compose/site_migration.py" in result.stderr
+    assert not list((tmp_path / "out").iterdir())
 
 
 def test_worker_build_uses_a_separate_release_and_base_desktop_clients(tmp_path, monkeypatch):
@@ -261,6 +303,37 @@ def test_candidate_requires_official_version_matched_checksums(tmp_path, damaged
         PATH=str(tmp_path) + os.pathsep + os.environ["PATH"],
     )
     assert (result.returncode == 0) == (not damaged), result.stderr
+
+
+@pytest.mark.parametrize("result", ["passed", "skipped", "missing"])
+def test_site_migration_release_gate_requires_real_results(tmp_path, result):
+    gate = step("source", "Require automatic site migration on PostgreSQL")
+    assert "github.ref_type == 'tag' && !inputs.qualify_clients_only" in gate["if"]
+    assert "|| inputs.offline_bundle_only" in gate["if"]
+    assert gate["working-directory"] == "${{ runner.temp }}/source"
+    assert not gate.get("continue-on-error")
+    assert "MOSSWORK_IM_TEST_DATABASE_URL" in gate["run"]
+    assert "test_site_upgrade.py" in gate["run"] and "test_site_migration.py" in gate["run"]
+    assert "test_site_deploy.py" in gate["run"]
+    assert 'export PATH="$bin:$PATH"' in gate["run"]
+    for suite in ("test_upgrade_sync.py", "test_upgrade_database.py", "test_upgrade_files.py"):
+        assert f"tests/unit/deployment/{suite}" in gate["run"]
+    report = tmp_path / "result.xml"
+    command = '<testcase name="test_site_migration_command"/>'
+    resume = (
+        '<testcase name="test_automatic_site_migration_and_resume"/>'
+        '<testcase name="test_simultaneous_hosts_and_resume"/>'
+        '<testcase name="test_upgrade_backup_and_restore"/>'
+        '<testcase name="test_stopped_files_recoverable_and_idempotent"/>'
+    )
+    if result == "skipped":
+        command = '<testcase name="test_site_migration_command"><skipped/></testcase>'
+    if result == "missing":
+        command = ""
+    report.write_text(f"<testsuite>{command}{resume}</testsuite>")
+    check = gate["run"].split("<<'PY'\n", 1)[1].split("\nPY", 1)[0]
+    execution = run(["python3", "-c", check, report], tmp_path)
+    assert (execution.returncode == 0) == (result == "passed"), execution.stderr
 
 
 def test_release_builds_images_in_parallel_and_downloads_only_installers_for_bundles():

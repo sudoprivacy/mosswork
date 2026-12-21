@@ -72,6 +72,24 @@ def test_complete_snapshot_conflicts_and_changed_files(migration: Any, workers: 
     assert not SharedResources(a).has_history("skill_package", "pack")
 
 
+def test_empty_skill_package_requires_original_skills_directory(
+    migration: Any, workers: Any
+) -> None:
+    a, b = workers
+    a.skill_package_repo.create(id="empty", name="Empty", created_by="admin", skill_count=0)
+
+    def state() -> str:
+        report = migration.plan([migration.scan(a, "a"), migration.scan(b, "b")])
+        return str(report["items"]["skill_package:empty"]["state"])
+
+    assert state() == "missing"
+    root = a.paths.skill_packages_dir / "empty"
+    root.mkdir()
+    assert state() == "conflict"
+    (root / "skills").mkdir()
+    assert state() == "ready"
+
+
 def test_import_includes_verified_sources_and_is_idempotent(migration: Any, workers: Any) -> None:
     a, b = workers
     path = b.paths.published_experts_dir / "expert"

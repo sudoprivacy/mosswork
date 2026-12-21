@@ -114,6 +114,7 @@ if [[ $base != "$release" ]]; then
     install -d "$prefix/releases"; stage=$(mktemp -d "$prefix/releases/.install.XXXXXX")
     cp -a "$base"/{compose,manifest.json,images.tsv,VERSION,clients.sha256,SHA256SUMS,README-运维.md,架构说明.md} "$base/"*.sh "$stage/"
     # Private extraction directories may mask read bits on standalone container mounts.
+    chmod 755 "$stage/compose"
     chmod 644 "$stage/compose/"*.py
     chmod 755 "$stage/compose/init-databases.sh"
     if [[ -d $base/plugin-catalog ]]; then cp -a "$base/plugin-catalog" "$stage/"; fi
@@ -132,6 +133,14 @@ if [[ -e $journal ]]; then
   digest=$(sha256sum "$base/SHA256SUMS")
   [[ $phase == restore && ${digest%% *} == "$saved_hash" && -n $expected_roles ]] || die "Wrong upgrade phase or bundle"
   upgrading=true
+fi
+if [[ -L $prefix/current && ! -e $prefix/current/site_upgrade.sh &&
+      $(realpath -- "$prefix/current") != "$release" && $action == deploy &&
+      -z ${MOSS_SITE_UPGRADE_BACKUP_ID:-} ]] && { selected worker || selected control || selected web; }; then
+  echo "This release requires resource migration. Keep writes stopped and use the extracted new bundle:" >&2
+  echo "sudo bash ./upgrade.sh --site --install-dir $prefix" >&2
+  if $upgrading; then echo "Local services already stopped. Progress retained in $journal" >&2; fi
+  exit 75
 fi
 upgrade_step() {
   $upgrading || return 0
@@ -155,33 +164,34 @@ mkdir -p -m 0700 "$data"
 reserve_kib=1048576
 need_space "$data" "$reserve_kib"
 docker_root=$(docker info -f '{{.DockerRootDir}}')
-app='' image_kib=0
+image_kib=0
 declare -a missing=()
-while read -r kind ref ident; do
-  [[ $kind == app ]] && app=$ref
+while read -r kind _; do
   case $kind in
     app) ;;
     im) selected control || selected communication || continue;;
     pg|edge) selected "$kind" || continue;;
     *) continue;;
   esac
-  current=$(docker image inspect -f '{{.Id}}' "$ref" 2>/dev/null || true)
-  [[ -z $current || $current == "$ident" ]] || die "Image tag collision $ref"
+  current=$(verified_image "$base" "$kind" --optional)
   if [[ -z $current ]]; then
     archive=$base/images/$kind.tar.gz
     [[ -f $archive ]] || die "Missing $archive; use the original offline bundle"
     bytes=$(gzip -dc -- "$archive" | wc -c)
     image_kib=$((image_kib + (bytes + 1023) / 1024))
-    missing+=("$kind $ref $ident")
+    missing+=("$kind")
   fi
 done < "$base/images.tsv"
-[[ -n $app ]] || die 'Missing application image'
 need_space "$docker_root" "$((image_kib + reserve_kib))"
-for entry in "${missing[@]}"; do
-  read -r kind ref ident <<< "$entry"
-  docker load -i "$base/images/$kind.tar.gz"
-  [[ $(docker image inspect -f '{{.Id}}' "$ref") == "$ident" ]] || die "Wrong image $ref"
+for kind in "${missing[@]}"; do
+  # A concurrent installer may have populated the tag while checking free space.
+  current=$(verified_image "$base" "$kind" --optional)
+  if [[ -z $current ]]; then
+    docker load -i "$base/images/$kind.tar.gz"
+    verified_image "$base" "$kind" >/dev/null
+  fi
 done
+app=$(verified_image "$base" app)
 
 service_ids() {
   docker ps "$1" --no-trunc --filter "label=com.docker.compose.project=moss-$project" \
@@ -285,10 +295,20 @@ compose=(docker compose --env-file "$envfile" -p "moss-$project" -f "$model")
 if selected web; then manage clients; fi
 up() {
   # Older Compose releases can wait for unrelated services of this project.
-  local target=$1 cid state deadline=$((SECONDS + 240))
+  local target=$1 kind=app cid state deadline=$((SECONDS + 240))
+  case $target in
+    communication) kind=im;;
+    pg|edge) kind=$target;;
+  esac
+  verified_image "$base" "$kind" >/dev/null
   "${compose[@]}" up --no-deps --no-build -d "$target"
   cid=$(service_ids -aq "$target")
   [[ -n $cid ]] || die "Missing $target container after compose up"
+  # Workers need nginx's private Control route while the public Web is stopped.
+  if [[ $target == edge && ${MOSS_SITE_INTERNAL_EDGE:-} == 1 ]] && $upgrading; then
+    docker exec "$cid" nginx -t
+    return
+  fi
   while ((SECONDS < deadline)); do
     state=$(docker inspect -f '{{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' "$cid")
     case $state in
@@ -315,12 +335,38 @@ elif selected control && ! $defer; then
   pg_preflight --check
 fi
 if $defer; then [[ -e $prefix/current ]] || activate; echo waiting_init; exit; fi
+check_resources() {
+  local mode=check release_hash
+  local -a extra=()
+  release_hash=$(sha256sum "$release/SHA256SUMS")
+  if [[ ${MOSS_SITE_MIGRATED:-} == 1 ]]; then
+    mode=ready
+    extra=(--source "$(cat "$prefix/current/VERSION")" --backup-id "$MOSS_SITE_UPGRADE_BACKUP_ID")
+  fi
+  if ! "${compose[@]}" --profile bootstrap run --rm --no-deps -T \
+    -v "$release/compose:/migration:ro" --entrypoint python "$1" \
+    /migration/site_migration.py "$mode" --site "$project" --bundle "${release_hash%% *}" "${extra[@]}"; then
+    echo "Resources not verified. Keep traffic closed. Run the new bundle's upgrade.sh --site --install-dir $prefix" >&2
+    exit 75
+  fi
+}
 if selected control; then
   "${compose[@]}" --profile bootstrap run --rm --no-deps -T initialize python /initialize.py --check-site
+  if $migrate && $upgrading && [[ -n ${MOSS_SITE_UPGRADE_BACKUP_ID:-} ]]; then
+    "${compose[@]}" --profile bootstrap run --rm --no-deps -T \
+      -v "$release/compose:/migration:ro" --entrypoint python initialize \
+      /migration/site_migration.py prepare --site "$project" --bundle "$saved_hash" \
+      --source "$(cat "$prefix/current/VERSION")" --backup-id "$MOSS_SITE_UPGRADE_BACKUP_ID"
+  fi
   "${compose[@]}" --profile bootstrap run --rm --no-deps -T im-migrate
   args=(python /initialize.py); if $migrate; then args+=(--migrate-only); fi
   "${compose[@]}" --profile bootstrap run --rm --no-deps -T initialize "${args[@]}"
   if $migrate; then [[ -e $prefix/current ]] || activate; exit; fi
+  check_resources initialize
+elif selected worker; then
+  check_resources "migration_$node"
+elif selected web; then
+  check_resources web
 fi
 for target in communication control web edge; do
   if selected "$target"; then upgrade_step "$target"; up "$target"; upgrade_step "$target" done; fi
@@ -328,13 +374,23 @@ done
 if selected worker; then
   upgrade_step "$node"
   plan=$(worker_state)
-  role_probe "$node" connections "$node" '{}'
+  if [[ ${MOSS_SITE_MIGRATED:-} == 1 ]]; then
+    deadline=$((SECONDS + 600))
+    until role_probe "$node" connections "$node" '{}'; do
+      ((SECONDS < deadline)) || die 'Control route not ready. Resume upgrade.sh --site'
+      sleep 5
+    done
+  else
+    role_probe "$node" connections "$node" '{}'
+  fi
   case $plan in
     running)
       old=$(service_ids -q "$node")
       expected=$("${compose[@]}" config --hash "$node")
       actual=$(docker inspect -f '{{index .Config.Labels "com.docker.compose.config-hash"}}' "$old")
-      [[ $expected == "$node $actual" && $(docker inspect -f '{{.Image}}' "$old") == "$(docker image inspect -f '{{.Id}}' "$app")" ]] ||
+      running=$(docker inspect -f '{{.Image}}' "$old")
+      [[ $expected == "$node $actual" && $running =~ ^sha256:[0-9a-f]{64}$ ]] &&
+        verified_image "$base" app --running "$running" >/dev/null ||
         die "recovery_required: active worker configuration changed. Inspect 'mosswork execution nodes', drain the full generation, stop worker and sandboxes, then run recover-worker --node $node --incarnation FULL_GENERATION.";;
     "replace "*)
       manage rotate "${plan#replace }"

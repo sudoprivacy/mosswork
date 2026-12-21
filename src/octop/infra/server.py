@@ -561,9 +561,10 @@ class MossworkServer:
             self._canonical_boot_cleanup.callback(db.close)
             self._canonical_boot_cleanup.push_async_callback(self.management_io.drain)
         if self.role == "worker":
-            from octop.infra.execution.roles import require_initialized
+            from octop.infra.execution.roles import require_initialized, require_resources_migrated
 
             require_initialized(db)
+            require_resources_migrated(db)
         else:
             run_migrations(db)
         self.services = build_shared_services(db=db, paths=self.paths, config=config)
