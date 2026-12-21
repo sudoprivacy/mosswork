@@ -68,7 +68,7 @@ export default defineConfig({
         nav: [
           { text: '产品', link: '/product' },
           { text: '部署', link: '/deployment' },
-          { text: '文档', link: '/docs/quick-start' },
+          { text: '文档', link: '/docs/enterprise' },
           { text: '下载', link: '/download' },
         ],
         sidebar: {
@@ -93,10 +93,29 @@ export default defineConfig({
           ],
           '/docs/': [
             {
-              text: '使用文档',
+              text: '开始使用',
               items: [
+                { text: '使用指南', link: '/docs/enterprise' },
                 { text: '快速开始', link: '/docs/quick-start' },
-                { text: '企业客户端指南', link: '/docs/enterprise' },
+                { text: '核心概念', link: '/docs/concepts' },
+              ],
+            },
+            {
+              text: '员工工作台',
+              items: [
+                { text: '桌面任务与文件', link: '/docs/guides/local-tasks' },
+                { text: '专家、技能与资源市场', link: '/docs/guides/experts' },
+                { text: '知识库与引用', link: '/docs/guides/knowledge' },
+                { text: '通讯录、群聊与转发', link: '/docs/guides/collaboration' },
+              ],
+            },
+            {
+              text: '服务端功能与管理',
+              items: [
+                { text: '自动化、通道与连接器', link: '/docs/guides/automation' },
+                { text: '工作台、远程桌面与 ACP', link: '/docs/guides/server-tools' },
+                { text: '模型、员工与资源授权', link: '/docs/guides/administration' },
+                { text: '配置、更新与故障诊断', link: '/docs/guides/maintenance' },
               ],
             },
           ],
@@ -108,7 +127,7 @@ export default defineConfig({
         nav: [
           { text: 'Product', link: '/product' },
           { text: 'Deployment', link: '/deployment' },
-          { text: 'Docs', link: '/docs/quick-start' },
+          { text: 'Docs', link: '/docs/enterprise' },
           { text: 'Download', link: '/download' },
         ],
         sidebar: {
@@ -133,10 +152,29 @@ export default defineConfig({
           ],
           '/docs/': [
             {
-              text: 'User docs',
+              text: 'Get started',
               items: [
+                { text: 'User guide', link: '/docs/enterprise' },
                 { text: 'Quick start', link: '/docs/quick-start' },
-                { text: 'Employee guide', link: '/docs/enterprise' },
+                { text: 'Core concepts', link: '/docs/concepts' },
+              ],
+            },
+            {
+              text: 'Employee workspace',
+              items: [
+                { text: 'Desktop tasks and files', link: '/docs/guides/local-tasks' },
+                { text: 'Experts, skills and Marketplace', link: '/docs/guides/experts' },
+                { text: 'Knowledge bases and citations', link: '/docs/guides/knowledge' },
+                { text: 'Contacts, groups and forwarding', link: '/docs/guides/collaboration' },
+              ],
+            },
+            {
+              text: 'Server features and administration',
+              items: [
+                { text: 'Automation, channels and connectors', link: '/docs/guides/automation' },
+                { text: 'Workbench, remote desktop and ACP', link: '/docs/guides/server-tools' },
+                { text: 'Models, employees and access', link: '/docs/guides/administration' },
+                { text: 'Configuration, updates and diagnostics', link: '/docs/guides/maintenance' },
               ],
             },
           ],

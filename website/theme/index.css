@@ -27,6 +27,33 @@ body {
   font-family: 'Source Sans 3', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif;
 }
 
+/* Keep code controls above the independently scrolling code. */
+.rp-codeblock__content:has(> .rp-code-button-group) {
+  display: flex;
+  flex-direction: column;
+}
+
+.rp-codeblock__content > .rp-codeblock__content__scroll-container {
+  flex-shrink: 0;
+}
+
+.rp-codeblock__content > .rp-code-button-group {
+  position: sticky;
+  inset: 0 auto auto;
+  order: -1;
+  justify-content: flex-end;
+  flex-shrink: 0;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--rp-c-divider);
+  background-color: var(--rp-code-title-bg);
+}
+
+.rp-codeblock__content > .rp-code-button-group > .rp-code-button-group__button {
+  min-width: 28px;
+  min-height: 28px;
+  opacity: 1;
+}
+
 /* Share the landing page gutter between its content and the site navigation. */
 :root {
   --mosswork-home-width: 1200px;
