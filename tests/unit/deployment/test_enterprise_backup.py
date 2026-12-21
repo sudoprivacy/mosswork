@@ -82,13 +82,14 @@ def test_backup_resumes_services_and_marks_failures(tmp_path, monkeypatch, fail,
         return
     manifest = json.loads((output / "manifest.json").read_text())
     assert manifest["complete"] is (fail == "none")
+    assert manifest.get("resource_profile") == profile
     if fail == "none":
         assert set(manifest["files"]) == {
             "mosswork.dump",
             "mosswork_im.dump",
             "files.tar.gz",
             "deployment.env",
-        } | ({"resource-profile.env"} if profile else set())
+        } | ({"resource-profile.env"} if profile is not None else set())
 
 
 def test_backup_refuses_unknown_volume_inventory(tmp_path):
