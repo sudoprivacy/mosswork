@@ -18,6 +18,7 @@ from fastapi.responses import Response as RawResponse
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 from octop import __version__
+from octop.api.common.content_disposition import content_disposition
 from octop.api.deps import get_server, require_admin, require_permission
 from octop.api.routers.auth import _client_ip, matching_client_downloads
 from octop.api.routers.auth_phone import _promo
@@ -418,14 +419,18 @@ async def lookup_voucher(
     return _promo(server).lookup_voucher(q)
 
 
-def _export_day(server: Any) -> str:
+def _export_zone(server: Any) -> str:
     name = "UTC"
     config = getattr(server, "config", None)
     configured = getattr(config, "default_timezone", None) if config is not None else None
     if isinstance(configured, str) and configured.strip():
         name = configured.strip()
+    return name
+
+
+def _export_day(server: Any) -> str:
     try:
-        zone = ZoneInfo(name)
+        zone = ZoneInfo(_export_zone(server))
     except ZoneInfoNotFoundError:
         zone = ZoneInfo("UTC")
     return datetime.now(zone).strftime("%Y%m%d")
@@ -454,13 +459,17 @@ async def export_reconciliation(
 ) -> RawResponse:
     filename = reconciliation_download_name(server.services.db, campaign_id, _export_day(server))
     content = build_reconciliation_xlsx(
-        server.services.db, campaign_id=campaign_id, start=start, end=end
+        server.services.db,
+        campaign_id=campaign_id,
+        start=start,
+        end=end,
+        tz=_export_zone(server),
     )
     return RawResponse(
         content,
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         headers={
-            "Content-Disposition": f'attachment; filename="{filename}"',
+            "Content-Disposition": content_disposition(filename),
             "Referrer-Policy": "no-referrer",
         },
     )

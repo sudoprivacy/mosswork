@@ -434,10 +434,15 @@ def test_reconciliation_window_does_not_change_conservation(tmp_path: Path) -> N
     book = load_workbook(
         io.BytesIO(build_reconciliation_xlsx(pool, campaign_id=1, start=10**12, end=10**12))
     )
-    rows = {row[0].value: row[1].value for row in book["overview"].iter_rows(min_row=2)}
-    assert rows["conservation_error_micro_cny"] == 0
-    assert rows["window_delta_micro_cny"] == 0
-    assert rows["ledger_delta_micro_cny"] == 100_000
+    assert book.sheetnames == ["概览", "用户余额", "模型消费", "账本流水"]
+    rows = {
+        row[0]: row[1]
+        for row in book["概览"].iter_rows(min_row=3, max_col=2, values_only=True)
+        if row[0] is not None
+    }
+    assert rows["守恒差额"] == 0
+    assert rows["本期净变动"] == 0
+    assert rows["账本净额"] == 0.1
     snapshot = reconciliation_overview(pool, campaign_id=1, start=10**12, end=10**12)
     assert snapshot["conservation_ok"] is True
     assert snapshot["window_delta_micro_cny"] == 0
@@ -891,6 +896,88 @@ def test_reconciliation_filename_uses_slug_and_day() -> None:
         "reconciliation_yuanshishu-2026_20261213.xlsx"
     )
     assert reconciliation_filename(None, "20261213") == "reconciliation_all_20261213.xlsx"
+
+
+def test_reconciliation_filename_strips_non_ascii_slug() -> None:
+    from octop.infra.credits.reconcile import reconciliation_filename
+
+    name = reconciliation_filename("CEO推广计划", "20261221")
+    assert name == "reconciliation_CEO_20261221.xlsx"
+    assert name.isascii()
+    assert reconciliation_filename("内部测试", "20261221") == (
+        "reconciliation_campaign_20261221.xlsx"
+    )
+
+
+def test_reconciliation_export_header_is_latin1_safe_for_chinese_slug(
+    tmp_path: Path,
+) -> None:
+    import asyncio
+    from types import SimpleNamespace
+
+    from octop.api.routers.event_promos import export_reconciliation
+
+    pool, admin = _db(tmp_path)
+    detail = _campaign(pool, admin, slug="CEO推广计划")
+    server = SimpleNamespace(services=SimpleNamespace(db=pool), config=None)
+    response = asyncio.run(
+        export_reconciliation(
+            campaign_id=int(detail["id"]),
+            start=None,
+            end=None,
+            _user=None,
+            server=server,
+        )
+    )
+    disposition = response.headers["content-disposition"]
+    disposition.encode("latin-1")
+    assert 'filename="reconciliation_CEO_' in disposition
+    assert disposition.endswith('.xlsx"')
+    assert response.body[:2] == b"PK"
+
+
+def test_reconciliation_workbook_is_human_readable(tmp_path: Path) -> None:
+    import io
+    import re
+
+    from openpyxl import load_workbook
+
+    from octop.infra.credits.reconcile import build_reconciliation_xlsx
+
+    pool, admin = _db(tmp_path)
+    _campaign(pool, admin, slug="CEO推广计划", name="CEO推广", amount_micro_cny=300_000_000)
+    PromoService(pool).issue_batch(1, count=1, batch_no="B", code_prefix="CEO", actor_id=admin)
+    PromoService(pool).claim(
+        qr_token=_token(pool), phone="13800138018", display_name="张三", now=now_ts()
+    )
+    book = load_workbook(
+        io.BytesIO(
+            build_reconciliation_xlsx(pool, campaign_id=1, start=None, end=None, tz="Asia/Shanghai")
+        )
+    )
+    assert book.sheetnames == ["概览", "用户余额", "模型消费", "账本流水"]
+    rows = {
+        r[0]: r[1]
+        for r in book["概览"].iter_rows(min_row=3, max_col=2, values_only=True)
+        if r[0] is not None
+    }
+    assert rows["活动"] == "CEO推广（标识：CEO推广计划）"
+    assert rows["统计时间范围"] == "全部时间"
+    assert re.fullmatch(r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}", str(rows["统计截至"]))
+    assert rows["已领取"] == 1
+    assert rows["领取率（已领 / 发行）"] == 1
+    assert rows["累计发放"] == 300
+    assert rows["守恒校验"] == "通过"
+
+    headers, ledger_row = list(book["账本流水"].values)
+    assert list(headers[:3]) == ["流水ID", "时间", "用户ID"]
+    assert ledger_row[headers.index("用户名")] == "张三"
+    assert ledger_row[headers.index("类型")] == "兑换"
+    assert ledger_row[headers.index("金额（元）")] == 300
+    assert re.fullmatch(r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}", ledger_row[headers.index("时间")])
+    balances_headers, balances_row = list(book["用户余额"].values)
+    assert balances_row[balances_headers.index("用户名")] == "张三"
+    assert balances_row[balances_headers.index("当前剩余（元）")] == 300
 
 
 def test_visible_event_tools_keep_desktop_locals_and_drop_host_tools(
