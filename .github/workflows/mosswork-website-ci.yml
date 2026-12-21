@@ -1,6 +1,13 @@
 name: Website checks
 
 on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths:
+      - 'website/**'
+      - '.github/workflows/mosswork-website-ci.yml'
   pull_request:
     paths:
       - 'website/**'
@@ -26,3 +33,14 @@ jobs:
           cache-dependency-path: website/package-lock.json
       - run: npm ci --no-audit
       - run: npm run build
+      - name: Deploy website to Tencent COS
+        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+        uses: TencentCloud/cos-action@v1
+        with:
+          secret_id: ${{ secrets.TENCENT_SECRET_ID }}
+          secret_key: ${{ secrets.TENCENT_SECRET_KEY }}
+          cos_bucket: ${{ vars.MOSSWORK_COS_WEBSITE_BUCKET }}
+          cos_region: ${{ secrets.COS_REGION }}
+          local_path: website/doc_build
+          remote_path: /
+          clean: true
