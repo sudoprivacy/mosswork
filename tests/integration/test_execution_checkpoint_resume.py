@@ -184,6 +184,7 @@ async def paused(request, tmp_path):
     repo = ExecutionRepo(pool)
     repo.configure_topology({"source": "https://source", "target": "https://target"})
     repo.enable_placements()
+    repo.configure_sandbox_budget(total=4 * 256 * 1024**2, sandbox=256 * 1024**2)
     for node in ("source", "target"):
         repo.register(
             node, node + "-boot", "worker", container_id=node, capacity=2, sandbox_slots=2, ttl=300
@@ -327,6 +328,49 @@ async def test_cross_process_resume_keeps_execution_and_operation(
     ) == (["effect"] if choice == "approve" else [])
     request_resume(repo, run["run_id"], run["user_id"], "decision-1", decision)
     assert claim_resume(repo, "target", "target-boot") is None
+
+
+async def test_resume_waits_for_target_slots_and_reclaims_idle_box(paused, tmp_path, monkeypatch):
+    repo, run, seal = paused
+    restore(repo, run, tmp_path, monkeypatch)
+    user = run["user_id"]
+    decision = {"approval_id": seal["approval_id"], "decisions": [{"type": "approve"}]}
+    request_resume(repo, run["run_id"], user, "decision", decision)
+    target = ("target", "target-boot")
+    for name in ("first", "second"):
+        AgentRepo(repo.db).create(agent_id=name, name=name, user_id=user, creation_executor=target)
+
+    def occupy(agent):
+        ThreadRepo(repo.db).insert(
+            thread_id=agent,
+            agent_id=agent,
+            user_id=user,
+            channel_type="dashboard",
+            session_key=agent,
+        )
+        repo.submit(user=user, agent=agent, thread=agent, operation="chat", key=agent, request={})
+        return repo.claim(*target)
+
+    repo.configure(running=1, queued=8, user_queued=8)
+    first = occupy("first")
+    assert claim_resume(repo, *target) is None
+    repo.configure(running=3, queued=8, user_queued=8)
+    second = occupy("second")
+    assert claim_resume(repo, *target) is None  # target full while cluster has room
+    for active in (first, second):
+        repo.transition(active["run_id"], *target, active["token"], "completed")
+    same_agent = occupy("agent")
+    assert claim_resume(repo, *target) is None  # agent full while target has room
+    repo.transition(same_agent["run_id"], *target, same_agent["token"], "completed")
+    memory = repo.sandbox_memory("target")
+    token = repo.reserve_sandbox(*target, "first", "box1", memory)
+    assert repo.reserve_sandbox(*target, "second", "box2", memory)
+    assert claim_resume(repo, *target) is None
+    assert repo.sandbox_pressure("target")
+    assert repo.active(run["thread_id"])["state"] == "unknown"
+    repo.release_sandbox(*target, "box1", token)
+    assert claim_resume(repo, *target)["run_id"] == run["run_id"]
+    assert repo.node_overview()[1]["executing_count"] == 1
 
 
 async def test_failed_claims_keep_session_and_external_operations(paused, tmp_path, monkeypatch):

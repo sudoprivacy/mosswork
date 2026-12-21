@@ -156,7 +156,7 @@ def _cron_gateway(repo, user):
         gateway=SimpleNamespace(
             processor=None, require_session=lambda agent, key: session, run_in_session=run_locked
         ),
-        agent_registry=SimpleNamespace(cancel_stream=None, uses_managed_backend=True),
+        agent_registry=SimpleNamespace(cancel_stream=None, uses_managed_backend_for=lambda _: True),
         cron_manager=SimpleNamespace(_delivery_service=None),
     )
     server = SimpleNamespace(

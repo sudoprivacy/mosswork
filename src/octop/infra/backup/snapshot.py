@@ -97,7 +97,8 @@ def capture_users_from_pool(pool: DatabasePool) -> list[tuple[object, ...]]:
     """Return all rows from the live *users* table as plain tuples."""
     with pool.connect() as conn:
         rows = conn.execute(f"SELECT {_USER_COLS_SQL} FROM users").fetchall()
-    return [tuple(r) for r in rows]
+    # The PostgreSQL row adapter iterates column names, unlike sqlite3.Row.
+    return [tuple(row[i] for i in range(len(_USER_COLUMNS))) for row in rows]
 
 
 def upsert_users_into_pool(pool: DatabasePool, users: list[tuple[object, ...]]) -> None:

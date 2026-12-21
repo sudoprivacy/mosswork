@@ -346,22 +346,29 @@ def test_registered_executor_is_fenced_at_its_exact_lease_deadline(execution, ex
 
 def test_cancel_and_approval_are_persistent_and_single_decision(execution):
     _, repo, user = execution
+    repo.configure(running=1, queued=8, user_queued=4)
     submit(repo, user)
     run = claim(repo)
     repo.transition(*fence(run), "awaiting_approval", approval_id="card1")
+    waiting = repo.node_overview()[0]
+    assert waiting["awaiting_approval_count"] == waiting["running_count"] == 1
+    assert waiting["executing_count"] == 0
     payload = {"approval_id": "card1", "decisions": [{"type": "approve"}]}
     repo.command(run["run_id"], user=user, key="approval1", kind="approval", payload=payload)
     assert len(repo.commands(*fence(run))) == 1
     with pytest.raises(ExecutionConflict, match="approval_not_pending"):
         repo.command(run["run_id"], user=user, key="approval2", kind="approval", payload=payload)
     repo.applied(*fence(run), "approval1")
+    assert repo.node_overview()[0]["executing_count"] == 1
     repo.command(run["run_id"], user=user, key="cancel1", kind="cancel", payload={})
+    assert repo.node_overview()[0]["cancel_requested_count"] == 1
     with pytest.raises(ExecutionConflict, match="cancel_requested"):
         repo.check(*fence(run))
     assert repo.active("one")
     repo.applied(*fence(run), "cancel1")
     repo.transition(*fence(run), "cancelled")
     assert repo.active("one") is None
+    assert repo.node_overview()[0]["cluster_running_count"] == 0
 
 
 def test_queued_cancel_releases_and_model_unknown_holds_quota(execution):

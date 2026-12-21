@@ -7,6 +7,8 @@ from urllib.parse import urlsplit
 
 from provisioning import STATE, atomic, encode, fingerprint, material, normalize_worker, require
 
+from octop.infra.execution.profiles import sandbox_limits
+
 
 def health_command(command):
     return {
@@ -163,6 +165,23 @@ def render(settings, targets, root, bundle, images, gid, *, check_only=False):
                 security_opt=["no-new-privileges:true"],
             )
             if worker:
+                # The importer reads the original files without access to the
+                # Worker token, Docker socket or writable application volume.
+                services[f"migration_{target}"] = {
+                    "image": service["image"],
+                    "pull_policy": "never",
+                    # Parallel importers on Worker-only hosts must not race to
+                    # create a project network that the host-mode Workers lack.
+                    "network_mode": "host",
+                    "user": "1000:1000",
+                    "profiles": ["bootstrap"],
+                    "environment": {
+                        **business_env,
+                        "MOSSWORK_HOME": "/data/.mosswork",
+                        "MOSSWORK_NODE_ID": target,
+                    },
+                    "volumes": [*business_volumes, f"{app}:/data/.mosswork:ro"],
+                }
                 entry = normalize_worker(value["worker"], settings.get("RESOURCE_PROFILE") or "4g")
                 service["container_name"] = f"moss-{settings['SITE_ID']}-{target}"
                 env["MOSSWORK_CONTAINER_ID"] = service["container_name"]
@@ -196,6 +215,12 @@ def render(settings, targets, root, bundle, images, gid, *, check_only=False):
                     MOSSWORK_SANDBOX_HOST_DATA_DIR=str(app),
                     MOSSWORK_DEVICE_CHANNEL_ENABLED="true",
                 )
+                if "sandbox_cpus" in entry:
+                    env["MOSSWORK_NODE_SANDBOX_NANO_CPUS"] = str(
+                        sandbox_limits(entry["sandbox_cpus"])[0]
+                    )
+                if "sandbox_pids_limit" in entry:
+                    env["MOSSWORK_NODE_SANDBOX_PIDS_LIMIT"] = str(entry["sandbox_pids_limit"])
                 mount("token", "node.token", "MOSSWORK_NODE_TOKEN_FILE")
                 mount("public", "grant.pem", "MOSSWORK_RUNTIME_GRANT_PUBLIC_KEY_FILE")
                 volumes.append("/var/run/docker.sock:/var/run/docker.sock")
@@ -253,14 +278,25 @@ def render(settings, targets, root, bundle, images, gid, *, check_only=False):
                             for name, entry in settings["WORKERS"].items()
                         }
                     ),
+                    # Preserve workspace routing, but count only credentials accepted by Control.
+                    "MOSSWORK_REVOKED_WORKERS": json.dumps(
+                        sorted(settings["WORKERS"].keys() - value["registry"].keys())
+                    ),
                     "MOSSWORK_WORKER_RESOURCES": json.dumps(
                         {
                             name: {
-                                "sandbox_slots": entry["sandbox_slots"],
-                                "tasks_per_sandbox": entry["tasks_per_sandbox"],
-                                "sandbox_memory": entry["sandbox_memory"],
+                                key: entry[key]
+                                for key in (
+                                    "sandbox_slots",
+                                    "tasks_per_sandbox",
+                                    "sandbox_memory",
+                                    "sandbox_cpus",
+                                    "sandbox_pids_limit",
+                                )
+                                if key in entry
                             }
                             for name, entry in settings["WORKERS"].items()
+                            if name in value["registry"]
                         },
                         separators=(",", ":"),
                     ),

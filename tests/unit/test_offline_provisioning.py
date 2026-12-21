@@ -154,6 +154,66 @@ def render(site, config, targets, monkeypatch):
     return renderer.render(config, targets, root, OFFLINE, images, "1000")["services"]
 
 
+@pytest.mark.parametrize(
+    "overrides,nano_cpus,pids",
+    [
+        ({"sandbox_cpus": 1.5}, 1_500_000_000, 128),
+        ({"sandbox_pids_limit": 256}, 1_000_000_000, 256),
+        ({"sandbox_cpus": 0.5, "sandbox_pids_limit": 200}, 500_000_000, 200),
+    ],
+)
+def test_controlled_worker_reissue_preserves_identity(
+    site, monkeypatch, overrides, nano_cpus, pids
+):
+    from octop.infra.execution.profiles import worker_resources
+
+    base = settings(site)
+    worker = base["WORKERS"][NODE]
+    site.issue(base, "issue", "")
+    token = site.material(base, NODE)["token"]
+    explicit = settings(
+        site, WORKERS=json.dumps([{**worker, "sandbox_cpus": 1, "sandbox_pids_limit": 128}])
+    )
+    assert site.material(explicit, NODE)["token"] == token
+    site.material(explicit, "control")
+    updated = settings(site, WORKERS=json.dumps([{**worker, **overrides}]))
+    with pytest.raises(ValueError, match="Existing worker definition changed"):
+        site.issue(updated, "issue", "")
+    with pytest.raises(ValueError, match="Signed worker configuration differs"):
+        site.material(updated, NODE)
+    site.issue(updated, "configure-worker", NODE)
+    assert site.material(updated, NODE)["token"] == token
+    services = render(site, updated, ["control", NODE], monkeypatch)
+    env = services[NODE]["environment"]
+    assert int(env.get("MOSSWORK_NODE_SANDBOX_NANO_CPUS", "1000000000")) == nano_cpus
+    assert int(env.get("MOSSWORK_NODE_SANDBOX_PIDS_LIMIT", "128")) == pids
+    policy = worker_resources(services["initialize"]["environment"]["MOSSWORK_WORKER_RESOURCES"])
+    assert policy[NODE].sandbox_nano_cpus == nano_cpus
+    assert policy[NODE].sandbox_pids_limit == pids
+    changed_ip = settings(site, WORKERS=json.dumps([{**worker, "ip": "192.168.10.42"}]))
+    with pytest.raises(ValueError, match="Only an existing worker"):
+        site.issue(changed_ip, "configure-worker", NODE)
+    site.issue(base, "configure-worker", NODE)
+    assert site.material(base, NODE)["token"] == token
+    defaults = render(site, base, ["control", NODE], monkeypatch)[NODE]["environment"]
+    assert "MOSSWORK_NODE_SANDBOX_NANO_CPUS" not in defaults
+    assert "MOSSWORK_NODE_SANDBOX_PIDS_LIMIT" not in defaults
+
+
+@pytest.mark.parametrize(
+    "key,values",
+    [
+        ("sandbox_cpus", [True, None, 0, -1, 0.001, "1.0", float("nan"), float("inf")]),
+        ("sandbox_pids_limit", [False, None, -1, 0, "128", 128.0, 2**63]),
+    ],
+)
+def test_invalid_optional_limits_fail_before_signing(site, key, values):
+    worker = settings(site)["WORKERS"][NODE]
+    for value in values:
+        with pytest.raises(ValueError, match=key):
+            settings(site, WORKERS=json.dumps([{**worker, key: value}]))
+
+
 @pytest.mark.parametrize("public", ["http", "https"])
 @pytest.mark.parametrize("control", ["http", "https"])
 def test_independent_listeners_and_material(site, monkeypatch, public, control):
@@ -592,6 +652,21 @@ def test_reject_invalid_revocation_policy(site, policy):
         settings(site, REVOKED_WORKERS=policy)
 
 
+@pytest.mark.parametrize(
+    "limit,error",
+    [
+        ({"sandbox_slots": 4096, "tasks_per_sandbox": 16}, "Aggregate worker capacity"),
+        ({"sandbox_slots": 1024, "sandbox_memory": "1024g"}, "Worker sandbox memory budget"),
+    ],
+)
+def test_only_authorized_workers_count_towards_site_limits(site, limit, error):
+    first = settings(site)["WORKERS"][NODE]
+    workers = json.dumps([first, {**first, "id": "worker-b", "ip": "10.0.0.20", **limit}])
+    assert len(settings(site, WORKERS=workers, REVOKED_WORKERS=json.dumps([NODE]))["WORKERS"]) == 2
+    with pytest.raises(ValueError, match=error):
+        settings(site, WORKERS=workers)
+
+
 def test_interrupted_reauthorization_keeps_new_token_and_other_recipient(site, monkeypatch):
     first = settings(site)["WORKERS"][NODE]
     workers = json.dumps([first, {**first, "id": "worker-b", "ip": "10.0.0.20"}])
@@ -601,6 +676,10 @@ def test_interrupted_reauthorization_keeps_new_token_and_other_recipient(site, m
     other_archive = site.STATE / "enrollment/outbox/worker-b.tar"
     other_material = other_archive.read_bytes()
     revoked = settings(site, WORKERS=workers, REVOKED_WORKERS=json.dumps([NODE]))
+    env = render(site, revoked, ["control"], monkeypatch)["initialize"]["environment"]
+    assert set(json.loads(env["MOSSWORK_WORKER_URLS"])) == {NODE, "worker-b"}
+    assert json.loads(env["MOSSWORK_REVOKED_WORKERS"]) == [NODE]
+    assert set(json.loads(env["MOSSWORK_WORKER_RESOURCES"])) == {"worker-b"}
     site.issue(revoked, "issue", "")
     assert set(site.material(revoked, "control")["registry"]) == {"worker-b"}
     write = site.atomic
@@ -617,7 +696,13 @@ def test_interrupted_reauthorization_keeps_new_token_and_other_recipient(site, m
     store = site.STATE / "authority.json"
     committed = store.read_bytes()
     assert NODE not in site.material(enabled, "control")["registry"]
+    env = render(site, enabled, ["control"], monkeypatch)["initialize"]["environment"]
+    assert json.loads(env["MOSSWORK_REVOKED_WORKERS"]) == [NODE]
+    assert set(json.loads(env["MOSSWORK_WORKER_RESOURCES"])) == {"worker-b"}
     site.issue(enabled, "issue", "")
+    env = render(site, enabled, ["control"], monkeypatch)["initialize"]["environment"]
+    assert json.loads(env["MOSSWORK_REVOKED_WORKERS"]) == []
+    assert set(json.loads(env["MOSSWORK_WORKER_RESOURCES"])) == {NODE, "worker-b"}
     assert store.read_bytes() == committed
     assert other_archive.read_bytes() == other_material
     token = site.material(enabled, NODE)["token"]

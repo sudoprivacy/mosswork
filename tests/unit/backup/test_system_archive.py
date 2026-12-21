@@ -138,6 +138,34 @@ def test_roundtrip_backup(layout: PathLayout, tmp_path: Path) -> None:
     assert manifest["database_driver"] == "sqlite"
 
 
+def test_expert_files_and_missing_snapshot_guard(layout: PathLayout, tmp_path: Path) -> None:
+    pool = SqlitePool(layout.db)
+    run_migrations(pool)
+    expert = layout.published_experts_dir / "example" / "manifest.json"
+    expert.parent.mkdir(parents=True)
+    expert.write_bytes(b"original")
+    archive = tmp_path / "experts.tar.gz"
+    damaged = tmp_path / "damaged.tar.gz"
+    try:
+        create_system_backup(
+            paths=layout, agent_rows=[], pool=pool, db_config=DatabaseConfig(), dest=archive
+        )
+        with tarfile.open(archive, "r:gz") as src, tarfile.open(damaged, "w:gz") as dst:
+            for item in src:
+                if item.name != "published-experts/example/manifest.json":
+                    dst.addfile(item, src.extractfile(item))
+        expert.write_bytes(b"live")
+        with pytest.raises(MossworkError, match="missing or corrupt"):
+            restore_system_backup(damaged, paths=layout, pool=pool, db_config=DatabaseConfig())
+        assert expert.read_bytes() == b"live"
+        result = restore_system_backup(archive, paths=layout, pool=pool, db_config=DatabaseConfig())
+        assert result["scope"] == "application"
+        assert result["published_expert_files"] == 1
+        assert expert.read_bytes() == b"original"
+    finally:
+        pool.close()
+
+
 def test_backup_packs_config_workspace_dir(layout: PathLayout, tmp_path: Path) -> None:
     db_path = layout.db
     pool = SqlitePool(db_path)

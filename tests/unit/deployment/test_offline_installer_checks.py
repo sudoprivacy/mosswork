@@ -341,7 +341,14 @@ def test_combined_and_incremental_roles_keep_existing_site(helpers, tmp_path, mo
         "control",
         "web",
         NODE,
+        f"migration_{NODE}",
     }
+    importer = services[f"migration_{NODE}"]
+    assert importer["profiles"] == ["bootstrap"]
+    assert importer["network_mode"] == "host"
+    assert importer["volumes"] == [f"{data}/{NODE}/app:/data/.mosswork:ro"]
+    assert importer["environment"]["MOSSWORK_NODE_ID"] == NODE
+    assert "MOSSWORK_NODE_TOKEN_FILE" not in importer["environment"]
     assert json.loads((site / "installed.json").read_bytes()) == ["pg", "control", "web", NODE]
     assert [
         name for name, svc in services.items() if any("docker.sock:" in v for v in svc["volumes"])

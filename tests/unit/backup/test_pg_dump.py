@@ -65,7 +65,9 @@ def test_real_postgres_restore_rolls_back_on_error(tmp_path: Path):
 
 
 @pytest.mark.parametrize("include_chats", [False, True])
-def test_real_postgres_company_archive_relations(tmp_path, include_chats):
+@pytest.mark.parametrize("legacy", [False, True], ids=["current", "v019"])
+def test_real_postgres_company_archive_relations(tmp_path, include_chats, legacy, monkeypatch):
+    import json
     import os
     import uuid
 
@@ -75,6 +77,7 @@ def test_real_postgres_company_archive_relations(tmp_path, include_chats):
 
     from octop.config import DatabaseConfig, MossworkConfig
     from octop.infra.backup.system_archive import create_system_backup, restore_system_backup
+    from octop.infra.db import migrate
     from octop.infra.db.migrate import run_migrations
     from octop.infra.db.pool import PostgresPool
     from octop.infra.db.repos.company_runtime import CompanyRuntimeRepo
@@ -92,10 +95,19 @@ def test_real_postgres_company_archive_relations(tmp_path, include_chats):
     dsn = make_conninfo(**params)
     pool = PostgresPool(dsn)
     try:
-        run_migrations(pool)
+        with monkeypatch.context() as source:
+            if legacy:
+                steps = [step for step in migrate._discover("postgresql") if step[0] <= 48]
+                source.setattr(migrate, "_discover", lambda dialect: steps)
+            run_migrations(pool)
         paths = PathLayout(tmp_path)
         services = build_shared_services(db=pool, paths=paths, config=MossworkConfig())
-        owner = services.user_repo.create(username="employee", role="user")
+        owner = services.user_repo.create(
+            username="employee", role="user", expert_access_mode="legacy"
+        )
+        if not include_chats:
+            services.settings_repo.set("execution.workers", "{}")
+        services.settings_repo.set("archive_test", "archived")
         services.agent_repo.create(agent_id="expert", user_id=owner, name="Expert")
         services.thread_repo.insert(
             thread_id="thread",
@@ -189,6 +201,11 @@ def test_real_postgres_company_archive_relations(tmp_path, include_chats):
 
         preserved = capture_chat_tables(pool, tmp_path / "chat-spool.db")
         with tarfile.open(archive) as tar:
+            manifest = json.load(tar.extractfile("manifest.json"))
+            assert "worker_local_data" not in manifest["external_components"]
+            assert not manifest["source_object_backend"]
+            if legacy:
+                assert manifest["schema_version"] == 48
             dump = next(m for m in tar.getmembers() if m.name.endswith(".dump"))
             unpacked = tmp_path / "database.dump"
             unpacked.write_bytes(tar.extractfile(dump).read())
@@ -197,6 +214,7 @@ def test_real_postgres_company_archive_relations(tmp_path, include_chats):
                 conn.execute(f"DROP SCHEMA {ns} CASCADE")
         _reset_public_schema(pool)
         restore_postgres(dsn, unpacked)
+        run_migrations(pool)
         with pool.connect() as conn:
             for ns in namespaces:
                 assert conn.execute(f"SELECT COUNT(*) FROM {ns}.raw_events").fetchone()[0] == int(
@@ -221,9 +239,40 @@ def test_real_postgres_company_archive_relations(tmp_path, include_chats):
         if not include_chats:
             assert restore_preserved_chats(pool, preserved)[1] == 0
         repo.transition("task", "completed")
-        restore_system_backup(
-            archive, paths=paths, pool=pool, db_config=config, restore_config=False
+        services.settings_repo.set("archive_test", "live")
+        with pool.transaction() as conn:
+            conn.execute("UPDATE users SET password_hash='live' WHERE id=?", (owner,))
+        if legacy:
+            with pool.transaction() as conn:
+                conn.execute(
+                    "INSERT INTO shared_resource_heads(kind,resource_id) VALUES ('skill_package','live')"
+                )
+            # Force a failure after both DROP and the legacy COPY data have run.
+            with pytest.raises(MossworkError, match="pg_restore failed") as failure:
+                restore_postgres(
+                    dsn, unpacked, preserve_memory=not include_chats, archive_version=49
+                )
+            assert "schema versions differ" in str(failure.value.__cause__)
+            assert services.settings_repo.get("archive_test") == "live"
+            with pool.connect() as conn:
+                assert (
+                    conn.execute("SELECT resource_id FROM shared_resource_heads").fetchone()[0]
+                    == "live"
+                )
+        result = restore_system_backup(
+            archive,
+            paths=paths,
+            pool=pool,
+            db_config=config,
+            restore_config=False,
+            preserve_users=legacy,
         )
+        assert result["schema_version"] == migrate._max_discovered_version("postgresql")
+        assert services.user_repo.get(owner).password_hash == ("live" if legacy else None)
+        assert services.settings_repo.get("archive_test") == "archived"
+        with pool.connect() as conn:
+            assert not conn.execute("SELECT 1 FROM shared_resource_heads").fetchone()
+            assert not conn.execute("SELECT 1 FROM knowledge_document_sources").fetchone()
         assert repo.task("task")["status"] == ("running" if include_chats else "completed")
         assert len(repo.events("task")) == 1
         assert repo.checkpoint("thread", "", None)["pending_writes"] == ["write"]
@@ -253,7 +302,9 @@ def test_real_postgres_company_archive_relations(tmp_path, include_chats):
                 add_turn(conn, "keep-target")
                 conn.execute("INSERT INTO agent_migrated__old.raw_events VALUES ('keep-target')")
                 conn.execute("DROP SCHEMA agent_oldexpert CASCADE")
-            restore_postgres(dsn, unpacked, preserve_memory=True)
+            restore_postgres(
+                dsn, unpacked, preserve_memory=True, archive_version=manifest["schema_version"]
+            )
             with pool.connect() as conn:
                 assert (
                     conn.execute(

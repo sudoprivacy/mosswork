@@ -19,6 +19,8 @@ from cryptography import x509
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
+from octop.infra.execution.profiles import DEFAULT_NANO_CPUS, DEFAULT_PIDS_LIMIT, sandbox_limits
+
 PRIVATE = tuple(map(ipaddress.ip_network, ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")))
 ROLES = ("pg", "communication", "control", "web", "edge")
 NODE = re.compile(r"[a-z][a-z0-9-]{0,47}")
@@ -52,6 +54,9 @@ def memory_bytes(value):
 
 def normalize_worker(item, resource_profile="4g"):
     require(isinstance(item, dict), "Invalid worker fields")
+    item = dict(item)
+    cpus = item.pop("sandbox_cpus", 1)
+    nano_cpus, pids = sandbox_limits(cpus, item.pop("sandbox_pids_limit", DEFAULT_PIDS_LIMIT))
     legacy = set(item) == {"id", "ip", "port", "slots"}
     modern = set(item) == {
         "id",
@@ -113,6 +118,8 @@ def normalize_worker(item, resource_profile="4g"):
         "sandbox_slots": item["sandbox_slots"],
         "tasks_per_sandbox": item["tasks_per_sandbox"],
         "sandbox_memory": str(item["sandbox_memory"]).strip().lower(),
+        **({"sandbox_cpus": cpus} if nano_cpus != DEFAULT_NANO_CPUS else {}),
+        **({"sandbox_pids_limit": pids} if pids != DEFAULT_PIDS_LIMIT else {}),
     }
 
 
@@ -205,14 +212,6 @@ def config(path):
         )
         workers[name] = item
         ports.add(addr)
-    require(
-        sum(
-            item["sandbox_slots"] * memory_bytes(item["sandbox_memory"])
-            for item in workers.values()
-        )
-        <= 1024**5,
-        "Worker sandbox memory budget is too large",
-    )
     settings["WORKERS"] = workers
     revoked = json.loads(settings.get("REVOKED_WORKERS", "[]"))
     require(
@@ -222,6 +221,16 @@ def config(path):
         "REVOKED_WORKERS must list distinct configured worker IDs",
     )
     settings["REVOKED_WORKERS"] = sorted(revoked)
+    enabled = [item for name, item in workers.items() if name not in revoked]
+    require(
+        sum(item["sandbox_slots"] * item["tasks_per_sandbox"] for item in enabled) <= 65536,
+        "Aggregate worker capacity is too large",
+    )
+    require(
+        sum(item["sandbox_slots"] * memory_bytes(item["sandbox_memory"]) for item in enabled)
+        <= 1024**5,
+        "Worker sandbox memory budget is too large",
+    )
     return settings
 
 
@@ -426,10 +435,19 @@ def issue(settings, action, selected):
     require(
         known.keys() == authority["tokens"].keys(), "Incomplete node authority; restore site backup"
     )
+    if action == "configure-worker":
+        require(
+            selected in known
+            and selected in workers
+            and all(known[selected][k] == workers[selected][k] for k in ("id", "ip", "port"))
+            and set(settings["REVOKED_WORKERS"]) == set(authority.get("revoked_workers", ())),
+            "Only an existing worker's resource limits may change",
+        )
     require(
         all(
             equivalent_worker(workers.get(name), entry, settings.get("RESOURCE_PROFILE") or "4g")
             for name, entry in known.items()
+            if action != "configure-worker" or name != selected
         ),
         "Existing worker definition changed; use migration",
     )
@@ -530,7 +548,16 @@ def material(settings, target):
         (value["site"], value["target"]) == (settings["SITE_ID"], target),
         "Enrollment recipient mismatch",
     )
-    require(value["routes"] == signed_routes(settings, target), "Signed role configuration differs")
+    # Compare legacy slots and explicit defaults only after verifying the original bytes.
+    routes = dict(value["routes"])
+    profile = settings.get("RESOURCE_PROFILE") or "4g"
+    if "WORKERS" in routes:
+        routes["WORKERS"] = {
+            name: normalize_worker(item, profile) for name, item in routes["WORKERS"].items()
+        }
+    if "primary_worker" in routes:
+        routes["primary_worker"] = normalize_worker(routes["primary_worker"], profile)
+    require(routes == signed_routes(settings, target), "Signed role configuration differs")
     if target == "control":
         # A split Control host may receive the updated site policy before its
         # reissued archive. Local policy can only narrow the signed registry.

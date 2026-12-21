@@ -202,7 +202,9 @@ async def test_team_and_admin_status_use_placed_worker(
     repo.register(node, "boot", "worker")
     shards = RuntimeShards(
         SimpleNamespace(
-            execution=SimpleNamespace(repo=repo, node=node, incarnation="boot", node_channel=True)
+            execution=SimpleNamespace(
+                repo=repo, node=node, incarnation="boot", node_channel=True, lease_lost=False
+            )
         )
     )
     monkeypatch.setattr(server, "runtime_shards", shards)

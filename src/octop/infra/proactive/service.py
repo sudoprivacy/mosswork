@@ -158,7 +158,7 @@ class ProactiveCareService:
         now = datetime.now(UTC)
         after = now - timedelta(days=_FALLBACK_WINDOW_DAYS)
         try:
-            episodes = memory.list_episodes(after=after, limit=200)
+            episodes = await asyncio.to_thread(memory.list_episodes, after=after, limit=200)
         except Exception as exc:
             logger.warning("ProactiveCareService: list_episodes failed agent=%s: %s", agent_id, exc)
             return

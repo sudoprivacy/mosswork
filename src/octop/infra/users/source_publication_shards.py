@@ -189,13 +189,29 @@ class NodeCapture:
     async def capture(self, plan: dict[str, Any], node: str) -> dict[str, Any]:
         services = self.resources.services
         store = SkillPackageStore(
+            services=services,
             repo=services.skill_package_repo,
             market_repo=services.resource_market_repo,
             root=services.paths.skill_packages_dir,
         )
         packages = {}
         for package, info in plan["packages"].items():
-            directory = store.package_skills_dir(package)
+            reader = store
+            shared = store.snapshots.shared
+            if shared and not await self.resources._read(
+                shared.has_history, "skill_package", package
+            ):
+                # Unmigrated drafts retain their original owner/duplicate checks.
+                reader = SkillPackageStore(
+                    repo=store.repo,
+                    root=store.root,
+                    market_repo=store.market_repo,
+                    lock_root=store.root,
+                )
+            elif shared and (info["node"] or min(plan["nodes"])) != node:
+                # All workers can read the same version. Only the assigned node publishes it.
+                continue
+            directory = await self.resources._read(reader.package_skills_dir, package)
             exists = await self.resources._read(directory.is_dir)
             if not exists:
                 if info["node"] == node:
@@ -204,7 +220,7 @@ class NodeCapture:
             if info["node"] not in (node, None):
                 raise SourceConflict("resource_package_owner_conflict")
 
-            items = await self.resources._read(_package_summaries, store, package)
+            items = await self.resources._read(_package_summaries, reader, package)
             if len(items) != info["count"] or any(item.get("corrupt") for item in items):
                 raise SourceConflict("resource_package_inventory_changed")
             records = {}

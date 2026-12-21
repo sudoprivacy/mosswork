@@ -273,6 +273,45 @@ async def test_fenced_create_rolls_back_insert_and_preserves_existing_volume(env
     assert (old_volume / "marker").read_bytes() == b"existing"
 
 
+async def test_refresh_published_expert_routes_to_source_and_denies_peer(env_admin_alice):
+    _, server, admin, peer = env_admin_alice
+    services = server.services
+    owner = services.user_repo.get_by_username("admin").id
+    repo = services.execution_repo
+    nodes = {"first": "https://first", "second": "https://second"}
+    repo.configure_topology(nodes)
+    repo.enable_placements()
+    for node in nodes:
+        repo.register(node, "boot", "worker", capacity=4, sandbox_slots=4)
+    services.agent_repo.create(
+        agent_id="source", user_id=owner, name="Source", creation_executor=("second", "boot")
+    )
+    services.published_expert_repo.create(
+        id="published",
+        slug="published",
+        name="Published",
+        created_by=str(owner),
+        source_agent_id="source",
+    )
+    routed = []
+
+    async def upstream(request):
+        routed.append(request.url.host)
+        return httpx.Response(200, stream=httpx.ByteStream(b"{}"))
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(upstream)) as transport:
+        app = build_web_app(
+            server, nodes["first"], control_url="https://control", runtime_client=transport
+        )
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="https://web"
+        ) as web:
+            path = "/api/experts/published/published/refresh"
+            assert (await web.post(path, headers=peer)).status_code == 403
+            assert (await web.post(path, headers=admin)).status_code == 200
+    assert routed == ["second"]
+
+
 async def test_shared_copy_uses_source_placement_and_reuses_employee_instance(
     env, monkeypatch, tmp_path
 ):

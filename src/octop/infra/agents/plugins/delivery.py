@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from importlib import metadata
 from pathlib import Path
 from typing import Any
@@ -207,14 +208,36 @@ def node_report(manager: Any) -> dict[str, Any]:
     return {"set": root.parent.name if managed else None, "plugins": plugins}
 
 
+def compare_reports(nodes: list[dict[str, Any]]) -> dict[str, list[str]]:
+    catalogs = [
+        {p["id"]: p for p in node["plugins"]}
+        for node in nodes
+        if node["online"] and node["reported"]
+    ]
+    differences: dict[str, list[str]] = {}
+    for name in sorted({name for catalog in catalogs for name in catalog}):
+        copies = [catalog[name] for catalog in catalogs if name in catalog]
+        issues = []
+        if len(copies) != len(catalogs):
+            issues.append("missing")
+        for field in ("version", "sha256", "enabled", "loaded"):
+            if len({p.get(field) for p in copies}) > 1:
+                issues.append(field)
+        if issues:
+            differences[name] = issues
+    return differences
+
+
 def deployment_status(services: Any) -> dict[str, Any]:
-    nodes = []
+    nodes: list[dict[str, Any]] = []
     registered = {row["node_id"]: row for row in services.execution_repo.nodes()}
     for node in services.execution_repo.topology():
         row = registered.get(node)
         raw = services.settings_repo.get("execution.plugin-report." + node)
         report = json.loads(raw) if raw else {}
-        current = bool(row and report.get("incarnation") == row["incarnation"])
+        same_boot = bool(row and report.get("incarnation") == row["incarnation"])
+        reported_at = report.get("reported_at") if same_boot else None
+        current = bool(reported_at and time.time() - reported_at <= 180)
         nodes.append(
             {
                 "node": node,
@@ -222,11 +245,19 @@ def deployment_status(services: Any) -> dict[str, Any]:
                     row and services.execution_repo.node_ready(node, row["incarnation"])
                 ),
                 "reported": current,
+                "reported_at": reported_at,
                 "set": report.get("set") if current else None,
                 "plugins": report.get("plugins", []) if current else [],
             }
         )
-    return {"managed": managed_site(services), "nodes": nodes}
+    differences = compare_reports(nodes)
+    sets = {node["set"] for node in nodes if node["online"] and node["reported"]}
+    return {
+        "managed": managed_site(services),
+        "nodes": nodes,
+        "set_mismatch": len(sets) > 1,
+        "differences": differences,
+    }
 
 
 def shared_plugins(services: Any) -> list[dict[str, Any]]:
@@ -238,7 +269,10 @@ def shared_plugins(services: Any) -> list[dict[str, Any]]:
     result = []
     for plugin_id, item in by_node[0].items():
         copies = [catalog.get(plugin_id) for catalog in by_node]
-        if all(copy and copy["sha256"] == item["sha256"] for copy in copies):
+        if all(
+            copy and copy["sha256"] == item["sha256"] and copy.get("version") == item.get("version")
+            for copy in copies
+        ):
             result.append(
                 {
                     **item,

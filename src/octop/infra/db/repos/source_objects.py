@@ -29,15 +29,24 @@ class SourceObjectRepo:
                 "ON CONFLICT(sha256) DO NOTHING",
                 (digest, data),
             ).rowcount
-            if (
-                inserted
-                and not conn.execute(
+            if inserted:
+                limits = {
+                    row[0]: row[1]
+                    for row in conn.execute(
+                        "SELECT key,value FROM settings WHERE key IN "
+                        "('source_objects.max_bytes','source_objects.max_count')"
+                    ).fetchall()
+                }
+                if not conn.execute(
                     "UPDATE source_object_budget SET used_bytes=used_bytes+?,object_count=object_count+1 "
                     "WHERE id=1 AND used_bytes<=? AND object_count<?",
-                    (len(data), self.max_bytes - len(data), self.max_count),
-                ).rowcount
-            ):
-                raise OSError("source_object_quota_exceeded")
+                    (
+                        len(data),
+                        int(limits.get("source_objects.max_bytes", self.max_bytes)) - len(data),
+                        int(limits.get("source_objects.max_count", self.max_count)),
+                    ),
+                ).rowcount:
+                    raise OSError("source_object_quota_exceeded")
             if (
                 not inserted
                 and not conn.execute(

@@ -17,7 +17,11 @@ vi.mock("react-i18next", async (original) => {
   const { createInstance } = await import("i18next");
   const { default: en } = await import("../../../locales/en.json");
   const instance = createInstance();
-  await instance.init({ lng: "en", resources: { en: { translation: en } } });
+  await instance.init({
+    interpolation: { escapeValue: false },
+    lng: "en",
+    resources: { en: { translation: en } },
+  });
   return {
     ...(await original<typeof import("react-i18next")>()),
     useTranslation: () => ({ t: instance.t, i18n: instance }),
@@ -184,13 +188,50 @@ it("shows a nullable oldest queue time and empty node review without fetching a 
     .mockResolvedValueOnce({ runs: [], workspaces: [] });
   openTab();
   const row = within(await screen.findByRole("row", { name: /worker #2/ }));
-  expect(row.getByText("—")).toBeVisible();
+  expect(row.getAllByText("—")).toHaveLength(3);
   fireEvent.click(row.getByRole("button", { name: "Read-only review" }));
   expect(await screen.findByText("No unresolved runs.")).toBeVisible();
   expect(
     screen.getByText("No workspaces assigned to this node."),
   ).toBeVisible();
   expect(request).toHaveBeenCalledTimes(2);
+});
+
+it("separates occupied slots, stopped runs, sampled usage and site limits", async () => {
+  vi.mocked(request).mockResolvedValueOnce({
+    nodes: [
+      {
+        ...worker,
+        state: "ready",
+        lease_until: now + 30,
+        executing_count: 1,
+        awaiting_approval_count: 1,
+        cancel_requested_count: 0,
+        unknown_held_count: 1,
+        unknown_released_count: 2,
+        cluster_running_count: 3,
+        cluster_running_limit: 4,
+        cluster_memory_limit_bytes: 1024 ** 3,
+        sandbox_nano_cpus: 1500000000,
+        sandbox_pids_limit: 128,
+        sandbox_usage_bytes: 6 * 1024 ** 2,
+        sandbox_sampled_at: now - 10,
+      },
+    ],
+  });
+  openTab();
+  expect(
+    await screen.findByText(/Cluster task slots 3 \/ 4/),
+  ).toHaveTextContent("Available workers 1 / 1");
+  expect(screen.getByRole("alert")).toHaveTextContent("8 task slots");
+  for (const value of [
+    "Running 1 · Awaiting approval 1 · Cancelling 0",
+    "Held 1 · Released 2",
+    "6 MiB",
+    "1.5 / 128",
+    `Sampled at ${formatServerDateTime(now - 10, "Asia/Shanghai")}`,
+  ])
+    expect(screen.getByText(value)).toBeVisible();
 });
 
 it("rejects a direct link for delegated settings users before fetching node data", () => {

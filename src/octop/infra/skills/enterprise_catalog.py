@@ -100,6 +100,7 @@ def skill_choices(server: Any, user: Any, selected: set[str]) -> list[dict[str, 
 
     if user_has_permission(user, "skill_packages"):
         store = SkillPackageStore(
+            services=server.services,
             repo=server.services.skill_package_repo,
             market_repo=server.services.resource_market_repo,
             root=server.paths.skill_packages_dir,
@@ -208,7 +209,9 @@ def market_choices(
                 "kind": "expert",
             }
             if ref in selected:
-                directory = server.paths.published_experts_dir / expert.id
+                from octop.infra.agents.experts.published_creation import published_snapshot_dir
+
+                directory = published_snapshot_dir(server.services, expert.id)
                 item["instruction"] = "\n\n".join(
                     entry["content"]
                     for entry in read_text_file_contents(directory, list(DEFINITION_FILES))

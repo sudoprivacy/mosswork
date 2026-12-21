@@ -9,11 +9,15 @@ from pathlib import Path
 from typing import Any, cast
 
 from octop.config import DEFAULT_MAX_UPLOAD_MB, upload_mb_to_bytes
+from octop.infra import shared_resources
 from octop.infra.db.repos.knowledge import KnowledgeBaseRow, KnowledgeDocumentRow
+from octop.infra.knowledge.embed import index_profile
 from octop.infra.knowledge.files import (
     delete_document_file,
     delete_knowledge_base_files,
     document_path,
+    resolve_original,
+    store_original,
     write_document,
 )
 from octop.infra.knowledge.gate import assert_knowledge_usable
@@ -123,6 +127,9 @@ class KnowledgeService:
                 icon_name=icon_name,
                 embedding_model=model,
                 max_documents=max_documents,
+                profile=index_profile(self._services)
+                if shared_resources.enabled(self._services)
+                else None,
             ),
         )
 
@@ -186,7 +193,7 @@ class KnowledgeService:
             raise LookupError("knowledge document not found")
         if document.is_dir:
             raise LookupError("knowledge document not found")
-        path = document_path(kb_id, doc_id, document.filename)
+        path = resolve_original(self._services, document)
         text = parse_document(path, ocr=optional_ocr_extractor(self._services))
         if len(text) > _MAX_PREVIEW_CHARS:
             text = text[:_MAX_PREVIEW_CHARS]
@@ -210,16 +217,32 @@ class KnowledgeService:
             raise LookupError("knowledge document not found")
         if document.is_dir:
             raise LookupError("knowledge document not found")
-        path = document_path(kb_id, doc_id, document.filename)
+        path = resolve_original(self._services, document)
         if not path.is_file():
             raise FileNotFoundError("knowledge document original file not found")
         return path, document.filename, document.content_type
 
     def document_has_original(self, document: KnowledgeDocumentRow) -> bool:
-        """True when the uploaded original still exists on disk."""
+        """A shared original is available even on a node with an empty local cache."""
         if document.is_dir:
             return False
+        if shared_resources.enabled(self._services):
+            return self._repo.source_manifest(document.id) is not None
         return document_path(document.kb_id, document.id, document.filename).is_file()
+
+    def list_originals(
+        self, kb_id: str, *, actor_user_id: int, is_admin: bool, prefix: str | None
+    ) -> list[tuple[KnowledgeDocumentRow, bool]]:
+        documents = self.list_documents(
+            kb_id, actor_user_id=actor_user_id, is_admin=is_admin, prefix=prefix
+        )
+        if shared_resources.enabled(self._services):
+            shared = self._repo.shared_document_ids(kb_id)
+            return [(doc, doc.id in shared) for doc in documents]
+        return [
+            (doc, not doc.is_dir and document_path(kb_id, doc.id, doc.filename).is_file())
+            for doc in documents
+        ]
 
     def read_text_document(
         self, kb_id: str, doc_id: str, *, actor_user_id: int, is_admin: bool = False
@@ -233,7 +256,7 @@ class KnowledgeService:
             raise LookupError("knowledge document not found")
         if document.content_type not in _TEXT_CONTENT_TYPES:
             raise ValueError("unsupported knowledge document content type: not editable text")
-        raw = document_path(kb_id, doc_id, document.filename).read_bytes()
+        raw = resolve_original(self._services, document).read_bytes()
         try:
             text = raw.decode("utf-8")
         except UnicodeDecodeError as exc:
@@ -307,14 +330,17 @@ class KnowledgeService:
         limit = self._max_document_bytes()
         if len(encoded) > limit:
             raise ValueError(f"knowledge document size exceeds maximum of {limit} bytes")
-        write_document(kb_id, document.id, document.filename, encoded)
-        self._repo.update_document(
-            doc_id,
-            byte_size=len(encoded),
-            status="pending",
-            error_message="",
-            chunk_count=0,
-        )
+        if shared_resources.enabled(self._services):
+            self._repo.replace_source(document, store_original(self._services, encoded))
+        else:
+            write_document(kb_id, document.id, document.filename, encoded)
+            self._repo.update_document(
+                doc_id,
+                byte_size=len(encoded),
+                status="pending",
+                error_message="",
+                chunk_count=0,
+            )
         refreshed = self._repo.get_document(doc_id)
         if refreshed is None:
             raise LookupError("knowledge document not found")
@@ -380,14 +406,20 @@ class KnowledgeService:
         if resolved_type not in _ALLOWED_CONTENT_TYPES:
             raise ValueError(f"unsupported knowledge document content type: {content_type}")
         # The per-base limit lives on the KB row (schema v10). 0 = unlimited.
+        shared = shared_resources.enabled(self._services)
+        manifest = store_original(self._services, content) if shared else None
         document = self._repo.create_document(
             kb_id=kb_id,
             filename=name,
             path=rel,
             content_type=resolved_type,
             byte_size=len(content),
+            content_hash=manifest["sha256"] if manifest else "",
+            manifest=manifest,
             max_documents=base.max_documents,
         )
+        if manifest is not None:
+            return cast(KnowledgeDocumentRow, document)
         try:
             write_document(kb_id, document.id, name, content)
         except Exception:
@@ -403,11 +435,21 @@ class KnowledgeService:
         if document is None or document.kb_id != kb_id:
             raise LookupError("knowledge document not found")
         removed = self._repo.delete_document(doc_id)
+        if shared_resources.enabled(self._services):
+            return
         for row in removed:
             if row.is_dir:
                 continue
             KnowledgeIndex(kb_id).delete_doc(row.id)
             delete_document_file(kb_id, row.id, row.filename)
+
+    def reindex_shared_base(self, kb_id: str, *, actor_user_id: int, is_admin: bool) -> int | None:
+        self.get_writable_base(kb_id, actor_user_id=actor_user_id, is_admin=is_admin)
+        if not shared_resources.enabled(self._services):
+            return None
+        profile = index_profile(self._services)
+        model = (self._services.settings_repo.get("knowledge_embedding_model") or "").strip()
+        return int(self._repo.reset_shared_base(kb_id, model=model, profile=profile))
 
     def reindex_document(
         self, kb_id: str, doc_id: str, *, actor_user_id: int, is_admin: bool = False
@@ -421,6 +463,8 @@ class KnowledgeService:
             raise LookupError("knowledge document not found")
         if document.is_dir:
             raise ValueError("folders cannot be reindexed")
+        if shared_resources.enabled(self._services) and not self.document_has_original(document):
+            raise FileNotFoundError("knowledge document original needs migration")
         self._repo.update_document(doc_id, status="pending", error_message="", chunk_count=0)
         refreshed = self._repo.get_document(doc_id)
         if refreshed is None:
@@ -457,7 +501,8 @@ class KnowledgeService:
     def delete_base(self, kb_id: str, *, actor_user_id: int, is_admin: bool = False) -> None:
         self.require_owner(kb_id, actor_user_id=actor_user_id, is_admin=is_admin)
         self._repo.delete_base(kb_id)
-        delete_knowledge_base_files(kb_id)
+        if not shared_resources.enabled(self._services):
+            delete_knowledge_base_files(kb_id)
 
     def _require_base(self, kb_id: str) -> KnowledgeBaseRow:
         base = self._repo.get_base(kb_id)

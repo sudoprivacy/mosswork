@@ -14,7 +14,7 @@ while (($#)); do
   esac
   shift 2
 done
-[[ $tag =~ ^v[0-9A-Za-z._-]+$ ]] || usage
+[[ $tag =~ ^v[0-9A-Za-z._-]+([+]worker[.][0-9a-f]{7,64})?$ ]] || usage
 name=moss-server-$tag-linux-amd64.tar.gz
 origin=${MOSSWORK_RELEASE_BASE:-https://github.com/sudoprivacy/mosswork/releases/download/$tag}
 mkdir -p -- "$output"

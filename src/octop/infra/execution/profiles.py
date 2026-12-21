@@ -6,6 +6,35 @@ import json
 import os
 import re
 from dataclasses import dataclass
+from decimal import Decimal
+
+DEFAULT_NANO_CPUS = 1_000_000_000
+DEFAULT_PIDS_LIMIT = 128
+
+
+def sandbox_limits(cpus: object = 1, pids: object = DEFAULT_PIDS_LIMIT) -> tuple[int, int]:
+    """Convert a signed JSON CPU quota to Docker's integer NanoCPUs."""
+    if type(cpus) not in (int, float):
+        raise ValueError("sandbox_cpus must be a positive number")
+    quota = Decimal(str(cpus)) * DEFAULT_NANO_CPUS
+    if (
+        not quota.is_finite()
+        or not 10_000_000 <= quota < 2**63
+        or quota != quota.to_integral_value()
+    ):
+        raise ValueError("sandbox_cpus must be at least 0.01 and representable in NanoCPUs")
+    if not isinstance(pids, int) or isinstance(pids, bool) or not 1 <= pids < 2**63:
+        raise ValueError("sandbox_pids_limit must be a positive integer")
+    return int(quota), pids
+
+
+def node_sandbox_limits() -> tuple[int, int]:
+    """Use the same effective limits at registration and sandbox acquisition."""
+    nano_cpus = int(os.environ.get("MOSSWORK_NODE_SANDBOX_NANO_CPUS", str(DEFAULT_NANO_CPUS)))
+    pids = int(os.environ.get("MOSSWORK_NODE_SANDBOX_PIDS_LIMIT", str(DEFAULT_PIDS_LIMIT)))
+    if not 10_000_000 <= nano_cpus < 2**63 or not 1 <= pids < 2**63:
+        raise ValueError("invalid node sandbox limits")
+    return nano_cpus, pids
 
 
 @dataclass(frozen=True)
@@ -22,6 +51,8 @@ class WorkerResource:
     sandbox_slots: int
     tasks_per_sandbox: int
     sandbox_memory: int
+    sandbox_nano_cpus: int = DEFAULT_NANO_CPUS
+    sandbox_pids_limit: int = DEFAULT_PIDS_LIMIT
 
     @property
     def running_slots(self) -> int:
@@ -81,11 +112,18 @@ def worker_resources(raw: str) -> dict[str, WorkerResource]:
             raise ValueError(f"invalid sandbox memory for worker {node!r}")
         if sandbox_slots * tasks_per_sandbox > 65536:
             raise ValueError(f"worker {node!r} capacity is too large")
+        nano_cpus, pids = sandbox_limits(
+            item.get("sandbox_cpus", 1), item.get("sandbox_pids_limit", DEFAULT_PIDS_LIMIT)
+        )
         result[node] = WorkerResource(
             sandbox_slots=sandbox_slots,
             tasks_per_sandbox=tasks_per_sandbox,
             sandbox_memory=sandbox_memory,
+            sandbox_nano_cpus=nano_cpus,
+            sandbox_pids_limit=pids,
         )
+    if sum(item.running_slots for item in result.values()) > 65536:
+        raise ValueError("aggregate worker capacity is too large")
     if sum(item.sandbox_total_memory for item in result.values()) > 1024**5:
         raise ValueError("worker sandbox memory budget is too large")
     return result

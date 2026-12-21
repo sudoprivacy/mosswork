@@ -67,7 +67,10 @@ def test_pg_migrate_and_user_roundtrip(monkeypatch: pytest.MonkeyPatch, history:
             migrate.run_migrations(pool)
         repo = UserRepo(pool)
         username = f"pg_tester_{uuid.uuid4().hex[:8]}"
-        uid = repo.create(username=username, password_hash="x", role="user")
+        # v045 predates the site default introduced by v049.
+        uid = repo.create(
+            username=username, password_hash="x", role="user", expert_access_mode="legacy"
+        )
         row = repo.get(uid)
         assert row is not None
         assert row.username == username
@@ -108,7 +111,7 @@ def test_pg_migrate_and_user_roundtrip(monkeypatch: pytest.MonkeyPatch, history:
         migrate.run_migrations(pool)
         assert agents.managed_agent_ids() == {"existing", "new"}
         with pool.connect() as conn:
-            assert conn.execute("SELECT version FROM _schema_version").fetchone()[0] == 49
+            assert conn.execute("SELECT version FROM _schema_version").fetchone()[0] == 51
             template = conn.execute(
                 "SELECT deleted_at, revision FROM credential_templates WHERE template_id = 'kept'"
             ).fetchone()

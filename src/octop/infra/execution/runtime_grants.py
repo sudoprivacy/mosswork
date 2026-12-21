@@ -146,6 +146,9 @@ async def verify_runtime_grant(
                 algorithms=["EdDSA"],
                 issuer=_ISSUER,
                 audience=_AUDIENCE,
+                # Control and Worker may straddle a second boundary. Expiry
+                # is checked without leeway again after the placement lookup.
+                leeway=1,
                 options={"require": ["iat", "exp", "iss", "aud", "path", "method", *_BINDINGS]},
             )
         except (jwt.InvalidTokenError, TypeError, ValueError) as exc:

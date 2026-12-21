@@ -49,6 +49,148 @@ def cluster(request, tmp_path):
         database.close()
 
 
+def queue_chat(repo, user, agent, thread):
+    ThreadRepo(repo.db).insert(
+        thread_id=thread, agent_id=agent, user_id=user, channel_type="dashboard", session_key=thread
+    )
+    return repo.submit(
+        user=user, agent=agent, thread=thread, operation="chat", key=thread, request={}
+    )
+
+
+def test_only_exact_stop_releases_execution_and_preserves_reconciliation(cluster):
+    database, repo, user = cluster
+    repo.configure(running=1, models=1, queued=8, user_queued=8)
+    AgentRepo(database).create(
+        agent_id="a", name="A", user_id=user, creation_executor=("b", "first")
+    )
+    queue_chat(repo, user, "a", "prior")
+    run = repo.claim("b", "first")
+    repo.reserve_model(
+        run["run_id"],
+        "b",
+        "first",
+        run["token"],
+        key="known",
+        provider="test",
+        tokens=20,
+        quota_remaining=100,
+    )
+    for thread in ("next", "another"):
+        queue_chat(repo, user, "a", thread)
+    with database.transaction() as conn:
+        conn.execute("UPDATE execution_nodes SET lease_until=0 WHERE node_id='b'")
+    repo.expire_nodes()
+    # Neither b/original nor c/first proves that b/first stopped.
+    repo.record_stop("c", "first", {"container_id": "c", "running": False, "finished_at": "now"})
+    held = repo.node_overview()[0]
+    assert held["unknown_held_count"] == held["running_count"] == held["cluster_running_count"] == 1
+    assert held["unknown_released_count"] == held["executing_count"] == 0
+    assert held["saturated_agent_count"] == 1
+    assert held["queued_count"] == 2
+
+    repo.record_stop("b", "first", {"container_id": "b", "running": False, "finished_at": "now"})
+    repo.register("b", "new", "worker", container_id="new")
+    released = repo.node_overview()[0]
+    assert released["unknown_released_count"] == released["cluster_running_limit"] == 1
+    assert released["cluster_running_count"] == released["unknown_held_count"] == 0
+    assert released["running_count"] == released["saturated_agent_count"] == 0
+    assert repo.route_creation(user) == "http://b"
+    assert repo.active("prior")["state"] == "unknown"
+    prior = {"user": user, "agent": "a", "thread": "prior", "operation": "chat", "request": {}}
+    assert repo.submit(**prior, key="prior")["run_id"] == run["run_id"]
+    with pytest.raises(ExecutionConflict, match="thread_already_running"):
+        repo.submit(**prior, key="duplicate")
+    assert repo.reconciliation(run["run_id"])["models"][0]["reserved"] == 20
+    new = repo.claim("b", "new")
+    assert new["thread_id"] in {"next", "another"}
+    assert repo.claim("b", "new") is None
+    with pytest.raises(ExecutionConflict, match="model_capacity_exceeded"):
+        repo.reserve_model(
+            new["run_id"],
+            "b",
+            "new",
+            new["token"],
+            key="new",
+            provider="test",
+            tokens=1,
+            quota_remaining=100,
+        )
+
+
+@pytest.mark.parametrize("slots", [2, 16])
+def test_full_sandboxes_request_local_reclaim_before_reservation(cluster, slots):
+    database, repo, user = cluster
+    memory = 256 * 1024**2
+    for node in ("b", "c"):
+        repo.record_stop(
+            node, "first", {"container_id": node, "running": False, "finished_at": "now"}
+        )
+    repo.configure_sandbox_budget(total=slots * memory * 2, sandbox=memory)
+    repo.configure(running=slots * 4, queued=100, user_queued=100)
+    for node in ("b", "c"):
+        repo.register(
+            node,
+            "next",
+            "worker",
+            container_id=node,
+            capacity=slots * 2,
+            sandbox_slots=slots,
+            tasks_per_sandbox=2,
+        )
+    agents = AgentRepo(database)
+    for i in range(slots + 1):
+        agents.create(agent_id=f"a{i}", name=f"A{i}", user_id=user, creation_executor=("b", "next"))
+    # No containers exist yet. Concurrent cold starts still need one box per expert.
+    cold = []
+    for i in range(slots):
+        queue_chat(repo, user, f"a{i}", f"cold-{i}")
+        cold.append(repo.claim("b", "next"))
+    waiting = queue_chat(repo, user, f"a{slots}", "waiting")
+    assert repo.claim("b", "next") is None
+    assert repo.route_creation(user) == "http://c"
+    assert not repo.sandbox_pressure("b")
+    tokens = [repo.reserve_sandbox("b", "next", f"a{i}", f"box{i}", memory) for i in range(slots)]
+    assert all(tokens)
+    for run in cold:
+        repo.transition(run["run_id"], "b", "next", run["token"], "completed")
+    repo.release_sandbox("b", "next", "box0", tokens[0])
+    tokens[0] = repo.reserve_sandbox("b", "next", "a0", "box0", memory)
+    assert not repo.sandbox_pressure()
+    assert repo.route_creation(user) == "http://c"
+    with pytest.raises(ExecutionConflict, match="execution_capacity_exceeded"):
+        agents.create(
+            agent_id="rejected", name="Rejected", user_id=user, creation_executor=("b", "next")
+        )
+    assert agents.get("rejected") is None
+    assert repo.sandbox_pressure("b") and not repo.sandbox_pressure("c")
+    repo.release_sandbox("b", "next", "box0", tokens[0])
+    assert not repo.sandbox_pressure("b")
+    tokens[0] = repo.reserve_sandbox("b", "next", "a0", "box0", memory)
+    assert repo.claim("b", "next") is None
+    assert repo.sandbox_pressure("b") and not repo.sandbox_pressure("c")
+    for i in range(slots):
+        for j in range(2):
+            queue_chat(repo, user, f"a{i}", f"chat-{i}-{j}")
+    running = [repo.claim("b", "next") for _ in range(slots * 2)]
+    assert all(running)
+    assert repo.claim("b", "next") is None
+    full = repo.node_overview()[0]
+    assert full["running_count"] == full["running_slots"] == slots * 2
+    assert full["cluster_running_limit"] == slots * 4
+    assert full["sandbox_count"] == slots
+    assert isinstance(full["sandbox_memory_used_bytes"], int)
+    assert full["sandbox_memory_used_bytes"] == slots * memory
+    assert full["cluster_memory_limit_bytes"] == slots * 2 * memory
+    for run in running:
+        if run["agent_id"] == "a0":
+            repo.transition(run["run_id"], "b", "next", run["token"], "completed")
+    assert repo.claim("b", "next") is None
+    repo.release_sandbox("b", "next", "box0", tokens[0])
+    assert not repo.sandbox_pressure("b")
+    assert repo.claim("b", "next")["run_id"] == waiting["run_id"]
+
+
 def test_staged_legacy_uses_only_original_shard_and_existing_volume(cluster):
     database, repo, user = cluster
     with pytest.raises(ExecutionConflict, match="workspace_migration_required"):

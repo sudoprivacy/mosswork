@@ -31,6 +31,7 @@ from octop.infra.utils.error_context import (
 from octop.infra.utils.execution_context import execution_run_id
 
 logger = logging.getLogger(__name__)
+_HEARTBEAT_INTERVAL = 5.0
 Handler = Callable[[dict[str, Any], dict[str, Any] | None], AsyncGenerator[dict[str, Any], None]]
 
 
@@ -87,6 +88,8 @@ class ActiveExecution:
         return (self.run["run_id"], self.run["node_id"], self.run["incarnation"], self.run["token"])
 
     async def check(self) -> None:
+        if self.service.lease_lost:
+            raise ExecutionConflict("executor_fenced")
         if self.service.node_channel is not None:
             await self.service.node_channel.request(
                 "check", run_id=self.run["run_id"], token=self.run["token"]
@@ -158,7 +161,9 @@ class ExecutionService:
         self._active: dict[str, asyncio.Task[None]] = {}
         self._paused: set[str] = set()
         self._accepting = False
+        self.lease_lost = False
         self.node_channel: NodeChannel | None = None
+        self._sandbox_sample: dict[str, int] = {}
 
     async def start(self) -> None:
         await self.start_lease()
@@ -170,8 +175,9 @@ class ExecutionService:
     async def start_lease(self) -> None:
         if self._loops:
             return
-        from octop.infra.execution.profiles import memory_bytes
+        from octop.infra.execution.profiles import memory_bytes, node_sandbox_limits
 
+        nano_cpus, pids = node_sandbox_limits()
         configured_capacity = os.environ.get("MOSSWORK_NODE_CAPACITY", "").strip()
         sandbox_slots = int(
             os.environ.get("MOSSWORK_NODE_SANDBOX_SLOTS", configured_capacity or self.capacity)
@@ -192,6 +198,8 @@ class ExecutionService:
                 sandbox_slots=sandbox_slots,
                 tasks_per_sandbox=tasks_per_sandbox,
                 sandbox_memory_bytes=sandbox_memory,
+                sandbox_nano_cpus=nano_cpus,
+                sandbox_pids_limit=pids,
             )
         else:
             await self.io.run(
@@ -204,28 +212,58 @@ class ExecutionService:
                 sandbox_slots=sandbox_slots,
                 tasks_per_sandbox=tasks_per_sandbox,
                 sandbox_memory_bytes=sandbox_memory,
+                sandbox_nano_cpus=nano_cpus,
+                sandbox_pids_limit=pids,
             )
         self._accepting = True
         self.notifications.start()
         self._loops.append(asyncio.create_task(self._heartbeat(), name="execution-heartbeat"))
+        if self.node_channel is not None and self.role == "worker" and self.container_id:
+            self._loops.append(asyncio.create_task(self._sample_usage(), name="sandbox-usage"))
+
+    async def _sample_usage(self) -> None:
+        from octop.infra.execution.sandbox_usage import sample_sandboxes
+
+        while self._accepting:
+            try:
+                self._sandbox_sample = await asyncio.to_thread(
+                    sample_sandboxes, self.node, self.incarnation
+                )
+            except Exception:
+                # Missing statistics must never delay renewal or imply zero usage.
+                logger.debug("Docker sandbox statistics unavailable", exc_info=True)
+            await asyncio.sleep(15)
 
     async def _heartbeat(self) -> None:
+        clock = asyncio.get_running_loop().time
         while True:
-            await asyncio.sleep(5)
+            due = clock() + _HEARTBEAT_INTERVAL
+            await asyncio.sleep(_HEARTBEAT_INTERVAL)
+            started = clock()
             try:
                 if self.node_channel is not None:
-                    await self.node_channel.request("heartbeat")
+                    await self.node_channel.request("heartbeat", payload=self._sandbox_sample)
                 else:
                     await self.io.run(self.repo.heartbeat, self.node, self.incarnation)
                     await self.io.run(self.repo.expire_nodes)
             except Exception:
                 self._accepting = False
+                self.lease_lost = True
                 # Cancel local coroutine work too. Stopping children still requires
                 # supervisor evidence; task/ownership records remain occupied.
                 for task in list(self._active.values()):
                     task.cancel()
                 logger.exception("execution heartbeat failed; executor fenced")
                 return
+            finally:
+                delay, elapsed = started - due, clock() - started
+                if delay >= 1 or elapsed >= 1:
+                    logger.warning(
+                        "Slow execution heartbeat node=%s loop_delay=%.3fs renewal=%.3fs",
+                        self.node,
+                        delay,
+                        elapsed,
+                    )
 
     async def _work(self) -> None:
         while self._accepting:
@@ -240,6 +278,10 @@ class ExecutionService:
                         if self.node_channel is not None
                         else await self.io.run(self.repo.claim, self.node, self.incarnation)
                     )
+                    # A lease can be lost while the claim is in flight. Leave
+                    # the uncertain claim for reconciliation, never execute it.
+                    if not self._accepting:
+                        return
                     if run is None:
                         break
                     task = asyncio.create_task(

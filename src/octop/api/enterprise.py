@@ -190,6 +190,27 @@ def build_web_app(
             return await server.management_io.run(
                 server.services.execution_repo.route_creation, user.id
             ), None
+        refresh = re.fullmatch(r"/api/experts/published/([^/]+)/refresh/?", path)
+        if control and method == "POST" and refresh and user:
+            from octop.infra.agents.experts.publish import assert_can_mutate_published
+            from octop.infra.agents.experts.published_creation import require_published_expert
+
+            def refresh_origin(expert_id: str) -> str:
+                row = require_published_expert(server.services, expert_id)
+                assert_can_mutate_published(row, user)
+                source = (
+                    server.services.agent_repo.get(row.source_agent_id)
+                    if row.source_agent_id
+                    else None
+                )
+                if not source:
+                    raise MossworkError.localized(ErrorCode.AGENT_NOT_FOUND)
+                target = server.services.execution_repo.route_agent(source.user_id, source.agent_id)
+                if not target:
+                    raise ExecutionConflict("workspace_placement_unavailable")
+                return str(target)
+
+            return await server.management_io.run(refresh_origin, refresh.group(1)), None
         if control and method == "POST" and path.rstrip("/").endswith("/private-instance") and user:
             source = runtime_agent(path, query)
             if source:
