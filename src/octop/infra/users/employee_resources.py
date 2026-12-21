@@ -27,6 +27,7 @@ from octop.infra.errors import ErrorCode, MossworkError
 from octop.infra.skills.documents import distribution_source_path, document_fields
 from octop.infra.skills.presentation import skill_display_fields
 from octop.infra.skills.skill_package_store import SkillPackageStore
+from octop.infra.users.capabilities import CAPABILITIES, capability_records
 from octop.infra.users.expert_access import ExpertAccess, denied
 from octop.infra.users.managed_resources import (
     DEFINITION_FIELDS,
@@ -40,6 +41,7 @@ from octop.infra.utils.frontmatter import parse_frontmatter
 from octop.infra.utils.immutable_files import cleanup_temporary, read_object
 
 MANAGEMENT_SKILLS = frozenset({"skill-manager", "install-skill", "skill-creator"})
+PLATFORM_SKILLS = frozenset(CAPABILITIES)
 logger = logging.getLogger(__name__)
 
 
@@ -154,7 +156,12 @@ class EmployeeResources:
         scope = membership["department_id"] or UNASSIGNED
         try:
             await self._read(
-                self.repo.reconcile, user_id, scope, membership["revision"], membership["enabled"]
+                self.repo.reconcile,
+                user_id,
+                scope,
+                membership["revision"],
+                membership["enabled"],
+                PLATFORM_SKILLS,
             )
         except AssignmentConflict as exc:
             raise denied(str(exc), 409) from exc
@@ -416,8 +423,6 @@ class EmployeeResources:
 
     async def granted_capabilities(self, user_id: int) -> set[str]:
         """Capabilities require a grant; inheriting an expert never grants them."""
-        from octop.infra.users.capabilities import CAPABILITIES
-
         user = await self._read(self.services.user_repo.get, user_id)
         if user is None or user.disabled:
             return set()
@@ -426,6 +431,48 @@ class EmployeeResources:
         defaults = await self._read(self.repo.defaults)
         assigned = await self._read(self.repo.skills, user_id)
         return set(CAPABILITIES).intersection(defaults + assigned)
+
+    async def capability_access(self, user_id: int) -> dict[str, Any]:
+        user = await self._read(self.services.user_repo.get, user_id)
+        if user is None or user.role == "admin":
+            raise denied("expert_assignment_employee_required", 404)
+        state = await self._read(self.state, user_id)
+        defaults = set(await self._read(self.repo.defaults))
+        return {
+            "skill_ids": sorted(PLATFORM_SKILLS.intersection(state["skill_ids"])),
+            "revision": state["revision"],
+            "items": [
+                {"id": record["id"], "inherited": record["id"] in defaults}
+                for record in capability_records()
+            ],
+        }
+
+    async def validate_capability_access(
+        self, user_id: int, skill_ids: list[str], expected_revision: int
+    ) -> None:
+        if len(set(skill_ids)) != len(skill_ids) or not PLATFORM_SKILLS.issuperset(skill_ids):
+            raise denied("invalid_expert_assignment", 422)
+        if (await self.capability_access(user_id))["revision"] != expected_revision:
+            raise denied("policy_revision_conflict", 409)
+
+    async def set_capability_access(
+        self, actor_id: int, user_id: int, skill_ids: list[str], expected_revision: int
+    ) -> None:
+        actor = await self._read(self.access.require_admin, actor_id)
+        await self.validate_capability_access(user_id, skill_ids, expected_revision)
+        try:
+            changed = await self._read(
+                self.repo.save_direct_skills,
+                user_id,
+                skill_ids,
+                PLATFORM_SKILLS,
+                expected_revision,
+                actor.username,
+            )
+        except AssignmentConflict as exc:
+            raise denied(str(exc), 409) from exc
+        if changed:
+            await self.cancel_streams([user_id])
 
     async def assert_skill_read(self, user_id: int, agent_id: str, slug: str) -> None:
         if await self._read(self.access.repo.instance, agent_id) is not None:
@@ -611,7 +658,9 @@ class EmployeeResources:
         owner = await self._read(self.services.user_repo.get, source_id) if source_id else None
         result: dict[str, Any] = {
             "experts": [],
-            "skills": [],
+            # Platform capabilities are independent of the administrator that
+            # supplies expert and skill-package resources.
+            "skills": capability_records(),
             "defaults": await self._read(self.repo.defaults),
         }
         if not owner or owner.disabled or owner.role != "admin":
@@ -727,8 +776,6 @@ class EmployeeResources:
                         "_path": None,
                     },
                 )
-        from octop.infra.users.capabilities import capability_records
-
         records.update({record["id"]: record for record in capability_records()})
         result["skills"] = list(records.values())
         return result
@@ -780,6 +827,7 @@ class EmployeeResources:
                 body["expected_revision"],
                 body["expected_source_revision"],
                 actor.username,
+                PLATFORM_SKILLS,
             )
         except AssignmentConflict as exc:
             raise denied(str(exc), 409) from exc
@@ -820,7 +868,11 @@ class EmployeeResources:
             raise denied("batch_same_department_required", 422)
         try:
             await self._read(
-                self.repo.save_users, employees, body["expected_source_revision"], actor.username
+                self.repo.save_users,
+                employees,
+                body["expected_source_revision"],
+                actor.username,
+                PLATFORM_SKILLS,
             )
         except AssignmentConflict as exc:
             raise denied(str(exc), 409) from exc

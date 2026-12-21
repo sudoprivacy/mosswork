@@ -75,11 +75,16 @@ import {
   userRoleLabel,
   type UserRole,
 } from "../../../api/modules/userRoles";
-import { usersApi, type UserRow } from "../../../api/modules/users";
+import {
+  usersApi,
+  type EmployeeCapabilitySelection,
+  type EmployeeModelSelection,
+  type UserRow,
+} from "../../../api/modules/users";
 import { useUserDirectory } from "./useUserDirectory";
 import EmployeeKnowledgePicker from "./EmployeeKnowledgePicker";
 import EmployeeModelPicker from "./EmployeeModelPicker";
-import type { EmployeeModelSelection } from "../../../api/modules/users";
+import EmployeeCapabilityPicker from "./EmployeeCapabilityPicker";
 import { preferencesApi } from "../../../api/modules/preferences";
 import type { SidebarNavLayout } from "../../../layouts/sidebarNavLayout";
 import { isExternalEventUser } from "../../../utils/permissions";
@@ -1245,6 +1250,8 @@ export default function UsersListPanel() {
   const [knowledgeIds, setKnowledgeIds] = useState<string[] | null>(null);
   const [modelSelection, setModelSelection] =
     useState<EmployeeModelSelection | null>(null);
+  const [capabilitySelection, setCapabilitySelection] =
+    useState<EmployeeCapabilitySelection | null>(null);
   const [editSubmitting, setEditSubmitting] = useState(false);
   const [editForm] = Form.useForm<EditValues>();
   const [resetTarget, setResetTarget] = useState<UserRow | null>(null);
@@ -1713,6 +1720,7 @@ export default function UsersListPanel() {
   const openEdit = (row: UserRow) => {
     setKnowledgeIds(null);
     setModelSelection(null);
+    setCapabilitySelection(null);
     setEditTarget(row);
     const matched =
       userRoles.find((role) => role.user_role_id === row.role) ??
@@ -1785,6 +1793,10 @@ export default function UsersListPanel() {
             values.role === "admin" ? undefined : knowledgeIds ?? undefined,
           model_access:
             values.role === "admin" ? undefined : modelSelection ?? undefined,
+          capability_access:
+            values.role === "admin"
+              ? undefined
+              : capabilitySelection ?? undefined,
           ...policyPayload(values, { workspaceRootAllowed }),
         }),
       });
@@ -2778,6 +2790,15 @@ export default function UsersListPanel() {
                 userId={editTarget.id}
                 disabled={editSubmitting}
                 onChange={setModelSelection}
+              />
+              <div className={styles.createSectionTitle}>
+                {t("employeeResources.companyCapabilities")}
+              </div>
+              <EmployeeCapabilityPicker
+                key={`capabilities-${editTarget.id}`}
+                userId={editTarget.id}
+                disabled={editSubmitting}
+                onChange={setCapabilitySelection}
               />
             </div>
           )}

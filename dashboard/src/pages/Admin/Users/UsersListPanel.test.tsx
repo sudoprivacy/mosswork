@@ -63,6 +63,11 @@ beforeEach(() => {
       },
     ],
   });
+  vi.spyOn(usersApi, "capabilities").mockResolvedValue({
+    skill_ids: [],
+    revision: 4,
+    items: [{ id: "capability:web_search", inherited: false }],
+  });
   vi.spyOn(usersApi, "page").mockResolvedValue({
     items: [
       {
@@ -90,6 +95,43 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
+});
+
+it("saves a company skill grant from the ordinary user editor", async () => {
+  vi.spyOn(usersApi, "knowledgeBases").mockResolvedValue({
+    knowledge_base_ids: [],
+    items: [],
+  });
+  vi.mocked(request).mockClear();
+  render(
+    <App>
+      <UsersListPanel />
+    </App>,
+  );
+  const alice = await screen.findByText("Alice");
+  fireEvent.click(
+    within(alice.closest("tr")!).getByRole("button", { name: "common.edit" }),
+  );
+  fireEvent.click(
+    await screen.findByRole("checkbox", {
+      name: "employeeResources.capabilityNames.web_search",
+    }),
+  );
+  fireEvent.click(
+    screen.getByRole("button", { name: "common.save", exact: true }),
+  );
+  await waitFor(() => {
+    const patch = vi
+      .mocked(request)
+      .mock.calls.find(
+        ([url, options]) => url === "/users/2" && options?.method === "PATCH",
+      );
+    expect(patch).toBeDefined();
+    expect(JSON.parse(patch![1]!.body as string).capability_access).toEqual({
+      skill_ids: ["capability:web_search"],
+      expected_revision: 4,
+    });
+  });
 });
 
 it("saves knowledge grants with the employee's account settings", async () => {

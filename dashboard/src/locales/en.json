@@ -914,6 +914,9 @@
         },
         "kimi": {
           "desc": "Moonshot AI with built-in web search capability"
+        },
+        "parallel": {
+          "desc": "Real-time web search with an anonymous free tier"
         }
       },
       "test": "Test Connection",
@@ -922,6 +925,8 @@
       "saveSuccess": "{{name}} configuration saved",
       "saveFailed": "Failed to save configuration",
       "required": "{{key}} is required",
+      "optionalKey": "{{key}} (optional)",
+      "noKey": "No API key",
       "configuredCount": "{{count}} of {{total}} search providers configured",
       "getApiKey": "Get API Key",
       "docs": "Documentation",
@@ -2060,6 +2065,7 @@
     "brave_search": "Brave web search",
     "google_search": "Google web search",
     "kimi_search": "Kimi web search",
+    "parallel_search_web_search": "Parallel web search",
     "searchfree_search": "AI web search",
     "cronjob_list": "List cron jobs",
     "cronjob_get": "Get cron job",
@@ -4045,10 +4051,10 @@
       "configure": "Configure",
       "configureTitle": "Configure {{name}}",
       "probe": "Probe",
-      "sourceBuiltinTitle": "Current search source: built-in search",
-      "sourceBuiltinDesc": "When no third-party search provider is configured, mosswork still provides its built-in search service. It requires no API key, but its stability and availability are not guaranteed. It switches automatically once a third-party provider is configured.",
+      "sourceBuiltinTitle": "Current search source: Parallel Search (no API key)",
+      "sourceBuiltinDesc": "When no provider has credentials, mosswork uses Parallel Search's rate-limited anonymous access.",
       "sourceConfiguredTitle": "Current search source: {{name}}",
-      "sourceConfiguredDesc": "A third-party search provider is configured, so the built-in search is no longer loaded by default, avoiding multiple search tools being exposed to the model at once."
+      "sourceConfiguredDesc": "Automatic search uses the providers with credentials configured."
     },
     "update": {
       "title": "Version & Updates",
@@ -7477,6 +7483,14 @@
     "allCategories": "All",
     "otherCategory": "Other",
     "companyCapabilities": "Company capabilities",
+    "capabilitiesLoadFailed": "Could not load company skill grants.",
+    "capabilityNames": {
+      "generate_image": "Image generation",
+      "generate_video": "Video generation",
+      "speech_to_text": "Speech recognition",
+      "text_to_speech": "Text to speech",
+      "web_search": "Web search"
+    },
     "companyService": "Company service",
     "builtin": "Built in",
     "noSkills": "No extra skills available",

@@ -60,6 +60,7 @@ export const BUILTIN_TOOL_ICONS: Record<string, LucideIcon> = {
   brave_search: Globe,
   google_search: Globe,
   kimi_search: Globe,
+  parallel_search_web_search: Globe,
   searchfree_search: Globe,
   generate_image: Image,
   generate_video: Video,

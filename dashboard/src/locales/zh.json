@@ -914,6 +914,9 @@
         },
         "kimi": {
           "desc": "Moonshot（Kimi）AI 内置联网搜索能力"
+        },
+        "parallel": {
+          "desc": "\u652f\u6301\u533f\u540d\u514d\u8d39\u989d\u5ea6\u7684\u5b9e\u65f6\u7f51\u7edc\u641c\u7d22"
         }
       },
       "test": "测试连接",
@@ -922,6 +925,8 @@
       "saveSuccess": "{{name}} 配置已保存",
       "saveFailed": "保存配置失败",
       "required": "{{key}} 为必填项",
+      "optionalKey": "{{key}}（选填）",
+      "noKey": "无需 API Key",
       "configuredCount": "已配置 {{count}} 个搜索提供商（共 {{total}} 个）",
       "getApiKey": "获取 API Key",
       "docs": "文档",
@@ -2060,6 +2065,7 @@
     "brave_search": "Brave 联网搜索",
     "google_search": "Google 联网搜索",
     "kimi_search": "Kimi 联网搜索",
+    "parallel_search_web_search": "Parallel \u8054\u7f51\u641c\u7d22",
     "searchfree_search": "AI 联网搜索",
     "cronjob_list": "列出定时任务",
     "cronjob_get": "查看定时任务",
@@ -4045,10 +4051,10 @@
       "configure": "配置",
       "configureTitle": "配置 {{name}}",
       "probe": "探测",
-      "sourceBuiltinTitle": "当前搜索源：内置搜索",
-      "sourceBuiltinDesc": "未配置第三方搜索服务时，仍可使用产品内置搜索服务；该服务无需 API Key，但不保证稳定性和可用性。配置第三方服务后会自动切换。",
+      "sourceBuiltinTitle": "当前搜索源：Parallel Search（无需 API Key）",
+      "sourceBuiltinDesc": "所有搜索服务均未配置凭据时，mosswork 使用有调用频率限制的 Parallel 匿名搜索。",
       "sourceConfiguredTitle": "当前搜索源：{{name}}",
-      "sourceConfiguredDesc": "已配置第三方搜索服务，内置搜索默认不再加载，避免多个搜索工具同时暴露给模型。"
+      "sourceConfiguredDesc": "自动搜索使用已配置凭据的搜索服务。"
     },
     "update": {
       "title": "版本与更新",
@@ -7477,6 +7483,14 @@
     "allCategories": "全部",
     "otherCategory": "其他",
     "companyCapabilities": "公司能力",
+    "capabilitiesLoadFailed": "无法加载公司技能授权。",
+    "capabilityNames": {
+      "generate_image": "图片生成",
+      "generate_video": "视频生成",
+      "speech_to_text": "语音识别",
+      "text_to_speech": "语音合成",
+      "web_search": "联网搜索"
+    },
     "companyService": "公司服务",
     "builtin": "系统内置",
     "noSkills": "当前没有可额外分配的技能",

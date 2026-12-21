@@ -56,7 +56,23 @@ export interface EmployeeModelAccess {
   items: { ref: string; provider_name: string; model: string; name: string }[];
 }
 
+export interface EmployeeCapabilitySelection {
+  skill_ids: string[];
+  expected_revision: number;
+}
+
+export interface EmployeeCapabilityAccess {
+  skill_ids: string[];
+  revision: number;
+  items: { id: string; inherited: boolean }[];
+}
+
 export const usersApi = {
+  capabilities: (userId: number, signal: AbortSignal) =>
+    request<EmployeeCapabilityAccess>(`/users/${userId}/capabilities`, {
+      signal,
+      cache: "no-store",
+    }),
   models: (userId: number, signal: AbortSignal) =>
     request<EmployeeModelAccess>(`/users/${userId}/models`, {
       signal,

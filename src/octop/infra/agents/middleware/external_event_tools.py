@@ -31,6 +31,7 @@ _PAID_TOOLS = {
     "brave_search": "web_search",
     "kimi_search": "web_search",
     "google_search": "web_search",
+    "parallel_search_web_search": "web_search",
     "searchfree_search": "web_search",
     "generate_image": "image",
     "generate_video": "video",

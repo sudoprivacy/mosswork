@@ -36,11 +36,11 @@ class TestSearchResponse(BaseModel):
 @router.post(
     "/{provider_id}/test",
     response_model=TestSearchResponse,
-    summary="Test search provider API key",
+    summary="Test a search provider connection",
     description=(
         "Run a one-shot query against a web-search provider using the supplied "
         "env vars (TAVILY_API_KEY, BRAVE_API_KEY, GOOGLE_API_KEY + GOOGLE_CSE_ID, "
-        "or MOONSHOT_API_KEY). Credentials are not written to ~/.mosswork/env."
+        "MOONSHOT_API_KEY, or optional PARALLEL_API_KEY). Credentials are never persisted."
     ),
 )
 async def test_search_provider(

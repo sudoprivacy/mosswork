@@ -708,6 +708,7 @@
     "brave_search": "Brave web search",
     "google_search": "Google web search",
     "kimi_search": "Kimi web search",
+    "parallel_search_web_search": "Parallel web search",
     "searchfree_search": "AI web search",
     "cronjob_list": "List cron jobs",
     "cronjob_get": "Get cron job",

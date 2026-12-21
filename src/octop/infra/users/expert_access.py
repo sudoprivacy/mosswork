@@ -9,6 +9,7 @@ from typing import Any
 
 from octop.infra.db.repos.expert_assignments import AssignmentConflict, ExpertAssignmentRepo
 from octop.infra.errors import ErrorCode, MossworkError
+from octop.infra.users.capabilities import CAPABILITIES
 from octop.infra.utils.asyncio import offload
 
 _CREATING_INSTANCE: ContextVar[str | None] = ContextVar("assigned_expert_creation", default=None)
@@ -80,7 +81,7 @@ class ExpertAccess:
         actor = self.require_admin(actor_id)
         self.require_admin(source_id)
         try:
-            self.repo.set_source(source_id, revision, actor.username)
+            self.repo.set_source(source_id, revision, actor.username, CAPABILITIES)
         except AssignmentConflict as exc:
             raise denied(str(exc), 409) from exc
         return self.repo.source()

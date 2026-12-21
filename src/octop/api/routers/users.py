@@ -73,6 +73,25 @@ class EmployeeModelAccess(BaseModel):
     items: list[EmployeeModelItem]
 
 
+class EmployeeCapabilitiesBody(BaseModel):
+    skill_ids: list[str] = Field(
+        max_length=100,
+        description="Complete set of direct company skill grants for this user.",
+    )
+    expected_revision: int = Field(ge=0, description="Revision returned by the capability catalog.")
+
+
+class EmployeeCapabilityItem(BaseModel):
+    id: str
+    inherited: bool = Field(description="Granted through the system defaults.")
+
+
+class EmployeeCapabilityAccess(BaseModel):
+    skill_ids: list[str]
+    revision: int
+    items: list[EmployeeCapabilityItem]
+
+
 class UserPatchBody(BaseModel):
     role: str | None = Field(
         default=None,
@@ -95,6 +114,10 @@ class UserPatchBody(BaseModel):
     model_access: EmployeeModelsBody | None = Field(
         default=None,
         description="Administrator-only replacement of this employee's allowed models.",
+    )
+    capability_access: EmployeeCapabilitiesBody | None = Field(
+        default=None,
+        description="Administrator-only replacement of this employee's direct company skill grants.",
     )
 
 
@@ -658,6 +681,21 @@ async def set_employee_models(
     return EmployeeModelAccess.model_validate(state)
 
 
+@router.get(
+    "/{user_id}/capabilities",
+    response_model=EmployeeCapabilityAccess,
+    summary="Get direct and inherited company skill grants for a user",
+    description="Administrator only. Applies to non-administrator users in any department.",
+)
+async def get_employee_capabilities(
+    user_id: int,
+    _: User = Depends(require_admin()),
+    server: Any = Depends(get_server),
+) -> EmployeeCapabilityAccess:
+    state = await server.employee_resources.capability_access(user_id)
+    return EmployeeCapabilityAccess.model_validate(state)
+
+
 @router.get("/{user_id}")
 async def get_user(
     user_id: int,
@@ -702,6 +740,14 @@ async def patch_user(
             user_id,
             body.model_access.model_refs,
             body.model_access.expected_revision,
+        )
+    if body.capability_access is not None:
+        if not actor.is_admin or body.role == Role.ADMIN:
+            raise MossworkError(
+                ErrorCode.FORBIDDEN, "only administrators may assign company skills to employees"
+            )
+        await server.employee_resources.validate_capability_access(
+            user_id, body.capability_access.skill_ids, body.capability_access.expected_revision
         )
     knowledge_access = KnowledgeAccess(server.services)
     knowledge_ids = (
@@ -785,6 +831,13 @@ async def patch_user(
             body.model_access.model_refs,
             body.model_access.expected_revision,
             actor=actor.username,
+        )
+    if body.capability_access is not None:
+        await server.employee_resources.set_capability_access(
+            actor.id,
+            user_id,
+            body.capability_access.skill_ids,
+            body.capability_access.expected_revision,
         )
     updated = server.user_manager.get_row(user_id)
     assert updated is not None

@@ -8,6 +8,35 @@ import pytest
 from octop.infra.utils import search_probe
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("api_key", "is_error"), [("", False), ("test-key", True)])
+async def test_parallel_probe_accepts_optional_key_and_reports_mcp_errors(
+    monkeypatch, api_key, is_error
+):
+    from unittest.mock import AsyncMock
+
+    from mcp.types import CallToolResult, TextContent
+    from moss_harness.builtin.tools.web_search import parallel
+
+    content = "search rejected" if is_error else "result excerpt"
+    request = AsyncMock(
+        return_value=CallToolResult(
+            content=[TextContent(type="text", text=content)], isError=is_error
+        )
+    )
+    monkeypatch.setattr(parallel, "request_parallel_search", request)
+    monkeypatch.setenv("PARALLEL_API_KEY", "server-key")
+    env = {"PARALLEL_API_KEY": api_key} if api_key else {}
+
+    result = await search_probe.probe_search_provider("parallel", env)
+
+    request.assert_awaited_once()
+    assert request.await_args.kwargs["api_key"] == api_key
+    assert result["success"] is not is_error
+    if is_error:
+        assert result["error"] == content
+
+
 def _patch_client(monkeypatch: pytest.MonkeyPatch, handler: httpx.MockTransport) -> None:
     real = httpx.AsyncClient
 

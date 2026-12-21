@@ -17,12 +17,12 @@ ErrorType = Literal["auth_error", "timeout", "network_error", "invalid_config", 
 
 _TIMEOUT_S = 30.0
 _TEST_QUERY = "mosswork connectivity probe"
-_KNOWN: frozenset[str] = frozenset({"tavily", "brave", "google", "kimi"})
 _REQUIRED: dict[str, tuple[str, ...]] = {
     "tavily": ("TAVILY_API_KEY",),
     "brave": ("BRAVE_API_KEY",),
     "google": ("GOOGLE_API_KEY", "GOOGLE_CSE_ID"),
     "kimi": ("MOONSHOT_API_KEY",),
+    "parallel": (),
 }
 
 
@@ -57,7 +57,7 @@ async def probe_search_provider(
 
 
 async def _probe(provider_id: str, env_vars: Mapping[str, str]) -> dict[str, Any]:
-    if provider_id not in _KNOWN:
+    if provider_id not in _REQUIRED:
         return {
             "success": False,
             "error": f"Unknown search provider: {provider_id}",
@@ -72,6 +72,9 @@ async def _probe(provider_id: str, env_vars: Mapping[str, str]) -> dict[str, Any
             "error_type": "invalid_config",
         }
 
+    if provider_id == "parallel":
+        return await _parallel(env_vars.get("PARALLEL_API_KEY", "").strip())
+
     creds = {k: str(env_vars[k]).strip() for k in _REQUIRED[provider_id]}
     async with httpx.AsyncClient(timeout=_TIMEOUT_S) as client:
         if provider_id == "tavily":
@@ -81,6 +84,30 @@ async def _probe(provider_id: str, env_vars: Mapping[str, str]) -> dict[str, Any
         if provider_id == "google":
             return await _google(client, creds["GOOGLE_API_KEY"], creds["GOOGLE_CSE_ID"])
         return await _kimi(client, creds["MOONSHOT_API_KEY"])
+
+
+async def _parallel(api_key: str) -> dict[str, Any]:
+    from moss_harness.builtin.tools.web_search.parallel import (
+        parallel_result_text,
+        request_parallel_search,
+    )
+
+    result = await request_parallel_search(
+        "Find the official site for the Python programming language.",
+        ["Python programming language official site"],
+        api_key=api_key,
+        timeout=_TIMEOUT_S,
+    )
+    if result.isError:
+        return {
+            "success": False,
+            "error": parallel_result_text(result) or "Parallel search failed",
+            "error_type": "unknown",
+        }
+    return {
+        "success": True,
+        "message": "Parallel search test successful",
+    }
 
 
 async def _tavily(client: httpx.AsyncClient, api_key: str) -> dict[str, Any]:
