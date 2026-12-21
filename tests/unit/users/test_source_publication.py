@@ -176,6 +176,18 @@ async def test_http_save_publishes_background_writes_before_acknowledging(resour
     before = (await e.service.snapshot(uid, aid))["definition"]["files"].get("SOUL.md")
     app = FastAPI()
 
+    @app.patch("/api/agents/source/avatar")
+    @app.patch("/api/agents/from-expert/source")
+    async def avatar(version: int):
+        await e.agents["source"].workspace.aupload_many([("SOUL.md", b"avatar")])
+        if version == 0:
+            raise HTTPException(422, "save interrupted")
+        return {"saved": True}
+
+    from octop.api.app import _install_exception_handlers
+
+    _install_exception_handlers(app)
+
     @app.patch("/api/agents/source/workspace/file")
     async def save(background: BackgroundTasks):
         await e.agents["source"].workspace.aupload_many([("SOUL.md", b"draft")])
@@ -196,6 +208,15 @@ async def test_http_save_publishes_background_writes_before_acknowledging(resour
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://test"
     ) as client:
+        asset = "/api/agents/source/avatar" if failed else "/api/agents/from-expert/source"
+        head = publication.repo.head(e.admin)
+        assert (await client.patch(asset)).status_code == 422
+        assert publication.repo.head(e.admin) == head
+        assert (await client.patch(asset, params={"version": 0})).status_code == 422
+        dirty = publication.repo.head(e.admin)
+        assert dirty["failed"] and not dirty["editing"]
+        assert (await client.patch(asset)).status_code == 422
+        assert publication.repo.head(e.admin) == dirty
         result = await client.patch("/api/agents/source/workspace/file")
         assert result.status_code == (409 if failed else 200)
     after = (await e.service.snapshot(uid, aid))["definition"]["files"].get("SOUL.md")

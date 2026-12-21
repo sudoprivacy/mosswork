@@ -9,8 +9,11 @@ import logging
 import os
 import re
 import shutil
+import sqlite3
 import tarfile
 import tempfile
+from collections.abc import Iterator
+from contextlib import ExitStack, closing, contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -32,11 +35,13 @@ from octop.infra.backup.chats import (
 from octop.infra.backup.manifest import MANIFEST_VERSION, AgentBackupEntry, BackupManifest
 from octop.infra.backup.pg_dump import dump_postgres, memory_schemas, restore_postgres
 from octop.infra.backup.snapshot import (
+    capture_expert_grants,
     capture_jwt_secret_from_pool,
     capture_users_from_pool,
     infer_owner_user_id,
     prune_users_not_in,
     remap_ownership_to_user,
+    restore_expert_grants,
     restore_jwt_secret_into_pool,
     restore_sqlite_into_pool,
     snapshot_sqlite_file,
@@ -496,6 +501,52 @@ def _replace_tree_from_archive(extracted: Path, dest: Path, arc_name: str) -> in
     return count
 
 
+@contextmanager
+def _replace_database(
+    archive: Path, pool: DatabasePool, config: DatabaseConfig, manifest: BackupManifest, root: Path
+) -> Iterator[None]:
+    root.mkdir(parents=True, exist_ok=True)
+    directory = Path(tempfile.mkdtemp(prefix=".restore-recovery-", dir=root))
+    snapshot = directory / "before-restore"
+    retain_snapshot = False
+    try:
+        if isinstance(pool, SqlitePool):
+            with pool.connect() as conn, closing(sqlite3.connect(snapshot)) as dest:
+                conn.backup(dest)
+        elif pool.dialect == "postgresql":
+            dump_postgres(config.postgresql_conninfo(), snapshot)
+        else:
+            raise MossworkError(ErrorCode.INTERNAL_ERROR, "unsupported restore pool")
+        try:
+            if isinstance(pool, SqlitePool):
+                restore_sqlite_into_pool(archive, pool)
+            else:
+                restore_postgres(
+                    config.postgresql_conninfo(),
+                    archive,
+                    preserve_memory=not manifest.includes_chats,
+                    archive_version=manifest.schema_version,
+                )
+            yield
+        except BaseException:
+            try:
+                if isinstance(pool, SqlitePool):
+                    restore_sqlite_into_pool(snapshot, pool)
+                else:
+                    restore_postgres(config.postgresql_conninfo(), snapshot)
+            except Exception as exc:
+                retain_snapshot = True
+                raise MossworkError(
+                    ErrorCode.INTERNAL_ERROR,
+                    f"Database rollback failed; recovery snapshot: {snapshot}",
+                    details={"recovery_snapshot": str(snapshot)},
+                ) from exc
+            raise
+    finally:
+        if not retain_snapshot:
+            shutil.rmtree(directory)
+
+
 def restore_system_backup(
     source: Path | bytes,
     *,
@@ -526,7 +577,7 @@ def restore_system_backup(
     performing the restore) receives all imported ``user_id`` ownership. When
     omitted, the first preserved admin (else first preserved user) is used.
     """
-    with tempfile.TemporaryDirectory() as tmp:
+    with tempfile.TemporaryDirectory() as tmp, ExitStack() as recovery:
         extracted = Path(tmp).resolve() / "extracted"
         _extract_archive(source, extracted)
         manifest = _extract_manifest_from_dir(extracted)
@@ -620,6 +671,7 @@ def restore_system_backup(
 
         # Capture current login credentials before overwriting the DB (only when needed).
         saved_users: list[tuple[object, ...]] = []
+        saved_grants = capture_expert_grants(pool) if effective_preserve_users else []
         saved_jwt: bytes | None = None
         if effective_preserve_users and pool is not None:
             saved_users = capture_users_from_pool(pool)
@@ -640,18 +692,7 @@ def restore_system_backup(
                     )
 
         ownership_remap: dict[str, int] | None = None
-        if pool.dialect == "postgresql":
-            restore_postgres(
-                db_config.postgresql_conninfo(),
-                db_path,
-                preserve_memory=not manifest.includes_chats,
-                archive_version=manifest.schema_version,
-            )
-        else:
-            if isinstance(pool, SqlitePool):
-                restore_sqlite_into_pool(db_path, pool)
-            else:
-                raise MossworkError(ErrorCode.INTERNAL_ERROR, "sqlite restore requires SqlitePool")
+        recovery.enter_context(_replace_database(db_path, pool, db_config, manifest, paths.root))
 
         # Upgrade the restored database before any current-version repository or
         # preservation helper queries it. This keeps old backups usable after
@@ -670,17 +711,6 @@ def restore_system_backup(
                 details=details,
             ) from exc
 
-        if restore_config:
-            cfg_path = extracted / _CONFIG_DIR / "config.json"
-            if cfg_path.is_file():
-                paths.config.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(cfg_path, paths.config)
-            env_blob_path = extracted / _CONFIG_DIR / "env"
-            if env_blob_path.is_file():
-                env_path = env_file_path(paths.root)
-                env_path.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(env_blob_path, env_path)
-
         # Migration ownership remap must run after the target owner exists and
         # before pruning backup placeholder users (avoids ON DELETE CASCADE).
         if saved_users and pool is not None:
@@ -688,6 +718,7 @@ def restore_system_backup(
             if is_migration and effective_owner is not None:
                 ownership_remap = remap_ownership_to_user(pool, int(effective_owner))
             prune_users_not_in(pool, [row[0] for row in saved_users])
+            restore_expert_grants(pool, saved_grants)
 
         # Migration backups ship a foreign ``secrets`` table. Prefer the current
         # instance's JWT secret so outstanding sessions stay valid; only seed a
@@ -785,6 +816,17 @@ def restore_system_backup(
             restore_preserved_chats(pool, saved_chats) if saved_chats is not None else (0, 0)
         )
         schema_version = _current_version(pool)
+
+        if restore_config:
+            cfg_path = extracted / _CONFIG_DIR / "config.json"
+            if cfg_path.is_file():
+                paths.config.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(cfg_path, paths.config)
+            env_blob_path = extracted / _CONFIG_DIR / "env"
+            if env_blob_path.is_file():
+                env_path = env_file_path(paths.root)
+                env_path.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(env_blob_path, env_path)
 
     result: dict[str, Any] = {
         "schema_version": schema_version,

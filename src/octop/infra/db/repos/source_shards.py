@@ -53,7 +53,7 @@ class SourceShardRepo:
                 (user, *executor),
             )
             conn.execute(
-                "UPDATE resource_source_heads SET editing=1,failed=0,dirty_revision=dirty_revision+1 WHERE user_id=?",
+                "UPDATE resource_source_heads SET editing=1,failed=CASE WHEN editing=1 THEN 1 ELSE failed END WHERE user_id=?",
                 (user,),
             )
             return int(conn.execute("SELECT COALESCE(MAX(id),0) FROM skill_packages").fetchone()[0])
@@ -64,6 +64,8 @@ class SourceShardRepo:
         executor: tuple[str, str],
         success: bool,
         created: tuple[tuple[str, int], ...] = (),
+        *,
+        before_write: bool = False,
     ) -> int:
         with self.db.transaction() as conn:
             self._lock(conn, user, executor)
@@ -82,8 +84,10 @@ class SourceShardRepo:
                     raise SourceConflict("resource_package_owner_conflict")
             return int(
                 conn.execute(
-                    "UPDATE resource_source_heads SET editing=0,failed=? WHERE user_id=? RETURNING dirty_revision",
-                    (int(not success), user),
+                    "UPDATE resource_source_heads SET editing=0,"
+                    "failed=CASE WHEN ?=1 THEN failed ELSE ? END,dirty_revision=dirty_revision+? "
+                    "WHERE user_id=? RETURNING dirty_revision",
+                    (int(before_write), int(not success), int(not before_write), user),
                 ).fetchone()[0]
             )
 

@@ -531,6 +531,25 @@ async def test_update_persists_prompt_change(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
+async def test_update_checks_target_before_persisting_changes(tmp_path: Path) -> None:
+    services = _make_services(tmp_path)
+    aid, uid = _make_agent(services)
+    gateway = _make_gateway()
+    mgr = _make_manager(services, gateway=gateway)
+    row = await mgr.create(
+        cron_id=_cron_id(), agent_id=aid, user_id=uid, trigger="interval:10", prompt="p"
+    )
+    gateway.thread_registry.get_session.return_value = MagicMock(agent_id=aid, user_id=uid)
+    updated = await mgr.update(row.cron_id, session_key="owned")
+    assert updated.session_key == "owned"
+    gateway.thread_registry.get_session.return_value = MagicMock(agent_id=aid, user_id=uid + 1)
+    with pytest.raises(ValueError, match="belongs to user"):
+        await mgr.update(row.cron_id, session_key="other", prompt="new")
+    saved = mgr.get(row.cron_id)
+    assert saved.session_key == "owned" and saved.prompt == "p"
+
+
+@pytest.mark.asyncio
 async def test_update_reschedules_on_trigger_change(tmp_path: Path) -> None:
     """update() with a new trigger removes old job and re-adds."""
     services = _make_services(tmp_path)

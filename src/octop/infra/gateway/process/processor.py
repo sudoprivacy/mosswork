@@ -740,6 +740,7 @@ class GlobalProcessor:
                 session_key,
                 agent_id=agent_id,
                 user_id=user_id,
+                thread_id=msg.metadata.get("thread_id"),
             )
             if ask_record is not None:
                 usage_tracker = UsageTracker()
@@ -1059,10 +1060,9 @@ class GlobalProcessor:
                 session_key,
                 agent_id=agent_id,
                 user_id=user_id,
+                thread_id=msg.metadata.get("thread_id"),
             )
-            if ask_record is not None and (
-                not meta.get("thread_id") or meta["thread_id"] == ask_record.thread_id
-            ):
+            if ask_record is not None:
                 usage_tracker = UsageTracker()
                 history_tracker = await self._begin_history(
                     agent_id, ask_record.thread_id, {}, resume=True

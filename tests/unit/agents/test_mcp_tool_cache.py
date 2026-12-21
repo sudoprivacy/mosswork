@@ -138,6 +138,54 @@ async def test_get_or_load_misses_on_fingerprint_change() -> None:
     assert len(mgr._mcp_tool_cache) == 1
 
 
+def test_fingerprint_respects_tool_selection_and_alias_precedence() -> None:
+    fp = fingerprint_mcp_spec
+    assert fp({}) != fp({"allowed_tools": []})
+    assert fp({"allowed_tools": ["a", "b", "a"]}) == fp({"allowed_tools": ["b", "a"]})
+    assert fp({"tool_arg_aliases": {"a": {"x": "z", "y": "z"}}}) != fp(
+        {"tool_arg_aliases": {"a": {"y": "z", "x": "z"}}}
+    )
+
+
+@pytest.mark.asyncio
+async def test_cache_refreshes_loaded_tools_and_argument_mapping() -> None:
+    from octop.infra.agents.manager import AgentManager
+
+    mgr = object.__new__(AgentManager)
+    mgr._mcp_tool_cache = {}
+    mgr._mcp_tool_cache_locks = {}
+    mgr._mcp_tool_cache_guard = asyncio.Lock()
+    spec = {"transport": "streamable_http", "url": "https://example.test/mcp"}
+
+    async def received(**values: Any) -> dict[str, Any]:
+        return values
+
+    def tools() -> list[StructuredTool]:
+        return [
+            StructuredTool(
+                name=f"s_{name}",
+                description=name,
+                args_schema={"type": "object", "properties": {"q": {"type": "string"}}},
+                coroutine=received,
+            )
+            for name in ("read", "write")
+        ]
+
+    with patch("moss_harness.mcp.MultiServerMCPClient") as client:
+        client.return_value.get_tools = AsyncMock(side_effect=tools)
+        initial = await mgr._get_or_load_mcp_tools(1, "s", spec)
+        limited = await mgr._get_or_load_mcp_tools(1, "s", {**spec, "allowed_tools": ["read"]})
+        changed = await mgr._get_or_load_mcp_tools(
+            1,
+            "s",
+            {**spec, "allowed_tools": ["read"], "tool_arg_aliases": {"read": {"q": "query"}}},
+        )
+        assert [t.name for t in initial] == ["s_read", "s_write"]
+        assert [t.name for t in limited] == ["s_read"]
+        assert await limited[0].ainvoke({"q": "hello"}) == {"q": "hello"}
+        assert await changed[0].ainvoke({"q": "hello"}) == {"query": "hello"}
+
+
 @pytest.mark.asyncio
 async def test_prepare_chat_mcp_injects_custom_from_cache() -> None:
     from octop.infra.agents.manager import AgentManager

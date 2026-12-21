@@ -718,19 +718,20 @@ async def patch_user(
     row = server.user_manager.get_row(user_id)
     if row is None:
         raise MossworkError(ErrorCode.NOT_FOUND, "user not found")
-    if body.knowledge_base_ids is not None and (not actor.is_admin or body.role == Role.ADMIN):
+    _assert_can_manage_target(actor, row)
+    role_template = _resolve_role_template(server, body.role) if body.role is not None else None
+    target_role = role_template[0] if role_template is not None else row.role
+    if body.knowledge_base_ids is not None and (not actor.is_admin or target_role == Role.ADMIN):
         raise MossworkError(
             ErrorCode.FORBIDDEN, "only administrators may assign knowledge to employees"
         )
-    _assert_can_manage_target(actor, row)
     inherits_permissions = (
-        getattr(row, "promo_registered", False)
-        or (body.role or row.role).strip() == Role.EXTERNAL_EVENT_USER
+        getattr(row, "promo_registered", False) or target_role == Role.EXTERNAL_EVENT_USER
     )
     if inherits_permissions and body.permissions is not None:
         raise MossworkError.localized(ErrorCode.PROMO_ROLE_INVALID)
     if body.model_access is not None:
-        if not actor.is_admin or body.role == Role.ADMIN:
+        if not actor.is_admin or target_role == Role.ADMIN:
             raise MossworkError(
                 ErrorCode.FORBIDDEN, "only administrators may assign models to employees"
             )
@@ -740,18 +741,28 @@ async def patch_user(
             user_id,
             body.model_access.model_refs,
             body.model_access.expected_revision,
+            target_role=target_role,
         )
     if body.capability_access is not None:
-        if not actor.is_admin or body.role == Role.ADMIN:
+        if not actor.is_admin or target_role == Role.ADMIN:
             raise MossworkError(
                 ErrorCode.FORBIDDEN, "only administrators may assign company skills to employees"
             )
         await server.employee_resources.validate_capability_access(
-            user_id, body.capability_access.skill_ids, body.capability_access.expected_revision
+            user_id,
+            body.capability_access.skill_ids,
+            body.capability_access.expected_revision,
+            target_role=target_role,
         )
     knowledge_access = KnowledgeAccess(server.services)
     knowledge_ids = (
-        await management_read(server, knowledge_access.validate, user_id, body.knowledge_base_ids)
+        await management_read(
+            server,
+            knowledge_access.validate,
+            user_id,
+            body.knowledge_base_ids,
+            target_role=target_role,
+        )
         if body.knowledge_base_ids is not None
         else None
     )
@@ -759,37 +770,62 @@ async def patch_user(
         _assert_can_assign(actor, body.permissions, previous=list(row.permissions or []))
         # An administrator account keeps full access. The form stores that as
         # an empty permission list, which is not a removal of user management.
-        stays_admin = (
-            body.role == Role.ADMIN if body.role is not None else str(row.role) == Role.ADMIN
-        )
-        if not stays_admin:
+        if target_role != Role.ADMIN:
             _assert_not_last_user_manager(
                 server,
                 actor=actor,
                 target_user_id=user_id,
                 new_permissions=body.permissions,
             )
-    if body.role is not None:
-        role_id, template_name, template_perms, template_policies = _resolve_role_template(
-            server, body.role
-        )
+    combined = role_template is not None and any(
+        value is not None for value in (knowledge_ids, body.model_access, body.capability_access)
+    )
+    if role_template is not None:
+        role_id, template_name, template_perms, template_policies = role_template
         if user_id == actor.id and role_id != Role.ADMIN:
             raise MossworkError(ErrorCode.FORBIDDEN, "cannot demote yourself")
         _require_admin_to_grant_admin(actor, role_id)
         if body.permissions is None:
             _assert_can_assign(actor, template_perms, previous=list(row.permissions or []))
-        await server.user_manager.set_role(
-            row.username,
-            role_id,
-            allowed_permissions=None if actor.is_admin else set(actor.permissions),
-        )
-        if "role_name" not in body.model_fields_set:
-            server.services.user_repo.set_role_name(user_id, template_name)
-        if body.permissions is None and not inherits_permissions:
-            await server.user_manager.set_permissions(
-                row.username,
-                [] if role_id == Role.ADMIN else template_perms,
+        if combined:
+            changed_skills = await management_read(
+                server,
+                server.employee_resources.set_role_with_grants,
+                actor=actor,
+                user_id=user_id,
+                role=role_id,
+                role_name=_clean_role_name(body.role_name)
+                if "role_name" in body.model_fields_set
+                else template_name,
+                permissions=None
+                if inherits_permissions
+                else body.permissions
+                if body.permissions is not None
+                else template_perms,
+                knowledge_ids=knowledge_ids,
+                models=(body.model_access.model_refs, body.model_access.expected_revision)
+                if body.model_access is not None
+                else None,
+                skills=(body.capability_access.skill_ids, body.capability_access.expected_revision)
+                if body.capability_access is not None
+                else None,
             )
+            server.user_manager.get_by_id(user_id)
+            if changed_skills:
+                await server.employee_resources.cancel_streams([user_id])
+        else:
+            await server.user_manager.set_role(
+                row.username,
+                role_id,
+                allowed_permissions=None if actor.is_admin else set(actor.permissions),
+            )
+            if "role_name" not in body.model_fields_set:
+                server.services.user_repo.set_role_name(user_id, template_name)
+            if body.permissions is None and not inherits_permissions:
+                await server.user_manager.set_permissions(
+                    row.username,
+                    [] if role_id == Role.ADMIN else template_perms,
+                )
         # Always replace policies from the new template; body fields overlay below.
         await server.user_manager.set_resource_policy(
             row.username, **_policy_kwargs_replace_from_pairs(template_policies)
@@ -802,9 +838,9 @@ async def patch_user(
         await server.user_manager.disable(row.username)
     elif body.disabled is False:
         await server.user_manager.enable(row.username)
-    if body.permissions is not None:
+    if body.permissions is not None and not combined:
         await server.user_manager.set_permissions(row.username, body.permissions)
-    if "role_name" in body.model_fields_set:
+    if "role_name" in body.model_fields_set and not combined:
         server.services.user_repo.set_role_name(user_id, _clean_role_name(body.role_name))
     if "avatar_icon" in body.model_fields_set:
         from octop.infra.users.profile_avatar import (
@@ -819,11 +855,11 @@ async def patch_user(
     policy_kwargs = _policy_kwargs_from_body(body)
     if policy_kwargs:
         await server.user_manager.set_resource_policy(row.username, **policy_kwargs)
-    if knowledge_ids is not None:
+    if knowledge_ids is not None and not combined:
         await management_read(
             server, knowledge_access.set, user_id, knowledge_ids, actor=actor.username
         )
-    if body.model_access is not None:
+    if body.model_access is not None and not combined:
         await management_read(
             server,
             ModelAccess(server.services).set,
@@ -832,7 +868,7 @@ async def patch_user(
             body.model_access.expected_revision,
             actor=actor.username,
         )
-    if body.capability_access is not None:
+    if body.capability_access is not None and not combined:
         await server.employee_resources.set_capability_access(
             actor.id,
             user_id,

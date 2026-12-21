@@ -79,17 +79,18 @@ class CronDeliveryService:
             return
 
         async def _locked() -> None:
-            if command.fresh_thread and admitted_thread is None:
-                await self._gateway.thread_registry.reset_by_session_key(command.session_key)
             session = self._gateway.require_session(command.agent_id, command.session_key)
             if session.user_id != command.user_id:
                 raise ValueError(
                     f"session {command.session_key!r} does not belong to user {command.user_id!r}"
                 )
-            if command.fresh_thread and admitted_thread is not None:
-                await asyncio.to_thread(
-                    self._repos.session_repo.set_thread, command.session_key, admitted_thread
-                )
+            if command.fresh_thread:
+                if admitted_thread is None:
+                    await self._gateway.thread_registry.reset_by_session_key(command.session_key)
+                else:
+                    await asyncio.to_thread(
+                        self._repos.session_repo.set_thread, command.session_key, admitted_thread
+                    )
                 session = self._gateway.require_session(command.agent_id, command.session_key)
             if admitted_thread is not None and session.thread_id != admitted_thread:
                 raise ValueError("scheduled_session_changed")

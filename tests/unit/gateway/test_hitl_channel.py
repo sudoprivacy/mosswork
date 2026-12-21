@@ -396,6 +396,36 @@ def test_hitl_store_resolve_pending_for_thread() -> None:
     assert store.pending_thread_ids(agent_id="agent1", user_id=2) == frozenset()
 
 
+def test_questions_in_two_dashboard_threads_remain_independently_answerable() -> None:
+    store = HitlPendingStore()
+    coordinator = HitlChannelCoordinator(store=store)
+    rows = [
+        store.register(
+            thread_id=thread,
+            session_key="shared",
+            agent_id="agent1",
+            user_id=1,
+            channel_type="dashboard",
+            review_configs=None,
+            action_requests=[{"name": "ask_user_question", "args": {"questions": []}}],
+        )
+        for thread in ("first", "second")
+    ]
+    for row in rows:
+        assert (
+            coordinator.resolve_ask_pending(
+                "shared", agent_id="agent1", user_id=1, thread_id=row.thread_id
+            )
+            is row
+        )
+    assert coordinator.resolve_ask_pending("shared", agent_id="agent1", user_id=1) is rows[1]
+    store.expire_pending_for_thread("second", agent_id="agent1", user_id=1)
+    assert (
+        coordinator.resolve_ask_pending("shared", agent_id="agent1", user_id=1, thread_id="first")
+        is rows[0]
+    )
+
+
 def test_hitl_store_reuses_equivalent_pending() -> None:
     store = HitlPendingStore()
     actions = [{"name": "execute", "args": {"command": "df"}}]
