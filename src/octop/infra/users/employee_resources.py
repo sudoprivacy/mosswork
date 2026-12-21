@@ -432,9 +432,11 @@ class EmployeeResources:
         assigned = await self._read(self.repo.skills, user_id)
         return set(CAPABILITIES).intersection(defaults + assigned)
 
-    async def capability_access(self, user_id: int) -> dict[str, Any]:
+    async def capability_access(
+        self, user_id: int, *, target_role: str | None = None
+    ) -> dict[str, Any]:
         user = await self._read(self.services.user_repo.get, user_id)
-        if user is None or user.role == "admin":
+        if user is None or (target_role or user.role) == "admin":
             raise denied("expert_assignment_employee_required", 404)
         state = await self._read(self.state, user_id)
         defaults = set(await self._read(self.repo.defaults))
@@ -448,12 +450,96 @@ class EmployeeResources:
         }
 
     async def validate_capability_access(
-        self, user_id: int, skill_ids: list[str], expected_revision: int
+        self,
+        user_id: int,
+        skill_ids: list[str],
+        expected_revision: int,
+        *,
+        target_role: str | None = None,
     ) -> None:
         if len(set(skill_ids)) != len(skill_ids) or not PLATFORM_SKILLS.issuperset(skill_ids):
             raise denied("invalid_expert_assignment", 422)
-        if (await self.capability_access(user_id))["revision"] != expected_revision:
+        if (await self.capability_access(user_id, target_role=target_role))[
+            "revision"
+        ] != expected_revision:
             raise denied("policy_revision_conflict", 409)
+
+    def set_role_with_grants(
+        self,
+        *,
+        actor: Any,
+        user_id: int,
+        role: str,
+        role_name: str | None,
+        permissions: list[str] | None,
+        knowledge_ids: list[str] | None,
+        models: tuple[list[str], str] | None,
+        skills: tuple[list[str], int] | None,
+    ) -> bool:
+        from contextlib import nullcontext
+        from dataclasses import replace
+
+        from octop.infra.db.repos.audit import ACTOR_ADMIN
+        from octop.infra.db.services import RepoBundle
+        from octop.infra.knowledge.access import KnowledgeAccess
+        from octop.infra.users.manager import assign_user_role
+        from octop.infra.users.model_access import ModelAccess
+
+        with self.services.db.transaction() as conn:
+
+            class GrantTransaction:
+                dialect = self.services.db.dialect
+
+                def connect(self) -> Any:
+                    return nullcontext(conn)
+
+                transaction = connect
+
+                def close(self) -> None:
+                    raise RuntimeError("caller owns the grant transaction")
+
+            services = replace(self.services, repos=RepoBundle.from_pool(GrantTransaction()))
+            resources = services.employee_resource_repo
+            if skills is not None:
+                resources._lock(conn)
+            ExpertAccess(services).require_admin(actor.id)
+            row = services.user_repo.get(user_id)
+            if row is None:
+                raise MossworkError(ErrorCode.NOT_FOUND, "user not found")
+            assign_user_role(services.user_repo, user_id, role)
+            services.user_repo.set_role_name(user_id, role_name)
+            if permissions is not None:
+                from octop.infra.users.permissions import validate_permission_keys
+
+                try:
+                    validated = validate_permission_keys(permissions)
+                except ValueError as exc:
+                    raise MossworkError(ErrorCode.FORBIDDEN, str(exc), status=400) from exc
+                if not services.user_repo.set_permissions(user_id, validated):
+                    raise MossworkError.localized(ErrorCode.PROMO_ROLE_INVALID)
+                services.audit_repo.write(
+                    actor=ACTOR_ADMIN,
+                    action="user.set_permissions",
+                    target=row.username,
+                    payload=",".join(validated),
+                )
+            services.audit_repo.write(
+                actor=ACTOR_ADMIN, action="user.set_role", target=row.username, payload=role
+            )
+            if knowledge_ids is not None:
+                KnowledgeAccess(services).set(user_id, knowledge_ids, actor=actor.username)
+            if models is not None:
+                ModelAccess(services).set(user_id, *models, actor=actor.username)
+            if skills is None:
+                return False
+            try:
+                return bool(
+                    resources.save_direct_skills(
+                        user_id, skills[0], PLATFORM_SKILLS, skills[1], actor.username
+                    )
+                )
+            except AssignmentConflict as exc:
+                raise denied(str(exc), 409) from exc
 
     async def set_capability_access(
         self, actor_id: int, user_id: int, skill_ids: list[str], expected_revision: int

@@ -85,6 +85,21 @@ async def test_source_on_second_worker_read_from_empty_control_volume(
         package = store.create(name="B package", created_by=str(env.admin), description="")
         store.write_skill(package.id, "slides", [("SKILL.md", b"# Slides")])
     first_head = writer.repo.head(env.admin)
+    from octop.infra.users.source_publication import SourceSaveRejected
+
+    with pytest.raises(SourceSaveRejected):
+        async with writer.mutation():
+            raise SourceSaveRejected(before_write=True)
+    assert writer.repo.head(env.admin) == first_head
+    with pytest.raises(SourceSaveRejected):
+        async with writer.mutation():
+            raise SourceSaveRejected(before_write=False)
+    dirty = writer.repo.head(env.admin)
+    assert dirty["failed"] and not dirty["editing"]
+    with pytest.raises(SourceSaveRejected):
+        async with writer.mutation():
+            raise SourceSaveRejected(before_write=True)
+    assert writer.repo.head(env.admin) == dirty
     other_services = replace(env.services, paths=PathLayout(tmp_path / "control"))
     reader = EmployeeResources(SimpleNamespace(services=other_services))
     reader.publication = SourcePublication(reader, shared=True)

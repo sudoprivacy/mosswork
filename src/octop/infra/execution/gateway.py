@@ -86,17 +86,18 @@ class GatewayExecution:
         run = await self.service.io.run(self.service.repo.scheduled, command.cron_id, at)
         if run is None:
             gateway = self.server.app_runtime.gateway
-            if command.fresh_thread:
-                await gateway.thread_registry.reset_by_session_key(command.session_key)
             session = gateway.require_session(command.agent_id, command.session_key)
             if session.user_id != command.user_id:
                 raise ExecutionConflict("thread_not_owned")
+            thread = session.thread_id
+            if command.fresh_thread:
+                thread = await gateway.thread_registry.reset_by_session_key(command.session_key)
             payload = asdict(replace(command, fresh_thread=False, scheduled_at=at))
             run = await self.service.io.run(
                 self.service.repo.submit,
                 user=command.user_id,
                 agent=command.agent_id,
-                thread=session.thread_id,
+                thread=thread,
                 operation="cron",
                 key=command.cron_id + ":" + at,
                 request={"mode": "cron", "command": payload},
@@ -218,7 +219,10 @@ class GatewayExecution:
             cmd is None
             and message.text.strip()
             and hitl is not None
-            and hitl.resolve_ask_pending(session, agent_id=agent, user_id=user) is not None
+            and hitl.resolve_ask_pending(
+                session, agent_id=agent, user_id=user, thread_id=message.metadata.get("thread_id")
+            )
+            is not None
         ):
             previous = await self.service.io.run(
                 self.service.repo.by_request,
@@ -337,7 +341,9 @@ class GatewayExecution:
                 persisted_resume=resume,
             )
         else:
-            record = hitl.resolve_ask_pending(session, agent_id=agent, user_id=user)
+            record = hitl.resolve_ask_pending(
+                session, agent_id=agent, user_id=user, thread_id=message.metadata.get("thread_id")
+            )
             if record is None:
                 raise ExecutionConflict("approval_not_pending")
             events = hitl.iter_answer_resolution(

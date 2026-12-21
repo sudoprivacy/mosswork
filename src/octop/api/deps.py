@@ -435,6 +435,10 @@ async def current_user(
     return resolve_user_from_token(server, raw)
 
 
+class PermissionDependencyDenied(MossworkError):
+    pass
+
+
 def require_permission(key: str, *alternatives: str) -> Callable[..., Awaitable[User]]:
     """Dependency factory: require the module permission ``key``.
 
@@ -446,7 +450,7 @@ def require_permission(key: str, *alternatives: str) -> Callable[..., Awaitable[
 
     async def _dep(user: User = Depends(current_user)) -> User:
         if not any(user_has_permission(user, item) for item in (key, *alternatives)):
-            raise MossworkError(
+            raise PermissionDependencyDenied(
                 ErrorCode.FORBIDDEN,
                 "permission required",
                 details={"permission": key},
@@ -461,7 +465,7 @@ def require_admin() -> Callable[..., Awaitable[User]]:
 
     async def _dep(user: User = Depends(current_user)) -> User:
         if not user.is_admin:
-            raise MossworkError(ErrorCode.FORBIDDEN, "admin required")
+            raise PermissionDependencyDenied(ErrorCode.FORBIDDEN, "admin required")
         return user
 
     return _dep

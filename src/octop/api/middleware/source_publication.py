@@ -9,6 +9,7 @@ from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from octop.infra.errors import MossworkError
+from octop.infra.users.source_publication import SourceSaveRejected
 
 
 class SourcePublicationMiddleware:
@@ -26,10 +27,10 @@ class SourcePublicationMiddleware:
             path.startswith("/api/experts/")
             or path.startswith("/api/plugins/")
             or (
-                bool(re.fullmatch(r"/api/agents(?:/[^/]+)?", path))
+                bool(re.fullmatch(r"/api/agents(?:/[^/]+|/from-expert/[^/]+)?", path))
                 or bool(
                     re.match(
-                        r"/api/agents/[^/]+/(?:workspace|skills|initialize|bootstrap|clone)(?:/|$)",
+                        r"/api/agents/[^/]+/(?:workspace|skills|initialize|bootstrap|clone|avatar)(?:/|$)",
                         path,
                     )
                 )
@@ -74,15 +75,17 @@ class SourcePublicationMiddleware:
                 raise ValueError("source_save_response_too_large")
             messages.append(message)
 
-        class RejectedSave(Exception):
-            pass
-
         try:
             async with publisher.mutation():
                 await self.app(scope, receive, collect)
                 if status >= 400:
-                    raise RejectedSave()
-        except RejectedSave:
+                    route = scope.get("route")
+                    methods = getattr(route, "methods", None)
+                    before_write = scope["state"].get(
+                        "source_save_rejected_before_handler", False
+                    ) or (status == 405 and methods is not None and scope["method"] not in methods)
+                    raise SourceSaveRejected(before_write=before_write)
+        except SourceSaveRejected:
             pass
         except Exception as exc:
             response = JSONResponse(

@@ -1040,6 +1040,45 @@ def test_migration_restore_preserves_current_users_and_imported_agents(
     tgt_pool.close()
 
 
+@pytest.mark.parametrize("rollback_fails", [False, True])
+def test_restore_recovers_after_initial_replacement_fails(tmp_path, monkeypatch, rollback_fails):
+    from octop.infra.backup import system_archive
+
+    archive = tmp_path / "archive.tgz"
+    source = PathLayout(tmp_path / "source")
+    source.root.mkdir()
+    _make_migration_backup(source, archive, username="archived").close()
+    target = PathLayout(tmp_path / "target")
+    target.root.mkdir()
+    pool = SqlitePool(target.db)
+    run_migrations(pool)
+    with pool.connect() as conn:
+        conn.execute(
+            "INSERT INTO users(username,password_hash,role,created_at) VALUES ('live','hash','admin',1)"
+        )
+    restore = system_archive.restore_sqlite_into_pool
+
+    def fail_after_replace(file, active_pool):
+        if file.name == "before-restore":
+            if rollback_fails:
+                raise RuntimeError("rollback unavailable")
+            return restore(file, active_pool)
+        restore(file, active_pool)
+        raise RuntimeError("replace failed")
+
+    monkeypatch.setattr(system_archive, "restore_sqlite_into_pool", fail_after_replace)
+    with pytest.raises(
+        (RuntimeError, MossworkError),
+        match="rollback failed" if rollback_fails else "replace failed",
+    ):
+        restore_system_backup(archive, paths=target, pool=pool, db_config=DatabaseConfig())
+    pool.close()
+    snapshots = list(target.root.glob(".restore-recovery-*/before-restore"))
+    assert len(snapshots) == int(rollback_fails)
+    with sqlite3.connect(snapshots[0] if rollback_fails else target.db) as conn:
+        assert conn.execute("SELECT username FROM users").fetchall() == [("live",)]
+
+
 def test_migration_restore_remaps_ownership_to_admin_user_id_2(tmp_path: Path) -> None:
     """Migration import assigns agents/channels/cron to the restoring admin (id=2)."""
     src_layout = PathLayout(tmp_path / "src")

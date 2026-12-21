@@ -24,9 +24,17 @@ from octop.infra.gateway.media.ingress import AgentBackedMediaBackend
 from octop.infra.gateway.media.tool_media import (
     attachment_frames_from_tool_result,
     enrich_media_block_preview,
+    enrich_tool_output_string_sync,
     enrich_tool_result_with_backend,
     iter_media_blocks,
 )
+
+
+@pytest.mark.parametrize("kind", [{"name": "custom"}, ["custom"], "custom"])
+def test_history_preserves_ordinary_tool_output(kind: object) -> None:
+    payload = {"type": kind, "data": "ordinary tool result"}
+    result = enrich_tool_output_string_sync(json.dumps(payload), agent_id="A1")
+    assert json.loads(result) == payload
 
 
 def _workspace(root: str, *, virtual_mode: bool = False) -> BackendWorkspace:

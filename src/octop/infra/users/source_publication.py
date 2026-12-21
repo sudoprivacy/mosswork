@@ -31,6 +31,11 @@ _draft: ContextVar[bool] = ContextVar("mosswork_source_draft", default=False)
 _FORMAT = "mosswork.source-resources.v3"
 
 
+class SourceSaveRejected(Exception):
+    def __init__(self, *, before_write: bool) -> None:
+        self.before_write = before_write
+
+
 class SourcePublication:
     def __init__(
         self, resources: Any, *, executor: tuple[str, str] | None = None, shared: bool = False
@@ -275,9 +280,15 @@ class SourcePublication:
                 )
 
             created = await read(local_creations) if cutoff is not None and user == selected else ()
-        except BaseException:
+        except BaseException as exc:
             if user is not None:
-                await read(self.shards.end_edit, user, self.executor, False)
+                await read(
+                    self.shards.end_edit,
+                    user,
+                    self.executor,
+                    False,
+                    before_write=isinstance(exc, SourceSaveRejected) and exc.before_write,
+                )
             raise
         finally:
             _draft.reset(token)
@@ -321,9 +332,11 @@ class SourcePublication:
                 async with self._distributed_edit(user):
                     yield
                 return
-            touched = set()
+            touched: set[int] = set()
+            revision = None
             if user is not None:
-                await self.resources._read(self.repo.begin, user)
+                head = await self.resources._read(self.repo.begin, user)
+                revision = head["dirty_revision"]
                 touched.add(user)
             token = _draft.set(True)
             try:
@@ -335,6 +348,11 @@ class SourcePublication:
                         touched.add(selected)
                     await self._publish(selected)
                     touched.discard(selected)
+            except SourceSaveRejected as exc:
+                if exc.before_write and user is not None and revision is not None:
+                    await self.resources._read(self.repo.reject_before_write, user, revision)
+                    touched.discard(user)
+                raise
             finally:
                 _draft.reset(token)
                 for source in touched:

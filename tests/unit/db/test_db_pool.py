@@ -736,6 +736,30 @@ def _competitor(path: Path, *, timeout_ms: int) -> sqlite3.Connection:
     return conn
 
 
+def test_close_waits_for_transaction_commit(db: SqlitePool) -> None:
+    _scratch(db)
+    started, closed = threading.Event(), threading.Event()
+
+    def close() -> None:
+        started.set()
+        db.close()
+        closed.set()
+
+    with db.transaction() as conn:
+        conn.execute("INSERT INTO scratch VALUES('committed')")
+        thread = threading.Thread(target=close)
+        thread.start()
+        assert started.wait(5)
+        assert not closed.wait(0.1)
+    thread.join(5)
+    assert closed.is_set()
+    reader = sqlite3.connect(db.path)
+    try:
+        assert reader.execute("SELECT k FROM scratch").fetchall() == [("committed",)]
+    finally:
+        reader.close()
+
+
 def test_transaction_takes_the_write_lock_up_front(db: SqlitePool, tmp_path: Path) -> None:
     """A competing writer must not be able to commit in the middle of our transaction.
 

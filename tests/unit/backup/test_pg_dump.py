@@ -109,6 +109,17 @@ def test_real_postgres_company_archive_relations(tmp_path, include_chats, legacy
             services.settings_repo.set("execution.workers", "{}")
         services.settings_repo.set("archive_test", "archived")
         services.agent_repo.create(agent_id="expert", user_id=owner, name="Expert")
+        if legacy:
+            publisher = services.user_repo.create(username="publisher", role="admin")
+            for expert in ("preserved-expert", "archive-expert"):
+                services.agent_repo.create(
+                    agent_id=expert, user_id=publisher, name=expert, kind="expert"
+                )
+            with pool.transaction() as conn:
+                conn.execute("UPDATE expert_assignment_source SET source_user_id=?", (publisher,))
+                conn.execute(
+                    "INSERT INTO expert_assignments VALUES (?, 'archive-expert')", (owner,)
+                )
         services.thread_repo.insert(
             thread_id="thread",
             agent_id="expert",
@@ -259,6 +270,50 @@ def test_real_postgres_company_archive_relations(tmp_path, include_chats, legacy
                     conn.execute("SELECT resource_id FROM shared_resource_heads").fetchone()[0]
                     == "live"
                 )
+        if legacy:
+            with pool.transaction() as conn:
+                conn.execute(
+                    "UPDATE expert_assignments SET source_agent_id='preserved-expert' WHERE user_id=?",
+                    (owner,),
+                )
+                conn.execute(
+                    "INSERT INTO secrets(k,v,created_at) VALUES ('jwt',?,1) ON CONFLICT(k) DO UPDATE SET v=excluded.v",
+                    (b"live-secret",),
+                )
+                conn.execute(
+                    "UPDATE users SET permissions='[\"credentials\"]', role_name='employee-role',"
+                    " expert_access_mode='assigned_only' WHERE id=?",
+                    (owner,),
+                )
+        if legacy and not include_chats:
+            for hook in ("run_migrations", "upsert_users_into_pool"):
+
+                def fail_after_restore(*args):
+                    raise RuntimeError("injected restore failure")
+
+                with monkeypatch.context() as failure:
+                    failure.setattr(f"octop.infra.backup.system_archive.{hook}", fail_after_restore)
+                    with pytest.raises(
+                        (RuntimeError, MossworkError), match="injected restore failure"
+                    ):
+                        restore_system_backup(
+                            archive,
+                            paths=paths,
+                            pool=pool,
+                            db_config=config,
+                            restore_config=False,
+                            preserve_users=True,
+                        )
+                with psycopg.connect(dsn) as reopened:
+                    assert reopened.execute(
+                        "SELECT password_hash, permissions, role_name, expert_access_mode FROM users WHERE id=%s",
+                        (owner,),
+                    ).fetchone() == ("live", ["credentials"], "employee-role", "assigned_only")
+                    assert reopened.execute(
+                        "SELECT content FROM moss_memory.raw_events"
+                    ).fetchall() == [("live-turn",)]
+                assert services.settings_repo.get("archive_test") == "live"
+                assert not list(paths.root.glob(".restore-recovery-*"))
         result = restore_system_backup(
             archive,
             paths=paths,
@@ -269,6 +324,26 @@ def test_real_postgres_company_archive_relations(tmp_path, include_chats, legacy
         )
         assert result["schema_version"] == migrate._max_discovered_version("postgresql")
         assert services.user_repo.get(owner).password_hash == ("live" if legacy else None)
+        if legacy:
+            from octop.infra.db.repos.expert_assignments import ExpertAssignmentRepo
+
+            assignments = ExpertAssignmentRepo(pool)
+            assert assignments.granted(owner, "preserved-expert")
+            assert not assignments.granted(owner, "archive-expert")
+            with pool.connect() as conn:
+                row = conn.execute(
+                    "SELECT permissions, role_name, expert_access_mode FROM users WHERE id=?",
+                    (owner,),
+                ).fetchone()
+                assert (row[0], row[1], row[2]) == (
+                    ["credentials"],
+                    "employee-role",
+                    "assigned_only",
+                )
+                assert (
+                    bytes(conn.execute("SELECT v FROM secrets WHERE k='jwt'").fetchone()[0])
+                    == b"live-secret"
+                )
         assert services.settings_repo.get("archive_test") == "archived"
         with pool.connect() as conn:
             assert not conn.execute("SELECT 1 FROM shared_resource_heads").fetchone()

@@ -11,6 +11,44 @@ from octop.infra.execution.service import ExecutionService
 from tests.unit.test_execution_service import setup as setup
 
 
+@pytest.mark.parametrize("owned", [True, False])
+async def test_cron_admission_validates_owner_before_allocating_fresh_thread(owned):
+    from octop.infra.db.repos.execution import ExecutionConflict
+    from tests.unit.cron.test_cron_delivery import _command
+
+    command = _command(fresh_thread=True)
+    server = Mock()
+    server.employee_resources.authorize = AsyncMock()
+    gateway = server.app_runtime.gateway
+    gateway.require_session.return_value = SimpleNamespace(
+        thread_id="old", user_id=command.user_id if owned else command.user_id + 1
+    )
+    gateway.thread_registry.reset_by_session_key = AsyncMock(return_value="new")
+    service = Mock()
+    service.io.run = AsyncMock(
+        side_effect=[
+            None,
+            {"user_id": command.user_id, "agent_id": command.agent_id, "run_id": "run"},
+            {"state": "completed"},
+        ]
+    )
+
+    async def replay(*args, **kwargs):
+        yield {}
+
+    service.replay = replay
+    adapter = GatewayExecution(server, service)
+    if owned:
+        await adapter.cron(command)
+        gateway.thread_registry.reset_by_session_key.assert_awaited_once_with(command.session_key)
+        assert service.io.run.await_args_list[1].kwargs["thread"] == "new"
+    else:
+        with pytest.raises(ExecutionConflict, match="thread_not_owned"):
+            await adapter.cron(command)
+        gateway.thread_registry.reset_by_session_key.assert_not_awaited()
+        assert service.io.run.await_count == 1
+
+
 async def test_sandbox_preflight_denial_has_failed_receipt_and_releases_thread(setup):
     from octop.infra.db.repos.execution import ExecutionConflict
     from octop.infra.db.repos.users import UserRepo

@@ -37,7 +37,10 @@ import {
   parseToolExecutionFeedback,
 } from "../../../utils/toolMediaBlocks";
 import { injectPendingHitlMessage } from "../../../utils/injectPendingHitlMessage";
-import { mergeHistoryWithLocalTail } from "../utils/mergeHistoryTail";
+import {
+  mergeHistoryWithLocalTail,
+  retainedHistoryPrefix,
+} from "../utils/mergeHistoryTail";
 import { promoteAskUserToolMessage } from "../utils/pendingHitl";
 import { rewritePeerSpeakerId } from "../../../utils/remoteExpert";
 import type {
@@ -1178,14 +1181,10 @@ export function useChat(
         // turn the server page does not have yet; replacing the list drops
         // that bubble while the websocket turn keeps running.
         const current = chatStore.getSnapshot(key);
-        const loadedIds = new Set(loaded.messages.map((message) => message.id));
-        const firstOverlap = current.messages.findIndex((message) =>
-          loadedIds.has(message.id),
-        );
-        const keptOlder = firstOverlap > 0;
+        const keptOlder = retainedHistoryPrefix(loaded.messages, current.messages).length > 0;
         chatStore.setHistoryPage(
           key,
-          mergeHistoryWithLocalTail(loaded.messages, current.messages),
+          mergeHistoryWithLocalTail(loaded.messages, current.messages, current.isStreaming),
           {
             hasMore: keptOlder ? current.historyHasMore : loaded.hasMore,
             nextOffset: keptOlder
@@ -1310,14 +1309,10 @@ export function useChat(
         // in flight. `snap` is from before the await and must not be the
         // message source — a send during the fetch lives only on the store.
         const current = chatStore.getSnapshot(key);
-        const latestIds = new Set(latest.map((m) => m.id));
-        const firstOverlap = current.messages.findIndex((m) =>
-          latestIds.has(m.id),
-        );
-        const keptOlder = firstOverlap > 0;
+        const keptOlder = retainedHistoryPrefix(latest, current.messages).length > 0;
         chatStore.setHistoryPage(
           key,
-          mergeHistoryWithLocalTail(latest, current.messages),
+          mergeHistoryWithLocalTail(latest, current.messages, current.isStreaming),
           {
             hasMore: keptOlder ? current.historyHasMore : hasMore,
             nextOffset: keptOlder ? current.historyNextOffset : nextOffset,
