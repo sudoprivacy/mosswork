@@ -34,6 +34,7 @@ import {
   OrderSearch,
 } from "./BillingActions";
 import { WalletTools, type Profile } from "./BillingTools";
+import CardIssueModal from "./CardIssueModal";
 import FinanceOperations from "./FinanceOperations";
 
 type BillingTab =
@@ -190,11 +191,6 @@ export default function AdminBillingPage() {
   const [orders, setOrders] = useState<Record<string, unknown>[]>([]);
   const [cards, setCards] = useState<Record<string, unknown>[]>([]);
   const [holds, setHolds] = useState<Record<string, unknown>[]>([]);
-  const [cardExport, setCardExport] = useState<{
-    blob: Blob;
-    name: string;
-    password: string;
-  } | null>(null);
   const [reconcile, setReconcile] = useState<ReconcileReport | null>(null);
   const [refunds, setRefunds] = useState<Record<string, unknown>[]>([]);
   const [approvals, setApprovals] = useState<Record<string, unknown>[]>([]);
@@ -708,25 +704,6 @@ export default function AdminBillingPage() {
           <Button type="primary" onClick={() => setIssueOpen(true)}>
             制卡
           </Button>
-          {cardExport ? (
-            <>
-              <Typography.Paragraph copyable style={{ marginTop: 12 }}>
-                {t("billingOps.archivePassword")} {cardExport.password}
-              </Typography.Paragraph>
-              <Button
-                onClick={() => {
-                  void saveDownload(cardExport.blob, cardExport.name).catch(
-                    (error) =>
-                      message.error(
-                        apiErrorMessage(error, t("billingOps.error")),
-                      ),
-                  );
-                }}
-              >
-                {t("billingOps.saveCardArchive")}
-              </Button>
-            </>
-          ) : null}
           <Input.Search
             style={{ width: "min(320px,100%)", margin: "12px 8px" }}
             placeholder={t("opsUI.cardQuery")}
@@ -1270,126 +1247,12 @@ export default function AdminBillingPage() {
           </Button>
         </Form>
       </Modal>
-      <Modal
-        title="制卡"
-        open={issueOpen}
-        onCancel={() => setIssueOpen(false)}
-        footer={null}
-        destroyOnClose
-      >
-        <Form
-          layout="vertical"
-          initialValues={{ sales_channel: "direct", redeem_window_days: 1095 }}
-          onFinish={async (values: Record<string, string>) => {
-            try {
-              const created = await request<{ id: number }>(
-                "/admin/card-batches",
-                {
-                  method: "POST",
-                  body: JSON.stringify(values),
-                },
-              );
-              const exported = await request<{
-                package_b64: string;
-                password: string;
-              }>(`/admin/card-batches/${created.id}/export`, {
-                method: "POST",
-              });
-              const bytes = Uint8Array.from(
-                atob(exported.package_b64),
-                (char) => char.charCodeAt(0),
-              );
-              const archive = {
-                blob: new Blob([bytes], { type: "application/zip" }),
-                name: `prepaid-cards-${created.id}.zip`,
-                password: exported.password,
-              };
-              setCardExport(archive);
-              setIssueOpen(false);
-              loadCards();
-              const saved = await saveDownload(archive.blob, archive.name);
-              if (saved) message.success("已制卡并一次性导出卡密");
-            } catch (exc) {
-              message.error(apiErrorMessage(exc, "制卡失败"));
-            }
-          }}
-        >
-          <Alert type="info" showIcon message={t("opsUI.separate")} />
-          <Form.Item name="sales_channel" label={t("opsUI.saleChannel")}>
-            <Select
-              options={["direct", "partner", "gift"].map((value) => ({
-                value,
-                label: t("opsUI." + value),
-              }))}
-            />
-          </Form.Item>
-          <Form.Item
-            noStyle
-            shouldUpdate={(a, b) => a.sales_channel !== b.sales_channel}
-          >
-            {({ getFieldValue }) =>
-              getFieldValue("sales_channel") === "partner" && (
-                <Form.Item
-                  name="partner_id"
-                  preserve={false}
-                  rules={[{ required: true }]}
-                  label={t("opsUI.partner")}
-                >
-                  <Input inputMode="numeric" />
-                </Form.Item>
-              )
-            }
-          </Form.Item>
-          <Form.Item
-            name="redeem_window_days"
-            label={t("opsUI.window")}
-            rules={[{ required: true }]}
-          >
-            <Input type="number" min={1095} />
-          </Form.Item>
-          <Form.Item name="bonus_cny" label={t("opsUI.bonus")}>
-            <Input prefix="¥" inputMode="decimal" />
-          </Form.Item>
-          <Form.Item
-            name="face_value_cny"
-            label="面值"
-            rules={[{ required: true, message: "请填写面值" }]}
-          >
-            <Input placeholder="例如 10.00" />
-          </Form.Item>
-          <Form.Item
-            name="sale_price_cny"
-            label="售价"
-            rules={[{ required: true, message: "请填写售价" }]}
-          >
-            <Input placeholder="例如 10.00" />
-          </Form.Item>
-          <Form.Item
-            name="quantity"
-            label="数量"
-            rules={[{ required: true, message: "请填写数量" }]}
-          >
-            <Input placeholder="例如 1" />
-          </Form.Item>
-          <Form.Item
-            name="brand_code"
-            label="品牌码"
-            rules={[
-              {
-                required: true,
-                pattern: /^[0-9]{4}$/,
-                message: t("billingOps.numericBrand"),
-              },
-            ]}
-          >
-            <Input placeholder="例如 1234" />
-          </Form.Item>
-          <Button onClick={() => setIssueOpen(false)}>取消</Button>
-          <Button htmlType="submit" type="primary" style={{ marginLeft: 8 }}>
-            确定
-          </Button>
-        </Form>
-      </Modal>
+      {issueOpen && (
+        <CardIssueModal
+          onClose={() => setIssueOpen(false)}
+          onIssued={() => loadCards()}
+        />
+      )}
       <Modal
         title="出库"
         open={stockOpen}

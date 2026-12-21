@@ -65,8 +65,20 @@ class RefundBody(BaseModel):
     payee_name: str = ""
 
 
+class CardPartner(BaseModel):
+    id: int
+    name: str
+    discount_ppm: int = Field(description="Sale price relative to face value in parts per million")
+
+
+class CardPartnerList(BaseModel):
+    items: list[CardPartner]
+
+
 class CardBatchBody(BaseModel):
-    partner_id: int | None = Field(default=None, gt=0)
+    partner_id: int | None = Field(
+        default=None, gt=0, description="Active distributor ID, required only for partner sales"
+    )
     face_value_cny: CnyAmount
     sale_price_cny: CnyAmount
     quantity: int = Field(ge=1, le=100000)
@@ -476,6 +488,19 @@ async def writeoff(
     return _recharge(server).writeoff(
         user_id, amount_micro=_micro(body.amount_cny), reason=body.reason, actor_id=user.id
     )
+
+
+@router.get(
+    "/card-batches/partners",
+    summary="List active distributors for prepaid card issuance",
+    description="Requires billing.cards. Returns only the ID, name and sale rate for each distributor.",
+)
+def card_partners(
+    _user: User = Depends(require_permission("billing.cards")),
+    server: Any = Depends(get_server),
+) -> CardPartnerList:
+    rows = admin_views.active_card_partners(server.services.db)
+    return CardPartnerList(items=[CardPartner(**row) for row in rows])
 
 
 @router.post("/card-batches", summary="Create a prepaid card batch")

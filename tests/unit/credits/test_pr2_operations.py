@@ -644,6 +644,62 @@ def test_alert_dispatch_is_local_and_idempotent(
     assert seen == ["open.feishu.cn"]
 
 
+def test_card_issuance_uses_active_distributor_ids(ops_db: Any) -> None:
+    from types import SimpleNamespace
+
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from octop.api.app import _install_exception_handlers
+    from octop.api.deps import current_user, get_server
+    from octop.api.routers import billing_admin
+    from octop.infra.db.repos.secrets import SecretRepo
+    from octop.infra.users.identity import User
+
+    db, creator, _ = ops_db
+    app = FastAPI()
+    app.include_router(billing_admin.router, prefix="/api/admin")
+    _install_exception_handlers(app)
+    app.dependency_overrides[get_server] = lambda: SimpleNamespace(
+        services=SimpleNamespace(db=db, secret_repo=SecretRepo(db))
+    )
+    actor = User(creator, "operator", "user", None, permissions=["billing.finance"])
+    app.dependency_overrides[current_user] = lambda: actor
+    path = "/api/admin/card-batches"
+    with TestClient(app, headers={"Accept-Language": "zh"}) as client:
+        ids = [
+            client.post(
+                "/api/admin/channel-partners", json={"name": name, "discount_ppm": 1_000_000}
+            ).json()["id"]
+            for name in ("ssss", "suspended")
+        ]
+        with db.transaction() as conn:
+            conn.execute("UPDATE channel_partners SET status='suspended' WHERE id=?", (ids[1],))
+        assert client.get(f"{path}/partners").status_code == 403
+        actor.permissions = ["billing.cards"]
+        assert client.get("/api/admin/channel-partners").status_code == 403
+        partners = client.get(f"{path}/partners").json()["items"]
+        assert partners == [{"id": ids[0], "name": "ssss", "discount_ppm": 1_000_000}]
+
+        batch = {
+            "sales_channel": "partner",
+            "face_value_cny": "300",
+            "sale_price_cny": "300",
+            "quantity": 2,
+            "brand_code": "3211",
+        }
+        for fields in ({}, {"partner_id": ids[1]}, {"sales_channel": "gift", "partner_id": ids[0]}):
+            rejected = client.post(path, json={**batch, **fields})
+            assert rejected.status_code == 422
+            assert "渠道商" in rejected.json()["error"]["message"]
+        assert client.post(path, json={**batch, "partner_id": "ssss"}).status_code == 422
+        created = client.post(path, json={**batch, "partner_id": partners[0]["id"]})
+        assert created.status_code == 200 and created.json()["quantity"] == 2
+        assert client.post(f"{path}/{created.json()['id']}/export").status_code == 200
+        for channel in ("direct", "gift"):
+            assert client.post(path, json={**batch, "sales_channel": channel}).status_code == 200
+
+
 def test_batch_outstanding_and_collection_replay(ops_db: Any) -> None:
     from octop.infra.credits.cards import CardService
     from octop.infra.credits.finance import record_collection

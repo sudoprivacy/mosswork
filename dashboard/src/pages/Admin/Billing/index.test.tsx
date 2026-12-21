@@ -1,10 +1,31 @@
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { request } from "../../../api/request";
+import { saveDownloadWithStatus } from "../../../api/nativeFileSave";
+
+vi.mock("../../../api/nativeFileSave", () => ({
+  saveDownloadWithStatus: vi.fn().mockResolvedValue("started"),
+}));
 
 vi.mock("../../../api/request", () => ({
   request: vi.fn((url: string) => {
+    if (url === "/admin/card-batches/partners") {
+      return Promise.resolve({
+        items: [
+          { id: 42, name: "ssss", discount_ppm: 1_000_000 },
+          { id: 7, name: "Agency", discount_ppm: 900_000 },
+        ],
+      });
+    }
+    if (url === "/admin/card-batches") return Promise.resolve({ id: 9 });
+    if (url === "/admin/card-batches/9/export") {
+      return Promise.resolve({
+        package_b64: "YWJj",
+        password: "Example_Zip-Password1234",
+      });
+    }
     if (String(url).includes("/admin/finance/reconciliation")) {
       return Promise.resolve({
         conservation_ok: true,
@@ -31,6 +52,49 @@ vi.mock("../../../hooks/useServerTimezone", () => ({
 
 import AdminBillingPage from "./index";
 import WalletPage from "../../Wallet";
+
+async function openCardBatch() {
+  const user = userEvent.setup();
+  render(
+    <MemoryRouter>
+      <AdminBillingPage />
+    </MemoryRouter>,
+  );
+  await user.click(
+    screen.getByRole("tab", { name: "billingAdmin.tabs.cards" }),
+  );
+  await user.click(screen.getByRole("button", { name: /制\s*卡/ }));
+  for (const [label, value] of Object.entries({
+    面值: "300",
+    售价: "300",
+    数量: "2",
+    品牌码: "3211",
+  })) {
+    fireEvent.change(await screen.findByLabelText(label), {
+      target: { value },
+    });
+  }
+  const confirm = screen.getByRole("button", { name: "common.confirm" });
+  return { user, confirm };
+}
+
+async function openPartnerBatch() {
+  const { user, confirm } = await openCardBatch();
+  await user.click(screen.getByLabelText("opsUI.saleChannel"));
+  await user.click(await screen.findByText("opsUI.partner"));
+  const partner = await screen.findByRole("combobox", {
+    name: "opsUI.partner",
+  });
+  return { user, partner, confirm };
+}
+
+async function submittedBatch() {
+  await waitFor(() => expect(saveDownloadWithStatus).toHaveBeenCalledOnce());
+  const call = vi
+    .mocked(request)
+    .mock.calls.find(([path]) => path === "/admin/card-batches");
+  return JSON.parse(String(call?.[1]?.body));
+}
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -63,6 +127,142 @@ describe("billing pages", () => {
     expect(face).toHaveAttribute("placeholder", "例如 10.00");
     expect(screen.getByLabelText("品牌码")).toHaveValue("");
     expect(screen.getByLabelText("售价")).toHaveValue("");
+  });
+
+  it("requires a selection and sends the numeric distributor ID", async () => {
+    const { user, partner, confirm } = await openPartnerBatch();
+    await user.type(partner, "ssss");
+    await user.click(confirm);
+    await waitFor(() =>
+      expect(partner).toHaveAttribute("aria-invalid", "true"),
+    );
+    expect(request).not.toHaveBeenCalledWith(
+      "/admin/card-batches",
+      expect.anything(),
+    );
+
+    await user.click(partner);
+    await user.click(await screen.findByText("ssss · #42 · 100%"));
+    await user.click(confirm);
+    expect(await submittedBatch()).toMatchObject({
+      sales_channel: "partner",
+      partner_id: 42,
+      face_value_cny: "300",
+      sale_price_cny: "300",
+    });
+  });
+
+  it("shows the ZIP and password only until closing is confirmed", async () => {
+    const { user, confirm } = await openCardBatch();
+    await user.click(confirm);
+    expect(
+      await screen.findByText("billingOps.cardsIssued"),
+    ).toBeInTheDocument();
+    expect(screen.queryByLabelText("面值")).not.toBeInTheDocument();
+    expect(screen.getByText("billingOps.archiveWarning")).toBeInTheDocument();
+    expect(screen.getByText("prepaid-cards-9.zip")).toBeInTheDocument();
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "billingOps.archiveStatus.started",
+    );
+    expect(saveDownloadWithStatus).toHaveBeenCalledWith(
+      expect.any(Blob),
+      "prepaid-cards-9.zip",
+    );
+    vi.stubGlobal("isSecureContext", true);
+    try {
+      await user.click(screen.getByText("billingOps.copyPassword"));
+      expect(await navigator.clipboard.readText()).toBe(
+        "Example_Zip-Password1234",
+      );
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    const warnOnLeave = () =>
+      !window.dispatchEvent(new Event("beforeunload", { cancelable: true }));
+    expect(warnOnLeave()).toBe(true);
+    fireEvent.keyDown(screen.getByRole("dialog"), {
+      key: "Escape",
+      keyCode: 27,
+    });
+    await user.click(await screen.findByText("billingOps.backToSave"));
+    await waitFor(() =>
+      expect(
+        screen.queryByText("billingOps.backToSave"),
+      ).not.toBeInTheDocument(),
+    );
+    expect(screen.getByText("Example_Zip-Password1234")).toBeInTheDocument();
+    await user.click(screen.getByText("common.close"));
+    await user.click(await screen.findByText("billingOps.confirmClose"));
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument(),
+    );
+    expect(
+      screen.queryByText("Example_Zip-Password1234"),
+    ).not.toBeInTheDocument();
+    expect(warnOnLeave()).toBe(false);
+  });
+
+  it("keeps the same ZIP after a cancelled or failed save without reissuing", async () => {
+    const save = vi
+      .mocked(saveDownloadWithStatus)
+      .mockResolvedValueOnce("cancelled")
+      .mockRejectedValueOnce(new Error("disk unavailable"))
+      .mockResolvedValueOnce("saved");
+    const { user, confirm } = await openCardBatch();
+    await user.click(confirm);
+    expect(
+      await screen.findByText("billingOps.archiveStatus.cancelled"),
+    ).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Close" }));
+    expect(
+      await screen.findByText("billingOps.closeAnyway"),
+    ).toBeInTheDocument();
+    await user.click(screen.getByText("billingOps.backToSave"));
+    await user.click(screen.getByText("billingOps.saveCardArchive"));
+    expect(
+      await screen.findByText("billingOps.archiveStatus.failed"),
+    ).toBeInTheDocument();
+    await user.click(screen.getByText("billingOps.saveCardArchive"));
+    expect(
+      await screen.findByText("billingOps.archiveStatus.saved"),
+    ).toBeInTheDocument();
+    expect(save).toHaveBeenCalledTimes(3);
+    expect(save.mock.calls[2][0]).toBe(save.mock.calls[0][0]);
+    expect(
+      vi
+        .mocked(request)
+        .mock.calls.map(([path]) => path)
+        .filter((path) => path.startsWith("/admin/card-batches")),
+    ).toEqual(["/admin/card-batches", "/admin/card-batches/9/export"]);
+  });
+
+  it("does not offer another issuance when only the export failed", async () => {
+    const { user, confirm } = await openCardBatch();
+    vi.mocked(request)
+      .mockResolvedValueOnce({ id: 9 })
+      .mockRejectedValueOnce(new Error("export failed"));
+    await user.click(confirm);
+    expect(
+      await screen.findByText("billingOps.archiveExportFailed"),
+    ).toBeInTheDocument();
+    expect(screen.queryByLabelText("面值")).not.toBeInTheDocument();
+    expect(
+      screen.queryByText("billingOps.cardsIssued"),
+    ).not.toBeInTheDocument();
+    expect(saveDownloadWithStatus).not.toHaveBeenCalled();
+  });
+
+  it("clears the distributor when switching back to direct sales", async () => {
+    const { user, partner, confirm } = await openPartnerBatch();
+    await user.click(partner);
+    await user.click(await screen.findByText("Agency · #7 · 90%"));
+    await user.click(screen.getByLabelText("opsUI.saleChannel"));
+    await user.click(await screen.findByText("opsUI.direct"));
+    expect(partner).not.toBeInTheDocument();
+    await user.click(confirm);
+    const body = await submittedBatch();
+    expect(body.sales_channel).toBe("direct");
+    expect(body).not.toHaveProperty("partner_id");
   });
 
   it("requires a month selection before preview or lock", async () => {

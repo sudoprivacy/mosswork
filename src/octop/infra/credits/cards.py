@@ -174,13 +174,17 @@ class CardService:
                 )
             if face_value_micro <= 0 or quantity < 1:
                 raise MossworkError(ErrorCode.CARD_STATE_INVALID, "invalid batch", status=400)
-            if partner_id is not None:
+            if sales_channel == "partner" or partner_id is not None:
                 partner = conn.execute(
-                    "SELECT * FROM channel_partners WHERE id=? AND status='active'", (partner_id,)
+                    "SELECT discount_ppm FROM channel_partners WHERE id=? AND status='active'",
+                    (partner_id,),
                 ).fetchone()
                 if partner is None or sales_channel != "partner":
                     raise MossworkError(
-                        ErrorCode.CARD_STATE_INVALID, "invalid channel partner", status=422
+                        ErrorCode.CARD_STATE_INVALID,
+                        "invalid channel partner",
+                        status=422,
+                        details={"billing_issue": "invalid_partner"},
                     )
                 if sale_price_micro != face_value_micro * int(partner["discount_ppm"]) // 1_000_000:
                     raise MossworkError(

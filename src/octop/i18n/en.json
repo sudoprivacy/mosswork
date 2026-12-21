@@ -695,6 +695,7 @@
     "CARD_STATE_INVALID__collection_amount_invalid": "Payment must be positive and cannot exceed the outstanding amount for this batch.",
     "CARD_STATE_INVALID__brand_code": "The brand code must contain exactly four digits.",
     "CARD_STATE_INVALID__redeem_window": "Cards must stay valid for at least {min_days} days.",
+    "CARD_STATE_INVALID__invalid_partner": "Select an active distributor for distributor sales. Leave it blank for direct sales and gifts.",
     "CARD_STATE_INVALID__partner_discount": "The sale price does not match the distributor’s discount. Check the price and distributor.",
     "CARD_STATE_INVALID__receipt_required": "Record payment before releasing direct-sale cards.",
     "CARD_STATE_INVALID__no_inactive_cards": "No inactive cards are available in this range. Check the batch and card numbers.",

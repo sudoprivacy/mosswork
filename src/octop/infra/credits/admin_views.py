@@ -10,6 +10,17 @@ from octop.infra.db.pool import DatabasePool
 from octop.infra.errors import ErrorCode, MossworkError
 
 
+def active_card_partners(db: DatabasePool) -> list[dict[str, Any]]:
+    with db.connect() as conn:
+        return [
+            dict(row)
+            for row in conn.execute(
+                "SELECT id, name, discount_ppm FROM channel_partners "
+                "WHERE status='active' ORDER BY id DESC"
+            )
+        ]
+
+
 def wallet_profile(
     db: DatabasePool, user_id: int, *, page: int, kind: str, bucket: str | None
 ) -> dict[str, Any]:

@@ -85,18 +85,28 @@ export async function saveBlobWithNativeDialog(
   return result.path || null;
 }
 
-/** Return false when a desktop user dismisses the save dialog. */
-export async function saveDownload(
+export type DownloadStatus = "started" | "saved" | "cancelled";
+
+/** A browser download can be started, but only the native dialog confirms a write. */
+export async function saveDownloadWithStatus(
   blob: Blob,
   filename: string,
-): Promise<boolean> {
+): Promise<DownloadStatus> {
   const path = await saveBlobWithNativeDialog(blob, filename);
-  if (path !== undefined) return path !== null;
+  if (path !== undefined) return path === null ? "cancelled" : "saved";
   const url = URL.createObjectURL(blob);
   const link = document.createElement("a");
   link.href = url;
   link.download = filename;
   link.click();
   window.setTimeout(() => URL.revokeObjectURL(url), 30000);
-  return true;
+  return "started";
+}
+
+/** Return false when a desktop user dismisses the save dialog. */
+export async function saveDownload(
+  blob: Blob,
+  filename: string,
+): Promise<boolean> {
+  return (await saveDownloadWithStatus(blob, filename)) !== "cancelled";
 }
