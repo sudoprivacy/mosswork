@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Collection
 from typing import Any
 
 from octop.infra.db.pool import DatabasePool
@@ -75,22 +76,35 @@ class ExpertAssignmentRepo:
             ]
             return result
 
-    def set_source(self, source_user_id: int, expected_revision: int, actor: str) -> None:
+    def set_source(
+        self,
+        source_user_id: int,
+        expected_revision: int,
+        actor: str,
+        direct_skills: Collection[str] = (),
+    ) -> None:
         with self._db.transaction() as conn:
             old = conn.execute(
-                "SELECT source_user_id FROM expert_assignment_source WHERE id=1"
+                "SELECT source_user_id,default_skill_ids FROM expert_assignment_source WHERE id=1"
             ).fetchone()
             if (
                 old
                 and old[0] != source_user_id
                 and (
-                    conn.execute("SELECT 1 FROM employee_skill_assignments LIMIT 1").fetchone()
-                    or conn.execute(
-                        "SELECT 1 FROM department_resource_pools WHERE expert_ids<>'[]' OR skill_ids<>'[]' LIMIT 1"
-                    ).fetchone()
-                    or conn.execute(
-                        "SELECT 1 FROM expert_assignment_source WHERE default_skill_ids<>'[]'"
-                    ).fetchone()
+                    any(
+                        row[0] not in direct_skills
+                        for row in conn.execute(
+                            "SELECT DISTINCT resource_id FROM employee_skill_assignments"
+                        ).fetchall()
+                    )
+                    or any(
+                        json.loads(row[0])
+                        or any(skill not in direct_skills for skill in json.loads(row[1]))
+                        for row in conn.execute(
+                            "SELECT expert_ids,skill_ids FROM department_resource_pools"
+                        ).fetchall()
+                    )
+                    or any(skill not in direct_skills for skill in json.loads(old[1]))
                 )
             ):
                 raise AssignmentConflict("source_has_assignments")

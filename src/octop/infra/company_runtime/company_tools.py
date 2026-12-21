@@ -24,6 +24,12 @@ def voice(svc: CompanyRuntimeService) -> VoiceManager:
     )
 
 
+def _search_arguments(tool_name: str, query: str) -> dict[str, Any]:
+    if tool_name == "parallel_search_web_search":
+        return {"objective": query, "search_queries": [query]}
+    return {"query": query}
+
+
 async def search(svc: CompanyRuntimeService, task_id: str, body: dict[str, Any]) -> dict[str, Any]:
     await svc.require_capability(task_id, SEARCH_CAPABILITY)
     return await paid_company_call(
@@ -45,9 +51,14 @@ async def _search(svc: CompanyRuntimeService, body: dict[str, Any]) -> dict[str,
         raise denied("company_web_search_service_unavailable", 503)
     # Registry order prefers configured company providers over the public fallback.
     try:
-        result = await asyncio.wait_for(available[0].ainvoke({"query": body["query"]}), 90)
+        query = str(body["query"])
+        result = await asyncio.wait_for(
+            available[0].ainvoke(_search_arguments(available[0].name, query)), 90
+        )
     except Exception as exc:
         raise denied("company_web_search_failed", 502) from exc
+    if isinstance(result, str) and result.startswith("Error:"):
+        raise denied("company_web_search_failed", 502)
     return {"content": str(result)[:40000], "provider": available[0].name}
 
 

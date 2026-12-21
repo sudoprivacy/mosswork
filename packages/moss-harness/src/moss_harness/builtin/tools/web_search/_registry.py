@@ -3,7 +3,7 @@
 Each provider declares a *required env-var tuple*. A provider is
 considered "available" iff every variable in its tuple is non-empty.
 Providers with an empty tuple (``()``) need no configuration and are
-therefore always available — that's the case for ``searchfree``, the
+therefore always available — that's the case for ``parallel``, the
 zero-config public fallback.
 
 The registry exposes two entry points:
@@ -16,8 +16,8 @@ The registry exposes two entry points:
 Policies accepted by ``HarnessAgentConfig.web_search_tools``:
 
 - ``False`` (default): no web-search tools are auto-loaded.
-- ``True`` / ``"auto"``: every provider whose env vars are present is
-  loaded. (``searchfree`` always qualifies because it has none.)
+- ``True`` / ``"auto"``: configured providers are loaded. When none are
+  configured, the anonymous ``parallel`` provider is loaded.
 - ``"all"``: every provider is loaded *unconditionally* — useful for
   testing; tools without their env var return an "Error: ..." string
   on invocation.
@@ -33,7 +33,7 @@ import os
 from collections.abc import Iterable
 from typing import Any, Literal, cast
 
-WebSearchToolName = Literal["tavily", "brave", "google", "kimi", "searchfree"]
+WebSearchToolName = Literal["tavily", "brave", "google", "kimi", "parallel", "searchfree"]
 
 # ``provider name → (required env vars, lazy loader returning a langchain tool)``.
 # Loaders are deliberately lazy so importing this module is cheap.
@@ -69,23 +69,30 @@ def _load_searchfree() -> Any:
     return searchfree_search
 
 
+def _load_parallel() -> Any:
+    from moss_harness.builtin.tools.web_search.parallel import parallel_search_web_search
+
+    return parallel_search_web_search
+
+
 WEB_SEARCH_PROVIDERS: dict[WebSearchToolName, tuple[tuple[str, ...], Any]] = {
     "tavily": (("TAVILY_API_KEY",), _load_tavily),
     "brave": (("BRAVE_API_KEY",), _load_brave),
     "google": (("GOOGLE_API_KEY", "GOOGLE_CSE_ID"), _load_google),
     "kimi": (("MOONSHOT_API_KEY",), _load_kimi),
-    # ``searchfree`` needs no env vars — empty tuple makes it always
-    # available under the ``auto`` policy.
+    # Parallel's anonymous MCP endpoint needs no env vars.
+    "parallel": ((), _load_parallel),
+    # Retained as an explicit provider for deployments that still use it.
     "searchfree": ((), _load_searchfree),
 }
 
 
 def _provider_available(env_vars: tuple[str, ...]) -> bool:
-    return all(os.getenv(name) for name in env_vars)
+    return not _missing_env(env_vars)
 
 
 def _missing_env(env_vars: tuple[str, ...]) -> list[str]:
-    return [name for name in env_vars if not os.getenv(name)]
+    return [name for name in env_vars if not os.getenv(name, "").strip()]
 
 
 def load_web_search_tools(
@@ -98,11 +105,12 @@ def load_web_search_tools(
     if policy is False:
         return []
     if policy is True or policy == "auto":
-        out: list[Any] = []
-        for env_vars, loader in WEB_SEARCH_PROVIDERS.values():
-            if _provider_available(env_vars):
-                out.append(loader())
-        return out
+        configured = [
+            loader() for env_vars, loader in WEB_SEARCH_PROVIDERS.values() if env_vars and _provider_available(env_vars)
+        ]
+        if os.getenv("PARALLEL_API_KEY", "").strip() or not configured:
+            configured.append(_load_parallel())
+        return configured
     if policy == "all":
         return [loader() for _, loader in WEB_SEARCH_PROVIDERS.values()]
 

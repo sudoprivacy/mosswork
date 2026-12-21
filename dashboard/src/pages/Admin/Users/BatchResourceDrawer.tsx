@@ -40,6 +40,11 @@ export default function BatchResourceDrawer({
   const [error, setError] = useState("");
   const scope = employees[0]?.scope_id ?? "unassigned";
   const pool = data.pools?.find((p) => p.scope_id === scope);
+  const capabilityIds = new Set(
+    (data.skills ?? [])
+      .filter((skill) => skill.kind === "capability")
+      .map((skill) => skill.id),
+  );
   const name =
     departments.find((d) => d.department_id === scope)?.name ??
     t("communication.unassigned");
@@ -85,7 +90,15 @@ export default function BatchResourceDrawer({
             id: e.id,
             mode: "assigned_only",
             expert_ids: kind === "experts" ? selected : e.expert_ids,
-            skill_ids: kind === "skills" ? selected : e.skill_ids ?? [],
+            skill_ids:
+              kind === "skills"
+                ? [
+                    ...selected,
+                    ...(e.skill_ids ?? []).filter((id) =>
+                      capabilityIds.has(id),
+                    ),
+                  ]
+                : e.skill_ids ?? [],
             expected_revision: e.revision,
             scope_id: e.scope_id ?? scope,
             membership_revision: e.membership_revision ?? 0,
@@ -171,7 +184,7 @@ export default function BatchResourceDrawer({
       ) : kind === "skills" ? (
         <SkillChoices
           skills={(data.skills ?? []).filter(
-            (s) => pool?.skill_ids.includes(s.id),
+            (s) => !capabilityIds.has(s.id) && pool?.skill_ids.includes(s.id),
           )}
           selected={selected}
           setSelected={setSelected}

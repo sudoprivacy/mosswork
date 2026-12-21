@@ -50,6 +50,7 @@ CAPABILITIES = {
         "brave_search",
         "google_search",
         "kimi_search",
+        "parallel_search_web_search",
         "searchfree_search",
     ),
 }

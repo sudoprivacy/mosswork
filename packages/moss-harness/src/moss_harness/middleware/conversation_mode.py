@@ -43,6 +43,7 @@ ASK_READ_TOOLS: frozenset[str] = frozenset(
         "brave_search",
         "google_search",
         "kimi_search",
+        "parallel_search_web_search",
         "searchfree_search",
         "current_time",
     }

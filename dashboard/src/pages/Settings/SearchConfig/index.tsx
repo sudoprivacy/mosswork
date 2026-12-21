@@ -25,7 +25,8 @@ interface SearchProvider {
   name: string;
   descriptionKey: string;
   docs_url?: string;
-  required_keys: string[];
+  keys: string[];
+  optionalKey?: boolean;
   configured: boolean;
 }
 
@@ -35,7 +36,7 @@ const SEARCH_PROVIDERS: SearchProvider[] = [
     name: "Tavily",
     descriptionKey: "setupWizard.search.providers.tavily.desc",
     docs_url: "https://app.tavily.com/",
-    required_keys: ["TAVILY_API_KEY"],
+    keys: ["TAVILY_API_KEY"],
     configured: false,
   },
   {
@@ -43,7 +44,7 @@ const SEARCH_PROVIDERS: SearchProvider[] = [
     name: "Brave Search",
     descriptionKey: "setupWizard.search.providers.brave.desc",
     docs_url: "https://api.search.brave.com/",
-    required_keys: ["BRAVE_API_KEY"],
+    keys: ["BRAVE_API_KEY"],
     configured: false,
   },
   {
@@ -51,7 +52,7 @@ const SEARCH_PROVIDERS: SearchProvider[] = [
     name: "Google Search",
     descriptionKey: "setupWizard.search.providers.google.desc",
     docs_url: "https://programmablesearchengine.google.com/",
-    required_keys: ["GOOGLE_API_KEY", "GOOGLE_CSE_ID"],
+    keys: ["GOOGLE_API_KEY", "GOOGLE_CSE_ID"],
     configured: false,
   },
   {
@@ -59,7 +60,16 @@ const SEARCH_PROVIDERS: SearchProvider[] = [
     name: "Kimi (Moonshot)",
     descriptionKey: "setupWizard.search.providers.kimi.desc",
     docs_url: "https://platform.moonshot.cn/",
-    required_keys: ["MOONSHOT_API_KEY"],
+    keys: ["MOONSHOT_API_KEY"],
+    configured: false,
+  },
+  {
+    id: "parallel",
+    name: "Parallel Search",
+    descriptionKey: "setupWizard.search.providers.parallel.desc",
+    docs_url: "https://parallel.ai/mcp",
+    keys: ["PARALLEL_API_KEY"],
+    optionalKey: true,
     configured: false,
   },
 ];
@@ -93,19 +103,21 @@ function ConfigureDrawer({
   useEffect(() => {
     if (!open) return;
     const initialValues: Record<string, string> = {};
-    provider.required_keys.forEach((key) => {
+    provider.keys.forEach((key) => {
       if (envVars[key]) initialValues[key] = envVars[key];
     });
     form.setFieldsValue(initialValues);
-  }, [envVars, provider.required_keys, form, open]);
+  }, [envVars, provider.keys, form, open]);
 
   const handleSave = async () => {
     try {
       setSaving(true);
       const values = (await form.validateFields()) as Record<string, string>;
       const allEnvs = { ...envVars };
-      provider.required_keys.forEach((key) => {
-        if (values[key]) allEnvs[key] = values[key];
+      provider.keys.forEach((key) => {
+        const value = values[key]?.trim();
+        if (value) allEnvs[key] = value;
+        else delete allEnvs[key];
       });
       await envsApi.batchSaveEnvs(allEnvs);
       message.success(
@@ -125,10 +137,9 @@ function ConfigureDrawer({
     try {
       setTesting(true);
       const values = (await form.validateFields()) as Record<string, string>;
-      const testEnvs = { ...envVars };
-      provider.required_keys.forEach((key) => {
-        if (values[key]) testEnvs[key] = values[key];
-      });
+      const testEnvs = Object.fromEntries(
+        provider.keys.map((key) => [key, values[key]?.trim() ?? ""]),
+      );
       const result = await api.testSearch(provider.id, testEnvs);
       if (result.success) {
         message.success(
@@ -165,7 +176,7 @@ function ConfigureDrawer({
       onOk: async () => {
         try {
           setRevoking(true);
-          for (const key of provider.required_keys) {
+          for (const key of provider.keys) {
             await envsApi.deleteEnv(key);
           }
           message.success(
@@ -219,14 +230,15 @@ function ConfigureDrawer({
       <section className={configStyles.section}>
         <h3 className={configStyles.sectionTitle}>{t("models.apiKey")}</h3>
         <Form form={form} layout="vertical" requiredMark={false}>
-          {provider.required_keys.map((key) => (
+          {provider.keys.map((key) => (
             <Form.Item
               key={key}
               name={key}
               label={key}
               rules={[
                 {
-                  required: true,
+                  required: !provider.optionalKey,
+                  whitespace: true,
                   message: t("setupWizard.search.required", { key }),
                 },
               ]}
@@ -247,7 +259,7 @@ function ConfigureDrawer({
                       </>
                     ) : null}
                   </span>
-                ) : provider.docs_url && key === provider.required_keys[0] ? (
+                ) : provider.docs_url && key === provider.keys[0] ? (
                   <a
                     href={provider.docs_url}
                     target="_blank"
@@ -259,7 +271,12 @@ function ConfigureDrawer({
               }
             >
               <Input.Password
-                placeholder={t("setupWizard.search.required", { key })}
+                placeholder={t(
+                  provider.optionalKey
+                    ? "setupWizard.search.optionalKey"
+                    : "setupWizard.search.required",
+                  { key },
+                )}
                 autoComplete="off"
               />
             </Form.Item>
@@ -300,7 +317,7 @@ export default function SearchConfigPage() {
       setProviders(
         SEARCH_PROVIDERS.map((p) => ({
           ...p,
-          configured: p.required_keys.every((key) => !!envMap[key]),
+          configured: p.keys.every((key) => !!envMap[key]?.trim()),
         })),
       );
     } catch (err) {
@@ -314,15 +331,14 @@ export default function SearchConfigPage() {
     void fetchEnvVars();
   }, [fetchEnvVars]);
 
-  const sortedProviders = [...providers].sort((a, b) => {
-    if (a.configured && !b.configured) return -1;
-    if (!a.configured && b.configured) return 1;
-    return 0;
-  });
-
   const configuredProviders = providers.filter((p) => p.configured);
-  const activeSource = configuredProviders[0];
   const configuredCount = configuredProviders.length;
+  const usesAnonymous = configuredCount === 0;
+  const isActive = (provider: SearchProvider) =>
+    provider.configured || (usesAnonymous && provider.id === "parallel");
+  const sortedProviders = [...providers].sort(
+    (a, b) => Number(isActive(b)) - Number(isActive(a)),
+  );
 
   if (loading) {
     return (
@@ -340,47 +356,45 @@ export default function SearchConfigPage() {
         description={t("advancedSettings.search.desc")}
       />
 
-      <div
-        className={`${styles.status} ${activeSource ? styles.statusOk : ""}`}
-      >
+      <div className={`${styles.status} ${styles.statusOk}`}>
         <span className={styles.statusIcon} aria-hidden="true">
-          {activeSource ? <CheckCircle size={18} /> : <Search size={18} />}
+          <CheckCircle size={18} />
         </span>
         <div className={styles.statusBody}>
           <p className={styles.statusTitle}>
-            {activeSource
+            {usesAnonymous
               ? t(
-                  "advancedSettings.search.sourceConfiguredTitle",
-                  "当前搜索源：{{name}}",
-                  { name: activeSource.name },
+                  "advancedSettings.search.sourceBuiltinTitle",
+                  "当前搜索源：Parallel Search（无需 API Key）",
                 )
               : t(
-                  "advancedSettings.search.sourceBuiltinTitle",
-                  "当前搜索源：内置搜索",
+                  "advancedSettings.search.sourceConfiguredTitle",
+                  "当前搜索源：{{name}}",
+                  {
+                    name: configuredProviders
+                      .map((provider) => provider.name)
+                      .join(", "),
+                  },
                 )}
           </p>
           <p className={styles.statusDesc}>
-            {activeSource
-              ? t(
-                  "advancedSettings.search.sourceConfiguredDesc",
-                  "已配置第三方搜索服务，内置搜索默认不再加载，避免多个搜索工具同时暴露给模型。",
-                )
-              : t(
-                  "advancedSettings.search.sourceBuiltinDesc",
-                  "未配置第三方搜索服务时，仍可使用产品内置搜索服务；该服务无需 API Key，但不保证稳定性和可用性。配置第三方服务后会自动切换。",
-                )}
+            {t(
+              usesAnonymous
+                ? "advancedSettings.search.sourceBuiltinDesc"
+                : "advancedSettings.search.sourceConfiguredDesc",
+            )}
           </p>
         </div>
       </div>
 
       <div className={styles.grid}>
         {sortedProviders.map((provider) => {
-          const isActive = activeSource?.id === provider.id;
-          const needsSetup = !provider.configured;
+          const active = isActive(provider);
+          const needsSetup = !active;
           const logo = searchProviderLogo(provider.id);
           const cardClass = [
             styles.card,
-            isActive ? styles.cardActive : "",
+            active ? styles.cardActive : "",
             needsSetup ? styles.cardSetup : "",
           ]
             .filter(Boolean)
@@ -419,14 +433,14 @@ export default function SearchConfigPage() {
                   </div>
                 </div>
                 <div className={styles.badges}>
-                  {isActive ? (
+                  {active ? (
                     <span className={`${styles.badge} ${styles.badgeActive}`}>
                       <Check size={11} />
-                      {t("setupWizard.search.configured")}
-                    </span>
-                  ) : provider.configured ? (
-                    <span className={`${styles.badge} ${styles.badgeOk}`}>
-                      {t("setupWizard.search.configured")}
+                      {t(
+                        usesAnonymous
+                          ? "setupWizard.search.noKey"
+                          : "setupWizard.search.configured",
+                      )}
                     </span>
                   ) : (
                     <span className={`${styles.badge} ${styles.badgeSetup}`}>

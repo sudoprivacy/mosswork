@@ -22,6 +22,16 @@ from .test_resilience import runtime_for
 from .test_runtime import acquire, install_agent
 
 
+def test_company_search_arguments_match_parallel_mcp_schema():
+    from octop.infra.company_runtime.company_tools import _search_arguments
+
+    assert _search_arguments("parallel_search_web_search", "latest MCP") == {
+        "objective": "latest MCP",
+        "search_queries": ["latest MCP"],
+    }
+    assert _search_arguments("tavily_search", "latest MCP") == {"query": "latest MCP"}
+
+
 @pytest.mark.asyncio
 async def test_capabilities_instruction_preserves_connector_tools():
     original = "Connector tools granted to this task: company_connector_call."

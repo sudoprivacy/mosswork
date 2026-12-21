@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Collection
 from typing import Any
 
 from octop.infra.db.pool import DatabasePool
@@ -25,6 +26,50 @@ class EmployeeResourceRepo:
                     (user_id,),
                 ).fetchall()
             ]
+
+    def save_direct_skills(
+        self,
+        user_id: int,
+        skill_ids: list[str],
+        direct_ids: Collection[str],
+        expected_revision: int,
+        actor: str,
+    ) -> bool:
+        with self.db.transaction() as conn:
+            self._lock(conn)
+            user = conn.execute(
+                "SELECT role,expert_assignment_revision FROM users WHERE id=?", (user_id,)
+            ).fetchone()
+            if (
+                not user
+                or user["role"] == "admin"
+                or user["expert_assignment_revision"] != expected_revision
+            ):
+                raise AssignmentConflict("policy_revision_conflict")
+            _, skills = self._selection(conn, user_id)
+            before = set(direct_ids).intersection(skills)
+            after = set(skill_ids)
+            if before == after:
+                return False
+            for identity in before - after:
+                conn.execute(
+                    "DELETE FROM employee_skill_assignments WHERE user_id=? AND resource_id=?",
+                    (user_id, identity),
+                )
+            for identity in after - before:
+                conn.execute(
+                    "INSERT INTO employee_skill_assignments(user_id,resource_id) VALUES (?,?)",
+                    (user_id, identity),
+                )
+            self._changed(conn, user_id)
+            ExpertAssignmentRepo._audit(
+                conn,
+                actor,
+                "employee_resources.direct_skills",
+                str(user_id),
+                {"before": sorted(before), "skill_ids": sorted(after)},
+            )
+            return True
 
     def directory(self) -> list[dict[str, Any]]:
         """Read saved selections in three queries, without reconciliation or workspace I/O."""
@@ -172,7 +217,12 @@ class EmployeeResourceRepo:
         )
 
     def reconcile(
-        self, user_id: int, scope_id: str, membership_revision: int, enabled: bool
+        self,
+        user_id: int,
+        scope_id: str,
+        membership_revision: int,
+        enabled: bool,
+        unscoped_skills: Collection[str] = (),
     ) -> bool:
         """Only a prepared, acknowledged single move can retain intersecting selections.
 
@@ -197,7 +247,11 @@ class EmployeeResourceRepo:
                 ):
                     prepared = json.loads(row["pending_json"] or "{}")
                     next_experts = [x for x in experts if x in prepared.get("expert_ids", [])]
-                    next_skills = [x for x in skills if x in prepared.get("skill_ids", [])]
+                    next_skills = [
+                        x
+                        for x in skills
+                        if x in prepared.get("skill_ids", []) or x in unscoped_skills
+                    ]
                 elif (
                     row["pending_scope"] is not None
                     and membership_revision == row["membership_revision"]
@@ -206,13 +260,18 @@ class EmployeeResourceRepo:
                     # The upstream mutation may still commit after a lost response. Stay blocked.
                     raise AssignmentConflict("organization_change_pending")
                 else:
-                    next_experts, next_skills = [], []
+                    next_experts = []
+                    next_skills = [x for x in skills if x in unscoped_skills]
             pool = self._pool(conn, scope_id)
             # A previously deployed direct assignment remains usable until a department
             # range is explicitly saved. All new editor saves always require that range.
             if pool["revision"] or not enabled:
                 next_experts = [x for x in next_experts if enabled and x in pool["expert_ids"]]
-                next_skills = [x for x in next_skills if enabled and x in pool["skill_ids"]]
+                next_skills = [
+                    x
+                    for x in next_skills
+                    if x in unscoped_skills or (enabled and x in pool["skill_ids"])
+                ]
             changed = set(experts) != set(next_experts) or set(skills) != set(next_skills)
             if changed:
                 self._replace(conn, user_id, next_experts, next_skills)
@@ -278,6 +337,7 @@ class EmployeeResourceRepo:
         revision: int,
         source_revision: int,
         actor: str,
+        unscoped_skills: Collection[str] = (),
     ) -> list[int]:
         with self.db.transaction() as conn:
             self._lock(conn, source_revision)
@@ -296,7 +356,7 @@ class EmployeeResourceRepo:
                 uid = row[0]
                 before_experts, before_skills = self._selection(conn, uid)
                 after_experts = [x for x in before_experts if x in experts]
-                after_skills = [x for x in before_skills if x in skills]
+                after_skills = [x for x in before_skills if x in skills or x in unscoped_skills]
                 if set(before_experts) != set(after_experts) or set(before_skills) != set(
                     after_skills
                 ):
@@ -309,7 +369,9 @@ class EmployeeResourceRepo:
             ).fetchall():
                 prepared = json.loads(pending["pending_json"] or "{}")
                 prepared["expert_ids"] = [x for x in prepared.get("expert_ids", []) if x in experts]
-                prepared["skill_ids"] = [x for x in prepared.get("skill_ids", []) if x in skills]
+                prepared["skill_ids"] = [
+                    x for x in prepared.get("skill_ids", []) if x in skills or x in unscoped_skills
+                ]
                 conn.execute(
                     "UPDATE employee_resource_scopes SET pending_json=? WHERE user_id=?",
                     (json.dumps(prepared), pending["user_id"]),
@@ -324,7 +386,13 @@ class EmployeeResourceRepo:
             )
             return affected
 
-    def save_users(self, employees: list[dict[str, Any]], source_revision: int, actor: str) -> None:
+    def save_users(
+        self,
+        employees: list[dict[str, Any]],
+        source_revision: int,
+        actor: str,
+        unscoped_skills: Collection[str] = (),
+    ) -> None:
         with self.db.transaction() as conn:
             self._lock(conn, source_revision)
             for item in employees:
@@ -355,7 +423,7 @@ class EmployeeResourceRepo:
                     raise AssignmentConflict("expert_assignment_employee_required")
                 if item["mode"] == "assigned_only" and (
                     not set(experts) <= set(pool["expert_ids"])
-                    or not set(skills) <= set(pool["skill_ids"])
+                    or not set(skills) <= (set(pool["skill_ids"]) | set(unscoped_skills))
                 ):
                     raise AssignmentConflict("resource_outside_department")
                 if item["mode"] == "legacy" and (experts or skills):
@@ -370,6 +438,8 @@ class EmployeeResourceRepo:
                 if not set(experts) <= valid_experts:
                     raise AssignmentConflict("resource_source_unavailable")
                 before = self._selection(conn, user_id)
+                if item["mode"] == "legacy":
+                    skills = [x for x in before[1] if x in unscoped_skills]
                 self._replace(conn, user_id, experts, skills)
                 conn.execute(
                     "UPDATE users SET expert_access_mode=? WHERE id=?", (item["mode"], user_id)

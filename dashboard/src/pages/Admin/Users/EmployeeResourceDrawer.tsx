@@ -141,8 +141,14 @@ export default function EmployeeResourceDrawer({
         .toLowerCase()
         .includes(search.toLowerCase()),
   );
-  const skillCandidates = (data.skills ?? []).filter((s) =>
-    (pool?.skill_ids ?? []).includes(s.id),
+  const capabilityIds = new Set(
+    (data.skills ?? [])
+      .filter((skill) => skill.kind === "capability")
+      .map((skill) => skill.id),
+  );
+  const skillCandidates = (data.skills ?? []).filter(
+    (skill) =>
+      capabilityIds.has(skill.id) || pool?.skill_ids.includes(skill.id),
   );
   const missing = selected.filter(
     (id) =>
@@ -150,9 +156,7 @@ export default function EmployeeResourceDrawer({
       !data.experts.some((e) => e.agent_id === id && e.available !== false),
   );
   const missingSkills = skillIds.filter(
-    (id) =>
-      !(pool?.skill_ids ?? []).includes(id) ||
-      !(data.skills ?? []).some((s) => s.id === id),
+    (id) => !skillCandidates.some((skill) => skill.id === id),
   );
   const basicChanged =
     !!person &&
@@ -181,7 +185,11 @@ export default function EmployeeResourceDrawer({
     );
     setDepartmentId(value);
     setSelected(selected.filter((id) => target?.expert_ids.includes(id)));
-    setSkillIds(skillIds.filter((id) => target?.skill_ids.includes(id)));
+    setSkillIds(
+      skillIds.filter(
+        (id) => target?.skill_ids.includes(id) || capabilityIds.has(id),
+      ),
+    );
   };
   const save = async () => {
     setSaving(true);
