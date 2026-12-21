@@ -1,0 +1,28 @@
+name: Website checks
+
+on:
+  pull_request:
+    paths:
+      - 'website/**'
+      - '.github/workflows/mosswork-website-ci.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build website
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: website
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: website/package-lock.json
+      - run: npm ci --no-audit
+      - run: npm run build
