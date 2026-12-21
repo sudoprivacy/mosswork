@@ -34,10 +34,8 @@ export default defineConfig({
       return tags.join('');
     },
   ],
-  logo: {
-    light: '/mosswork-logo.svg',
-    dark: '/mosswork-logo.svg',
-  },
+  logo: '/mosswork-mark.svg',
+  logoText: 'mosswork',
   lang: 'zh',
   locales: [
     {
@@ -84,7 +82,7 @@ export default defineConfig({
               ],
             },
           ],
-          '/deployment/': [
+          '/deployment': [
             {
               text: '部署',
               items: [
@@ -124,7 +122,7 @@ export default defineConfig({
               ],
             },
           ],
-          '/deployment/': [
+          '/en/deployment': [
             {
               text: 'Deployment',
               items: [
