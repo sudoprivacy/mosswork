@@ -376,13 +376,21 @@ def test_record_all_then_retry_one_original_price_across_connections(
         book = load_workbook(
             io.BytesIO(build_reconciliation_xlsx(pool, campaign_id=cid, start=22, end=22))
         )
-        fields = {row[0]: row[1] for row in book["overview"].values}
-        assert fields["window_consumed_micro_cny"] == amount
-        assert fields["window_delta_micro_cny"] == -amount
-        assert fields["conservation_error_micro_cny"] == 0
-        assert sum(row[1] for row in list(book["models"].values)[1:]) == amount
-        raw = list(book["ledger"].values)
-        assert -sum(row[raw[0].index("delta_micro_cny")] for row in raw[1:]) == amount
+        fields = {
+            row[0]: row[1]
+            for row in book["概览"].iter_rows(min_row=3, max_col=2, values_only=True)
+            if row[0] is not None
+        }
+        assert fields["本期消费"] == pytest.approx(amount / 1_000_000)
+        assert fields["本期净变动"] == pytest.approx(-amount / 1_000_000)
+        assert fields["守恒差额"] == 0
+        assert sum(row[1] for row in list(book["模型消费"].values)[1:]) == pytest.approx(
+            amount / 1_000_000
+        )
+        raw = list(book["账本流水"].values)
+        assert -sum(row[raw[0].index("金额（元）")] for row in raw[1:]) == pytest.approx(
+            amount / 1_000_000
+        )
     _price(pool, uid, "b/m")
     assert billing.settle_usage(pool, usage_log_id=missing, now=23) == 6
     assert billing.settle_usage(pool, usage_log_id=missing, now=23) == 0
@@ -448,10 +456,14 @@ def test_conservation_for_each_campaign_and_window(
         book = load_workbook(
             io.BytesIO(build_reconciliation_xlsx(pool, campaign_id=cid, start=80, end=90))
         )
-        assert book.sheetnames == ["overview", "balances", "models", "ledger"]
-        metrics = dict(list(book["overview"].values)[1:])
-        assert metrics["conservation_error_micro_cny"] == metrics["window_delta_micro_cny"] == 0
-        assert book["ledger"].max_row == 1
+        assert book.sheetnames == ["概览", "用户余额", "模型消费", "账本流水"]
+        metrics = {
+            row[0]: row[1]
+            for row in book["概览"].iter_rows(min_row=3, max_col=2, values_only=True)
+            if row[0] is not None
+        }
+        assert metrics["守恒差额"] == metrics["本期净变动"] == 0
+        assert book["账本流水"].max_row == 1
 
 
 def test_adjustment_http_at_zero_and_invalid_amounts(
@@ -510,16 +522,21 @@ def test_adjustment_http_at_zero_and_invalid_amounts(
     book = load_workbook(
         io.BytesIO(build_reconciliation_xlsx(pool, campaign_id=1, start=20, end=20))
     )
-    assert book.sheetnames == ["overview", "balances", "models", "ledger"]
-    overview = dict(list(book["overview"].values)[1:])
-    assert overview["conservation_error_micro_cny"] == overview["window_delta_micro_cny"] == 0
-    headers, amounts_row = list(book["balances"].values)
-    for field in ("remaining_micro_cny", "available_micro_cny", "reserved_micro_cny"):
+    assert book.sheetnames == ["概览", "用户余额", "模型消费", "账本流水"]
+    overview = {
+        r[0]: r[1]
+        for r in book["概览"].iter_rows(min_row=3, max_col=2, values_only=True)
+        if r[0] is not None
+    }
+    assert overview["守恒差额"] == overview["本期净变动"] == 0
+    headers, amounts_row = list(book["用户余额"].values)
+    for field in ("当前剩余（元）", "当前可用（元）", "已预留（元）"):
         assert amounts_row[headers.index(field)] == 0
-    assert book["models"].max_row == 1
-    headers, ledger_row = list(book["ledger"].values)
-    assert ledger_row[headers.index("id")] == row["id"]
-    assert ledger_row[headers.index("delta_micro_cny")] == 0
+    assert book["模型消费"].max_row == 1
+    headers, ledger_row = list(book["账本流水"].values)
+    assert ledger_row[headers.index("流水ID")] == row["id"]
+    assert ledger_row[headers.index("金额（元）")] == 0
+    assert ledger_row[headers.index("类型")] == "调账"
     assert _overview(pool, 2)["ledger"] == []
 
 

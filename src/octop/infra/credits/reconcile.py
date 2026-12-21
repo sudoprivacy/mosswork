@@ -3,9 +3,14 @@
 from __future__ import annotations
 
 import io
+import json
+from datetime import datetime
 from typing import Any
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from openpyxl import Workbook
+from openpyxl.styles import Font, PatternFill
+from openpyxl.utils import get_column_letter
 
 from octop.infra.credits.billing import (
     RESERVED_MICRO_CNY_SQL,
@@ -55,7 +60,7 @@ def _report(
             None
             if campaign_id is None
             else conn.execute(
-                "SELECT slug FROM promo_campaigns WHERE id=?", (campaign_id,)
+                "SELECT slug, name FROM promo_campaigns WHERE id=?", (campaign_id,)
             ).fetchone()
         )
         if campaign_id is not None and campaign is None:
@@ -71,6 +76,18 @@ def _report(
                 WHERE {scope} GROUP BY user_id ORDER BY user_id""",
             bounds,
         ).fetchall()
+        holder_ids = sorted(
+            {int(r["user_id"]) for r in history} | {int(r["user_id"]) for r in balances}
+        )
+        holders: dict[int, tuple[str, Any]] = {}
+        if holder_ids:
+            marks = ",".join("?" for _ in holder_ids)
+            for r in conn.execute(
+                f"""SELECT id, COALESCE(NULLIF(display_name, ''),username) AS user_name, phone
+                    FROM users WHERE id IN ({marks})""",
+                holder_ids,
+            ).fetchall():
+                holders[int(r["id"])] = (str(r["user_name"]), r["phone"])
         vouchers = conn.execute(
             f"""SELECT COUNT(*) AS issued, COUNT(claimed_at) AS claimed, COUNT(redeemed_at) AS redeemed,
                 COALESCE(SUM(CASE WHEN status='expired' THEN 1 ELSE 0 END),0) AS expired,
@@ -149,6 +166,7 @@ def _report(
     overview = {
         "campaign_id": campaign_id,
         "campaign_slug": "" if campaign is None else str(campaign["slug"]),
+        "campaign_name": "" if campaign is None else str(campaign["name"]),
         **{name + "_micro_cny": amount for name, amount in totals.items()},
         "active_remaining_micro_cny": remaining,
         "reserved_micro_cny": reserved,
@@ -183,6 +201,8 @@ def _report(
     users = [
         {
             "user_id": uid,
+            "user_name": holders.get(uid, ("", None))[0],
+            "user_phone": holders.get(uid, ("", None))[1],
             **{k + "_micro_cny": user[k] for k in totals},
             "remaining_micro_cny": user.get("remaining", 0),
             "reserved_micro_cny": user.get("reserved", 0),
@@ -202,61 +222,282 @@ def _report(
     return overview, users, models, ledger
 
 
+_HEADER_FILL = PatternFill("solid", fgColor="F5EFE7")
+_SECTION_FILL = PatternFill("solid", fgColor="FBE9DC")
+_YUAN_FMT = "#,##0.00######"
+_KIND_LABELS = {"redeem": "兑换", "consume": "消费", "expire": "过期", "adjust": "调账"}
+_SETTLEMENT_LABELS = {
+    "pending": "待结算",
+    "missing_price": "缺定价",
+    "legacy_review": "待复核",
+    "settled": "已结算",
+}
+
+
+def _zone(name: str | None) -> ZoneInfo:
+    try:
+        return ZoneInfo(name) if name else ZoneInfo("UTC")
+    except ZoneInfoNotFoundError:
+        return ZoneInfo("UTC")
+
+
+def _local_time(ts: Any, zone: ZoneInfo) -> str:
+    try:
+        return datetime.fromtimestamp(int(ts), zone).strftime("%Y-%m-%d %H:%M:%S")
+    except (OverflowError, OSError, ValueError):
+        return str(ts)
+
+
+def _yuan(micro: Any) -> float:
+    return round(int(micro) / 1_000_000, 6)
+
+
+def _meta_note(raw: Any) -> str:
+    try:
+        data = json.loads(str(raw or "{}"))
+    except ValueError:
+        return str(raw or "")
+    if not isinstance(data, dict) or not data:
+        return ""
+    return "；".join(f"{k}={v}" for k, v in data.items())
+
+
+def _write_header(sheet: Any, row: int, headers: list[str]) -> None:
+    for col, title in enumerate(headers, start=1):
+        cell = sheet.cell(row=row, column=col, value=title)
+        cell.font = Font(bold=True)
+        cell.fill = _HEADER_FILL
+
+
+def _write_table(
+    sheet: Any,
+    headers: list[str],
+    rows: list[dict[str, Any]],
+    columns: list[tuple[str, Any, str | None]],
+    *,
+    start_row: int = 1,
+) -> int:
+    """Write a header plus data rows; ``columns`` are (header, getter, number_format)."""
+    _write_header(sheet, start_row, headers)
+    row_idx = start_row + 1
+    for row in rows:
+        for col, (_, getter, fmt) in enumerate(columns, start=1):
+            value = getter(row)
+            cell = sheet.cell(row=row_idx, column=col, value=value)
+            if fmt and isinstance(value, (int, float)):
+                cell.number_format = fmt
+        row_idx += 1
+    return row_idx
+
+
+def _autosize(sheet: Any, *, max_width: int = 60) -> None:
+    for column in sheet.columns:
+        width = 0
+        for cell in column:
+            text = "" if cell.value is None else str(cell.value)
+            length = sum(2 if ord(ch) > 127 else 1 for ch in text)
+            width = max(width, length)
+        sheet.column_dimensions[get_column_letter(column[0].column)].width = min(
+            max_width, max(10, width + 2)
+        )
+
+
+def _overview_sections(
+    overview: dict[str, Any], zone: ZoneInfo, start: int | None, end: int | None
+) -> list[tuple[Any, ...]]:
+    name = str(overview.get("campaign_name") or "")
+    slug = str(overview.get("campaign_slug") or "")
+    if name or slug:
+        campaign_label = f"{name}（标识：{slug}）" if name and slug else name or slug
+    else:
+        campaign_label = "全部活动"
+    if start is None and end is None:
+        window_label = "全部时间"
+    else:
+        lo = _local_time(start, zone) if start is not None else "最早"
+        hi = _local_time(end, zone) if end is not None else "最新"
+        window_label = f"{lo} ~ {hi}"
+
+    def money(key: str) -> tuple[float, str]:
+        return (_yuan(overview[key]), _YUAN_FMT)
+
+    def pct(rate: Any) -> Any:
+        return "—" if rate is None else float(rate)
+
+    issued = int(overview["redeemed_micro_cny"]) + int(overview["positive_adjust_micro_cny"])
+    rows: list[tuple[Any, ...]] = [
+        ("section", "基本信息"),
+        ("活动", campaign_label, None),
+        ("统计时间范围", window_label, None),
+        ("统计截至", _local_time(overview["as_of"], zone), None),
+        ("section", "券与核销"),
+        ("发行张数", int(overview["issued_count"]), None),
+        ("已领取", int(overview["claimed_count"]), None),
+        ("已核销", int(overview["redeemed_count"]), None),
+        ("已过期", int(overview["expired_count"]), None),
+        ("已作废", int(overview["revoked_count"]), None),
+        ("未领取", int(overview["unclaimed_count"]), None),
+        ("领取率（已领 / 发行）", pct(overview["claim_rate"]), "0.0%"),
+        ("核销率（已核销 / 已领）", pct(overview["redemption_rate"]), "0.0%"),
+        ("section", "额度守恒（元）"),
+        ("累计发放", _yuan(issued), _YUAN_FMT),
+        ("　其中：兑换入账", *money("redeemed_micro_cny")),
+        ("　其中：正向调账", *money("positive_adjust_micro_cny")),
+        ("已消费", *money("consumed_micro_cny")),
+        ("已过期", *money("expired_micro_cny")),
+        ("负向调账", *money("negative_adjust_micro_cny")),
+        ("账本净额", *money("ledger_delta_micro_cny")),
+        ("当前剩余", *money("active_remaining_micro_cny")),
+        ("已预留", *money("reserved_micro_cny")),
+        ("当前可用", *money("available_micro_cny")),
+        ("守恒校验", "通过" if overview["conservation_ok"] else "未通过", None),
+        ("守恒差额", *money("conservation_error_micro_cny")),
+        ("section", "本期流水（元）"),
+        ("本期兑换入账", *money("window_redeemed_micro_cny")),
+        ("本期正向调账", *money("window_positive_adjust_micro_cny")),
+        ("本期消费", *money("window_consumed_micro_cny")),
+        ("本期过期", *money("window_expired_micro_cny")),
+        ("本期负向调账", *money("window_negative_adjust_micro_cny")),
+        ("本期净变动", *money("window_delta_micro_cny")),
+        ("section", "短信发送"),
+        ("发送成功", int(overview["sms_ok"]), None),
+        ("发送失败", int(overview["sms_failed"]), None),
+        ("成功率", pct(overview["sms_success_rate"]), "0.0%"),
+        ("section", "结算异常"),
+        ("未结算笔数", int(overview["unsettled_count"]), None),
+        ("结算异常笔数", int(overview["settlement_anomaly_count"]), None),
+    ]
+    return rows
+
+
+def _write_overview_sheet(
+    sheet: Any, overview: dict[str, Any], zone: ZoneInfo, start: int | None, end: int | None
+) -> None:
+    sheet["A1"] = "活动与额度对账报表"
+    sheet["A1"].font = Font(bold=True, size=14)
+    row_idx = 3
+    for row in _overview_sections(overview, zone, start, end):
+        if row[0] == "section":
+            sheet.cell(row=row_idx, column=1, value=row[1]).font = Font(bold=True)
+            for col in (1, 2):
+                sheet.cell(row=row_idx, column=col).fill = _SECTION_FILL
+            row_idx += 1
+            continue
+        label, value, fmt = row
+        sheet.cell(row=row_idx, column=1, value=label)
+        cell = sheet.cell(row=row_idx, column=2, value=value)
+        if fmt and isinstance(value, (int, float)):
+            cell.number_format = fmt
+        row_idx += 1
+    issues = overview.get("settlement_issues") or []
+    if issues:
+        columns: list[tuple[str, Any, str | None]] = [
+            ("用量记录ID", lambda r: r.get("usage_log_id"), None),
+            ("用户ID", lambda r: r.get("user_id"), None),
+            ("模型", lambda r: r.get("model_ref"), None),
+            (
+                "状态",
+                lambda r: _SETTLEMENT_LABELS.get(str(r.get("status")), str(r.get("status"))),
+                None,
+            ),
+            ("尝试次数", lambda r: r.get("attempts"), None),
+            ("最近错误", lambda r: r.get("last_error"), None),
+            (
+                "最近尝试时间",
+                lambda r: (
+                    _local_time(r["last_attempt_at"], zone)
+                    if r.get("last_attempt_at") is not None
+                    else ""
+                ),
+                None,
+            ),
+            (
+                "应付（元）",
+                lambda r: (
+                    _yuan(r["cost_micro_cny"]) if r.get("cost_micro_cny") is not None else None
+                ),
+                _YUAN_FMT,
+            ),
+            (
+                "已扣（元）",
+                lambda r: (
+                    _yuan(r["charged_micro_cny"])
+                    if r.get("charged_micro_cny") is not None
+                    else None
+                ),
+                _YUAN_FMT,
+            ),
+            ("账本已扣（元）", lambda r: _yuan(r["ledger_charge"]), _YUAN_FMT),
+        ]
+        row_idx = _write_table(
+            sheet,
+            [c[0] for c in columns],
+            issues,
+            columns,
+            start_row=row_idx + 1,
+        )
+
+
 def build_reconciliation_xlsx(
-    db: DatabasePool, *, campaign_id: int | None, start: int | None, end: int | None
+    db: DatabasePool,
+    *,
+    campaign_id: int | None,
+    start: int | None,
+    end: int | None,
+    tz: str | None = None,
 ) -> bytes:
     overview, users, models, ledger = _report(db, campaign_id, start, end, None)
+    zone = _zone(tz)
     book = Workbook()
-    sheet = book.active
-    sheet.title = "overview"
-    sheet.append(["field", "value"])
-    for key, value in overview.items():
-        if key != "settlement_issues":
-            sheet.append([key, value])
-    if overview["settlement_issues"]:
-        sheet.append([])
-        columns = list(overview["settlement_issues"][0])
-        sheet.append(columns)
-        for issue in overview["settlement_issues"]:
-            sheet.append([issue[k] for k in columns])
-    tables = [
-        (
-            "balances",
-            [
-                "user_id",
-                "remaining_micro_cny",
-                "remaining_cny",
-                "reserved_micro_cny",
-                "available_micro_cny",
-                *(k + "_micro_cny" for k in _totals()),
-            ],
-            users,
-        ),
-        ("models", ["model_ref", "spent_micro_cny", "spent_cny"], models),
-        (
-            "ledger",
-            [
-                "id",
-                "user_id",
-                "campaign_id",
-                "grant_id",
-                "kind",
-                "delta_micro_cny",
-                "balance_after_micro_cny",
-                "model_ref",
-                "pricing_id",
-                "usage_log_id",
-                "created_at",
-                "meta_json",
-            ],
-            ledger,
-        ),
+    _write_overview_sheet(book.active, overview, zone, start, end)
+    book.active.title = "概览"
+
+    balances_sheet = book.create_sheet("用户余额")
+    balance_columns: list[tuple[str, Any, str | None]] = [
+        ("用户ID", lambda r: r.get("user_id"), None),
+        ("用户名", lambda r: r.get("user_name") or "", None),
+        ("手机号", lambda r: r.get("user_phone") or "", None),
+        ("当前剩余（元）", lambda r: _yuan(r.get("remaining_micro_cny", 0)), _YUAN_FMT),
+        ("已预留（元）", lambda r: _yuan(r.get("reserved_micro_cny", 0)), _YUAN_FMT),
+        ("当前可用（元）", lambda r: _yuan(r.get("available_micro_cny", 0)), _YUAN_FMT),
+        ("兑换入账（元）", lambda r: _yuan(r.get("redeemed_micro_cny", 0)), _YUAN_FMT),
+        ("正向调账（元）", lambda r: _yuan(r.get("positive_adjust_micro_cny", 0)), _YUAN_FMT),
+        ("已消费（元）", lambda r: _yuan(r.get("consumed_micro_cny", 0)), _YUAN_FMT),
+        ("已过期（元）", lambda r: _yuan(r.get("expired_micro_cny", 0)), _YUAN_FMT),
+        ("负向调账（元）", lambda r: _yuan(r.get("negative_adjust_micro_cny", 0)), _YUAN_FMT),
     ]
-    for title, headers, rows in tables:
-        sheet = book.create_sheet(title)
-        sheet.append(headers)
-        for row in rows:
-            sheet.append([row.get(key) for key in headers])
+    _write_table(balances_sheet, [c[0] for c in balance_columns], users, balance_columns)
+    balances_sheet.freeze_panes = "A2"
+
+    models_sheet = book.create_sheet("模型消费")
+    model_columns: list[tuple[str, Any, str | None]] = [
+        ("模型", lambda r: r.get("model_ref"), None),
+        ("已消费（元）", lambda r: _yuan(r.get("spent_micro_cny", 0)), _YUAN_FMT),
+    ]
+    _write_table(models_sheet, [c[0] for c in model_columns], models, model_columns)
+    models_sheet.freeze_panes = "A2"
+
+    ledger_sheet = book.create_sheet("账本流水")
+    ledger_columns: list[tuple[str, Any, str | None]] = [
+        ("流水ID", lambda r: r.get("id"), None),
+        ("时间", lambda r: _local_time(r["created_at"], zone), None),
+        ("用户ID", lambda r: r.get("user_id"), None),
+        ("用户名", lambda r: r.get("user_name") or "", None),
+        ("手机号", lambda r: r.get("user_phone") or "", None),
+        ("活动ID", lambda r: r.get("campaign_id"), None),
+        ("类型", lambda r: _KIND_LABELS.get(str(r.get("kind")), str(r.get("kind"))), None),
+        ("金额（元）", lambda r: _yuan(r.get("delta_micro_cny", 0)), _YUAN_FMT),
+        ("变动后余额（元）", lambda r: _yuan(r.get("balance_after_micro_cny", 0)), _YUAN_FMT),
+        ("模型", lambda r: r.get("model_ref") or "", None),
+        ("定价ID", lambda r: r.get("pricing_id"), None),
+        ("用量记录ID", lambda r: r.get("usage_log_id"), None),
+        ("备注", lambda r: _meta_note(r.get("meta_json")), None),
+    ]
+    _write_table(ledger_sheet, [c[0] for c in ledger_columns], ledger, ledger_columns)
+    ledger_sheet.freeze_panes = "A2"
+
+    for sheet in book:
+        _autosize(sheet)
     # Spreadsheet applications must treat database text (e.g. a model name) as text.
     for sheet in book:
         for cells in sheet.iter_rows():
@@ -293,7 +534,7 @@ def reconciliation_filename(slug: str | None, day: str) -> str:
     stamp = day if len(day) == 8 and day.isdigit() else "00000000"
     if not slug:
         return f"reconciliation_all_{stamp}.xlsx"
-    safe = "".join(ch for ch in slug if ch.isalnum() or ch in "-_") or "campaign"
+    safe = "".join(ch for ch in slug if ch.isascii() and (ch.isalnum() or ch in "-_")) or "campaign"
     return f"reconciliation_{safe}_{stamp}.xlsx"
 
 
