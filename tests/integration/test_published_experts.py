@@ -29,9 +29,14 @@ async def _owner_and_peer(
     return client, server, owner_auth, peer_auth, created.json()["agent_id"]
 
 
+@pytest.mark.parametrize("shared", [False, True])
 async def test_publish_list_install_and_unpublish_preserves_installed_fork(
     env: tuple[Any, Any, dict[str, str]],
+    monkeypatch: pytest.MonkeyPatch,
+    shared: bool,
 ) -> None:
+    if shared:
+        monkeypatch.setattr("octop.infra.resource_snapshots.enabled", lambda _: True)
     client, _server, owner_auth, peer_auth, source_agent_id = await _owner_and_peer(env)
 
     published = await client.post(
@@ -51,6 +56,18 @@ async def test_publish_list_install_and_unpublish_preserves_installed_fork(
     detail = await client.get(f"/api/experts/published/{expert_id}", headers=peer_auth)
     assert detail.status_code == 200, detail.text
     assert "manifest.json" in detail.json()["files"]
+
+    if shared:
+        from octop.infra.agents.experts.published_creation import published_snapshot_dir
+
+        prior = published_snapshot_dir(_server.services, expert_id)
+        prior_manifest = (prior / "manifest.json").read_bytes()
+        refresh = f"/api/experts/published/{expert_id}/refresh"
+        assert (await client.post(refresh, headers=peer_auth)).status_code == 403
+        result = await client.post(refresh, headers=owner_auth, json={"name": "Updated"})
+        assert result.status_code == 200, result.text
+        assert published_snapshot_dir(_server.services, expert_id) != prior
+        assert (prior / "manifest.json").read_bytes() == prior_manifest
 
     installed = await client.post(
         f"/api/experts/published/{expert_id}/install",

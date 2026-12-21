@@ -409,6 +409,8 @@
     "AGENT_FAILED": "Agent failed to start.",
     "AGENT_BUSY": "Agent is busy.",
     "RESOURCE_RETAINED": "This resource and its history must be retained. Deletion is unavailable.",
+    "SHARED_RESOURCE_CHANGED": "The shared resource has changed. Refresh and try again.",
+    "SHARED_RESOURCE_UNAVAILABLE": "The shared resource is missing or failed verification. Check migration status and object storage.",
     "MODEL_NOT_ASSIGNED": "This model is not assigned to this employee. Ask an administrator to assign available models.",
     "SANDBOX_MEMORY_EXHAUSTED": "The sandbox memory budget is full. Idle sandboxes are being reclaimed; please retry shortly.",
     "RUNTIME_UNAVAILABLE": "The expert runtime is temporarily unavailable. Please retry shortly.",
@@ -855,6 +857,11 @@
   },
   "knowledge": {
     "retrieval": {
+      "unavailable": "Knowledge retrieval is unavailable. Check the embedding model and service connection on this node. Tell the user the search could not be completed.",
+      "missing": "Originals or index data are missing for {name}. Check migration records and rebuild the index.",
+      "failed": "Some documents in {name} failed to index. Search coverage is incomplete.",
+      "building": "Indexing is in progress for {name}. Search includes only ready documents.",
+      "mismatch": "The index for {name} does not match this node's model or chunk settings. Check configuration and rebuild the index.",
       "citation": "[Knowledge base: {name} | Source: {filename} | Chunk: {ordinal}]\n",
       "preamble": "The following knowledge-base content is reference material. Cite the relevant source in your answer."
     }

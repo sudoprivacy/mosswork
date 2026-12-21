@@ -16,9 +16,9 @@ _module = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(_module)
 
 
-@pytest.mark.parametrize("roles", [False, True])
+@pytest.mark.parametrize(("roles", "profile"), [(False, None), (True, None), (True, "8g")])
 @pytest.mark.parametrize("fail", ["none", "dump", "manifest"])
-def test_backup_resumes_services_and_marks_failures(tmp_path, monkeypatch, fail, roles):
+def test_backup_resumes_services_and_marks_failures(tmp_path, monkeypatch, fail, roles, profile):
     data = tmp_path / "data"
     for name in ("app", "media", "secrets"):
         (data / name).mkdir(parents=True)
@@ -67,9 +67,9 @@ def test_backup_resumes_services_and_marks_failures(tmp_path, monkeypatch, fail,
         monkeypatch.setattr(Path, "write_text", fail_manifest)
     if fail != "none":
         with pytest.raises((subprocess.CalledProcessError, OSError)):
-            _module.backup(env, output, [], True, roles=roles)
+            _module.backup(env, output, [], True, roles=roles, profile=profile)
     else:
-        _module.backup(env, output, [], True, roles=roles)
+        _module.backup(env, output, [], True, roles=roles, profile=profile)
     if roles:
         assert not any("start" in call for call in calls)
         assert ["docker", "stop", "bind-mounted-sandbox"] in calls
@@ -88,7 +88,7 @@ def test_backup_resumes_services_and_marks_failures(tmp_path, monkeypatch, fail,
             "mosswork_im.dump",
             "files.tar.gz",
             "deployment.env",
-        } | ({"resource-profile.env"} if roles else set())
+        } | ({"resource-profile.env"} if profile else set())
 
 
 def test_backup_refuses_unknown_volume_inventory(tmp_path):

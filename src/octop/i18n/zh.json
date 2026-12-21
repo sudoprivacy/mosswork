@@ -409,6 +409,8 @@
     "AGENT_FAILED": "Agent 启动失败。",
     "AGENT_BUSY": "Agent 正忙。",
     "RESOURCE_RETAINED": "该资源及其历史需要保留，当前无法删除。",
+    "SHARED_RESOURCE_CHANGED": "共享资源已更新，请刷新后重试。",
+    "SHARED_RESOURCE_UNAVAILABLE": "共享资源缺失或校验失败，请检查资源迁移状态和对象存储。",
     "MODEL_NOT_ASSIGNED": "该模型未分配给当前员工，请联系管理员设置可用模型。",
     "SANDBOX_MEMORY_EXHAUSTED": "沙箱总内存额度已用满，系统正在尝试回收空闲沙箱，请稍后重试。",
     "RUNTIME_UNAVAILABLE": "专家运行服务暂时不可用，请稍后重试。",
@@ -855,6 +857,11 @@
   },
   "knowledge": {
     "retrieval": {
+      "unavailable": "知识库检索暂时不可用，请检查当前节点的嵌入模型和服务连接。请告知用户本次未能完成检索。",
+      "missing": "知识库「{name}」缺少原文或完整索引。请核对迁移记录并重建索引。",
+      "failed": "知识库「{name}」有文档索引失败，本次检索范围不完整。",
+      "building": "知识库「{name}」仍在构建索引，本次检索仅包含已就绪的文档。",
+      "mismatch": "知识库「{name}」的索引与当前节点的模型或分块配置不一致，请核对配置并重建索引。",
       "citation": "[知识库：{name}｜来源：{filename}｜片段：{ordinal}]\n",
       "preamble": "以下知识库内容仅供参考；回答时请引用对应来源。"
     }

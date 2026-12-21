@@ -57,3 +57,17 @@ def test_catalog_uses_current_reports_from_available_nodes(monkeypatch):
     assert delivery.shared_plugins(None) == []
     nodes[-1] = {**ready, "reported": False}
     assert delivery.shared_plugins(None) == []
+
+
+def test_report_differences_exclude_unverified_workers():
+    from octop.infra.agents.plugins.delivery import compare_reports
+
+    plugin = {"id": "test", "version": "1", "sha256": "a", "enabled": True, "loaded": True}
+    ready = {"online": True, "reported": True, "plugins": [plugin]}
+    second = {**ready, "plugins": [{**plugin, "sha256": "b", "enabled": False}]}
+    assert compare_reports([ready, ready]) == {}
+    assert compare_reports([ready, second]) == {"test": ["sha256", "enabled"]}
+    assert compare_reports([ready, {**ready, "plugins": []}]) == {"test": ["missing"]}
+    assert (
+        compare_reports([ready, {**second, "online": False}, {**second, "reported": False}]) == {}
+    )

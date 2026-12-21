@@ -245,6 +245,7 @@ async def _guard_package_only_skill_write(
             origin = str(metadata.get("origin") or "").strip()
             if metadata.get("locked") and origin and server.services is not None:
                 store = SkillPackageStore(
+                    services=server.services,
                     repo=server.services.skill_package_repo,
                     root=server.paths.skill_packages_dir,
                 )
@@ -265,6 +266,7 @@ async def _guard_package_only_skill_write(
 
     assert server.services is not None
     store = SkillPackageStore(
+        services=server.services,
         repo=server.services.skill_package_repo,
         root=server.paths.skill_packages_dir,
     )
@@ -573,6 +575,7 @@ async def list_skill_package_mounts(
     package_ids = skill_package_ids_list(server.app_runtime.agent_registry.get_config(agent_id))
     assert server.services is not None
     store = SkillPackageStore(
+        services=server.services,
         repo=server.services.skill_package_repo,
         market_repo=server.services.resource_market_repo,
         root=server.paths.skill_packages_dir,
@@ -622,6 +625,7 @@ def _skill_package_store(server: Any) -> SkillPackageStore:
     if server.services is None:
         raise MossworkError(ErrorCode.INTERNAL_ERROR, "skill package store not initialized")
     return SkillPackageStore(
+        services=server.services,
         repo=server.services.skill_package_repo,
         market_repo=server.services.resource_market_repo,
         root=server.paths.skill_packages_dir,

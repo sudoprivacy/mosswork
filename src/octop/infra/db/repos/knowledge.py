@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Iterator
 from dataclasses import dataclass
+from typing import Any
 
 from octop.infra.db.pool import DatabasePool
 from octop.infra.db.repos._base import DbRow, bool_int, map_rows, now_ts, partial_updates
@@ -17,6 +19,14 @@ from octop.infra.knowledge.relpath import (
 from octop.infra.utils.ulid import new_short_id, new_ulid
 
 _DIR_CONTENT_TYPE = "application/x-directory"
+
+
+@dataclass(frozen=True)
+class IndexClaim:
+    kb_id: str
+    doc_id: str
+    revision: str
+    token: str
 
 
 @dataclass(frozen=True)
@@ -120,6 +130,7 @@ class KnowledgeRepo:
         embedding_model: str = "",
         embedding_dim: int = 0,
         max_documents: int | None = None,
+        profile: str | None = None,
     ) -> KnowledgeBaseRow:
         kb_id = self._allocate_base_id()
         ts = now_ts()
@@ -166,6 +177,11 @@ class KnowledgeRepo:
                         ts,
                         ts,
                     ),
+                )
+            if profile is not None:
+                conn.execute(
+                    "INSERT INTO knowledge_index_profiles(kb_id,profile) VALUES (?,?)",
+                    (kb_id, profile),
                 )
         row = self.get_base(kb_id)
         if row is None:
@@ -337,6 +353,7 @@ class KnowledgeRepo:
         status: str = "pending",
         max_documents: int | None = None,
         path: str | None = None,
+        manifest: dict[str, Any] | None = None,
     ) -> KnowledgeDocumentRow:
         rel = normalize_kb_path(path or filename)
         if not rel:
@@ -366,6 +383,8 @@ class KnowledgeRepo:
                 ") VALUES (?, ?, ?, ?, 0, ?, ?, ?, ?, '', 0, ?, ?)",
                 (doc_id, kb_id, rel, name, content_type, byte_size, content_hash, status, ts, ts),
             )
+            if manifest is not None:
+                self._insert_source(conn, doc_id, manifest)
             if not enforce_limit:
                 conn.execute(
                     "UPDATE knowledge_bases SET doc_count = doc_count + 1, updated_at = ? "
@@ -441,6 +460,227 @@ class KnowledgeRepo:
                 f"UPDATE knowledge_documents SET {', '.join(fields)} WHERE document_id = ?",
                 params,
             )
+            if status == "pending":
+                conn.execute(
+                    "UPDATE knowledge_document_sources SET claim_token = '', lease_until = 0 "
+                    "WHERE document_id = ?",
+                    (doc_id,),
+                )
+
+    @staticmethod
+    def _insert_source(conn: Any, doc_id: str, manifest: dict[str, Any]) -> None:
+        conn.execute(
+            "INSERT INTO knowledge_document_sources(document_id, manifest_json, revision) "
+            "VALUES (?, ?, ?)",
+            (doc_id, json.dumps(manifest), new_ulid()),
+        )
+
+    def replace_source(
+        self, document: KnowledgeDocumentRow, manifest: dict[str, Any], *, importing: bool = False
+    ) -> None:
+        """Swap verified originals and fence any worker still indexing the old revision."""
+        with self._db.transaction() as conn:
+            updated = conn.execute(
+                "UPDATE knowledge_documents SET byte_size = ?, content_hash = ?, status = 'pending', "
+                "error_message = '', chunk_count = 0, updated_at = ? WHERE kb_id = ? "
+                "AND document_id = ? AND is_dir = 0 AND content_hash = ?",
+                (
+                    manifest["size"],
+                    manifest["sha256"],
+                    now_ts(),
+                    document.kb_id,
+                    document.id,
+                    document.content_hash,
+                ),
+            )
+            if updated.rowcount != 1:
+                raise ValueError("knowledge document changed during upload")
+            if not importing:
+                conn.execute(
+                    "DELETE FROM knowledge_document_sources WHERE document_id = ?", (document.id,)
+                )
+            self._insert_source(conn, document.id, manifest)
+
+    def source_manifest(self, doc_id: str) -> dict[str, Any] | None:
+        with self._db.connect() as conn:
+            row = conn.execute(
+                "SELECT manifest_json FROM knowledge_document_sources WHERE document_id = ?",
+                (doc_id,),
+            ).fetchone()
+        return dict(json.loads(row["manifest_json"])) if row else None
+
+    def shared_document_ids(self, kb_id: str) -> set[str]:
+        with self._db.connect() as conn:
+            rows = conn.execute(
+                "SELECT d.document_id FROM knowledge_documents d JOIN knowledge_document_sources s "
+                "ON d.document_id = s.document_id WHERE d.kb_id = ?",
+                (kb_id,),
+            ).fetchall()
+        return {str(row["document_id"]) for row in rows}
+
+    @property
+    def _db_clock(self) -> str:
+        # Lease deadlines are measured by the database, independent of node clock skew.
+        return (
+            "EXTRACT(EPOCH FROM clock_timestamp())"
+            if self._db.dialect == "postgresql"
+            else "unixepoch()"
+        )
+
+    def pending_index_jobs(self, limit: int = 16) -> list[tuple[str, str]]:
+        with self._db.connect() as conn:
+            rows = conn.execute(
+                "SELECT d.kb_id, d.document_id FROM knowledge_documents d "
+                "JOIN knowledge_document_sources s ON d.document_id = s.document_id "
+                "WHERE d.is_dir = 0 AND d.status IN ('pending','processing') "
+                f"AND s.lease_until <= {self._db_clock} ORDER BY d.updated_at, d.id LIMIT ?",
+                (limit,),
+            ).fetchall()
+        return [(str(row["kb_id"]), str(row["document_id"])) for row in rows]
+
+    def claim_index(self, kb_id: str, doc_id: str, *, lease_seconds: int) -> IndexClaim | None:
+        token = new_ulid()
+        with self._db.transaction() as conn:
+            # Lock the document first, matching the lock order of edits and reindex.
+            lock = " FOR UPDATE" if self._db.dialect == "postgresql" else ""
+            doc = conn.execute(
+                "SELECT document_id FROM knowledge_documents WHERE document_id = ? AND kb_id = ? "
+                "AND is_dir = 0 AND status IN ('pending','processing')" + lock,
+                (doc_id, kb_id),
+            ).fetchone()
+            if not doc:
+                return None
+            row = conn.execute(
+                "UPDATE knowledge_document_sources SET claim_token = ?, "
+                f"lease_until = CAST({self._db_clock} AS BIGINT) + ? "
+                f"WHERE document_id = ? AND lease_until <= {self._db_clock} RETURNING revision",
+                (token, lease_seconds, doc_id),
+            ).fetchone()
+            if not row:
+                return None
+            conn.execute(
+                "UPDATE knowledge_documents SET status = 'processing', error_message = '', "
+                "updated_at = ? WHERE document_id = ?",
+                (now_ts(), doc_id),
+            )
+            return IndexClaim(kb_id, doc_id, str(row["revision"]), token)
+
+    def renew_index(self, claim: IndexClaim, *, lease_seconds: int) -> bool:
+        with self._db.transaction() as conn:
+            cursor = conn.execute(
+                "UPDATE knowledge_document_sources SET "
+                f"lease_until = CAST({self._db_clock} AS BIGINT) + ? WHERE document_id = ? "
+                f"AND revision = ? AND claim_token = ? AND lease_until > {self._db_clock}",
+                (lease_seconds, claim.doc_id, claim.revision, claim.token),
+            )
+            return bool(cursor.rowcount == 1)
+
+    def index_profile(self, kb_id: str) -> str | None:
+        with self._db.connect() as conn:
+            row = conn.execute(
+                "SELECT profile FROM knowledge_index_profiles WHERE kb_id = ?", (kb_id,)
+            ).fetchone()
+        return str(row["profile"]) if row else None
+
+    def finish_index(
+        self,
+        claim: IndexClaim,
+        *,
+        chunks: list[tuple[str, bytes]] | None = None,
+        profile: str = "",
+        model: str = "",
+        dimension: int = 0,
+        error: str = "",
+    ) -> bool:
+        """Commit a complete revision atomically. Never publish a stale or expired attempt."""
+        with self._db.transaction() as conn:
+            lock = " FOR UPDATE" if self._db.dialect == "postgresql" else ""
+            base = conn.execute(
+                "SELECT embedding_model, embedding_dim FROM knowledge_bases "
+                "WHERE knowledge_base_id = ?" + lock,
+                (claim.kb_id,),
+            ).fetchone()
+            doc = conn.execute(
+                "SELECT document_id FROM knowledge_documents WHERE kb_id = ? AND document_id = ? "
+                "AND status = 'processing'" + lock,
+                (claim.kb_id, claim.doc_id),
+            ).fetchone()
+            if not base or not doc:
+                return False
+            current = conn.execute(
+                "SELECT document_id FROM knowledge_document_sources WHERE document_id = ? "
+                f"AND revision = ? AND claim_token = ? AND lease_until > {self._db_clock}" + lock,
+                (claim.doc_id, claim.revision, claim.token),
+            ).fetchone()
+            if not current:
+                return False
+            if not error:
+                if not chunks or not profile or dimension < 1:
+                    raise ValueError("knowledge index is incomplete")
+                conn.execute(
+                    "INSERT INTO knowledge_index_profiles(kb_id,profile) VALUES (?,?) "
+                    "ON CONFLICT(kb_id) DO NOTHING",
+                    (claim.kb_id, profile),
+                )
+                active = conn.execute(
+                    "SELECT profile FROM knowledge_index_profiles WHERE kb_id = ?", (claim.kb_id,)
+                ).fetchone()
+                if (
+                    active["profile"] != profile
+                    or base["embedding_model"] not in ("", model)
+                    or base["embedding_dim"] not in (0, dimension)
+                ):
+                    raise ValueError("knowledge embedding profile mismatch")
+                conn.execute(
+                    "UPDATE knowledge_bases SET embedding_model = ?, embedding_dim = ? "
+                    "WHERE knowledge_base_id = ?",
+                    (model, dimension, claim.kb_id),
+                )
+                conn.execute(
+                    "DELETE FROM knowledge_document_chunks WHERE document_id = ?", (claim.doc_id,)
+                )
+                conn.executemany(
+                    "INSERT INTO knowledge_document_chunks(document_id, revision, ordinal, content, embedding) "
+                    "VALUES (?,?,?,?,?)",
+                    [
+                        (claim.doc_id, claim.revision, n, text, vector)
+                        for n, (text, vector) in enumerate(chunks)
+                    ],
+                )
+            conn.execute(
+                "UPDATE knowledge_documents SET status = ?, error_message = ?, chunk_count = ?, "
+                "updated_at = ? WHERE document_id = ?",
+                ("failed" if error else "ready", error, len(chunks or []), now_ts(), claim.doc_id),
+            )
+            released = conn.execute(
+                "UPDATE knowledge_document_sources SET claim_token = '', lease_until = 0 "
+                f"WHERE document_id = ? AND claim_token = ? AND lease_until > {self._db_clock}",
+                (claim.doc_id, claim.token),
+            )
+            if released.rowcount != 1:
+                raise TimeoutError("knowledge index lease expired during publication")
+        return True
+
+    def index_chunks(self, kb_id: str, profile: str) -> Iterator[tuple[str, int, str, bytes]]:
+        """Bound transfer size even on psycopg's default client-side cursors."""
+        last_doc, last_index = "", -1
+        while True:
+            with self._db.connect() as conn:
+                rows = conn.execute(
+                    "SELECT c.document_id, c.ordinal, c.content, c.embedding "
+                    "FROM knowledge_documents d JOIN knowledge_index_profiles p ON p.kb_id = d.kb_id "
+                    "JOIN knowledge_document_sources s ON s.document_id = d.document_id "
+                    "JOIN knowledge_document_chunks c ON c.document_id = d.document_id "
+                    "AND c.revision = s.revision WHERE d.kb_id = ? AND d.status = 'ready' "
+                    "AND p.profile = ? AND (c.document_id,c.ordinal) > (?,?) "
+                    "ORDER BY c.document_id,c.ordinal LIMIT 128",
+                    (kb_id, profile, last_doc, last_index),
+                ).fetchall()
+            for row in rows:
+                last_doc, last_index = str(row["document_id"]), int(row["ordinal"])
+                yield last_doc, last_index, str(row["content"]), bytes(row["embedding"])
+            if len(rows) < 128:
+                break
 
     def delete_document(self, doc_id: str) -> list[KnowledgeDocumentRow]:
         """Delete a file or a folder (and its descendants). Return removed rows."""
@@ -492,6 +732,34 @@ class KnowledgeRepo:
             ).fetchone()
         return int(row["n"]) if row else 0
 
+    def reset_shared_base(self, kb_id: str, *, model: str, profile: str) -> int:
+        """Atomically invalidate all old worker claims and pin the rebuild configuration."""
+        with self._db.transaction() as conn:
+            conn.execute(
+                "UPDATE knowledge_bases SET embedding_model = ?, embedding_dim = 0, updated_at = ? "
+                "WHERE knowledge_base_id = ?",
+                (model, now_ts(), kb_id),
+            )
+            updated = conn.execute(
+                "UPDATE knowledge_documents SET status = 'pending', chunk_count = 0, "
+                "error_message = '', updated_at = ? WHERE is_dir = 0 AND kb_id = ?",
+                (now_ts(), kb_id),
+            )
+            sources = conn.execute(
+                "UPDATE knowledge_document_sources SET claim_token = '', lease_until = 0 "
+                "WHERE document_id IN (SELECT document_id FROM knowledge_documents "
+                "WHERE kb_id = ? AND is_dir = 0)",
+                (kb_id,),
+            )
+            if sources.rowcount != updated.rowcount:
+                raise FileNotFoundError("knowledge document original needs migration")
+            conn.execute(
+                "INSERT INTO knowledge_index_profiles(kb_id,profile) VALUES (?,?) "
+                "ON CONFLICT(kb_id) DO UPDATE SET profile = excluded.profile",
+                (kb_id, profile),
+            )
+            return int(updated.rowcount)
+
     def reindex_all_documents(self, embedding_model: str) -> list[KnowledgeDocumentRow]:
         """Reset all document work after changing the shared embedding model."""
         ts = now_ts()
@@ -506,6 +774,8 @@ class KnowledgeRepo:
                 "WHERE is_dir = 0",
                 (ts,),
             )
+            conn.execute("DELETE FROM knowledge_index_profiles")
+            conn.execute("UPDATE knowledge_document_sources SET claim_token = '', lease_until = 0")
             rows = conn.execute(
                 "SELECT * FROM knowledge_documents WHERE status = 'pending' AND is_dir = 0 "
                 "ORDER BY kb_id, document_id"

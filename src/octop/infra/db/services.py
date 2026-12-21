@@ -34,10 +34,12 @@ from octop.infra.db.repos.providers import ProviderRepo
 from octop.infra.db.repos.published_experts import PublishedExpertRepo
 from octop.infra.db.repos.resource_manifests import ResourceManifestRepo
 from octop.infra.db.repos.resource_market import ResourceMarketRepo
+from octop.infra.db.repos.resource_versions import ResourceVersions
 from octop.infra.db.repos.secrets import SecretRepo
 from octop.infra.db.repos.sessions import SessionRepo
 from octop.infra.db.repos.settings import SettingsRepo
 from octop.infra.db.repos.skill_packages import SkillPackageRepo
+from octop.infra.db.repos.source_objects import SourceObjectRepo
 from octop.infra.db.repos.source_publication import SourcePublicationRepo
 from octop.infra.db.repos.sso import SsoRepo
 from octop.infra.db.repos.thread_messages import ThreadMessageRepo
@@ -53,6 +55,14 @@ from octop.infra.utils.paths import PathLayout
 @dataclass(frozen=True)
 class RepoBundle:
     db: DatabasePool
+
+    @property
+    def resource_versions(self) -> ResourceVersions:
+        return ResourceVersions(self.db)
+
+    @property
+    def source_objects(self) -> SourceObjectRepo:
+        return SourceObjectRepo(self.db)
 
     @property
     def promo_agent_job_repo(self) -> PromoAgentJobRepo:

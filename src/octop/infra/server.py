@@ -303,6 +303,7 @@ class MossworkServer:
         self.employee_resources: Any = None
         self.devices: DeviceManager | None = None
         self._started = False
+        self._knowledge_recovery: asyncio.Task[None] | None = None
         self._started_at: int | None = None
         self._sso_service: SsoService | None = None
         self._ldap_service: LdapAuthService | None = None
@@ -914,9 +915,18 @@ class MossworkServer:
             history_archive=history_archive,
             bridge_manager=bridge_mgr,
         )
-        from octop.infra.knowledge.jobs import resume_pending_index_jobs  # noqa: PLC0415
+        from octop.infra.knowledge.jobs import recover_index_jobs, resume_pending_index_jobs
+        from octop.infra.shared_resources import enabled as shared_enabled
 
-        if local_maintenance:
+        if self.role == "worker" and await asyncio.get_running_loop().run_in_executor(
+            None, shared_enabled, self.services
+        ):
+            self._knowledge_recovery = asyncio.create_task(
+                recover_index_jobs(self.services), name="knowledge-index-recovery"
+            )
+            if self.canonical_configuration is not None:
+                self._canonical_boot_cleanup.push_async_callback(self._stop_knowledge_recovery)
+        elif local_maintenance:
             resume_pending_index_jobs(self.services)
         from octop.infra.communication.bridge import CommunicationBridge
 
@@ -1009,10 +1019,17 @@ class MossworkServer:
                 wizard_home / WIZARD_FILE_NAME,
             )
 
+    async def _stop_knowledge_recovery(self) -> None:
+        if self._knowledge_recovery is not None:
+            self._knowledge_recovery.cancel()
+            await asyncio.gather(self._knowledge_recovery, return_exceptions=True)
+            self._knowledge_recovery = None
+
     async def stop(self) -> None:
         if not self._started:
             return
         try:
+            await self._stop_knowledge_recovery()
             await self.promo_assistants.stop()
             if self.runtime_shards is not None:
                 await self.runtime_shards.close()

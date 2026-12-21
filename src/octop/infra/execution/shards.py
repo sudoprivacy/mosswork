@@ -77,7 +77,7 @@ class RuntimeShards:
         self._task: asyncio.Task[None] | None = None
         self._revision = ""
         self._plugins_revision: str | None = None
-        self._plugins_reported = False
+        self._next_plugin_report = 0.0
 
     def owns_user(self, user: int | None) -> bool:
         return bool(
@@ -148,7 +148,7 @@ class RuntimeShards:
             await self.service.io.run(self.server.plugin_manager.load_installed, install_deps=False)
             self._plugins_revision = plugins_revision
         if self.service.node_channel is not None and (
-            not self._plugins_reported or plugins_changed
+            time.monotonic() >= self._next_plugin_report or plugins_changed
         ):
             from octop.infra.agents.plugins.delivery import node_report
 
@@ -156,7 +156,7 @@ class RuntimeShards:
             await self.service.io.run(
                 self.repo.record_plugin_report, self.node, self.incarnation, report
             )
-            self._plugins_reported = True
+            self._next_plugin_report = time.monotonic() + 60
         revision = await self.service.io.run(self.repo.runtime_revision)
         if revision != self._revision or plugins_changed:
             await registry.on_provider_changed()

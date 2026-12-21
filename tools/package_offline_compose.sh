@@ -24,8 +24,9 @@ for manifest in "$source_dir"/../../src/octop/infra/agents/plugins/bundled/*/plu
 done
 find "$dest/plugin-catalog" -type d -name __pycache__ -prune -exec rm -rf -- {} +
 cp "$source_dir/offline/"*.py "$source_dir/init-databases.sh" "$dest/compose/"
+cp "$source_dir/offline/"{migrate_resources.md,site_backup.md} "$dest/compose/"
 # These public helpers are bind-mounted into containers running as an unprivileged UID.
-chmod 644 "$dest/compose/"*.py
+chmod 644 "$dest/compose/"*.py "$dest/compose/"*.md
 chmod 755 "$dest/"*.sh "$dest/compose/init-databases.sh"
 printf '%s\n' "$version" > "$dest/VERSION"
 cp "$cache/images.tsv" "$dest/"

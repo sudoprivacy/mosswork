@@ -6,7 +6,9 @@ import {
   pluginsApi,
   type PluginDeployment,
 } from "../../../api/modules/plugins";
-import { Puzzle, Store } from "lucide-react";
+import { Puzzle, RefreshCw, Store } from "lucide-react";
+import { useServerTimezone } from "../../../hooks/useServerTimezone";
+import { formatServerDateTime } from "../../../utils/formatMessageTime";
 import PageShell from "../../../layouts/PageShell";
 import TabLabel from "../../../components/TabLabel";
 import { InstalledPluginsPanel } from "./InstalledPluginsPanel";
@@ -22,6 +24,7 @@ function parseTab(raw: string | null): TabKey {
 
 export default function AdminPluginsPage() {
   const { t } = useTranslation();
+  const timezone = useServerTimezone();
   const [deployment, setDeployment] = useState<PluginDeployment>();
   const [loadError, setLoadError] = useState(false);
   const [refresh, setRefresh] = useState(0);
@@ -80,9 +83,26 @@ export default function AdminPluginsPage() {
       ) : deployment.managed ? (
         <Space direction="vertical">
           <Alert type="info" message={t("plugins.nodeDelivery")} />
-          <Button onClick={() => setRefresh((n) => n + 1)}>
+          <Button
+            icon={<RefreshCw size={14} />}
+            onClick={() => setRefresh((n) => n + 1)}
+          >
             {t("plugins.nodeRefresh")}
           </Button>
+          {deployment.set_mismatch && (
+            <Alert type="warning" showIcon message={t("plugins.setMismatch")} />
+          )}
+          {Object.entries(deployment.differences ?? {}).map(([id, issues]) => (
+            <Alert
+              key={id}
+              type="warning"
+              showIcon
+              message={[
+                id,
+                ...issues.map((issue) => t(`plugins.difference.${issue}`)),
+              ].join(" · ")}
+            />
+          ))}
           <List
             dataSource={deployment.nodes}
             renderItem={(node) => (
@@ -96,6 +116,33 @@ export default function AdminPluginsPage() {
                         : "plugins.nodeOffline",
                     )}
                   </strong>
+                  {node.reported_at && (
+                    <Typography.Text type="secondary">
+                      {t("plugins.lastReport")}{" "}
+                      {formatServerDateTime(node.reported_at, timezone)}
+                    </Typography.Text>
+                  )}
+                  {(!node.online || !node.reported) && (
+                    <Typography.Text type="warning">
+                      {t(
+                        node.online && node.reported_at
+                          ? "plugins.stale"
+                          : "plugins.unverified",
+                      )}
+                    </Typography.Text>
+                  )}
+                  {node.online &&
+                    node.reported &&
+                    Object.keys(deployment.differences ?? {})
+                      .filter(
+                        (id) =>
+                          !node.plugins.some((plugin) => plugin.id === id),
+                      )
+                      .map((id) => (
+                        <Typography.Text type="danger" key={id}>
+                          {id} · {t("plugins.difference.missing")}
+                        </Typography.Text>
+                      ))}
                   <Typography.Text copyable={Boolean(node.set)}>
                     {node.reported
                       ? node.set || t("plugins.nodeLegacy")

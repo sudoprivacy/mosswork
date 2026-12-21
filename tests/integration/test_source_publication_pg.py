@@ -55,7 +55,8 @@ def cluster(tmp_path, monkeypatch):
         db.close()
 
 
-async def test_pg_cold_read_of_split_sources_and_cross_node_package_mounts(cluster):
+@pytest.mark.parametrize("shared", [False, True])
+async def test_pg_cold_read_of_split_sources_and_cross_node_package_mounts(cluster, shared):
     db, resources = cluster
     first, first_agents = resources("a")
     second, second_agents = resources("b")
@@ -91,9 +92,12 @@ async def test_pg_cold_read_of_split_sources_and_cross_node_package_mounts(clust
                 ("skills/local/attachment.bin", node.encode()),
             ]
         )
+        # Exercise pre-migration local drafts and duplicate ownership detection below.
+        local = service.services.paths.skill_packages_dir
         store = SkillPackageStore(
-            repo=services.skill_package_repo, root=service.services.paths.skill_packages_dir
+            repo=services.skill_package_repo, root=local, lock_root=None if shared else local
         )
+        assert bool(store.snapshots.shared) == shared
         package = store.create(name=node, description="", created_by=str(admin))
         store.write_skill(
             package.id,
@@ -125,7 +129,7 @@ async def test_pg_cold_read_of_split_sources_and_cross_node_package_mounts(clust
         assert {
             (row[0], row[1])
             for row in conn.execute("SELECT * FROM source_package_owners").fetchall()
-        } == {(package, node) for node, package in packages.items()}
+        } == {(package, "a" if shared else node) for node, package in packages.items()}
 
     one.repo.dirty()
     await one.refresh()
@@ -146,6 +150,18 @@ async def test_pg_cold_read_of_split_sources_and_cross_node_package_mounts(clust
     assert one.repo.head(admin)["published_revision"] != stale["revision"]
     await one.refresh()
     assert one.repo.head(admin)["published_revision"] == stale["revision"]
+
+    if shared:
+        # Neither original worker directory is authoritative once shared versions exist.
+        duplicate = second.services.paths.skill_packages_dir / packages["a"] / "skills"
+        duplicate.mkdir(parents=True)
+        one.repo.dirty()
+        await one.refresh()
+        await two.refresh()
+        assert one.repo.head(admin)["manifest_sha256"] == digest
+        for service in (first, second, control):
+            await service.drain()
+        return
 
     one.repo.dirty()
     package_dir = second.services.paths.skill_packages_dir / packages["b"] / "skills"
@@ -182,7 +198,7 @@ async def test_pg_object_quota_is_atomic_and_replay_preserves_usage(cluster, mon
         conn.execute("UPDATE _schema_version SET version=37")
     run_migrations(db)
     with db.connect() as conn:
-        assert conn.execute("SELECT version FROM _schema_version").fetchone()[0] == 49
+        assert conn.execute("SELECT version FROM _schema_version").fetchone()[0] == 51
         budget = conn.execute("SELECT used_bytes,object_count FROM source_object_budget").fetchone()
         assert (budget[0], budget[1]) == (5, 2)
         assert conn.execute("SELECT count(*) FROM source_objects").fetchone()[0] == 2

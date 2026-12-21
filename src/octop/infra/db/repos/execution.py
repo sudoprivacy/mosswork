@@ -994,7 +994,7 @@ class ExecutionRepo:
                 "INSERT INTO settings(key, value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
                 (
                     "execution.plugin-report." + node,
-                    json.dumps({**report, "incarnation": incarnation}),
+                    json.dumps({**report, "incarnation": incarnation, "reported_at": now}),
                 ),
             )
 

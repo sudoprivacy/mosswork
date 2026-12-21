@@ -120,7 +120,15 @@ def test_package_contents_identity_and_failure_cleanup(tmp_path, fault):
     else:
         success(result)
         with tarfile.open(out / NAME) as archive:
-            for helper in ("initialize.py", "check_customer_pg.py", "restore_monolith.py"):
+            for helper in (
+                "initialize.py",
+                "check_customer_pg.py",
+                "restore_monolith.py",
+                "migrate_resources.py",
+                "migrate_resources.md",
+                "site_backup.py",
+                "site_backup.md",
+            ):
                 assert (
                     archive.getmember(f"{NAME.removesuffix('.tar.gz')}/compose/{helper}").mode
                     & 0o004

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import shutil
 import tempfile
 from dataclasses import asdict
 from pathlib import Path
@@ -28,7 +27,9 @@ class LocalSkillMarket:
     def __init__(self, services: SharedServices, locale: Locale = "zh") -> None:
         self.releases = LocalExpertMarket(services, locale)
         self.store = SkillPackageStore(
-            repo=services.skill_package_repo, root=services.paths.skill_packages_dir
+            services=services,
+            repo=services.skill_package_repo,
+            root=services.paths.skill_packages_dir,
         )
 
     def catalog(self, offset: int = 0, limit: int = 60) -> dict[str, Any]:
@@ -86,7 +87,6 @@ class LocalSkillMarket:
             raise_skill_package_name_taken(name)
         self.store.root.mkdir(parents=True, exist_ok=True)
         package_id = new_short_id()
-        target = self.store.root / package_id
         # Stage the entire dependency closure before the row becomes visible to
         # package lists or Agent mount requests. A failed install exposes no partial package.
         with (
@@ -104,17 +104,16 @@ class LocalSkillMarket:
             (staged.root / package_id / "market-source.json").write_text(
                 json.dumps(source, ensure_ascii=False), encoding="utf-8"
             )
-            (staged.root / package_id).rename(target)
             try:
-                row = self.store.repo.create(
-                    id=package_id,
+                row = self.store.create_staged(
+                    package_id,
+                    staged.root / package_id,
                     name=name,
                     description=source["description"],
                     created_by=str(user.id),
                     skill_count=len(grouped),
                 )
             except Exception as exc:
-                shutil.rmtree(target)
                 if is_skill_package_name_conflict(exc):
                     raise_skill_package_name_taken(name)
                 raise

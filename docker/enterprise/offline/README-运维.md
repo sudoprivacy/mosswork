@@ -37,6 +37,7 @@ GitHub Actions 的 `offline-compose-v0.0.19-linux-amd64.zip` 是下载外包装�
 | `compose/lifecycle_package.py`、`compose/lifecycle_worker.py` | 运维脚本分别用它们校验升级包和原角色记录、排空 Worker 并取得停止证明。 |
 | `config/customer-pg.json.example`、`compose/customer_pg.py`、`compose/check_customer_pg.py` | 客户供库配置示例。签发机读取两套连接，Control 用独立作业核对数据库归属和迁移权限。 |
 | `compose/external_pg.py`、`compose/restore_monolith.py` | 仅在对应流程使用。前者为外部 PostgreSQL 的 DBA 生成建库 SQL，后者用于把旧单体备份迁入多角色站点。 |
+| `compose/migrate_resources.md`、`compose/site_backup.md` | 旧资源逐机盘点与迁移、全站停写备份与恢复。对应 Python 脚本位于同一目录。 |
 
 每台机器的 `docker-compose.yml`、`installed.json`、`releases/`、`current` 和站点凭据在安装过程中生成。保留原交付归档及摘要，以便在新增角色或恢复主机时重新导入镜像。
 

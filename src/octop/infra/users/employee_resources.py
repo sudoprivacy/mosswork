@@ -621,6 +621,7 @@ class EmployeeResources:
             return result
         records: dict[str, dict[str, Any]] = {}
         store = SkillPackageStore(
+            services=self.services,
             repo=self.services.skill_package_repo,
             market_repo=self.services.resource_market_repo,
             root=self.services.paths.skill_packages_dir,
@@ -657,7 +658,8 @@ class EmployeeResources:
                         path = str(summary.get("path") or f"{root}/{slug}/SKILL.md")
                         metadata: dict[str, Any] = {}
                         if kind == "package" and package_id in packages:
-                            manifest = store.package_skills_dir(package_id) / slug / "SKILL.md"
+                            directory = await self._read(store.package_skills_dir, package_id)
+                            manifest = directory / slug / "SKILL.md"
                             content = await self._read(manifest.read_text, encoding="utf-8")
                         else:
                             content = await agent.workspace.aread_text(path, limit=262144)
@@ -926,7 +928,12 @@ class EmployeeResources:
             return [("SKILL.md", capability_content(record["id"]))]
         slug = record["slug"]
         if record["_package_id"]:
-            root = self.services.paths.skill_packages_dir / record["_package_id"] / "skills" / slug
+            store = SkillPackageStore(
+                services=self.services,
+                repo=self.services.skill_package_repo,
+                root=self.services.paths.skill_packages_dir,
+            )
+            root = (await self._read(store.package_skills_dir, record["_package_id"])) / slug
 
             def read() -> list[tuple[str, bytes]]:
                 if root.is_symlink() or not (root / "SKILL.md").is_file():
