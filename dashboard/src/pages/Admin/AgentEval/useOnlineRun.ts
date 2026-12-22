@@ -57,6 +57,7 @@ export function useOnlineRun() {
     unavailable: Boolean(latest.error),
     starting: start.loading,
     startError: start.error,
-    start: (model: string, suite: EvaluationSuite) => start.run(model, suite),
+    start: (model: string, suite: EvaluationSuite, repeat: number) =>
+      start.run(model, suite, repeat),
   };
 }

@@ -307,6 +307,12 @@ export default defineConfig(({ mode }) => {
       dedupe: ["react", "react-dom"],
     },
     server: {
+      fs: {
+        allow: [
+          __dirname,
+          path.resolve(__dirname, "../src/octop/infra/agent_eval/samples"),
+        ],
+      },
       host: "0.0.0.0",
       port: devServerPort,
       allowedHosts: true,

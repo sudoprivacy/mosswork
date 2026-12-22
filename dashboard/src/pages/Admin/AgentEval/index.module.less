@@ -334,3 +334,57 @@
     margin: 0;
   }
 }
+
+.datasetBody {
+  display: grid;
+  gap: 14px;
+  max-height: 66vh;
+  overflow: auto;
+  padding-inline-end: 4px;
+
+  section h3 {
+    margin: 0 0 6px;
+    font-size: 14px;
+  }
+  section pre {
+    margin: 0;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+}
+.datasetTop {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.datasetFiles {
+  list-style: none;
+  margin: 0 0 8px;
+  padding: 0;
+  li {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px;
+    padding: 7px 0;
+    border-bottom: 1px solid var(--fn-border-primary);
+    overflow-wrap: anywhere;
+  }
+  small {
+    display: block;
+    color: var(--fn-text-secondary);
+  }
+}
+.datasetAssertions {
+  margin: 0 0 8px;
+  padding-inline-start: 20px;
+  li {
+    padding: 3px 0;
+    overflow-wrap: anywhere;
+  }
+}
+
+.historyHeading {
+  margin: 0;
+  font-size: 17px;
+}

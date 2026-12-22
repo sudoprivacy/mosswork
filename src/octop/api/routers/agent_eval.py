@@ -11,14 +11,21 @@ from pathlib import Path as FilePath
 from typing import Annotated, Any, Literal, cast
 
 import httpx
-from fastapi import APIRouter, Depends, FastAPI, Path, Request
+from fastapi import APIRouter, Depends, FastAPI, Path, Query, Request
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 from starlette.types import Message
 
-from octop.api.deps import extract_raw_token, require_admin
-from octop.infra.agent_eval.online import EvaluationBusy, OnlineEvaluations, Outcome
+from octop.api.common.reads import management_read
+from octop.api.deps import extract_raw_token, get_server, require_admin
+from octop.infra.agent_eval.online import (
+    EvaluationBusy,
+    EvaluationSummary,
+    OnlineEvaluations,
+    Outcome,
+)
 from octop.infra.agent_eval.transport import TestServer
+from octop.infra.agents.providers.store import ProviderStore
 from octop.infra.errors import ErrorCode, MossworkError
 from octop.infra.utils.asyncio import offload
 
@@ -43,6 +50,7 @@ class StartEvaluation(BaseModel):
         pattern=r"^[^/\s]+/\S+$", max_length=240, description="Enabled chat model ref"
     )
     suite: Literal["quick", "full"] = "quick"
+    repeat: int = Field(default=1, ge=1, le=3, description="Attempts per case and version")
 
 
 class RunReference(BaseModel):
@@ -140,18 +148,37 @@ def install(app: FastAPI, root: FilePath) -> None:
 
 @router.post("/runs", status_code=202, summary="Run the packaged Agent evaluation")
 async def start_run(
-    body: StartEvaluation, request: Request, user: Any = Depends(admin)
+    body: StartEvaluation,
+    request: Request,
+    user: Any = Depends(admin),
+    server: Any = Depends(get_server),
 ) -> RunReference:
     token = extract_raw_token(authorization=request.headers.get("authorization"), access_token=None)
     if not token:
         raise MossworkError.localized(ErrorCode.AUTH_FAILED)
+    model_usable = ProviderStore(server.services.provider_repo).is_model_ref_usable
+    if not await management_read(server, model_usable, body.model):
+        raise MossworkError.localized(
+            ErrorCode.SLASH_BAD_ARGS, details={"reason": "evaluation_model_unavailable"}
+        )
     try:
         run_id = _evaluations(request).start(
-            user.id, model=body.model, suite=body.suite, session=_session(request.app, token)
+            user.id,
+            model=body.model,
+            suite=body.suite,
+            repeat=body.repeat,
+            session=_session(request.app, token),
         )
     except EvaluationBusy as exc:
         raise MossworkError.localized(ErrorCode.AGENT_BUSY) from exc
     return RunReference(run_id=run_id)
+
+
+@router.get("/runs", summary="List the signed-in administrator's recent evaluations")
+async def recent_runs(
+    request: Request, user: Any = Depends(admin), limit: int = Query(20, ge=1, le=50)
+) -> list[EvaluationSummary]:
+    return await offload(_evaluations(request).history, user.id, limit)
 
 
 @router.get("/runs/latest", summary="Find the signed-in administrator's latest evaluation")

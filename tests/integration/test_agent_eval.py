@@ -162,8 +162,14 @@ async def test_agent_eval_via_product_chat_and_workspace(tmp_mosswork_home, tmp_
         )
         assert response.status_code == 201, response.text
         runs = "/api/admin/agent-eval/runs"
-        payload = {"model": "test-provider/test-chat", "suite": "quick"}
+        payload = {"model": "test-provider/test-chat", "suite": "quick", "repeat": 2}
         assert (await api.post(runs, json=payload)).status_code == 401
+        unknown = await api.post(
+            runs, headers=auth, json={**payload, "model": "test-provider/unknown"}
+        )
+        assert unknown.status_code == 400
+        assert unknown.json()["error"]["details"]["reason"] == "evaluation_model_unavailable"
+        assert (await api.get(runs, headers=auth)).json() == []
         started = await api.post(runs, headers=auth, json=payload)
         assert started.status_code == 202, started.text
         run_id = started.json()["run_id"]
@@ -172,7 +178,7 @@ async def test_agent_eval_via_product_chat_and_workspace(tmp_mosswork_home, tmp_
         latest_status = await api.get(f"{runs}/{run_id}", headers=auth)
         assert latest_status.json()["state"] == "running"
         assert (await api.post(runs, headers=auth, json=payload)).status_code == 409
-        async with asyncio.timeout(20):
+        async with asyncio.timeout(40):
             while True:
                 snapshot = (await api.get(f"{runs}/{run_id}", headers=auth)).json()
                 if snapshot["state"] != "running":
@@ -180,6 +186,25 @@ async def test_agent_eval_via_product_chat_and_workspace(tmp_mosswork_home, tmp_
                 await asyncio.sleep(0.1)
         assert snapshot["state"] == "completed", snapshot
         events = [json.loads(line) for line in snapshot["journal"].splitlines()]
+        assert [
+            (item["side"], item["repetition"], item["status"])
+            for item in events
+            if item["event"] == "finished"
+        ] == [
+            ("baseline", 1, "pass"),
+            ("candidate", 1, "fail"),
+            ("baseline", 2, "pass"),
+            ("candidate", 2, "fail"),
+        ]
+        history = (await api.get(runs, headers=auth)).json()
+        assert len(history) == 1
+        assert history[0] == {
+            "run_id": run_id,
+            "state": "completed",
+            "model": payload["model"],
+            "planned": 4,
+            "created_at": history[0]["created_at"],
+        }
         results = {row["side"]: row for row in events if row["event"] == "finished"}
         assert results["baseline"]["status"] == "pass", results
         assert results["candidate"]["status"] == "fail", results
