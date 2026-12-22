@@ -9,7 +9,7 @@
 
 Use **Token usage** to review recorded model usage within your permissions. Model availability depends on current grants, configuration and provider status.
 
-![Available chat models and preset providers on the model configuration page](/guides/admin-models-zh.jpg)
+![Available chat models grouped by provider on the model configuration page](/guides/admin-models-zh.jpg)
 
 ![The Edit user panel in user management with one chat model selected](/guides/employee-access-zh.jpg)
 

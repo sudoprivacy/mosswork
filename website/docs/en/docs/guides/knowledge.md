@@ -7,6 +7,8 @@
 3. Specify what to look for. For example, ask which documents are required for a hotel reimbursement and request the policy title and section.
 4. Read the citations and check the original text for version and applicability. Add a department, date or policy title to narrow the search when the evidence is incomplete.
 
+![A hotel reimbursement answer with the company policy cited below it](/guides/knowledge-reimbursement-zh.jpg)
+
 Knowledge searches run on the company server. To work on a draft stored on your computer, give the local task the path inside your working folder.
 
 ## Maintain collections and grant access

@@ -110,7 +110,8 @@ body {
 }
 
 .rspress-home-hero,
-.rspress-home-explore > * {
+.rspress-home-explore > *,
+.rspress-home-products > * {
   width: min(var(--mosswork-home-width), calc(100% - 2 * var(--mosswork-home-gutter)));
   margin-inline: auto;
 }
@@ -267,19 +268,24 @@ body {
 }
 
 .rspress-home-explore {
-  --explore-scroll-margin: 12px;
-  min-block-size: calc(100svh - var(--rp-nav-height) - var(--explore-scroll-margin));
   padding-block: clamp(44px, 6.5vw, 92px);
   border-top: 1px solid var(--mosswork-home-line);
   background: var(--mosswork-home-section);
-  scroll-margin-top: var(--explore-scroll-margin);
+  scroll-margin-top: calc(var(--rp-nav-height, 64px) + 12px);
 }
 
-.rspress-home-explore h2 {
+.rspress-home-products {
+  padding-block: clamp(44px, 6.5vw, 92px);
+  border-top: 1px solid var(--mosswork-home-line);
+}
+
+.rspress-home-explore h2,
+.rspress-home-products h2 {
   margin-block: 0 clamp(22px, 3vw, 36px);
   font-size: clamp(28px, 3.25vw, 46px);
   font-weight: 750;
   letter-spacing: -0.035em;
+  line-height: 1.18;
 }
 
 .rspress-home-links {
@@ -330,23 +336,133 @@ body {
   outline-offset: 3px;
 }
 
-.rspress-home-strip {
+.rspress-home-scenario,
+.rspress-home-admin {
+  display: grid;
+  grid-template-columns: minmax(0, 1.45fr) minmax(0, 1fr);
+  align-items: center;
+  gap: clamp(24px, 4vw, 56px);
+}
+
+.rspress-home-scenario figure {
+  margin: 0;
+}
+
+.rspress-home-scenario img,
+.rspress-home-admin img {
+  display: block;
+  width: 100%;
+  border: 1px solid var(--mosswork-home-line);
+  border-radius: 8px;
+}
+
+.rspress-home-scenario figcaption {
+  margin-top: 10px;
+  color: var(--rp-c-text-2);
+  font-size: 14px;
+}
+
+.rspress-home-scenario ol {
+  margin: 20px 0 0;
+  padding-inline-start: 24px;
+  list-style: decimal;
+}
+
+.rspress-home-scenario li {
+  padding-inline-start: 6px;
+}
+
+.rspress-home-scenario li + li {
+  margin-top: 14px;
+}
+
+.rspress-home-scenario li::marker {
+  color: var(--mosswork-home-accent);
+  font-weight: 700;
+}
+
+.rspress-home-features {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 24px clamp(32px, 4vw, 56px);
-  margin-block-start: clamp(40px, 5vw, 72px);
-  padding-block-start: clamp(24px, 3vw, 40px);
-  border-top: 1px solid var(--mosswork-home-line);
+  gap: clamp(14px, 2vw, 24px);
 }
 
-.rspress-home-strip strong {
-  font-size: 17px;
+.rspress-home-features article {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: clamp(14px, 1.8vw, 22px);
+  border: 1px solid var(--mosswork-home-line);
+  border-radius: 8px;
+  background: var(--mosswork-home-card);
 }
 
-.rspress-home-strip p {
-  margin: 6px 0 0;
+.rspress-home-feature-media {
+  display: grid;
+  place-items: center;
+  aspect-ratio: 16 / 10;
+  overflow: hidden;
+  border: 1px solid var(--mosswork-home-line);
+  border-radius: 6px;
+  background: var(--mosswork-home-section);
+}
+
+.rspress-home-feature-media img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.rspress-home-features h3 {
+  margin: 4px 0 0;
+  font-size: 22px;
+  font-weight: 750;
+}
+
+.rspress-home-scenario p,
+.rspress-home-features p,
+.rspress-home-admin p {
+  margin: 0;
   color: var(--rp-c-text-2);
   line-height: 1.55;
+}
+
+.rspress-home-scenario li p {
+  margin-top: 4px;
+}
+
+.rspress-home-features a,
+.rspress-home-admin a {
+  width: fit-content;
+  color: var(--mosswork-home-accent);
+  font-weight: 700;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.rspress-home-features a {
+  margin-top: auto;
+}
+
+.rspress-home-admin {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr);
+  margin-top: clamp(32px, 5vw, 64px);
+  padding: clamp(18px, 4vw, 44px);
+  border: 1px solid var(--mosswork-home-line);
+  border-radius: 8px;
+  background: var(--mosswork-home-section);
+}
+
+.rspress-home-admin h2 {
+  margin-bottom: 12px;
+  font-size: clamp(24px, 2.8vw, 36px);
+}
+
+.rspress-home-admin p + div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 20px;
+  margin-top: 16px;
 }
 
 @media (max-width: 900px) {
@@ -396,7 +512,9 @@ body {
     min-height: 26px;
   }
 
-  .rspress-home-strip {
+  .rspress-home-scenario,
+  .rspress-home-features,
+  .rspress-home-admin {
     grid-template-columns: minmax(0, 1fr);
   }
 }
