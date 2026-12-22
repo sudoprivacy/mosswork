@@ -12,6 +12,7 @@ from .access import subjects, visible_agents
 from .conversations import handle_threads
 from .identity import ServiceError, identity
 from .models import Run
+from .review import review_notice_data
 from .views import run_turn
 
 
@@ -45,6 +46,8 @@ def terminal(request, action):
                     ]
                 }
             )
+        if action == "review-notice":
+            return JsonResponse(review_notice_data())
         agent = agents.filter(pk=data["agent"]).first()
         if not agent:
             return JsonResponse({"error": "智能体不可用"}, status=404)

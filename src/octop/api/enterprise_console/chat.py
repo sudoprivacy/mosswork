@@ -67,10 +67,16 @@ async def status(agent: int, user: Any = Depends(current_user)) -> dict[str, Any
 @router.get("/chat/welcome", summary="Show the published enterprise expert introduction")
 async def welcome(agent: int, user: Any = Depends(current_user)) -> dict[str, Any]:
     row = await expert(agent, user)
-    return {
+    result: dict[str, Any] = {
         "welcome_message": {"zh": row["description"], "en": row["description"]},
         "quick_prompts": [],
     }
+    try:
+        result["review_notice"] = await forward("review-notice", user)
+    except HTTPException:
+        # The notice must never block the chat welcome itself.
+        pass
+    return result
 
 
 @router.get("/skills", summary="List employee-selectable skills")

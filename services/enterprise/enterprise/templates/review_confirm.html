@@ -1,0 +1,25 @@
+{% extends 'base.html' %}{% block page %}
+<header class="page-head"><div><h1>查阅确认 · 员工对话</h1></div></header>
+<section class="card" style="max-width:640px">
+<p style="color:#8a5a00;background:#fff7e0;border:1px solid #e8d48a;border-radius:6px;padding:10px 12px">即将查阅他人对话，本次访问将记入审计。</p>
+<table class="table"><tbody>
+<tr><th>目标员工</th><td>{% if employee_name %}{{ employee_name }} {% endif %}<span class="mono">#{{ key.actor }}</span></td></tr>
+<tr><th>企业 Agent</th><td>{{ agent_name }}{% if agent_archived %}（已归档）{% endif %}</td></tr>
+<tr><th>会话编号</th><td class="mono">{{ key.session_id }}</td></tr>
+<tr><th>日期范围</th><td>{{ date_from|default:"最近 7 天" }} ~ {{ date_to|default:"今天" }}（{{ tz_name }}）</td></tr>
+<tr><th>区间内轮数</th><td>{{ turns }}</td></tr>
+</tbody></table>
+<form method="post" action="/review/conversations/read">{% csrf_token %}
+<input type="hidden" name="employee" value="{{ key.actor }}">
+<input type="hidden" name="agent" value="{{ key.agent_id }}">
+<input type="hidden" name="session" value="{{ key.session_id }}">
+<input type="hidden" name="from" value="{{ date_from }}">
+<input type="hidden" name="to" value="{{ date_to }}">
+<fieldset style="border:1px solid #ddd;border-radius:6px;padding:10px 12px;margin:14px 0">
+<legend>查阅理由（必选）</legend>
+{% for value, label in reasons %}<label style="display:block;margin:6px 0"><input type="radio" name="reason" value="{{ value }}" required> {{ label }}</label>{% endfor %}
+</fieldset>
+<div><a class="btn" href="/review/conversations">返回列表</a> <button class="btn primary" type="submit">确认查阅（只读）</button></div>
+</form>
+</section>
+{% endblock %}

@@ -1,0 +1,461 @@
+import uuid
+from datetime import timedelta
+from io import StringIO
+from unittest.mock import patch
+
+from django.core.management import call_command
+from django.test import TestCase
+from django.utils import timezone
+
+from enterprise.identity import Actor, ServiceError
+from enterprise.models import (
+    Agent,
+    Audit,
+    Conversation,
+    ReviewAccess,
+    ReviewAudit,
+    ReviewPolicy,
+    Run,
+)
+
+ADMIN = Actor(1, "管理员", "", True, False)
+EMPLOYEE = Actor(2, "员工甲", "finance", False, False)
+OTHER = Actor(3, "员工乙", "ops", False, False)
+MANAGER = Actor(4, "部门管理员", "finance", False, True)
+
+
+class ReviewFlow(TestCase):
+    """T01–T09 acceptance coverage for cross-employee transcript review."""
+
+    def setUp(self):
+        self.actors = {a.id: a for a in [ADMIN, EMPLOYEE, OTHER, MANAGER]}
+
+        def identity(uid, session_ref=None):
+            if uid not in self.actors:
+                raise ServiceError("账号已停用", 403)
+            return self.actors[uid]
+
+        for module in ["enterprise.identity", "enterprise.views", "enterprise.runtime"]:
+            self.enterContext(patch(module + ".identity", side_effect=identity))
+        self.enterContext(patch("enterprise.views.bridge", return_value={"models": ["m/demo"]}))
+        self.gateway = self.enterContext(
+            patch("enterprise.runtime.bridge", return_value={"answer": "标准答复"})
+        )
+        self.enterContext(
+            patch(
+                "enterprise.runtime.invoke",
+                side_effect=lambda payload: self.gateway("infer", payload),
+            )
+        )
+        self.enterContext(patch("enterprise.catalog.bridge", return_value={"items": []}))
+        self.identities = self.enterContext(
+            patch(
+                "enterprise.review.bridge",
+                return_value={"items": [{"id": EMPLOYEE.id, "name": EMPLOYEE.name}]},
+            )
+        )
+        self.login(ADMIN)
+        self.client.post("/api/agents", {"name": "预算", "department": "finance"})
+        self.agent = Agent.objects.get()
+        self.base = f"/api/agents/{self.agent.pk}/"
+        self.change("draft", name="预算", prompt="查询预算", model="m/demo")
+        self.change("publish")
+        self.change("grant", kind="department", subject="finance", can_run="on")
+        self.policy = ReviewPolicy.objects.create(
+            enabled_at=timezone.now() - timedelta(days=365),
+            earliest_from=timezone.now() - timedelta(days=365),
+            notice_zh="这是企业 Agent 对话。经企业授权的管理员可在规定范围内查阅提问和回复，查阅会留痕。",
+            notice_en="notice",
+            contact="合规部",
+        )
+
+    def login(self, actor):
+        session = self.client.session
+        session["moss_id"] = actor.id
+        session.save()
+
+    def change(self, action, **data):
+        self.agent.refresh_from_db()
+        return self.client.post(self.base + action, {"revision": self.agent.revision, **data})
+
+    def start(self, actor=EMPLOYEE, session="", question="预算？"):
+        self.login(actor)
+        response = self.client.post(
+            self.base + "session",
+            {"key": uuid.uuid4(), "mode": "live", "question": question, "session": session},
+        )
+        self.login(ADMIN)
+        return response
+
+    def grant_admin(self, admin=ADMIN):
+        ReviewAccess.objects.create(admin_id=admin.id, granted_by=9, ticket_ref="T-1")
+
+    def make_turns(self, count, actor=EMPLOYEE, first_question="问题一"):
+        session = ""
+        for index in range(count):
+            self.start(actor=actor, session=session, question=f"{first_question}{index}")
+            session = Run.objects.filter(actor=actor.id).order_by("-created_at").first().session_id
+        return session
+
+    def date_params(self, days_back=2):
+        today = timezone.localtime().date()
+        return {"from": str(today - timedelta(days=days_back)), "to": str(today)}
+
+
+class TestT01MainFlow(ReviewFlow):
+    def test_list_confirm_read_and_audit(self):
+        session = self.make_turns(3)
+        self.grant_admin()
+        params = self.date_params()
+        page = self.client.get("/review/conversations", params)
+        self.assertEqual(page.status_code, 200)
+        self.assertContains(page, f"#{EMPLOYEE.id}")
+        self.assertContains(page, str(session)[:8])
+        confirm = self.client.get(
+            "/review/conversations/confirm",
+            {"employee": EMPLOYEE.id, "agent": self.agent.pk, "session": session, **params},
+        )
+        self.assertEqual(confirm.status_code, 200)
+        body = self.client.post(
+            "/review/conversations/read",
+            {
+                "employee": EMPLOYEE.id,
+                "agent": self.agent.pk,
+                "session": session,
+                "reason": "troubleshoot",
+                **params,
+            },
+        )
+        self.assertEqual(body.status_code, 200)
+        self.assertEqual(body["Cache-Control"], "private, no-store")
+        self.assertContains(body, "正在查阅他人对话")
+        for index in range(3):
+            self.assertContains(body, f"问题一{index}")
+        event = ReviewAudit.objects.get(kind="read")
+        self.assertEqual(event.operator_id, ADMIN.id)
+        self.assertEqual(event.target_actor_id, EMPLOYEE.id)
+        self.assertEqual(event.session_id, session)
+        self.assertEqual(event.reason, "troubleshoot")
+        self.assertEqual(event.result, "ok")
+
+
+class TestT02DefaultRoles(ReviewFlow):
+    def test_unauthorized_roles_receive_403(self):
+        session = self.make_turns(1)
+        params = self.date_params()
+        for actor in (EMPLOYEE, MANAGER, ADMIN):
+            self.login(actor)
+            self.assertEqual(self.client.get("/review/conversations", params).status_code, 403)
+            response = self.client.post(
+                "/review/conversations/read",
+                {
+                    "employee": EMPLOYEE.id,
+                    "agent": self.agent.pk,
+                    "session": session,
+                    "reason": "troubleshoot",
+                    **params,
+                },
+            )
+            self.assertEqual(response.status_code, 403)
+            self.assertEqual(response.json()["error"], "查阅权限已失效。")
+        self.assertFalse(ReviewAudit.objects.filter(kind="read").exists())
+
+    def test_runs_page_has_no_employee_dialog_tab_without_grant(self):
+        self.login(ADMIN)
+        page = self.client.get("/console/runs")
+        self.assertEqual(page.status_code, 200)
+        self.assertNotContains(page, "员工对话")
+
+
+class TestT03ReadOnly(ReviewFlow):
+    def test_review_credential_cannot_drive_or_rename_or_delete(self):
+        session = self.make_turns(1)
+        self.grant_admin()
+        body = self.client.post(
+            "/review/conversations/read",
+            {
+                "employee": EMPLOYEE.id,
+                "agent": self.agent.pk,
+                "session": session,
+                "reason": "compliance",
+                **self.date_params(),
+            },
+        )
+        self.assertEqual(body.status_code, 200)
+        self.assertNotContains(body, "data-run-composer")
+        self.assertNotContains(body, "运行详情")
+        # An admin without run grants cannot hijack the employee thread.
+        self.assertEqual(
+            self.start(actor=ADMIN, session=session, question="冒充提问").status_code, 403
+        )
+        # Employee's own chat keeps working.
+        self.assertEqual(self.start(question="正常提问").status_code, 200)
+
+
+class TestT04HistoryScope(ReviewFlow):
+    def test_policy_bounds_and_edge_targets(self):
+        session = self.make_turns(2)
+        run_ids = list(
+            Run.objects.filter(actor=EMPLOYEE.id)
+            .order_by("created_at")
+            .values_list("id", flat=True)
+        )
+        Run.objects.filter(pk=run_ids[0]).update(created_at=timezone.now() - timedelta(days=10))
+        self.policy.earliest_from = timezone.now() - timedelta(days=5)
+        self.policy.policy_version += 1
+        self.policy.save()
+        self.grant_admin()
+        params = self.date_params(days_back=30)
+        # Turn before the earliest readable time stays hidden.
+        body = self.client.post(
+            "/review/conversations/read",
+            {
+                "employee": EMPLOYEE.id,
+                "agent": self.agent.pk,
+                "session": session,
+                "reason": "support",
+                **params,
+            },
+        )
+        self.assertContains(body, "问题一1")
+        self.assertNotContains(body, "问题一0")
+        # Archived agent remains listed.
+        self.change("archive")
+        self.login(ADMIN)
+        page = self.client.get("/review/conversations", params)
+        self.assertContains(page, str(session)[:8])
+        # Legacy runs without a Conversation row stay reachable.
+        Conversation.objects.all().delete()
+        self.assertEqual(self.client.get("/review/conversations", params).status_code, 200)
+        body = self.client.post(
+            "/review/conversations/read",
+            {
+                "employee": EMPLOYEE.id,
+                "agent": self.agent.pk,
+                "session": session,
+                "reason": "support",
+                **params,
+            },
+        )
+        self.assertContains(body, "问题一1")
+        # Hidden conversations are excluded by default (covered in TestT04Hidden).
+        self.change("restore")
+
+
+class TestT04Hidden(ReviewFlow):
+    def test_hidden_conversation_hidden_by_default_and_included_via_policy(self):
+        session = self.make_turns(1)
+        self.login(EMPLOYEE)
+        Conversation.objects.filter(pk=session).update(hidden=True)
+        self.login(ADMIN)
+        self.grant_admin()
+        params = self.date_params()
+        page = self.client.get("/review/conversations", params)
+        self.assertNotContains(page, str(session)[:8])
+        self.policy.include_hidden = True
+        self.policy.save()
+        page = self.client.get("/review/conversations", params)
+        self.assertContains(page, str(session)[:8])
+
+
+class TestT05RevocationAndKeyMismatch(ReviewFlow):
+    def test_next_request_denied_after_revoke(self):
+        session = self.make_turns(1)
+        self.grant_admin()
+        payload = {
+            "employee": EMPLOYEE.id,
+            "agent": self.agent.pk,
+            "session": session,
+            "reason": "troubleshoot",
+            **self.date_params(),
+        }
+        self.assertEqual(self.client.post("/review/conversations/read", payload).status_code, 200)
+        ReviewAccess.objects.update(revoked_at=timezone.now())
+        response = self.client.post("/review/conversations/read", payload)
+        self.assertEqual(response.status_code, 403)
+        self.assertEqual(response.json()["error"], "查阅权限已失效。")
+        # A mismatched composite key never leaks another session.
+        payload["session"] = uuid.uuid4()
+        ReviewAccess.objects.update(revoked_at=None)
+        self.assertEqual(self.client.post("/review/conversations/read", payload).status_code, 404)
+
+
+class TestT06ContentLeak(ReviewFlow):
+    def test_list_and_confirm_never_expose_content(self):
+        self.make_turns(1)
+        Run.objects.update(answer="机密回答内容")
+        self.grant_admin()
+        params = self.date_params()
+        session = Run.objects.get().session_id
+        page = self.client.get("/review/conversations", params)
+        self.assertNotContains(page, "机密回答内容")
+        self.assertNotContains(page, "预算？")
+        confirm = self.client.get(
+            "/review/conversations/confirm",
+            {"employee": EMPLOYEE.id, "agent": self.agent.pk, "session": session, **params},
+        )
+        self.assertNotContains(confirm, "机密回答内容")
+        self.assertNotContains(confirm, "预算？")
+
+
+class TestT07AuditFailure(ReviewFlow):
+    def test_503_without_content_when_audit_write_fails(self):
+        session = self.make_turns(1)
+        self.grant_admin()
+        payload = {
+            "employee": EMPLOYEE.id,
+            "agent": self.agent.pk,
+            "session": session,
+            "reason": "troubleshoot",
+            **self.date_params(),
+        }
+        with patch(
+            "enterprise.review.ReviewAudit.objects.create",
+            side_effect=RuntimeError("audit store down"),
+        ):
+            response = self.client.post("/review/conversations/read", payload)
+        self.assertEqual(response.status_code, 503)
+        self.assertNotContains(response, "预算？", status_code=503)
+        # A prior successful audit trail stays intact.
+        self.client.post("/review/conversations/read", payload)
+        self.assertTrue(ReviewAudit.objects.filter(kind="read").exists())
+
+
+class TestT08PaginationAndRendering(ReviewFlow):
+    def test_long_session_pages_without_overlap_and_escapes_html(self):
+        session = self.make_turns(3)
+        Run.objects.all().update(question="<script>alert(1)</script>")
+        self.grant_admin()
+        payload = {
+            "employee": EMPLOYEE.id,
+            "agent": self.agent.pk,
+            "session": session,
+            "reason": "troubleshoot",
+            **self.date_params(),
+        }
+        body = self.client.post("/review/conversations/read", payload)
+        self.assertEqual(body.status_code, 200)
+        self.assertNotContains(body, "<script>alert(1)</script>")
+        self.assertContains(body, "&lt;script&gt;")
+        payload["cursor"] = "not-a-cursor"
+        self.assertEqual(self.client.post("/review/conversations/read", payload).status_code, 400)
+        payload["cursor"] = ""
+        payload["from"] = "2026/01/01"
+        self.assertEqual(self.client.post("/review/conversations/read", payload).status_code, 400)
+
+    def test_span_over_90_days_rejected_and_default_window(self):
+        session = self.make_turns(1)
+        self.grant_admin()
+        today = timezone.localtime().date()
+        response = self.client.get(
+            "/review/conversations",
+            {"from": str(today - timedelta(days=120)), "to": str(today)},
+        )
+        self.assertEqual(response.status_code, 400)
+        page = self.client.get("/review/conversations")
+        self.assertEqual(page.status_code, 200)
+        self.assertContains(page, str(session)[:8])
+
+
+class TestEmptyState(ReviewFlow):
+    def test_no_turns_shows_policy_empty_copy(self):
+        self.grant_admin()
+        page = self.client.get("/review/conversations")
+        self.assertEqual(page.status_code, 200)
+        self.assertContains(page, "此条件下没有可查阅的企业 Agent 对话")
+
+
+class TestT09Notice(ReviewFlow):
+    def test_notice_data_and_name_fallback(self):
+        from enterprise.review import review_notice_data
+
+        self.make_turns(1)
+        self.policy.delete()
+        self.assertEqual(review_notice_data(), {"enabled": False})
+        ReviewPolicy.objects.create(
+            enabled_at=timezone.now(),
+            earliest_from=timezone.now() - timedelta(days=30),
+            notice_zh="告知",
+            notice_en="notice",
+            contact="联系人",
+        )
+        data = review_notice_data()
+        self.assertTrue(data["enabled"])
+        self.assertEqual(data["contact"], "联系人")
+        # Directory outage degrades to employee IDs, never fails the list.
+        self.identities.side_effect = ServiceError("目录不可用", 503)
+        self.grant_admin()
+        page = self.client.get("/review/conversations", self.date_params())
+        self.assertEqual(page.status_code, 200)
+        self.assertContains(page, f"#{EMPLOYEE.id}")
+
+
+class TestAuditPage(ReviewFlow):
+    def test_review_category_lists_events_and_filters(self):
+        session = self.make_turns(1)
+        self.grant_admin()
+        payload = {
+            "employee": EMPLOYEE.id,
+            "agent": self.agent.pk,
+            "session": session,
+            "reason": "troubleshoot",
+            **self.date_params(),
+        }
+        self.client.post("/review/conversations/read", payload)
+        page = self.client.get("/console/audit", {"kind": "review"})
+        self.assertEqual(page.status_code, 200)
+        self.assertContains(page, "对话查阅")
+        self.assertContains(page, str(session)[:8])
+        self.assertContains(page, "技术问题排查")
+        filtered = self.client.get(
+            "/console/audit", {"kind": "review", "operator": ADMIN.id, "target": EMPLOYEE.id}
+        )
+        self.assertContains(filtered, str(session)[:8])
+        empty = self.client.get("/console/audit", {"kind": "review", "operator": 777})
+        self.assertContains(empty, "暂无对话查阅记录")
+        self.assertEqual(
+            self.client.get("/console/audit", {"kind": "review", "operator": "abc"}).status_code,
+            400,
+        )
+        # The default management-operations tab keeps rendering untouched.
+        self.assertContains(self.client.get("/console/audit"), "创建智能体")
+
+
+class TestManagementCommands(ReviewFlow):
+    def test_grant_list_revoke_and_policy(self):
+        call_command(
+            "grant_review_access",
+            user_id=ADMIN.id,
+            granted_by=9,
+            ticket="T-9",
+            stdout=StringIO(),
+        )
+        self.assertTrue(
+            ReviewAccess.objects.filter(admin_id=ADMIN.id, revoked_at__isnull=True).exists()
+        )
+        # Re-granting supersedes the previous row instead of stacking.
+        call_command("grant_review_access", user_id=ADMIN.id, granted_by=9, stdout=StringIO())
+        self.assertEqual(
+            ReviewAccess.objects.filter(admin_id=ADMIN.id, revoked_at__isnull=True).count(), 1
+        )
+        out = StringIO()
+        call_command("list_review_access", stdout=out)
+        self.assertIn("有效", out.getvalue())
+        call_command("revoke_review_access", user_id=ADMIN.id, by=9, stdout=StringIO())
+        self.assertFalse(
+            ReviewAccess.objects.filter(admin_id=ADMIN.id, revoked_at__isnull=True).exists()
+        )
+        call_command(
+            "set_review_policy",
+            enabled_at="2027-01-01T00:00:00",
+            earliest_from="2026-12-01T00:00:00",
+            notice_zh="新告知",
+            contact="新联系人",
+            by=9,
+            stdout=StringIO(),
+        )
+        self.policy.refresh_from_db()
+        self.assertEqual(self.policy.notice_zh, "新告知")
+        self.assertEqual(self.policy.policy_version, 2)
+        self.assertTrue(ReviewAudit.objects.filter(kind="policy").exists())
+        self.assertTrue(Audit.objects.filter(action="更新对话查阅策略").exists())
