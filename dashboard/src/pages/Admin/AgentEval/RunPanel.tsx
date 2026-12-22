@@ -5,6 +5,7 @@ import { Play } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { type EvaluationSuite } from "../../../api/modules/agentEval";
 import { providerApi } from "../../../api/modules/provider";
+import { parseApiError } from "../../../utils/apiError";
 import { type EvaluationReport, sides } from "./report";
 import { useOnlineRun } from "./useOnlineRun";
 import styles from "./index.module.less";
@@ -23,6 +24,7 @@ export default function RunPanel({
   const { t } = useTranslation();
   const [suite, setSuite] = useState<EvaluationSuite>("quick");
   const [model, setModel] = useState<string>();
+  const [repeat, setRepeat] = useState(1);
   const models = useRequest(() => providerApi.listResolvedModels(), {
     ready: !online.unavailable,
   });
@@ -30,7 +32,8 @@ export default function RunPanel({
     label: `${item.provider_name} / ${item.model}`,
     value: `${item.provider_name}/${item.model}`,
   }));
-  const selected = model ?? options[0]?.value;
+  const selected = options.find((option) => option.value === model)?.value;
+  const plannedCount = (suite === "quick" ? 1 : 10) * repeat * sides.length;
   let planned = 0;
   let finished = 0;
   for (const entry of report?.cases ?? []) {
@@ -65,6 +68,19 @@ export default function RunPanel({
           />
         </label>
         <label>
+          {t("agentEval.repeatLabel")}
+          <Select
+            aria-label={t("agentEval.repeatLabel")}
+            value={repeat}
+            disabled={online.running}
+            onChange={setRepeat}
+            options={[1, 2, 3].map((count) => ({
+              value: count,
+              label: t("agentEval.repeatValue", { count }),
+            }))}
+          />
+        </label>
+        <label>
           {t("agentEval.suiteLabel")}
           <Select
             aria-label={t("agentEval.suiteLabel")}
@@ -87,15 +103,20 @@ export default function RunPanel({
           onClick={() => {
             if (!selected) return;
             onShowLive();
-            online.start(selected, suite);
+            online.start(selected, suite, repeat);
           }}
         >
           {t("agentEval.startRun")}
         </Button>
       </div>
-      {!online.unavailable && !models.loading && !selected && (
+      {!online.unavailable && !models.loading && options.length === 0 && (
         <p className={styles.muted}>
           {t(models.error ? "agentEval.modelError" : "agentEval.noModels")}
+        </p>
+      )}
+      {!online.unavailable && (
+        <p className={styles.muted}>
+          {t("agentEval.plannedCount", { count: plannedCount })}
         </p>
       )}
       {online.unavailable && (
@@ -106,7 +127,16 @@ export default function RunPanel({
         />
       )}
       {online.startError && (
-        <Alert type="error" showIcon message={t("agentEval.startError")} />
+        <Alert
+          type="error"
+          showIcon
+          message={t(
+            parseApiError(online.startError)?.details?.reason ===
+              "evaluation_model_unavailable"
+              ? "agentEval.modelUnavailable"
+              : "agentEval.startError",
+          )}
+        />
       )}
       {online.statusError && (
         <Alert type="warning" showIcon message={t("agentEval.statusError")} />

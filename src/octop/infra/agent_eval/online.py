@@ -5,8 +5,10 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 from contextlib import AbstractAsyncContextManager
 from contextvars import Context
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 from uuid import uuid4
@@ -20,6 +22,15 @@ from octop.infra.agent_eval.transport import TestServer
 logger = logging.getLogger(__name__)
 SAMPLE = Path(__file__).with_name("samples") / "sales_summary"
 Outcome = Literal["running", "completed", "failed", "interrupted"]
+
+
+@dataclass(frozen=True)
+class EvaluationSummary:
+    run_id: str
+    state: Outcome
+    created_at: int
+    model: str
+    planned: int
 
 
 class EvaluationBusy(Exception):
@@ -45,6 +56,7 @@ class OnlineEvaluations:
         *,
         model: str,
         suite: Literal["quick", "full"],
+        repeat: int,
         session: AbstractAsyncContextManager[TestServer],
     ) -> str:
         if self.task is not None and not self.task.done():
@@ -68,7 +80,7 @@ class OnlineEvaluations:
         staged.replace(output.parent / "latest")
         self.active = (owner, run_id)
         self.task = asyncio.create_task(
-            self._execute(session, dataset, fixtures, versions, output, run_id),
+            self._execute(session, dataset, fixtures, versions, output, run_id, repeat),
             name=f"agent-eval-{run_id}",
             context=Context(),
         )
@@ -82,6 +94,7 @@ class OnlineEvaluations:
         versions: dict[str, ExpertVersion],
         output: Path,
         run_id: str,
+        repeat: int,
     ) -> None:
         outcome: Outcome = "interrupted"
         try:
@@ -92,7 +105,7 @@ class OnlineEvaluations:
                     fixtures,
                     versions,
                     output,
-                    repeat=1,
+                    repeat=repeat,
                     concurrency=1,
                     timeout=180,
                     run_id=run_id,
@@ -111,25 +124,59 @@ class OnlineEvaluations:
             finally:
                 self.active = None
 
+    def _outcome(self, owner: int, run_id: str, output: Path) -> Outcome | None:
+        if self.active == (owner, run_id):
+            return "running"
+        if not output.is_dir():
+            return "interrupted" if self.latest(owner) == run_id else None
+        marker = output / "outcome"
+        state = marker.read_text(encoding="ascii") if marker.is_file() else ""
+        if state == "completed":
+            return "completed"
+        if state == "failed":
+            return "failed"
+        return "interrupted"
+
+    def history(self, owner: int, limit: int) -> list[EvaluationSummary]:
+        directory = self.root / str(owner)
+        if not directory.is_dir():
+            return []
+        runs = []
+        for folder in directory.iterdir():
+            if re.fullmatch(r"[a-f0-9]{32}", folder.name) is None:
+                continue
+            manifest = folder / "run.json"
+            if manifest.is_file():
+                runs.append((manifest.stat().st_mtime_ns, manifest))
+
+        summaries = []
+        for modified, manifest in sorted(runs, reverse=True):
+            run_id = manifest.parent.name
+            try:
+                config = json.loads(manifest.read_bytes())
+            except (UnicodeError, json.JSONDecodeError):
+                continue  # An interrupted write can leave an incomplete manifest.
+            outcome = self._outcome(owner, run_id, manifest.parent)
+            if outcome is None:
+                continue
+            summaries.append(
+                EvaluationSummary(
+                    run_id=run_id,
+                    state=outcome,
+                    created_at=modified // 1_000_000_000,
+                    model=config["versions"]["baseline"]["model"],
+                    planned=len(config["planned"]),
+                )
+            )
+            if len(summaries) == limit:
+                break
+        return summaries
+
     def snapshot(self, owner: int, run_id: str) -> tuple[Outcome, str | None, str | None] | None:
         output = self._directory(owner, run_id)
-        if self.active == (owner, run_id):
-            outcome: Outcome = "running"
-        elif not output.is_dir():
-            if self.latest(owner) != run_id:
-                return None
-            outcome = "interrupted"
-        else:
-            marker = output / "outcome"
-            state = marker.read_text(encoding="ascii") if marker.is_file() else ""
-            outcome = (
-                "completed"
-                if state == "completed"
-                else "failed"
-                if state == "failed"
-                else "interrupted"
-            )
-
+        outcome = self._outcome(owner, run_id, output)
+        if outcome is None:
+            return None
         manifest = output / "run.json"
         journal = output / "results.jsonl"
         if not (manifest.is_file() and journal.is_file()):

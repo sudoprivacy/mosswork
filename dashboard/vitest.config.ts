@@ -12,6 +12,14 @@ import path from "path";
  */
 export default defineConfig({
   plugins: [react()],
+  server: {
+    fs: {
+      allow: [
+        __dirname,
+        path.resolve(__dirname, "../src/octop/infra/agent_eval/samples"),
+      ],
+    },
+  },
   resolve: {
     alias: {
       "@": path.resolve(__dirname, "./src"),

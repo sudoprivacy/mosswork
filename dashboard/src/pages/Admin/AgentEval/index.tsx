@@ -1,4 +1,5 @@
 import { useMemo, useRef, useState, type ChangeEvent } from "react";
+import useRequest from "ahooks/es/useRequest";
 import {
   Alert,
   Button,
@@ -18,8 +19,13 @@ import {
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { agentEvalApi } from "../../../api/modules/agentEval";
+import { useServerTimezone } from "../../../hooks/useServerTimezone";
+import { formatServerDateTime } from "../../../utils/formatMessageTime";
 import PageShell from "../../../layouts/PageShell";
 import RunPanel from "./RunPanel";
+import DatasetDialog, { type DatasetSource } from "./DatasetDialog";
+import { parseDataset } from "./dataset";
+import { bundledDataset, bundledFiles, bundledVersions } from "./sample";
 import { useOnlineRun } from "./useOnlineRun";
 import example from "./example.json";
 import {
@@ -222,25 +228,52 @@ function StatusTag({ status }: { status: Attempt["status"] }) {
 export default function AgentEvalPage() {
   const { t } = useTranslation();
   const input = useRef<HTMLInputElement>(null);
+  const filesInput = useRef<HTMLInputElement>(null);
   const [data, setData] = useState<ReportFiles>();
   const [filter, setFilter] = useState("all");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [datasetSource, setDatasetSource] = useState<DatasetSource>();
   const online = useOnlineRun();
   const [source, setSource] = useState<"live" | "local">("live");
+  const [historyId, setHistoryId] = useState<string>();
+  const timezone = useServerTimezone();
+  const history = useRequest(agentEvalApi.history, {
+    ready: !online.loading && !online.unavailable,
+    refreshDeps: [online.runId, online.snapshot?.state],
+  });
+  const historyRun = useRequest(
+    () =>
+      historyId ? agentEvalApi.status(historyId) : Promise.resolve(undefined),
+    { ready: Boolean(historyId), refreshDeps: [historyId] },
+  );
   const liveReport = useMemo(() => {
     const { manifest, journal } = online.snapshot ?? {};
     return manifest && journal != null
       ? parseReport(manifest, journal)
       : undefined;
   }, [online.snapshot]);
+  const historicalSnapshot =
+    historyRun.data?.run_id === historyId ? historyRun.data : undefined;
+  const historicalReport = useMemo(() => {
+    const { manifest, journal } = historicalSnapshot ?? {};
+    return manifest && journal != null
+      ? parseReport(manifest, journal)
+      : undefined;
+  }, [historicalSnapshot]);
+  const report =
+    source === "local"
+      ? data?.report
+      : historyId
+      ? historicalReport
+      : liveReport;
   const [artifact, setArtifact] = useState<{ file: File; text: string }>();
 
   async function openArtifact(path: string) {
     try {
       const file =
-        source === "live" && online.runId
-          ? await agentEvalApi.file(online.runId, path)
+        source === "live" && report
+          ? await agentEvalApi.file(report.runId, path)
           : data?.files.get(path);
       if (!file) return;
       if (path === "report.md" || !/\.(csv|txt|md|json)$/i.test(file.name)) {
@@ -257,7 +290,7 @@ export default function AgentEvalPage() {
     }
   }
 
-  async function openFolder(event: ChangeEvent<HTMLInputElement>) {
+  async function importFiles(event: ChangeEvent<HTMLInputElement>) {
     const folder = Array.from(event.target.files ?? []);
     event.target.value = "";
     if (!folder.length) return;
@@ -266,14 +299,68 @@ export default function AgentEvalPage() {
     try {
       const files = new Map(
         folder.map((file) => [
-          file.webkitRelativePath.split("/").slice(1).join("/"),
+          file.webkitRelativePath.split("/").slice(1).join("/") || file.name,
           file,
         ]),
       );
       const manifest = files.get("run.json");
       const journal = files.get("results.jsonl");
+      const datasetFiles = [...files.keys()].filter(
+        (name) => name === "dataset.json" || name.endsWith("/dataset.json"),
+      );
+      const datasetKey = files.has("dataset.json")
+        ? "dataset.json"
+        : datasetFiles.length === 1
+        ? datasetFiles[0]
+        : undefined;
+      if (datasetKey) {
+        const directory = datasetKey.slice(0, -"dataset.json".length);
+        const relativeFiles = new Map(
+          [...files]
+            .filter(([name]) => name.startsWith(directory))
+            .map(([name, file]) => [name.slice(directory.length), file]),
+        );
+        try {
+          const datasetFile = files.get(datasetKey)!;
+          if (datasetFile.size > 2 * 1024 * 1024)
+            throw new Error("Dataset too large");
+          const dataset = parseDataset(JSON.parse(await datasetFile.text()));
+          // An explicit file picker has no directory paths. Only use an
+          // unambiguous filename belonging to a single fixture source.
+          if (!folder.some((file) => file.webkitRelativePath)) {
+            const sources = [
+              ...new Set(
+                dataset.cases.flatMap((item) =>
+                  item.fixtures.map((fixture) => fixture.source),
+                ),
+              ),
+            ];
+            for (const source of sources) {
+              const basename = source.split("/").at(-1)!;
+              const matches = folder.filter((file) => file.name === basename);
+              if (
+                matches.length === 1 &&
+                sources.filter((path) => path.split("/").at(-1) === basename)
+                  .length === 1
+              ) {
+                relativeFiles.set(source, matches[0]);
+              }
+            }
+          }
+          setDatasetSource({ dataset, files: relativeFiles });
+        } catch {
+          setError(t("agentEval.invalidDataset"));
+        }
+        return;
+      }
       if (!manifest || !journal) {
-        setError(t("agentEval.missingFiles"));
+        setError(
+          t(
+            datasetFiles.length > 1
+              ? "agentEval.multipleDatasets"
+              : "agentEval.missingFiles",
+          ),
+        );
         return;
       }
       const [manifestText, journalText] = await Promise.all([
@@ -290,7 +377,7 @@ export default function AgentEvalPage() {
     }
   }
 
-  function openExample() {
+  function openExampleReport() {
     const files = new Map(
       Object.entries(example.files).map(([path, content]) => [
         path,
@@ -307,18 +394,26 @@ export default function AgentEvalPage() {
       example: true,
     });
     setSource("local");
+    setDatasetSource(undefined);
     setFilter("all");
     setError("");
   }
 
-  const report = source === "live" ? liveReport : data?.report;
   const canDownload =
     source === "live"
-      ? online.snapshot?.state === "completed"
+      ? (historyId ? historicalSnapshot : online.snapshot)?.state ===
+        "completed"
       : data?.files.has("report.md");
 
   return (
     <PageShell title={t("agentEval.title")} subtitle={t("agentEval.subtitle")}>
+      {datasetSource && (
+        <DatasetDialog
+          source={datasetSource}
+          onClose={() => setDatasetSource(undefined)}
+          onExampleReport={openExampleReport}
+        />
+      )}
       <Modal
         open={Boolean(artifact)}
         title={artifact?.file.name}
@@ -342,19 +437,80 @@ export default function AgentEvalPage() {
         hidden
         {...{ webkitdirectory: "" }}
         aria-label={t("agentEval.openFolder")}
-        onChange={openFolder}
+        onChange={importFiles}
+      />
+      <input
+        ref={filesInput}
+        type="file"
+        hidden
+        multiple
+        aria-label={t("agentEval.openFiles")}
+        onChange={importFiles}
       />
       <div className={styles.page}>
         <RunPanel
           online={online}
           report={liveReport}
-          showLatest={source === "local" && Boolean(online.runId)}
+          showLatest={
+            (source === "local" || Boolean(historyId)) && Boolean(online.runId)
+          }
           onShowLive={() => {
             setSource("live");
+            setHistoryId(undefined);
             setFilter("all");
             setError("");
           }}
         />
+        {Boolean(history.data?.length) && (
+          <section className={styles.runPanel}>
+            <h2 className={styles.historyHeading}>
+              {t("agentEval.runHistory")}
+            </h2>
+            <Select
+              aria-label={t("agentEval.runHistory")}
+              value={source === "live" ? historyId ?? "" : undefined}
+              placeholder={t("agentEval.runHistory")}
+              options={[
+                { value: "", label: t("agentEval.latestResult") },
+                ...(history.data ?? [])
+                  .filter((run) => run.run_id !== online.runId)
+                  .map((run) => ({
+                    value: run.run_id,
+                    label: [
+                      formatServerDateTime(run.created_at, timezone),
+                      run.model,
+                      t(`agentEval.runState.${run.state}`),
+                      t("agentEval.historyAttempts", { count: run.planned }),
+                    ].join(" · "),
+                  })),
+              ]}
+              onChange={(id) => {
+                setSource("live");
+                setHistoryId(id || undefined);
+                setFilter("all");
+                setError("");
+              }}
+            />
+          </section>
+        )}
+        {!online.unavailable && history.error && (
+          <Alert
+            type="warning"
+            showIcon
+            message={t("agentEval.historyUnavailable")}
+          />
+        )}
+        {source === "live" && historyId && !historicalSnapshot && (
+          <Alert
+            type={historyRun.error ? "error" : "info"}
+            showIcon
+            message={t(
+              historyRun.error
+                ? "agentEval.viewRunFailed"
+                : "agentEval.loadingHistoryRun",
+            )}
+          />
+        )}
         <header className={styles.header}>
           <div>
             <p className={styles.kicker}>
@@ -371,11 +527,24 @@ export default function AgentEvalPage() {
           </div>
           <div className={styles.actions}>
             <Button
-              onClick={openExample}
+              onClick={() =>
+                setDatasetSource({
+                  dataset: bundledDataset,
+                  files: bundledFiles(),
+                  example: true,
+                  prompts: {
+                    baseline: bundledVersions.baseline.system_prompt,
+                    candidate: bundledVersions.candidate.system_prompt,
+                  },
+                })
+              }
               disabled={busy}
               icon={<FlaskConical size={16} />}
             >
               {t("agentEval.openExample")}
+            </Button>
+            <Button disabled={busy} onClick={() => filesInput.current?.click()}>
+              {t("agentEval.openFiles")}
             </Button>
             <Button
               type="primary"

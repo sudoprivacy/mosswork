@@ -7,18 +7,25 @@ export type RunSnapshot = RunReference & {
   manifest: string | null;
   journal: string | null;
 };
+export type RunSummary = RunReference & {
+  state: RunSnapshot["state"];
+  created_at: number;
+  model: string;
+  planned: number;
+};
 
 const runs = "/admin/agent-eval/runs";
 
 export const agentEvalApi = {
   latest: () =>
     request<RunReference | null>(runs + "/latest", { cache: "no-store" }),
-  start: (model: string, suite: EvaluationSuite) =>
+  history: () => request<RunSummary[]>(runs, { cache: "no-store" }),
+  start: (model: string, suite: EvaluationSuite, repeat: number) =>
     request<RunReference>(runs, {
       method: "POST",
-      body: JSON.stringify({ model, suite }),
+      body: JSON.stringify({ model, suite, repeat }),
     }),
-  status: (id: string, signal: AbortSignal) =>
+  status: (id: string, signal?: AbortSignal) =>
     request<RunSnapshot>(`${runs}/${encodeURIComponent(id)}`, {
       signal,
       cache: "no-store",
