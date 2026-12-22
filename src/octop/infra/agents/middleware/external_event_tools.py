@@ -278,6 +278,10 @@ class ExternalEventToolMiddleware(AgentMiddleware[Any, Any]):
         config = get_config().get("configurable") or {}
         task = f"web/{config.get('agent_id', '')}/{config.get('thread_id', '')}"
         call = request.tool_call
+        args = call.get("args", {})
+        body = {"operation_id": call["id"], "args": args}
+        if name == "generate_video" and "duration" in args:
+            body["duration"] = args["duration"]
 
         async def invoke() -> dict[str, Any]:
             result: ToolMessage = await handler(request)
@@ -294,7 +298,7 @@ class ExternalEventToolMiddleware(AgentMiddleware[Any, Any]):
                 task,
                 name,
                 _PAID_TOOLS[name],
-                {"operation_id": call["id"], "args": call.get("args", {})},
+                body,
                 invoke,
             )
         except _ToolFailure as exc:

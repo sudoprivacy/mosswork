@@ -1,5 +1,7 @@
 {
   "pricingAdmin": {
+    "positiveRate": "启用插件时单价必须大于零。",
+    "pluginFilter": "搜索插件名称或标识",
     "title": "计价管理",
     "subtitle": "活动用户的模型与插件价格 · 人民币（CNY）",
     "models": "模型计价",
@@ -182,6 +184,8 @@
     "goto": "进入钱包"
   },
   "walletUi": {
+    "perCall": "{{units}} 次 × {{price}}",
+    "perSecond": "{{units}} 秒 × {{price}}",
     "source": {
       "title": "充值来源",
       "recharge": "充值",
@@ -3597,7 +3601,10 @@
     "probeSuccess": "语音模型探测成功",
     "probeFailed": "语音模型探测失败",
     "tencentHint": "在腾讯云控制台创建 SecretId / SecretKey，语音识别与合成均有免费试用额度。",
-    "openaiHint": "使用 OpenAI Whisper 识别、OpenAI TTS 朗读。",
+    "openaiHint": "支持 OpenAI 及兼容的语音接口。",
+    "sttModel": "语音识别模型",
+    "ttsModel": "语音合成模型",
+    "invalidEndpointOrModel": "请填写 HTTPS 接入地址和模型名称。",
     "mimoHint": "小米 Mimo 语音识别与合成。选择接入点并填写对应的 API Key。",
     "mimoEndpoint": "API 接入点",
     "mimoEndpointPayg": "按量付费 API (sk-)",

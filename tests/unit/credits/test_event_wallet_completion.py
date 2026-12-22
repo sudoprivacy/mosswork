@@ -419,7 +419,8 @@ def test_campaign_report_excludes_personal_topups(wallet: tuple[DatabasePool, in
     book = load_workbook(
         io.BytesIO(build_reconciliation_xlsx(pool, campaign_id=None, start=None, end=None))
     )
-    assert [row[2] for row in list(book["ledger"].values)[1:]] == [1]
+    headers, ledger_row = list(book["账本流水"].values)
+    assert ledger_row[headers.index("活动ID")] == 1
 
 
 def test_conservation_for_each_campaign_and_window(

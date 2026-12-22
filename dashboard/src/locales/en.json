@@ -1,5 +1,7 @@
 {
   "pricingAdmin": {
+    "positiveRate": "Enabled plugins require a positive unit price.",
+    "pluginFilter": "Search plugins by name or ID",
     "title": "Pricing",
     "subtitle": "Model and plugin prices for event accounts · CNY",
     "models": "Model pricing",
@@ -182,6 +184,8 @@
     "goto": "Open wallet"
   },
   "walletUi": {
+    "perCall": "{{units}} × {{price}} per call",
+    "perSecond": "{{units}} × {{price}} per second",
     "source": {
       "title": "Recharge source",
       "recharge": "Recharge",
@@ -3597,7 +3601,10 @@
     "probeSuccess": "Voice model probe succeeded",
     "probeFailed": "Voice model probe failed",
     "tencentHint": "Create SecretId / SecretKey in Tencent Cloud console. ASR and TTS include free trial quota.",
-    "openaiHint": "Uses OpenAI Whisper for STT and OpenAI TTS for read-aloud.",
+    "openaiHint": "Supports OpenAI and compatible speech APIs.",
+    "sttModel": "Transcription model",
+    "ttsModel": "Speech synthesis model",
+    "invalidEndpointOrModel": "Enter an HTTPS endpoint and model names.",
     "mimoHint": "Xiaomi MiMo ASR/TTS. Choose endpoint and enter the corresponding API key.",
     "mimoEndpoint": "API Endpoint",
     "mimoEndpointPayg": "Pay-as-you-go (sk-)",

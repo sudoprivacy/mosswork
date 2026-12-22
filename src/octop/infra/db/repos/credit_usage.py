@@ -115,6 +115,12 @@ def lookup_pricing(conn: Any, model_ref: str, now: int) -> ModelPricingRow | Non
     if "/" in ref or ref.startswith("plugin:"):
         price = lookup_exact_pricing(conn, ref, now)
         if price is None and ref in {"plugin:asr", "plugin:tts"}:
+            # Once a split rate takes effect, its expiry or suspension is intentional.
+            if conn.execute(
+                "SELECT 1 FROM model_pricing WHERE model_ref=? AND effective_from<=? LIMIT 1",
+                (ref, now),
+            ).fetchone():
+                return None
             return lookup_exact_pricing(conn, "plugin:voice", now)
         return price
 

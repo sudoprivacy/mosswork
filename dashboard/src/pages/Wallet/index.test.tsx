@@ -29,6 +29,11 @@ vi.mock("../../api/request", () => ({
         { kind: "topup", meta: { channel: "card" } },
         { kind: "topup" },
         { kind: "consume", meta: { order_no: "RC-fuiou_wechat" } },
+        {
+          kind: "consume",
+          model_ref: "plugin:web_search",
+          meta: { usage: { units: 1 }, rates: { unit_price_micro_cny: 12000 } },
+        },
       ].map((item, id) => ({
         ...item,
         id,
@@ -56,6 +61,7 @@ it("matches sources by order number, leaving unlinked and non-recharge entries a
     "walletUi.card",
     "walletUi.source.recharge",
     "consume",
+    "web_search · walletUi.perCall",
   ]);
   await user.click(screen.getByRole("tab", { name: "walletUi.orders" }));
   const order = await screen.findByRole("row", { name: /RC-fuiou_alipay/ });

@@ -100,8 +100,17 @@ async def transcribe_openai(
     base_url = (row.base_url or "https://api.openai.com/v1").rstrip("/")
     await _guard_voice_base_url(base_url)
     extra = row.get_extra()
-    model = str(extra.get("model") or "whisper-1")
-    ext = "webm" if "webm" in mime else "wav"
+    model = str(extra.get("stt_model") or extra.get("model") or "whisper-1")
+    ext = {
+        "audio/mpeg": "mp3",
+        "audio/mp3": "mp3",
+        "audio/mp4": "m4a",
+        "audio/x-m4a": "m4a",
+        "audio/ogg": "ogg",
+        "audio/flac": "flac",
+        "audio/webm": "webm",
+        "video/webm": "webm",
+    }.get(mime.partition(";")[0].strip().lower(), "wav")
     files = {"file": (f"audio.{ext}", audio, mime or "audio/webm")}
     data: dict[str, str] = {"model": model}
     if language:
@@ -132,7 +141,10 @@ async def synthesize_openai(
     base_url = (row.base_url or "https://api.openai.com/v1").rstrip("/")
     await _guard_voice_base_url(base_url)
     extra = row.get_extra()
-    model = str(extra.get("model") or "tts-1")
+    legacy_model = extra.get("model")
+    model = str(
+        extra.get("tts_model") or (legacy_model if legacy_model != "whisper-1" else None) or "tts-1"
+    )
     voice = voice_id or str(extra.get("voice_id") or "alloy")
     payload = {
         "model": model,

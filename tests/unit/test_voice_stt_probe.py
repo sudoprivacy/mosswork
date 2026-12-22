@@ -36,6 +36,58 @@ def _row(*, kind: str, api_key: str | None = "k", extra: dict[str, Any] | None =
     )
 
 
+@pytest.mark.parametrize(
+    ("mime", "suffix"),
+    [
+        ("audio/mpeg", "mp3"),
+        ("audio/mp4", "m4a"),
+        ("audio/webm;codecs=opus", "webm"),
+        ("audio/ogg", "ogg"),
+        ("audio/flac", "flac"),
+        ("audio/wav", "wav"),
+    ],
+)
+async def test_openai_multipart_preserves_audio_format(monkeypatch, mime, suffix):
+    async def guard(_url):
+        return None
+
+    async def respond(_transport, request):
+        data = await request.aread()
+        assert f'filename="audio.{suffix}"'.encode() in data
+        assert b"transcribe-test" in data
+        return httpx.Response(200, json={"text": "hello"})
+
+    monkeypatch.setattr(voice_adapters, "_guard_voice_base_url", guard)
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", respond)
+    row = _row(kind="openai", extra={"model": "old", "stt_model": "transcribe-test"})
+    result = await voice_adapters.transcribe_openai(row, b"audio", mime=mime, language="zh-CN")
+    assert result.text == "hello"
+
+
+@pytest.mark.parametrize(
+    ("extra", "model"),
+    [
+        ({"model": "whisper-1"}, "tts-1"),
+        ({"model": "custom-tts"}, "custom-tts"),
+        ({"stt_model": "asr-test", "tts_model": "speech-test"}, "speech-test"),
+    ],
+)
+async def test_openai_speech_uses_its_own_model(monkeypatch, extra, model):
+    async def guard(_url):
+        return None
+
+    async def respond(_transport, request):
+        assert json.loads(await request.aread())["model"] == model
+        return httpx.Response(200, content=b"audio")
+
+    monkeypatch.setattr(voice_adapters, "_guard_voice_base_url", guard)
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", respond)
+    stream = voice_adapters.synthesize_openai(
+        _row(kind="openai", extra=extra), "hello", voice_id=None, speed=1.0
+    )
+    assert b"".join([part async for part in stream]) == b"audio"
+
+
 def _stt(*result: STTResult) -> Callable[..., Any]:
     async def fake(row: VoiceProviderRow, audio: bytes, *, mime: str, language: str):
         return result[0] if result else STTResult(text="")

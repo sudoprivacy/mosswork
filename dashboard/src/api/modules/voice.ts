@@ -43,6 +43,8 @@ export interface VoiceProviderInput {
 
 function recordingFilename(type: string): string {
   const lower = type.toLowerCase();
+  if (lower.includes("mpeg") || lower.includes("mp3")) return "recording.mp3";
+  if (lower.includes("flac")) return "recording.flac";
   if (lower.includes("mp4")) return "recording.m4a";
   if (lower.includes("ogg")) return "recording.ogg";
   if (lower.includes("wav")) return "recording.wav";

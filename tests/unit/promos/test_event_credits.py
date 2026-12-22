@@ -917,7 +917,6 @@ def test_reconciliation_filename_strips_non_ascii_slug() -> None:
 def test_reconciliation_export_header_is_latin1_safe_for_chinese_slug(
     tmp_path: Path,
 ) -> None:
-    import asyncio
     from types import SimpleNamespace
 
     from octop.api.routers.event_promos import export_reconciliation
@@ -925,14 +924,12 @@ def test_reconciliation_export_header_is_latin1_safe_for_chinese_slug(
     pool, admin = _db(tmp_path)
     detail = _campaign(pool, admin, slug="CEO推广计划")
     server = SimpleNamespace(services=SimpleNamespace(db=pool), config=None)
-    response = asyncio.run(
-        export_reconciliation(
-            campaign_id=int(detail["id"]),
-            start=None,
-            end=None,
-            _user=None,
-            server=server,
-        )
+    response = export_reconciliation(
+        campaign_id=int(detail["id"]),
+        start=None,
+        end=None,
+        _user=None,
+        server=server,
     )
     disposition = response.headers["content-disposition"]
     disposition.encode("latin-1")

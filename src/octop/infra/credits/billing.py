@@ -146,6 +146,16 @@ RESERVED_MICRO_CNY_SQL = """
 """
 
 
+def _grant_order(conn: Any) -> str:
+    policy = deduction_policy(conn)
+    order = "expires_at ASC, priority ASC, id ASC"
+    if policy == "fefo_all":
+        return order
+    if policy == "paid_first":
+        return "CASE WHEN bucket = 'paid' THEN 0 ELSE 1 END ASC, " + order
+    return "CASE WHEN bucket = 'paid' THEN 1 ELSE 0 END ASC, " + order
+
+
 def available_grants(
     conn: Any, user_id: int, now: int, *, campaign_id: int | None = None
 ) -> list[Any]:
@@ -155,7 +165,7 @@ def available_grants(
         conn.execute(
             f"""SELECT g.id, g.campaign_id, g.expires_at, g.source, g.remaining_micro_cny - {RESERVED_MICRO_CNY_SQL} AS available_micro_cny
             FROM credit_grants g WHERE g.user_id=? AND g.expires_at>? AND g.expired_at IS NULL
-            AND g.remaining_micro_cny>0 {scope} ORDER BY g.expires_at,g.id""",
+            AND g.remaining_micro_cny>0 {scope} ORDER BY {_grant_order(conn)}""",
             params,
         ).fetchall()
     )
@@ -163,6 +173,16 @@ def available_grants(
 
 def spendable_remaining(conn: Any, user_id: int, now: int) -> int:
     return sum(int(g["available_micro_cny"]) for g in available_grants(conn, user_id, now))
+
+
+def reserved_plugin_micro(conn: Any, user_id: int) -> int:
+    return int(
+        conn.execute(
+            "SELECT COALESCE(SUM(amount_micro_cny),0) FROM credit_plugin_operations "
+            "WHERE user_id=? AND status='reserved'",
+            (user_id,),
+        ).fetchone()[0]
+    )
 
 
 def _active_remaining(conn: Any, user_id: int) -> int:
@@ -448,17 +468,7 @@ def fefo_debit(
         if existing is not None:
             return 0
     lock_wallet(conn, user_id)
-    policy = deduction_policy(conn)
-    if policy == "fefo_all":
-        order = "expires_at ASC, priority ASC, id ASC"
-    elif policy == "paid_first":
-        order = (
-            "CASE WHEN bucket = 'paid' THEN 0 ELSE 1 END ASC, expires_at ASC, priority ASC, id ASC"
-        )
-    else:
-        order = (
-            "CASE WHEN bucket = 'paid' THEN 1 ELSE 0 END ASC, expires_at ASC, priority ASC, id ASC"
-        )
+    order = _grant_order(conn)
     bucket_sql = ""
     params: list[Any] = [user_id, now]
     if bucket is not None:
@@ -1294,6 +1304,8 @@ def wallet_summary(db: DatabasePool, user_id: int, now: int | None = None) -> di
         expire_due_grants(conn, user_id, ts)
         total_remaining = _active_remaining(conn, user_id)
         available, status, reserved, debt = spendable_micro(conn, user_id, ts)
+        # Plugin allocations are already deducted from spendable grants.
+        reserved += reserved_plugin_micro(conn, user_id)
         granted = conn.execute(
             """
             SELECT COALESCE(SUM(delta_micro_cny), 0) AS total
@@ -1405,6 +1417,17 @@ def upsert_pricing(
             "plugin:voice is split into plugin:asr and plugin:tts",
             status=409,
         )
+    if model_ref.startswith(PLUGIN_PREFIX):
+        rate = input_micro if unit_price_micro is None else unit_price_micro
+        if enabled and rate <= 0:
+            raise MossworkError(
+                ErrorCode.RECHARGE_STATE_INVALID,
+                "enabled plugin requires a positive rate",
+                status=422,
+                details={"billing_issue": "plugin_rate"},
+            )
+        unit_price_micro = rate
+        unit = "second" if model_ref == "plugin:video" else "call"
     if effective_to is not None and effective_to <= effective_from:
         raise MossworkError(ErrorCode.RECHARGE_STATE_INVALID, "invalid price window", status=422)
     _reject_below_cost(
@@ -1432,13 +1455,13 @@ def upsert_pricing(
                 "pricing version is locked",
                 status=409,
             )
+        next_version = conn.execute(
+            "SELECT MIN(effective_from) FROM model_pricing WHERE model_ref=? AND effective_from>?",
+            (model_ref, effective_from),
+        ).fetchone()[0]
+        if next_version is not None and (effective_to is None or effective_to > next_version):
+            effective_to = int(next_version)
         if current is None:
-            next_version = conn.execute(
-                "SELECT MIN(effective_from) FROM model_pricing WHERE model_ref=? AND effective_from>?",
-                (model_ref, effective_from),
-            ).fetchone()[0]
-            if next_version is not None:
-                effective_to = min(effective_to or int(next_version), int(next_version))
             conn.execute(
                 """
                 UPDATE model_pricing
@@ -1559,9 +1582,15 @@ def list_pricing(db: DatabasePool) -> list[dict[str, Any]]:
             "cache_write_micro_cny_per_1m": int(row["cache_write_micro_cny_per_1m"]),
             "effective_from": int(row["effective_from"]),
             "effective_to": _cell(row, "effective_to"),
-            "active": bool(row["enabled"]) and latest.get(row["model_ref"]) == row["id"],
+            "active": bool(row["enabled"])
+            and latest.get(row["model_ref"]) == row["id"]
+            and (
+                not row["model_ref"].startswith(PLUGIN_PREFIX)
+                or plugin_unit_micro(ModelPricingRow.from_row(row)) > 0
+            ),
             "enabled": bool(row["enabled"]),
-            "per_call": str(row["model_ref"]).startswith(PLUGIN_PREFIX),
+            "per_call": str(row["model_ref"]).startswith(PLUGIN_PREFIX)
+            and row["model_ref"] != "plugin:video",
             "unit": str(_cell(row, "unit", "token_1m")),
             "locked_at": _cell(row, "locked_at"),
             "currency_note": _cell(row, "currency_note"),
@@ -1590,6 +1619,15 @@ def list_pricing(db: DatabasePool) -> list[dict[str, Any]]:
         }
         for row in rows
     ]
+
+
+def _ledger_metadata(raw: str | None) -> dict[str, Any]:
+    meta: dict[str, Any] = json.loads(raw or "{}")
+    rates = meta.get("rates")
+    if isinstance(rates, dict):
+        meta["rates"] = {k: v for k, v in rates.items() if not k.startswith("cost_")}
+    meta.pop("operation_key", None)
+    return meta
 
 
 def ledger_page(
@@ -1661,7 +1699,7 @@ def ledger_page(
                 "delta_cny": format_cny(int(row["delta_micro_cny"])),
                 "balance_after_cny": format_cny(int(row["balance_after_micro_cny"])),
                 "model_ref": row["model_ref"],
-                "meta": json.loads(row["meta_json"] or "{}"),
+                "meta": _ledger_metadata(row["meta_json"]),
                 "created_at": int(row["created_at"]),
             }
             for row in rows

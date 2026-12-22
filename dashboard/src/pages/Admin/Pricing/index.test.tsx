@@ -98,6 +98,39 @@ it("separates per-unit plugins from the model catalog", async () => {
   expect(screen.queryByText("Model A")).not.toBeInTheDocument();
   expect(screen.getByText(/plugin:video/)).toBeVisible();
 });
+it("rejects zero and sub-micro prices and saves exact per-call rates", async () => {
+  const user = userEvent.setup();
+  render(<PricingPage />);
+  await screen.findByText("Model A");
+  await user.click(screen.getByRole("tab", { name: "pricingAdmin.plugins" }));
+  const row = within(screen.getByRole("row", { name: /plugin:web_search/ }));
+  await user.click(row.getByRole("button", { name: "pricingAdmin.edit" }));
+  const drawer = within(await screen.findByRole("dialog"));
+  const rate = drawer.getByLabelText(
+    "pricingAdmin.unit_price pricingAdmin.rate",
+  );
+  const save = drawer.getByRole("button", { name: "promos.pricingSave" });
+  const puts = () =>
+    vi.mocked(request).mock.calls.filter(([, opts]) => opts?.method === "PUT");
+  await user.type(rate, "0");
+  await user.click(save);
+  expect(await screen.findByText("pricingAdmin.positiveRate")).toBeVisible();
+  await user.type(rate, ".0000001");
+  await user.click(save);
+  expect(await drawer.findByText("pricingAdmin.invalid")).toBeVisible();
+  expect(puts()).toHaveLength(0);
+  await user.clear(rate);
+  await user.type(rate, "0.012001");
+  await user.click(save);
+  await waitFor(() => expect(puts()).toHaveLength(1));
+  expect(JSON.parse(String(puts()[0][1]?.body))).toMatchObject({
+    model_ref: "plugin:web_search",
+    unit_price_cny: "0.012001",
+    input_cny_per_1m: "0.012001",
+    enabled: true,
+  });
+});
+
 it("routes event registrations, enterprise accounts and price operators separately", () => {
   for (const role of ["user", "admin"])
     expect(canAccessPath({ role }, "/wallet")).toBe(false);

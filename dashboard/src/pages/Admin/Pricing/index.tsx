@@ -103,6 +103,9 @@ function catalogRows(data: Pricing, plugin: boolean): Entry[] {
       ? "missing"
       : list[0].effective_from > Date.now() / 1000
       ? "pending"
+      : plugin &&
+        Number(list[0].unit_price_cny ?? list[0].input_cny_per_1m) === 0
+      ? "disabled"
       : list[0].enabled
       ? "expired"
       : "disabled";
@@ -279,7 +282,7 @@ export default function PricingPage() {
           allowClear
           prefix={<Search size={16} />}
           value={query}
-          placeholder={label("filter")}
+          placeholder={label(plugin ? "pluginFilter" : "filter")}
           onChange={(e) => setQuery(e.target.value)}
         />
         <Select
@@ -429,7 +432,17 @@ export default function PricingPage() {
                     <Form.Item
                       key={rateKey(k, cost)}
                       name={rateKey(k, cost)}
-                      rules={[{ ...moneyRule, required: !cost }]}
+                      dependencies={plugin && !cost ? ["enabled"] : undefined}
+                      rules={[
+                        { ...moneyRule, required: !cost },
+                        ({ getFieldValue }) =>
+                          plugin && !cost && getFieldValue("enabled")
+                            ? {
+                                pattern: /[1-9]/,
+                                message: label("positiveRate"),
+                              }
+                            : {},
+                      ]}
                     >
                       <Input
                         aria-label={
@@ -515,7 +528,7 @@ export default function PricingPage() {
               ),
             },
             ...keys.map((k) => ({
-              title: label(k),
+              title: plugin && history ? unit(history.ref) : label(k),
               key: k,
               render: (_: unknown, r: Version) => pricePair(r, k),
             })),
@@ -523,6 +536,7 @@ export default function PricingPage() {
               title: label("note"),
               render: (_, r) => (
                 <>
+                  {!r.enabled && <Tag>{label("disabled")}</Tag>}
                   {r.locked_at && <Tag>{t("opsUI.locked")}</Tag>}
                   {r.version_note || r.currency_note || "—"}
                 </>

@@ -6,6 +6,7 @@ import asyncio
 import hashlib
 import hmac
 import json
+import re
 from decimal import Decimal, DecimalException
 from typing import Any, Literal
 
@@ -94,6 +95,14 @@ class PricingBody(BaseModel):
         if value is None:
             return None
         return non_negative_cny(value)
+
+    @model_validator(mode="after")
+    def _plugin_amounts(self) -> PricingBody:
+        if self.model_ref.startswith("plugin:"):
+            for value in (self.input_cny_per_1m, self.unit_price_cny, self.cost_unit_price_cny):
+                if value is not None and not re.fullmatch(r"[0-9]+(?:\.[0-9]{1,6})?", value):
+                    raise ValueError("Use up to six decimal places for plugin rates")
+        return self
 
 
 class SmsConfigBody(BaseModel):
@@ -216,7 +225,7 @@ async def ledger(
     return ledger_page(server.services.db, user.id, page=page, page_size=page_size, kind=kind)
 
 
-@admin_router.get("/pricing", summary="List model RMB prices")
+@admin_router.get("/pricing", summary="List model and plugin prices in CNY")
 async def get_pricing(
     _user: User = Depends(require_permission("promo_campaigns", "billing.pricing")),
     server: Any = Depends(get_server),
@@ -237,7 +246,7 @@ async def get_pricing(
     return {"items": items, "catalog": catalog}
 
 
-@admin_router.put("/pricing", summary="Upsert a model RMB price")
+@admin_router.put("/pricing", summary="Save a model or plugin price version in CNY")
 async def put_pricing(
     body: PricingBody,
     user: User = Depends(require_permission("billing.pricing")),

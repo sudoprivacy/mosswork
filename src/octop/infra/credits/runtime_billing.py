@@ -369,7 +369,7 @@ def _finish(
             meta = {
                 "operation_key": key,
                 "plugin": op["plugin"],
-                "per_call": True,
+                "per_call": op["plugin"] != "video",
                 **billing.usage_snapshot(frozen, {"units": actual // unit}),
             }
             basis = (

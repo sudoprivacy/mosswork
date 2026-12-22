@@ -30,12 +30,15 @@ interface ConfigureState {
 /** Voice provider settings panel — embeddable in the Models page tab. */
 export function VoiceSettingsPanel() {
   const { t } = useTranslation();
-  const [presets, setPresets] = useState<VoicePreset[]>([]);
+  const [builtins, setPresets] = useState<VoicePreset[]>([]);
   const [providers, setProviders] = useState<VoiceProviderRow[]>([]);
   const [active, setActive] = useState({ stt: "browser", tts: "browser" });
   const [loading, setLoading] = useState(true);
   const [configure, setConfigure] = useState<ConfigureState | null>(null);
   const [apiKey, setApiKey] = useState("");
+  const [openaiUrl, setOpenaiUrl] = useState("");
+  const [sttModel, setSttModel] = useState("");
+  const [ttsModel, setTtsModel] = useState("");
   const [secretId, setSecretId] = useState("");
   const [secretKey, setSecretKey] = useState("");
   const [mimoEndpoint, setMimoEndpoint] = useState<"payg" | "tokenplan">(
@@ -68,6 +71,25 @@ export function VoiceSettingsPanel() {
     void fetchAll();
   }, [fetchAll]);
 
+  const presets = useMemo(() => {
+    const custom = providers.filter(
+      (row) =>
+        row.kind === "openai" &&
+        !builtins.some((preset) => [preset.id, preset.name].includes(row.name)),
+    );
+    return [
+      ...builtins,
+      ...custom.map((row) => ({
+        id: row.name,
+        name: row.name,
+        kind: row.kind,
+        capability: row.capability,
+        requires_key: true,
+        free: false,
+        description: String(row.extra?.model ?? row.note ?? row.base_url ?? ""),
+      })),
+    ];
+  }, [builtins, providers]);
   const sttPresets = useMemo(
     () =>
       presets.filter((p) => p.capability === "stt" || p.capability === "both"),
@@ -100,6 +122,15 @@ export function VoiceSettingsPanel() {
     setConfigure({ preset, existing });
     setApiKey(existing?.api_key ?? "");
     const extra = existing?.extra ?? {};
+    setOpenaiUrl(existing?.base_url || "https://api.openai.com/v1");
+    setSttModel(String(extra.stt_model || extra.model || "whisper-1"));
+    setTtsModel(
+      String(
+        extra.tts_model ||
+          (extra.model !== "whisper-1" && extra.model) ||
+          "tts-1",
+      ),
+    );
     setSecretId(String(extra.secret_id ?? ""));
     setSecretKey(String(extra.secret_key ?? ""));
     setMimoEndpoint(extra.endpoint_type === "tokenplan" ? "tokenplan" : "payg");
@@ -128,8 +159,27 @@ export function VoiceSettingsPanel() {
         endpoint_type: mimoEndpoint,
         voice_id: preset.capability === "tts" ? mimoVoiceId : undefined,
       };
+    } else if (preset.kind === "openai") {
+      baseUrl = openaiUrl.trim().replace(/\/+$/, "");
+      if (
+        !baseUrl.startsWith("https://") ||
+        (preset.capability !== "tts" && !sttModel.trim()) ||
+        (preset.capability !== "stt" && !ttsModel.trim())
+      ) {
+        message.warning(t("voice.invalidEndpointOrModel"));
+        return null;
+      }
+      extra = { ...configure.existing?.extra };
+      if (preset.capability === "both") {
+        extra.stt_model = sttModel.trim();
+        extra.tts_model = ttsModel.trim();
+      } else {
+        extra.model = (
+          preset.capability === "stt" ? sttModel : ttsModel
+        ).trim();
+      }
     } else {
-      extra = { model: preset.kind === "openai" ? "whisper-1" : undefined };
+      extra = {};
     }
     return {
       name: preset.id,
@@ -441,18 +491,31 @@ export function VoiceSettingsPanel() {
                     onChange={(e) => setApiKey(e.target.value)}
                   />
                 </Form.Item>
-                <Form.Item label={t("voice.mimoEndpoint")}>
-                  <Select
-                    value="https://api.openai.com/v1"
-                    disabled
-                    options={[
-                      {
-                        value: "https://api.openai.com/v1",
-                        label: "OpenAI API",
-                      },
-                    ]}
+                <Form.Item label={t("voice.mimoEndpoint")} required>
+                  <Input
+                    aria-label={t("voice.mimoEndpoint")}
+                    value={openaiUrl}
+                    onChange={(e) => setOpenaiUrl(e.target.value)}
                   />
                 </Form.Item>
+                {configure.preset.capability !== "tts" && (
+                  <Form.Item label={t("voice.sttModel")} required>
+                    <Input
+                      aria-label={t("voice.sttModel")}
+                      value={sttModel}
+                      onChange={(e) => setSttModel(e.target.value)}
+                    />
+                  </Form.Item>
+                )}
+                {configure.preset.capability !== "stt" && (
+                  <Form.Item label={t("voice.ttsModel")} required>
+                    <Input
+                      aria-label={t("voice.ttsModel")}
+                      value={ttsModel}
+                      onChange={(e) => setTtsModel(e.target.value)}
+                    />
+                  </Form.Item>
+                )}
               </>
             )}
             {configure?.preset.kind === "mimo" && (

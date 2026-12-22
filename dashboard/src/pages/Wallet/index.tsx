@@ -32,7 +32,13 @@ type LedgerItem = {
   kind: string;
   delta_cny: string;
   created_at: number;
-  meta?: { order_no?: string; channel?: string };
+  model_ref?: string;
+  meta?: {
+    order_no?: string;
+    channel?: string;
+    usage?: { units?: number };
+    rates?: { unit_price_micro_cny?: number; input_micro_cny_per_1m?: number };
+  };
 };
 type OrderItem = {
   refund?: RefundInfo;
@@ -107,6 +113,23 @@ export default function WalletPage() {
       title: t("walletUi.type"),
       dataIndex: "kind",
       render: (kind: string, row: LedgerItem) => {
+        if (kind === "consume" && row.model_ref?.startsWith("plugin:")) {
+          const name = row.model_ref.slice(7);
+          const rates = row.meta?.rates;
+          const price =
+            rates?.unit_price_micro_cny ?? rates?.input_micro_cny_per_1m;
+          const units = row.meta?.usage?.units;
+          const title = t("pricingAdmin." + name, { defaultValue: name });
+          if (!units || price == null) return title;
+          return (
+            title +
+            " · " +
+            t(name === "video" ? "walletUi.perSecond" : "walletUi.perCall", {
+              units,
+              price: formatMicroCny(price),
+            })
+          );
+        }
         if (kind !== "topup")
           return t("walletUi.kind." + kind, { defaultValue: kind });
         const order = row.meta?.order_no

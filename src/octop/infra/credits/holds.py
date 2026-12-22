@@ -22,6 +22,7 @@ from octop.infra.credits.billing import (
     lookup_pricing,
     min_balance_micro,
     plugin_unit_micro,
+    reserved_plugin_micro,
     settle_usage,
     spendable_micro,
     usage_snapshot,
@@ -100,7 +101,7 @@ def _check_caps(conn: Any, user_id: int, now: int, incoming: int) -> None:
     ).fetchone()
     if account is None:
         return
-    reserved = int(account["reserved_micro_cny"])
+    reserved = int(account["reserved_micro_cny"]) + reserved_plugin_micro(conn, user_id)
 
     def spent_since(start: int) -> int:
         row = conn.execute(
