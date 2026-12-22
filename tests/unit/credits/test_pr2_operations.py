@@ -469,6 +469,7 @@ def test_operator_order_references_and_invoice_response(ops_db: Any) -> None:
                 },
             )
             assert refund.status_code == 200
+            assert refund.json()["payout_method"] == "offline"
             assert (
                 client.post(f"/api/admin/refunds/{refund.json()['id']}/reject").status_code == 200
             )

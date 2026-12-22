@@ -277,6 +277,28 @@
     "comp": "Compensation - comp"
   },
   "billingOps": {
+    "payout": {
+      "original": "Original payment method",
+      "offline": "Manual payout",
+      "reversal": "Reversal (no payout)"
+    },
+    "notSent": "Awaiting another finance operator’s approval. The request has not been sent to the payment provider.",
+    "exceedsPrincipal": "Pending review (exceeds refundable amount)",
+    "staleRequest": "This request exceeds the remaining refundable principal. Check previous refunds for this order.",
+    "reversed": "Reversed",
+    "refundApprovalHint": "Another finance operator must approve the refund. The system submits original-method refunds automatically. Finance handles offline payouts separately.",
+    "otherReviewer": "Awaiting another finance operator’s approval",
+    "confirmRefund": "Approve the ¥{{amount}} refund for {{order}} ({{method}})?",
+    "refundSubmitted": "{{refund}} requested ({{method}}). Awaiting another finance operator’s approval.",
+    "awaitingOriginal": "Approved, awaiting original-method refund",
+    "awaitingOffline": "Approved, awaiting offline payout",
+    "refundStatus": {
+      "requested": "Refund awaiting approval",
+      "processing": "Provider processing refund",
+      "paid": "Refunded",
+      "failed": "Refund failed",
+      "rejected": "Refund rejected"
+    },
     "searchWallet": "Username, phone, order or payment reference",
     "chooseWallet": "Search by username or phone and select an account",
     "requester": "Requested by",

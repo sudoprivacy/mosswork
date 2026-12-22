@@ -733,6 +733,7 @@
     "CARD_STATE_INVALID__lost_card": "该卡已挂失，请先核实持卡人身份并解除冻结。",
     "CARD_STATE_INVALID__payee_mismatch": "收款人姓名须与充值卡兑换账号的姓名一致。",
     "PAYMENT_FAILED__original_payout_unavailable": "请确认该笔在线退款已获批准，且退款方式为原路退回。",
+    "RECHARGE_STATE_INVALID__refund_pending": "本单已有待审批申请，合计金额超过可退额度，请先核对已有申请。",
     "ADJUST_BUCKET_FORBIDDEN": "人工调账不能记入实付本金，请走充值单。"
   },
   "desktop": {

@@ -645,12 +645,19 @@ class RechargeService:
         if len(reason.strip()) < 5:
             raise MossworkError(ErrorCode.RECHARGE_STATE_INVALID, "reason is required", status=400)
         with self._db.transaction() if transaction is None else nullcontext(transaction) as conn:
+            order = conn.execute(
+                "SELECT * FROM recharge_orders WHERE id = ?" + for_update(self._db.dialect),
+                (order_id,),
+            ).fetchone()
             prior = conn.execute(
                 "SELECT * FROM credit_refunds WHERE idempotency_key = ?",
                 (idempotency_key,),
             ).fetchone()
             if prior is not None:
-                if int(prior["amount_micro_cny"]) != amount_micro:
+                if (
+                    int(prior["order_id"]) != order_id
+                    or int(prior["amount_micro_cny"]) != amount_micro
+                ):
                     raise MossworkError(
                         ErrorCode.IDEMPOTENCY_CONFLICT, "idempotency conflict", status=409
                     )
@@ -658,10 +665,8 @@ class RechargeService:
                     "id": int(prior["id"]),
                     "status": str(prior["status"]),
                     "refund_no": str(prior["refund_no"]),
+                    "payout_method": str(prior["payout_method"]),
                 }
-            order = conn.execute(
-                "SELECT * FROM recharge_orders WHERE id = ?", (order_id,)
-            ).fetchone()
             if order is None or str(order["status"]) not in {
                 "credited",
                 "partially_refunded",
@@ -674,6 +679,18 @@ class RechargeService:
                     details={"billing_issue": "not_refundable"},
                 )
             allowed = self.refundable(conn, order)
+            pending = conn.execute(
+                "SELECT COALESCE(SUM(amount_micro_cny), 0) FROM credit_refunds "
+                "WHERE order_id=? AND status='requested'",
+                (order_id,),
+            ).fetchone()
+            if amount_micro <= allowed and amount_micro + int(pending[0]) > allowed:
+                raise MossworkError(
+                    ErrorCode.RECHARGE_STATE_INVALID,
+                    "pending refund exceeds available principal",
+                    status=409,
+                    details={"billing_issue": "refund_pending"},
+                )
             if amount_micro > allowed:
                 raise MossworkError(
                     ErrorCode.REFUND_EXCEEDS_REFUNDABLE,
@@ -719,6 +736,7 @@ class RechargeService:
             "id": int(refund["id"]),
             "status": "requested",
             "refund_no": str(refund["refund_no"]),
+            "payout_method": payout_method,
             "refundable_micro_cny": allowed,
         }
 
@@ -916,7 +934,12 @@ class RechargeService:
             )
             conn.execute(
                 """
-                UPDATE recharge_orders SET status = 'credited', updated_at = ?
+                UPDATE recharge_orders SET status = CASE
+                    WHEN EXISTS (SELECT 1 FROM credit_refunds r
+                                 WHERE r.order_id=recharge_orders.id AND r.status='requested')
+                        THEN 'refunding'
+                    WHEN refunded_micro_cny > 0 THEN 'partially_refunded'
+                    ELSE 'credited' END, updated_at = ?
                 WHERE id = ? AND status = 'refunding'
                 """,
                 (ts, int(refund["order_id"])),
@@ -994,14 +1017,18 @@ class RechargeService:
     def list_orders(
         self,
         *,
-        limit: int = 50,
+        limit: int | None = 50,
         offset: int = 0,
         query: str = "",
         status: str = "",
         channel: str = "",
+        user_id: int | None = None,
     ) -> list[dict[str, Any]]:
         filters = []
         params: list[Any] = []
+        if user_id is not None:
+            filters.append("o.user_id=?")
+            params.append(user_id)
         if query.strip():
             q = query.strip()
             literal = q.replace("!", "!!").replace("%", "!%").replace("_", "!_")
@@ -1010,25 +1037,63 @@ class RechargeService:
             )
             params.extend([f"%{literal}%", q, q])
         if status:
-            filters.append("o.status=?")
+            filters.append("CASE WHEN r.outstanding=1 THEN 'refunding' ELSE o.status END = ?")
             params.append(status)
         if channel:
             filters.append("o.channel=?")
             params.append(channel)
         where = " AND ".join(filters) if filters else "1=1"
+        pagination = ""
+        if limit is not None:
+            pagination = "LIMIT ? OFFSET ?"
+            params.extend((limit, offset))
         with self._db.connect() as conn:
+            # Wallet debits happen at approval. Filter before pagination and show
+            # outstanding payouts ahead of completed ones. Ignore stale requests
+            # left on orders whose principal was already refunded by another request.
             rows = conn.execute(
-                f"""SELECT o.*,u.username FROM recharge_orders o LEFT JOIN users u ON u.id=o.user_id
-                WHERE {where} ORDER BY o.created_at DESC,o.id DESC LIMIT ? OFFSET ?""",
-                (*params, limit, offset),
+                f"""WITH refunds AS (
+                    SELECT f.id, f.order_id, f.status, f.payout_method, f.refund_no,
+                        CASE WHEN f.status='paid' OR (f.status='approved' AND f.payout_method='reversal')
+                            THEN 0 ELSE 1 END AS outstanding
+                    FROM credit_refunds f JOIN recharge_orders original ON original.id=f.order_id
+                    WHERE f.status <> 'rejected'
+                      AND (f.status <> 'requested' OR
+                           f.amount_micro_cny <= original.principal_micro_cny - original.refunded_micro_cny)
+                      {"AND original.user_id=?" if user_id is not None else ""}
+                ), ranked AS (
+                    SELECT *, ROW_NUMBER() OVER (PARTITION BY order_id ORDER BY
+                        outstanding DESC, CASE WHEN status='failed' THEN 0 ELSE 1 END, id DESC
+                    ) AS priority FROM refunds
+                )
+                SELECT o.*,u.username,r.status AS refund_status,r.payout_method,r.refund_no,r.outstanding
+                FROM recharge_orders o LEFT JOIN users u ON u.id=o.user_id
+                LEFT JOIN ranked r ON r.order_id=o.id AND r.priority=1
+                WHERE {where} ORDER BY o.created_at DESC,o.id DESC {pagination}""",
+                (user_id, *params) if user_id is not None else tuple(params),
             ).fetchall()
-        return [{**_order_dict(row), "username": row["username"]} for row in rows]
+        orders = []
+        for row in rows:
+            order = _order_dict(row)
+            if user_id is None:
+                order["username"] = row["username"]
+            if row["outstanding"]:
+                order["status"] = "refunding"
+            if row["refund_status"]:
+                order["refund"] = {
+                    "status": row["refund_status"],
+                    "payout_method": row["payout_method"],
+                    "refund_no": row["refund_no"],
+                }
+            orders.append(order)
+        return orders
 
     def list_refunds(self, *, limit: int = 50) -> list[dict[str, Any]]:
         with self._db.connect() as conn:
             rows = conn.execute(
                 """
-                SELECT r.*, u.username AS requester_name, owner.username,
+                SELECT r.*, u.username AS requester_name, owner.username, o.order_no,
+                    (r.status='requested' AND r.amount_micro_cny > o.principal_micro_cny-o.refunded_micro_cny) AS exceeds_principal,
                     (SELECT payload FROM audit_log a WHERE a.action='credits.refund.red_invoice' AND a.target=r.refund_no LIMIT 1) AS red_record
                 FROM credit_refunds r
                 LEFT JOIN users u ON u.id = r.requested_by
@@ -1043,6 +1108,8 @@ class RechargeService:
             {
                 "id": int(row["id"]),
                 "order_id": int(row["order_id"]),
+                "order_no": row["order_no"],
+                "exceeds_principal": bool(row["exceeds_principal"]),
                 "refund_no": str(row["refund_no"]),
                 "username": row["username"],
                 "requester_name": row["requester_name"],
@@ -1125,12 +1192,7 @@ class RechargeService:
         return {"status": "reversal" if reversal else "requested"}
 
     def list_user_orders(self, user_id: int) -> list[dict[str, Any]]:
-        with self._db.connect() as conn:
-            rows = conn.execute(
-                "SELECT * FROM recharge_orders WHERE user_id = ? ORDER BY created_at DESC, id DESC",
-                (user_id,),
-            ).fetchall()
-        return [_order_dict(row) for row in rows]
+        return self.list_orders(user_id=user_id, limit=None)
 
     def credit_if_channel_paid(
         self,

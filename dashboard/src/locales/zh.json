@@ -277,6 +277,28 @@
     "comp": "补偿额度 - comp"
   },
   "billingOps": {
+    "payout": {
+      "original": "原路退回",
+      "offline": "线下打款",
+      "reversal": "冲红（不打款）"
+    },
+    "notSent": "待另一位财务人员审批，尚未提交支付渠道。",
+    "exceedsPrincipal": "待审批（超出可退本金）",
+    "staleRequest": "该申请超过本单剩余可退本金，请核对已有退款记录。",
+    "reversed": "已冲红",
+    "refundApprovalHint": "退款需另一位财务人员审批。批准后，原路退款由系统提交，线下打款需财务另行办理。",
+    "otherReviewer": "待另一位财务人员审批",
+    "confirmRefund": "确认批准 {{order}} 的 {{amount}} 元退款申请（{{method}}）？",
+    "refundSubmitted": "{{refund}} 已申请{{method}}，待另一位财务人员审批。",
+    "awaitingOriginal": "已批准，待原路退款",
+    "awaitingOffline": "已批准，待线下打款",
+    "refundStatus": {
+      "requested": "退款待审批",
+      "processing": "支付渠道退款中",
+      "paid": "已退款",
+      "failed": "退款失败",
+      "rejected": "退款已拒绝"
+    },
     "searchWallet": "用户名 / 手机号 / 充值单号 / 流水号",
     "chooseWallet": "输入用户名或手机号并选择账号",
     "requester": "申请人",

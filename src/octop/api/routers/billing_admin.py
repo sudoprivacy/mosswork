@@ -341,7 +341,11 @@ async def void_order(
     return _recharge(server).void(order_id, actor_id=user.id)
 
 
-@router.post("/recharge-orders/{order_id}/refunds", summary="Request a refund")
+@router.post(
+    "/recharge-orders/{order_id}/refunds",
+    summary="Request a refund",
+    description="A different finance operator must approve the request before payout.",
+)
 async def create_refund(
     order_id: str,
     body: RefundBody,

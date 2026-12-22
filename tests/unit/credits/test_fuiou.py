@@ -24,6 +24,7 @@ from octop.infra.db.repos.secrets import SecretRepo
 from octop.infra.db.repos.users import UserRepo
 from octop.infra.errors import MossworkError
 from octop.infra.payments.fuiou import CONFIG_KEY, METHODS, provider, start_payment_config
+from octop.infra.payments.webhook import sweep_refunds
 from octop.infra.users.identity import User
 
 
@@ -38,6 +39,8 @@ class Gateway:
         self.closed = False
         self.order: dict[str, str] = {}
         self.refund: dict[str, str] = {}
+        self.order_cents = "1234"
+        self.refund_cents = "234"
         self.paths: list[str] = []
         self.timeout = 10.0
         self.public_base = "https://wallet.invalid"
@@ -92,7 +95,7 @@ class Gateway:
         if path == "/aggpos/order.fuiou":
             assert request.url.host == self.pay_host
             assert fields["order_pay_type"] in ("WECHAT", "ALIPAY")
-            assert fields["order_amt"] == "1234" and fields["ver"] == "1.0.0"
+            assert fields["order_amt"] == self.order_cents and fields["ver"] == "1.0.0"
             assert fields[
                 "back_notify_url"
             ] == self.public_base + "/api/payments/webhooks/fuiou_" + (
@@ -120,7 +123,7 @@ class Gateway:
                     fields["pay_order_id"] == self.order["order_id"]
                     and fields["pay_order_date"] == self.order["order_date"]
                 )
-                assert fields["refund_amt"] == "234" and fields["ver"] == "1.0.0"
+                assert fields["refund_amt"] == self.refund_cents and fields["ver"] == "1.0.0"
                 self.refund = fields
             else:
                 assert path == "/refund_transfer/aggposRefundQuery.fuiou"
@@ -159,6 +162,70 @@ async def test_bad_file_never_uses_an_old_merchant_and_restart_recovers(tmp_path
         assert channel.callback_url == f"http://wallet.invalid:8088/api/payments/webhooks/{method}"
         assert channel.pay_host.startswith("https://")
         assert channel.refund_host.startswith("https://")
+
+
+@pytest.mark.parametrize("method", list(METHODS))
+def test_one_cent_refund_waits_for_approval_and_channel_confirmation(
+    ops_db: Any, method: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db, requester, reviewer = ops_db
+    uid = UserRepo(db).create(username="payer", role="external_event_user")
+    gateway = Gateway()
+    gateway.order_cents = gateway.refund_cents = "1"
+    monkeypatch.setenv("MOSSWORK_CREDIT_ONLINE_MIN_MICRO", "10000")
+    monkeypatch.setattr(
+        httpx.HTTPTransport, "handle_request", lambda _self, request: gateway.handle(request)
+    )
+    repo = SecretRepo(db)
+    repo.put(CONFIG_KEY, json.dumps(gateway.config()).encode())
+    service = RechargeService(db, repo)
+    order = service.create_online(
+        user_id=uid, amount_micro=10_000, provider=method, idempotency_key="one-cent"
+    )
+    gateway.paid = True
+    assert service.get_user_order(uid, order["order_no"], query=True)["status"] == "credited"
+    refund = service.request_refund(
+        order["id"],
+        amount_micro=10_000,
+        reason="full refund",
+        actor_id=requester,
+        payout_method="original",
+        idempotency_key="full-refund",
+    )
+    with pytest.raises(MossworkError) as duplicate:
+        service.request_refund(
+            order["id"],
+            amount_micro=10_000,
+            reason="second request",
+            actor_id=requester,
+            idempotency_key="duplicate-refund",
+        )
+    assert duplicate.value.details["billing_issue"] == "refund_pending"
+    assert sweep_refunds(db, repo) == 0 and not gateway.refund
+    service.approve_refund(refund["id"], actor_id=reviewer)
+    assert service.list_orders(status="refunded") == []
+    assert sweep_refunds(db, repo) == 0
+    assert service.list_orders(status="refunding")[0]["refund"]["status"] == "processing"
+    gateway.refunded = True
+    assert sweep_refunds(db, repo) == 1
+    # Older versions allowed a second full request before the first was approved.
+    with db.transaction() as conn:
+        conn.execute(
+            """INSERT INTO credit_refunds(order_id,user_id,amount_micro_cny,payout_method,
+                status,reason,refund_no,idempotency_key,requested_by,created_at)
+                VALUES(?,?,10000,'original','requested','duplicate','RF-OLD','old',?,1)""",
+            (order["id"], uid, requester),
+        )
+    assert service.list_orders(status="refunding") == []
+    completed = service.list_orders(status="refunded")[0]
+    assert completed["order_no"] == order["order_no"]
+    assert completed["refund"]["refund_no"] == refund["refund_no"]
+    assert service.list_user_orders(uid)[0]["refund"] == completed["refund"]
+    assert not service.list_user_orders(reviewer)
+    stale = next(r for r in service.list_refunds() if r["refund_no"] == "RF-OLD")
+    assert stale["exceeds_principal"]
+    assert sweep_refunds(db, repo) == 0
+    assert gateway.paths.count("/refund_transfer/aggposRefund.fuiou") == 1
 
 
 @pytest.mark.parametrize("method", list(METHODS))
@@ -306,11 +373,33 @@ def test_fuiou_wallet_http_flow(
             },
         )
         refund_id = r.json()["id"]
+        assert r.json()["payout_method"] == "original"
+        assert c.get("/api/admin/refunds").json()["items"][0]["order_no"] == no
+
+        def progress() -> str:
+            orders = c.get("/api/admin/recharge-orders", params={"q": no}).json()["items"]
+            refund = orders[0]["refund"]
+            assert refund["payout_method"] == "original"
+            return str(refund["status"])
+
+        def sweep() -> int:
+            return sweep_refunds(db, repo, fuiou_config=server.services.config.fuiou)
+
+        approve = f"/api/admin/refunds/{refund_id}/approve"
+        assert progress() == "requested"
+        assert c.post(approve).status_code == 403
+        assert sweep() == 0 and not gateway.refund
         actor = User(reviewer, "reviewer", "admin", None)
-        assert c.post(f"/api/admin/refunds/{refund_id}/approve").status_code == 200
+        assert c.post(approve).status_code == 200
+        assert progress() == "approved"
+        assert sweep() == 0
+        assert progress() == "processing"
         pay = f"/api/admin/refunds/{refund_id}/pay-original"
         assert c.post(pay).json()["status"] == "processing"
         gateway.refunded = True
+        assert sweep() == 1
+        assert progress() == "paid"
+        assert sweep() == 0
         assert c.post(pay).json()["status"] == "paid"
         assert c.post(pay).json()["status"] == "paid"
         assert gateway.paths.count("/refund_transfer/aggposRefund.fuiou") == 1

@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 import { Alert, Button, Modal, Form, Input, Select, Table, Tabs } from "antd";
 import { Bell, CreditCard, ShieldCheck, Wallet } from "lucide-react";
 import RechargePanel from "./RechargePanel";
+import RefundStatus, { type RefundInfo } from "../../components/RefundStatus";
 import styles from "./index.module.less";
 import PageShell from "../../layouts/PageShell";
 import { useServerTimezone } from "../../hooks/useServerTimezone";
@@ -34,6 +35,7 @@ type LedgerItem = {
   meta?: { order_no?: string; channel?: string };
 };
 type OrderItem = {
+  refund?: RefundInfo;
   order_no: string;
   status: string;
   principal_cny: string;
@@ -420,10 +422,9 @@ export default function WalletPage() {
                     {
                       title: t("billingOps.status"),
                       dataIndex: "status",
-                      render: (status: string) =>
-                        t("walletUi.status." + status, {
-                          defaultValue: status,
-                        }),
+                      render: (status: string, order: OrderItem) => (
+                        <RefundStatus status={status} refund={order.refund} />
+                      ),
                     },
                     {
                       title: t("walletUi.principal"),

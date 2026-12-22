@@ -19,12 +19,17 @@ import {
 } from "antd";
 import { Clock, CreditCard, Receipt, Scale, Wallet } from "lucide-react";
 import PageShell from "../../../layouts/PageShell";
+import RefundStatus, {
+  type RefundInfo,
+} from "../../../components/RefundStatus";
 import TabBar, { type TabBarItem } from "../../../components/TabLabel/TabBar";
 import { saveDownload } from "../../../api/nativeFileSave";
 import { request, requestBlob } from "../../../api/request";
 import { formatMicroCny } from "../../../utils/formatMicroCny";
 import { apiErrorMessage } from "../../../utils/apiError";
 import { message } from "../../../utils/antdMessage";
+import { useCurrentUser } from "../../../hooks/useCurrentUser";
+import { userCan } from "../../../utils/permissions";
 
 import {
   Action,
@@ -179,6 +184,8 @@ function accountStatusLabel(status: string | undefined): string {
 
 export default function AdminBillingPage() {
   const { t } = useTranslation();
+  const user = useCurrentUser();
+  const finance = userCan(user, "billing.finance");
   const [params, setParams] = useSearchParams();
   const [currentTab, setTab] = useState<BillingTab>("wallets");
   const tab = params.get("tab") === "reconcile" ? "reconcile" : currentTab;
@@ -188,11 +195,15 @@ export default function AdminBillingPage() {
   const walletRequest = useRef(0);
   const [selectedUser, setSelectedUser] = useState<number | null>(null);
   const [walletDetail, setWalletDetail] = useState<WalletDetail | null>(null);
-  const [orders, setOrders] = useState<Record<string, unknown>[]>([]);
+  const [orders, setOrders] = useState<
+    (Record<string, unknown> & { refund?: RefundInfo })[]
+  >([]);
   const [cards, setCards] = useState<Record<string, unknown>[]>([]);
   const [holds, setHolds] = useState<Record<string, unknown>[]>([]);
   const [reconcile, setReconcile] = useState<ReconcileReport | null>(null);
-  const [refunds, setRefunds] = useState<Record<string, unknown>[]>([]);
+  const [refunds, setRefunds] = useState<
+    (Record<string, unknown> & RefundInfo)[]
+  >([]);
   const [approvals, setApprovals] = useState<Record<string, unknown>[]>([]);
   const [payoutTarget, setPayoutTarget] = useState<string | null>(null);
   const [payoutRef, setPayoutRef] = useState("");
@@ -237,7 +248,7 @@ export default function AdminBillingPage() {
     const seq = ++latestOrders.current;
     setFilter(query);
     setPage(next);
-    void request<{ items: Record<string, unknown>[]; has_more: boolean }>(
+    void request<{ items: typeof orders; has_more: boolean }>(
       "/admin/recharge-orders?page=" + next + "&" + query,
     )
       .then((data) => {
@@ -249,9 +260,15 @@ export default function AdminBillingPage() {
       .catch((e) =>
         message.error(apiErrorMessage(e, t("billingOps.error"), t)),
       );
-    void request<{ items: Record<string, unknown>[] }>("/admin/refunds")
-      .then((data) => setRefunds(data.items))
-      .catch(() => setRefunds([]));
+    void request<{ items: typeof refunds }>("/admin/refunds")
+      .then((data) => {
+        if (seq === latestOrders.current) setRefunds(data.items);
+      })
+      .catch((error) => {
+        if (seq !== latestOrders.current) return;
+        setRefunds([]);
+        message.error(apiErrorMessage(error, t("billingOps.error"), t));
+      });
     void request<{ items: Record<string, unknown>[] }>("/admin/approvals")
       .then((data) => setApprovals(data.items))
       .catch(() => setApprovals([]));
@@ -490,7 +507,12 @@ export default function AdminBillingPage() {
               { title: "单号", dataIndex: "order_no" },
               usernameColumn,
               { title: "本金", dataIndex: "principal_cny" },
-              statusColumn,
+              {
+                ...statusColumn,
+                render: (status: string, row) => (
+                  <RefundStatus status={status} refund={row.refund} />
+                ),
+              },
               {
                 title: t("walletUi.source.title"),
                 dataIndex: "method",
@@ -542,10 +564,17 @@ export default function AdminBillingPage() {
             style={{ marginTop: 16 }}
             rowKey={(row) => String(row.id)}
             dataSource={refunds}
+            scroll={{ x: 1240 }}
             pagination={false}
             columns={[
               { title: "退款", dataIndex: "refund_no" },
-              statusColumn,
+              { title: t("walletUi.orderNo"), dataIndex: "order_no" },
+              {
+                ...statusColumn,
+                render: (status: string, row) => (
+                  <RefundStatus status={status} refund={row} />
+                ),
+              },
               { title: "金额", dataIndex: "amount_cny" },
               usernameColumn,
               requesterColumn,
@@ -563,27 +592,42 @@ export default function AdminBillingPage() {
                           done={() => loadOrders()}
                         />
                       ))}
-                    {row.status === "requested" && (
-                      <Popconfirm
-                        title="确认批准这笔退款？"
-                        onConfirm={() => {
-                          void request(
-                            `/admin/refunds/${String(row.id)}/approve`,
-                            { method: "POST" },
-                          )
-                            .then(() => {
-                              message.success("已批准");
-                              loadOrders();
-                            })
-                            .catch((exc: unknown) =>
-                              message.error(apiErrorMessage(exc, "批准失败")),
-                            );
-                        }}
-                      >
-                        <Button>批准</Button>
-                      </Popconfirm>
-                    )}
-                    {row.status === "approved" &&
+                    {row.status === "requested" &&
+                      !row.exceeds_principal &&
+                      user?.id === row.requested_by && (
+                        <Typography.Text type="secondary">
+                          {t("billingOps.otherReviewer")}
+                        </Typography.Text>
+                      )}
+                    {row.status === "requested" &&
+                      !row.exceeds_principal &&
+                      finance &&
+                      user?.id !== row.requested_by && (
+                        <Popconfirm
+                          title={t("billingOps.confirmRefund", {
+                            order: row.order_no,
+                            amount: row.amount_cny,
+                            method: t("billingOps.payout." + row.payout_method),
+                          })}
+                          onConfirm={() => {
+                            void request(
+                              `/admin/refunds/${String(row.id)}/approve`,
+                              { method: "POST" },
+                            )
+                              .then(() => {
+                                message.success("已批准");
+                                loadOrders();
+                              })
+                              .catch((exc: unknown) =>
+                                message.error(apiErrorMessage(exc, "批准失败")),
+                              );
+                          }}
+                        >
+                          <Button>批准</Button>
+                        </Popconfirm>
+                      )}
+                    {finance &&
+                      row.status === "approved" &&
                       row.payout_method === "original" && (
                         <Action
                           path={"refunds/" + row.id + "/pay-original"}
@@ -591,7 +635,8 @@ export default function AdminBillingPage() {
                           title={t("opsUI.original")}
                         />
                       )}
-                    {row.status === "approved" &&
+                    {finance &&
+                      row.status === "approved" &&
                       row.payout_method !== "original" &&
                       row.payout_method !== "reversal" && (
                         <Button
@@ -604,7 +649,7 @@ export default function AdminBillingPage() {
                           登记打款
                         </Button>
                       )}
-                    {row.status === "requested" && (
+                    {finance && row.status === "requested" && (
                       <Button
                         style={{ marginLeft: 8 }}
                         onClick={() => {
@@ -1111,14 +1156,17 @@ export default function AdminBillingPage() {
           layout="vertical"
           onFinish={async (values: {
             order_id: string;
-            payout_method?: string;
+            payout_method: string;
             amount_cny: string;
             reason: string;
             payee_name: string;
             identity_verified?: boolean;
           }) => {
             try {
-              await request(
+              const result = await request<{
+                payout_method: string;
+                refund_no: string;
+              }>(
                 `/admin/recharge-orders/${encodeURIComponent(
                   values.order_id.trim(),
                 )}/refunds`,
@@ -1128,13 +1176,18 @@ export default function AdminBillingPage() {
                     amount_cny: values.amount_cny,
                     reason: values.reason,
                     idempotency_key: `rf-${Date.now()}`,
-                    payout_method: values.payout_method || "offline",
+                    payout_method: values.payout_method,
                     identity_verified: Boolean(values.identity_verified),
                     payee_name: values.payee_name,
                   }),
                 },
               );
-              message.success("已提交退款申请");
+              message.success(
+                t("billingOps.refundSubmitted", {
+                  refund: result.refund_no,
+                  method: t("billingOps.payout." + result.payout_method),
+                }),
+              );
               setRefundOpen(false);
               loadOrders();
             } catch (exc) {
@@ -1178,6 +1231,7 @@ export default function AdminBillingPage() {
             name="payout_method"
             label={t("opsUI.method")}
             initialValue="offline"
+            extra={t("billingOps.refundApprovalHint")}
           >
             <Select
               options={[

@@ -1,9 +1,16 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { request } from "../../../api/request";
 import { saveDownloadWithStatus } from "../../../api/nativeFileSave";
+import { CurrentUserProvider } from "../../../hooks/useCurrentUser";
 
 vi.mock("../../../api/nativeFileSave", () => ({
   saveDownloadWithStatus: vi.fn().mockResolvedValue("started"),
@@ -105,6 +112,97 @@ describe("billing pages", () => {
     render(<WalletPage />);
     expect(screen.getByText("pageShell.wallet.title")).toBeInTheDocument();
     expect(screen.getByText("pageShell.wallet.subtitle")).toBeInTheDocument();
+  });
+
+  it("distinguishes pending review from payouts and keeps approval independent", async () => {
+    const user = userEvent.setup();
+    const rows = [
+      { status: "requested", payout_method: "original", requested_by: 1 },
+      { status: "approved", payout_method: "original", requested_by: 1 },
+      { status: "processing", payout_method: "original", requested_by: 1 },
+      { status: "requested", payout_method: "offline", requested_by: 2 },
+      {
+        status: "requested",
+        payout_method: "original",
+        requested_by: 2,
+        exceeds_principal: true,
+      },
+    ].map((row, i) => ({
+      ...row,
+      id: i + 1,
+      order_no: "RC" + i,
+      refund_no: "RF" + i,
+      amount_cny: "0.01",
+    }));
+    vi.mocked(request)
+      .mockResolvedValueOnce({
+        items: rows.map((r) => ({
+          id: r.id,
+          order_no: r.order_no,
+          channel: "online",
+          status: r.exceeds_principal ? "refunded" : "refunding",
+          refund: r.exceeds_principal
+            ? {
+                status: "paid",
+                payout_method: "original",
+                refund_no: "RF-paid",
+              }
+            : r,
+        })),
+      })
+      .mockResolvedValueOnce({ items: rows });
+    render(
+      <CurrentUserProvider
+        user={{
+          id: 1,
+          role: "admin",
+          username: "admin",
+          display_name: null,
+          locale: "zh",
+        }}
+        setUser={vi.fn()}
+      >
+        <MemoryRouter>
+          <AdminBillingPage />
+        </MemoryRouter>
+      </CurrentUserProvider>,
+    );
+    await user.click(
+      screen.getByRole("tab", { name: "billingAdmin.tabs.orders" }),
+    );
+    const own = within((await screen.findByText("RF0")).closest("tr")!);
+    expect(own.getByText("RC0")).toBeInTheDocument();
+    expect(own.getByText("billingOps.otherReviewer")).toBeInTheDocument();
+    expect(
+      own.queryByRole("button", { name: /批\s*准/ }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getAllByText("billingOps.refundStatus.requested"),
+    ).toHaveLength(4);
+    expect(screen.getAllByText("billingOps.awaitingOriginal")).toHaveLength(2);
+    expect(
+      screen.getAllByText("billingOps.refundStatus.processing"),
+    ).toHaveLength(2);
+    const other = within(screen.getByText("RF3").closest("tr")!);
+    expect(other.getByRole("button", { name: /批\s*准/ })).toBeEnabled();
+    expect(screen.getByText("refunded")).toBeInTheDocument();
+    const stale = within(screen.getByText("RF4").closest("tr")!);
+    expect(stale.getByText("billingOps.exceedsPrincipal")).toBeInTheDocument();
+    expect(
+      stale.queryByRole("button", { name: /批\s*准/ }),
+    ).not.toBeInTheDocument();
+    await user.hover(own.getByText("billingOps.refundStatus.requested"));
+    const tooltip = await screen.findByRole("tooltip");
+    expect(tooltip).toHaveTextContent("billingOps.payout.original");
+    expect(tooltip).toHaveTextContent("billingOps.notSent");
+    await user.click(other.getByText("billingOps.refundStatus.requested"));
+    expect(
+      await screen.findByText(/billingOps.payout.offline/),
+    ).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "申请退款" }));
+    expect(
+      await screen.findByText("billingOps.refundApprovalHint"),
+    ).toBeInTheDocument();
   });
 
   it("scrolls billing tabs inside the shell and opens the card modal", async () => {

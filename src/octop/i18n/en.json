@@ -732,6 +732,8 @@
     "CARD_STATE_INVALID__cash_return_limit": "Cash returns are limited to ¥100. Choose another refund method.",
     "CARD_STATE_INVALID__lost_card": "This card was reported lost. Verify the holder and unfreeze the card first.",
     "CARD_STATE_INVALID__payee_mismatch": "The payee name must match the account that redeemed the card.",
+    "PAYMENT_FAILED__original_payout_unavailable": "Check that the online refund is approved for return to the original payment method.",
+    "RECHARGE_STATE_INVALID__refund_pending": "Pending requests already cover part or all of this amount. Review them before requesting another refund.",
     "ADJUST_BUCKET_FORBIDDEN": "Manual adjustments cannot add paid principal. Create a recharge order instead."
   },
   "desktop": {
