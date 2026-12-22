@@ -1,6 +1,6 @@
 from django.urls import path
 
-from . import identity, terminal, views
+from . import identity, review, terminal, views
 
 urlpatterns = [
     path("internal/terminal/<slug:action>", terminal.terminal),
@@ -12,6 +12,9 @@ urlpatterns = [
     path("console/<slug:area>", views.page),
     path("agents/<int:pk>", views.detail),
     path("runs/<uuid:pk>", views.trace),
+    path("review/conversations", review.review_list),
+    path("review/conversations/confirm", review.review_confirm),
+    path("review/conversations/read", review.review_read),
     path("api/resources/connector-key", views.connector_key),
     path("api/resources/icons/<slug:kind>/<slug:version>", views.market_icon),
     path("api/resources/skill-library", views.skill_library),

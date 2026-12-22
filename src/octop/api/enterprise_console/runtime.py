@@ -126,6 +126,32 @@ async def identity(body: IdentityCheck, server: Any = Depends(get_server)) -> di
     return await actor(server, body.user_id)
 
 
+class IdentityBatch(BaseModel):
+    user_ids: list[int] = Field(min_length=1, max_length=100)
+
+
+@router.post("/identities")
+async def identities(body: IdentityBatch, server: Any = Depends(get_server)) -> dict[str, Any]:
+    async def one(uid: int) -> dict[str, Any] | None:
+        row = await offload(server.services.user_repo.get, uid)
+        if not row or row.disabled:
+            return None
+        return {"id": row.id, "name": row.display_name or row.username}
+
+    items = [item for item in await asyncio.gather(*map(one, body.user_ids)) if item]
+    return {"items": items}
+
+
+class UserSearch(BaseModel):
+    query: str = Field(min_length=1, max_length=100)
+
+
+@router.post("/user-search")
+async def user_search(body: UserSearch, server: Any = Depends(get_server)) -> dict[str, Any]:
+    rows = await offload(server.services.user_repo.search_by_exact_name, body.query)
+    return {"items": [{"id": r.id, "name": r.display_name or r.username} for r in rows]}
+
+
 class Binding(BaseModel):
     issuer: str = Field(max_length=2048)
     subject: str = Field(min_length=1, max_length=512)

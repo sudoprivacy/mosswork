@@ -15,6 +15,7 @@ import {
 import type { MossworkAgent } from "../../../context/AgentContext";
 import { ExpertIcon } from "../../Experts/components/iconForName";
 import { mossworkThreadsApi } from "../../../api/modules/mossworkThreads";
+import { isEnterpriseAgentId } from "../../../api/modules/enterpriseAgents";
 import { showConfirmModal } from "../../../utils/confirmModal";
 import { isAgentChatReady } from "../../../utils/agentError";
 import { isImeComposing } from "../../../utils/ime";
@@ -104,6 +105,7 @@ const PreviewSessionRow = memo(function PreviewSessionRow({
   onFork,
   forkDisabled,
   forkDisabledHint,
+  enterpriseConfirm = false,
 }: {
   session: Session;
   isActive: boolean;
@@ -115,6 +117,8 @@ const PreviewSessionRow = memo(function PreviewSessionRow({
   onFork: (id: string) => void;
   forkDisabled?: boolean;
   forkDisabledHint?: string;
+  /** Enterprise agent session: "delete" only hides from this list. */
+  enterpriseConfirm?: boolean;
 }) {
   const { t } = useTranslation();
   const [isEditing, setIsEditing] = useState(false);
@@ -187,7 +191,11 @@ const PreviewSessionRow = memo(function PreviewSessionRow({
       onClick: ({ domEvent }) => {
         domEvent.stopPropagation();
         showConfirmModal({
-          title: t("chat.deleteSessionConfirm"),
+          title: t(
+            enterpriseConfirm
+              ? "chat.hideEnterpriseSessionConfirm"
+              : "chat.deleteSessionConfirm",
+          ),
           okText: t("common.delete"),
           cancelText: t("common.cancel"),
           okButtonProps: { danger: true },
@@ -613,6 +621,7 @@ export default function MinimalAgentSessionNav({
                         handlePin(agent.agent_id, id, pinned)
                       }
                       onFork={(id) => onFork(id, agent.agent_id)}
+                      enterpriseConfirm={isEnterpriseAgentId(agent.agent_id)}
                       forkDisabled={
                         session.id === activeId ? activeForkDisabled : undefined
                       }

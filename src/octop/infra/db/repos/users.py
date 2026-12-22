@@ -234,6 +234,16 @@ class UserRepo:
             r = conn.execute(_USER_ROWS + " WHERE u.username = ?", (username,)).fetchone()
         return UserRow.from_row(r) if r else None
 
+    def search_by_exact_name(self, name: str) -> builtins.list[UserRow]:
+        """Exact username/display_name matches for the console review filters."""
+        with self._db.connect() as conn:
+            rows = conn.execute(
+                _USER_ROWS + " WHERE u.disabled = 0 AND (u.username = ? OR u.display_name = ?)"
+                " ORDER BY u.id",
+                (name, name),
+            ).fetchall()
+        return map_rows(rows, UserRow)
+
     def get_by_sso(self, provider_id: int, subject: str) -> UserRow | None:
         with self._db.connect() as conn:
             r = conn.execute(

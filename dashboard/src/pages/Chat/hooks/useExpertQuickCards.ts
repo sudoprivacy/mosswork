@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { agentChatApi } from "../../../api/modules/agentChat";
+import { agentChatApi, type ReviewNotice } from "../../../api/modules/agentChat";
 import type { MossworkAgent } from "../../../context/AgentContext";
 import { pickLocale, type LocalizedText } from "../../../utils/localizedText";
 import type { WelcomeQuickCard } from "../components/WelcomeScreen";
@@ -31,10 +31,12 @@ function mapQuickPrompts(
 export function useExpertChatWelcome(agent: MossworkAgent | null): {
   quickCards: WelcomeQuickCard[];
   welcomeSuffix: string | null;
+  reviewNotice: ReviewNotice | null;
 } {
   const { i18n } = useTranslation();
   const [fetchedCards, setFetchedCards] = useState<WelcomeQuickCard[]>([]);
   const [welcomeSuffix, setWelcomeSuffix] = useState<string | null>(null);
+  const [reviewNotice, setReviewNotice] = useState<ReviewNotice | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -43,6 +45,7 @@ export function useExpertChatWelcome(agent: MossworkAgent | null): {
     if (!agentId) {
       setFetchedCards([]);
       setWelcomeSuffix(null);
+      setReviewNotice(null);
       return;
     }
 
@@ -55,11 +58,13 @@ export function useExpertChatWelcome(agent: MossworkAgent | null): {
           pickLocale(data.welcome_message, locale, { crossFallback: false }) ||
             null,
         );
+        setReviewNotice(data.review_notice ?? null);
       })
       .catch(() => {
         if (!cancelled) {
           setFetchedCards([]);
           setWelcomeSuffix(null);
+          setReviewNotice(null);
         }
       });
 
@@ -68,5 +73,5 @@ export function useExpertChatWelcome(agent: MossworkAgent | null): {
     };
   }, [agent?.agent_id, i18n.language]);
 
-  return { quickCards: fetchedCards, welcomeSuffix };
+  return { quickCards: fetchedCards, welcomeSuffix, reviewNotice };
 }
