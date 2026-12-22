@@ -61,6 +61,7 @@ export const NAV_PERMISSIONS = {
   "admin-plugins": PERM.plugins,
   "admin-security": PERM.securityPage,
   "admin-advanced": PERM.advancedPage,
+  "resource-monitoring": ["monitoring_view"],
 } as const satisfies Record<string, PermissionKeys>;
 
 export type NavPermissionKey = keyof typeof NAV_PERMISSIONS;
@@ -199,6 +200,8 @@ export function pathPermissionKeys(pathname: string): PermissionKeys | null {
     return PERM.advancedPage;
   }
   if (pathname === "/admin/promos") return ["promo_campaigns"];
+  if (pathname === "/admin/resource-monitoring")
+    return NAV_PERMISSIONS["resource-monitoring"];
   if (pathname.startsWith("/admin/")) {
     return "admin";
   }

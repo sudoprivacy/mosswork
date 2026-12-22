@@ -109,6 +109,10 @@ def build_web_app(
         backfill: bool = False,
         team_body: bytes | None = None,
     ) -> tuple[str, str | None]:
+        from octop.api.routers.resource_monitoring import resource_monitoring_read
+
+        if resource_monitoring_read(path, method):
+            return control or origin, None
         if (
             control
             and method in {"POST", "PATCH", "DELETE", "PUT"}
@@ -275,7 +279,11 @@ def build_web_app(
                     or (local_updates and is_desktop_update_path(path))
                 )
             )
-            or (request.method == "POST" and path in {"/api/auth/client-downloads/challenge", "/api/auth/client-downloads/verify"})
+            or (
+                request.method == "POST"
+                and path
+                in {"/api/auth/client-downloads/challenge", "/api/auth/client-downloads/verify"}
+            )
             or path.startswith("/api/im/")
             or (not control and path.startswith("/api/executions/"))
             or (not control and request.method == "GET" and _LOCAL_USERS.fullmatch(path))

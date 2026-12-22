@@ -24,6 +24,7 @@ while [ "$#" -gt 0 ]; do
     --bind) [ "$#" -ge 2 ] || usage; bind=$2; shift 2 ;;
     --port) [ "$#" -ge 2 ] || usage; port=$2; shift 2 ;;
     --upgrade) upgrade=1; shift ;;
+    --with-monitoring) shift ;; # Compatibility with existing install commands.
     --help|-h) usage ;;
     *) echo "Unknown option: $1" >&2; usage ;;
   esac
@@ -198,13 +199,24 @@ for file in compose.release.yml init-databases.sh prepare.sh deploy.sh start.sh 
     cp "$source_dir/$file" "$release_dir/$file"
   fi
 done
+monitoring_files=(compose.monitoring.yml compose.monitoring-release.yml
+  monitoring/prometheus.yml monitoring/start-prometheus.sh)
+mkdir -p "$release_dir/monitoring"
+for file in "${monitoring_files[@]}"; do
+  [ -f "$source_dir/$file" ] || { echo "Missing monitoring deployment file: $file" >&2; exit 1; }
+  if [ "$source_dir/$file" != "$release_dir/$file" ]; then
+    cp "$source_dir/$file" "$release_dir/$file"
+  fi
+done
 if [[ -n "$image_suffix" ]]; then
   printf '%s\n' shubao > "$release_dir/BUILD_BRAND"
 else
   rm -f "$release_dir/BUILD_BRAND"
 fi
 chmod 755 "$release_dir"/*.sh
-compose=(docker compose --project-name "${MOSSWORK_PROJECT_NAME:-moss-server}" --env-file "$runtime_config" -f "$release_dir/compose.release.yml")
+compose=(docker compose --project-name "${MOSSWORK_PROJECT_NAME:-moss-server}" --env-file "$runtime_config"
+  -f "$release_dir/compose.release.yml" -f "$release_dir/compose.monitoring.yml"
+  -f "$release_dir/compose.monitoring-release.yml")
 "${compose[@]}" config --quiet
 images=$("${compose[@]}" config --images)
 while IFS= read -r image_name; do
@@ -251,8 +263,13 @@ chmod 600 "$config"
 if [ -e "$install_dir/current" ] && [ ! -L "$install_dir/current" ]; then
   echo 'current must be a symlink' >&2; exit 1
 fi
+touch "$release_dir/.monitoring-enabled"
 ln -sfn "releases/$version" "$install_dir/current"
 for file in compose.release.yml init-databases.sh prepare.sh deploy.sh start.sh stop.sh; do
+  cp "$release_dir/$file" "$install_dir/$file"
+done
+mkdir -p "$install_dir/monitoring"
+for file in "${monitoring_files[@]}"; do
   cp "$release_dir/$file" "$install_dir/$file"
 done
 if [[ -n "$image_suffix" ]]; then

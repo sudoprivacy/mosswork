@@ -1,0 +1,59 @@
+# Shared metrics services for the optional single-host enterprise monitoring stack.
+services:
+  prometheus:
+    image: prom/prometheus:v3.5.1
+    restart: unless-stopped
+    entrypoint: ["/bin/sh", "/etc/prometheus/start-monitoring.sh"]
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=7d
+      - --storage.tsdb.retention.size=2GB
+    volumes:
+      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./monitoring/start-prometheus.sh:/etc/prometheus/start-monitoring.sh:ro
+      - prometheus_data:/prometheus
+      - monitoring_credentials:/home
+    networks: [monitoring]
+    healthcheck:
+      test: [CMD, wget, -q, -O, /dev/null, 'http://127.0.0.1:9090/-/ready']
+      interval: 5s
+      timeout: 3s
+      retries: 12
+  node-exporter:
+    image: prom/node-exporter:v1.10.2
+    restart: unless-stopped
+    command:
+      - --path.rootfs=/host
+      - --path.procfs=/host/proc
+      - --path.sysfs=/host/sys
+      - --collector.disable-defaults
+      - --collector.cpu
+      - --collector.meminfo
+      - --collector.filesystem
+      - --collector.filesystem.fs-types-exclude=^(autofs|binfmt_misc|bpf|cgroup2?|configfs|debugfs|devpts|devtmpfs|fusectl|hugetlbfs|iso9660|mqueue|nsfs|proc|procfs|pstore|rpc_pipefs|securityfs|selinuxfs|squashfs|erofs|sysfs|tracefs)$$
+    volumes:
+      - /:/host:ro
+    networks: [monitoring]
+  cadvisor:
+    image: ghcr.io/google/cadvisor:0.61.1
+    restart: unless-stopped
+    privileged: true
+    command:
+      - --docker_only=true
+      - --housekeeping_interval=10s
+      - --store_container_labels=false
+      - --whitelisted_container_labels=mosswork.isolation.policy,mosswork.sandbox.init,org.mosswork.node
+    volumes:
+      - /:/rootfs:ro
+      - /sys:/sys:ro
+      - ${MOSSWORK_DOCKER_ROOT:-/var/lib/docker}:/var/lib/docker:ro
+      - ${MOSSWORK_DOCKER_SOCKET:-/var/run/docker.sock}:/var/run/docker.sock:ro
+    networks: [monitoring]
+
+networks:
+  monitoring:
+    internal: true
+volumes:
+  prometheus_data:
+  monitoring_credentials:

@@ -12,9 +12,11 @@ import tarfile
 import threading
 import time
 from pathlib import Path
+from time import monotonic
 from typing import Any
 
 from octop.infra.errors import ErrorCode, MossworkError
+from octop.infra.execution.resource_metrics import SANDBOX_ACQUIRE, SANDBOX_ACQUIRE_DURATION
 from octop.infra.utils.paths import PathLayout
 
 # These tools execute in the control-plane process rather than the workspace backend.
@@ -40,6 +42,10 @@ def clear_execution_tracking() -> None:
 
 def isolation_enabled() -> bool:
     return os.environ.get("MOSSWORK_AGENT_ISOLATION", "").strip().lower() == "docker"
+
+
+class SandboxStartUnconfirmed(RuntimeError):
+    pass
 
 
 def require_sandbox_memory_limits(client: Any) -> None:
@@ -225,10 +231,11 @@ def create_isolated_backend(
                 raise RuntimeError("sandbox handle is closed")
             if tracking is not None:
                 repo, node, incarnation = tracking
-                self._budget_token = repo.reserve_sandbox(
+                self._budget_token, reason = repo.reserve_sandbox_with_reason(
                     node, incarnation, spec["agent_id"], name, memory, volume=spec["volume"]
                 )
                 if self._budget_token is None:
+                    self._rejection_reason = reason
                     raise ExecutionConflict("sandbox_memory_exhausted")
 
         def _track(self, container: Any) -> None:
@@ -240,29 +247,52 @@ def create_isolated_backend(
             # Override harness orphan/recreate fallback: an uncertain start must
             # never create another container against the same reservation.
             with self._lock, container_lock:
-                require_sandbox_memory_limits(self._client)
-                existing = self._get_named_container(name)
-                self._reused = existing is not None
-                if existing is not None:
-                    self._ensure_running(existing)
-                    return existing
-                self._reserve()
-                return self._create_container()
+                started = monotonic()
+                self._acquire_operation = "unknown"
+                self._rejection_reason: str | None = None
+                result, reason = "error", "runtime_error"
+                try:
+                    require_sandbox_memory_limits(self._client)
+                    existing = self._get_named_container(name)
+                    self._reused = existing is not None
+                    if existing is None:
+                        self._acquire_operation = "create"
+                        self._reserve()
+                        container = self._create_container()
+                    else:
+                        self._ensure_running(existing, acquisition=True)
+                        container = existing
+                    result, reason = "success", "none"
+                    return container
+                except (Timeout, SandboxStartUnconfirmed):
+                    result, reason = "unknown", "docker_unconfirmed"
+                    raise
+                except ExecutionConflict:
+                    if self._rejection_reason is not None:
+                        result, reason = "rejected", self._rejection_reason
+                    raise
+                finally:
+                    SANDBOX_ACQUIRE.labels(self._acquire_operation, result, reason).inc()
+                    SANDBOX_ACQUIRE_DURATION.labels(self._acquire_operation).observe(
+                        monotonic() - started
+                    )
 
-        def _ensure_running(self, container: Any) -> bool:
+        def _ensure_running(self, container: Any, *, acquisition: bool = False) -> bool:
             with self._lock, container_lock:
                 container.reload()
+                state = container.attrs.get("State", {})
+                if acquisition:
+                    self._acquire_operation = "reuse" if state.get("Running") is True else "wake"
                 verify_limits(container, memory, pids_limit)
                 self._reserve()
                 self._track(container)
-                state = container.attrs.get("State", {})
                 if state.get("Running") is not True:
                     start_container(container, "runtime")
                     container.reload()
                     verify_limits(container, memory, pids_limit)
                     state = container.attrs.get("State", {})
                 if not state.get("Running") or state.get("Paused") or state.get("Restarting"):
-                    raise RuntimeError("sandbox start unconfirmed")
+                    raise SandboxStartUnconfirmed("sandbox start unconfirmed")
                 return True
 
         def _init_container(self) -> Any:

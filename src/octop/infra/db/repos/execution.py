@@ -143,6 +143,33 @@ class ExecutionRepo:
             ).fetchone()
             return {key: int(value) for key, value in dict(row).items()}
 
+    def sandbox_capacity_snapshot(self) -> list[dict[str, Any]]:
+        with self.db.connect() as conn:
+            rows = conn.execute(
+                "WITH reserved AS (SELECT node_id,COUNT(*) AS slots,SUM(memory_bytes) AS bytes "
+                "FROM execution_sandboxes GROUP BY node_id), "
+                "workers AS (SELECT * FROM execution_nodes WHERE role='worker') "
+                "SELECT b.limit_bytes,b.sandbox_bytes,"
+                "(SELECT COALESCE(SUM(bytes),0) FROM reserved) AS reserved_bytes,"
+                "EXISTS (SELECT 1 FROM settings WHERE key='execution.mode' AND value='distributed-v1') AS tracked,"
+                "EXISTS (SELECT 1 FROM settings WHERE key='execution.placement_cutoff') AS placements,"
+                "n.node_id,n.state,n.updated_at,n.lease_until,c.sandbox_slots,c.sandbox_memory_bytes,"
+                "COALESCE(r.slots,0) AS reserved_slots "
+                "FROM execution_sandbox_budget b LEFT JOIN workers n ON 1=1 "
+                "LEFT JOIN execution_node_capacity c ON c.node_id=n.node_id "
+                "LEFT JOIN reserved r ON r.node_id=n.node_id WHERE b.id=1 ORDER BY n.node_id"
+            ).fetchall()
+            return [dict(row) for row in rows]
+
+    def running_task_count(self, node: str) -> int:
+        with self.db.connect() as conn:
+            row = conn.execute(
+                "SELECT COUNT(*) FROM execution_runs "
+                "WHERE node_id=? AND state='running' AND operation<>'desktop'",
+                (node,),
+            ).fetchone()
+            return int(row[0])
+
     def sandbox_memory(self, node: str) -> int:
         with self.db.connect() as conn:
             row = conn.execute(
@@ -189,6 +216,21 @@ class ExecutionRepo:
         *,
         volume: str | None = None,
     ) -> str | None:
+        token, _ = self.reserve_sandbox_with_reason(
+            node, incarnation, agent, name, memory, volume=volume
+        )
+        return token
+
+    def reserve_sandbox_with_reason(
+        self,
+        node: str,
+        incarnation: str,
+        agent: str,
+        name: str,
+        memory: int,
+        *,
+        volume: str | None = None,
+    ) -> tuple[str | None, str | None]:
         """Reserve the full cgroup limit before Docker I/O, including initialization.
 
         None requests cooperative idle reclamation. It commits the pressure signal;
@@ -236,7 +278,7 @@ class ExecutionRepo:
                     memory,
                 ):
                     raise ExecutionConflict("sandbox_reservation_conflict")
-                return str(old["token"])
+                return str(old["token"]), None
             used = conn.execute(
                 "SELECT COALESCE(SUM(memory_bytes),0) FROM execution_sandboxes"
             ).fetchone()[0]
@@ -246,20 +288,21 @@ class ExecutionRepo:
                 "AND EXISTS (SELECT 1 FROM settings WHERE key='execution.placement_cutoff')",
                 (node,),
             ).fetchone()
+            memory_full = used + memory > budget["limit_bytes"]
             if local_full:
                 self._request_reclaim(conn, now, node)
-                return None
-            if used + memory > budget["limit_bytes"]:
+                return None, "both" if memory_full else "node_slots_full"
+            if memory_full:
                 conn.execute(
                     "UPDATE execution_sandbox_budget SET pressure_until=? WHERE id=1", (now + 30,)
                 )
-                return None
+                return None, "shared_memory_full"
             token = new_ulid()
             conn.execute(
                 "INSERT INTO execution_sandboxes(container_name,node_id,incarnation,agent_id,memory_bytes,token) VALUES(?,?,?,?,?,?)",
                 (name, node, incarnation, agent, memory, token),
             )
-            return token
+            return token, None
 
     def release_sandbox(self, node: str, incarnation: str, name: str, token: str) -> None:
         """Only a verified stop of both the private and init containers releases RAM."""

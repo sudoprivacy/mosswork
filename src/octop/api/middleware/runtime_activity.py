@@ -57,6 +57,12 @@ class RuntimeActivityMiddleware:
             if management_path(path, method):
                 await JSONResponse({"detail": "Not Found"}, status_code=404)(scope, receive, send)
                 return
+        if scope["type"] == "http":
+            from octop.api.routers.resource_monitoring import SCRAPE_PATH, resource_monitoring_read
+
+            if path.rstrip("/") == SCRAPE_PATH or resource_monitoring_read(path, method):
+                await self.app(scope, receive, send)
+                return
         if scope["type"] == "websocket":
             # Chat is pinned by durable runs. Long-lived notification/device
             # sockets alone must not keep every user's runtime resident.

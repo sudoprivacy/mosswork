@@ -36,7 +36,7 @@ Web、Control 和多台 Worker 的发行操作见[多机部署包的 GitHub 发�
 | --- | --- |
 | mosswork 客户端 | `mosswork-company-macos-arm64-<version>.dmg`，macOS 13+ ARM64 |
 | mosswork 客户端 | `mosswork-company-windows-amd64-<version>.exe`，Windows x64 |
-| 服务端镜像包 | `moss-server-images-<tag>-linux-amd64.tar.gz`，含 moss-server、Enterprise 和通信服务，PostgreSQL 单独放在同版 moss-server-postgres 镜像包中；服务端仅支持 Linux amd64 |
+| 服务端镜像包 | `moss-server-images-<tag>-linux-amd64.tar.gz`，含 moss-server、Enterprise、通信服务和单机资源监控镜像。PostgreSQL 放在同版 moss-server-postgres 镜像包中。服务端仅支持 Linux amd64 |
 | 本地组件 | moss-harness、moss-memory、moss-browser、moss-gateway 四个 wheel，源码位于 `packages/` |
 | 下载附件 | 公开源码、部署包、`install-moss-server.sh`、构建记录、镜像 ID 与 SHA-256 |
 
