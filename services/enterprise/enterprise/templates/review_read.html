@@ -1,22 +1,27 @@
 {% extends 'base.html' %}{% load static %}{% block head %}
 <link rel="stylesheet" href="{% static 'run-chat/common.css' %}">
+<style>
+.rv-sender{font-size:11px;color:var(--fn-text-secondary,#71838a);margin:0 4px 4px}
+.rv-senderUser{text-align:right}
+</style>
 {% endblock %}{% block page %}
 <header class="page-head"><div><h1>只读查阅 · 员工对话</h1></div><div class="head-actions"><a class="btn" href="/review/conversations">返回列表</a></div></header>
 <div style="position:sticky;top:0;z-index:5;background:#fff7e0;border:1px solid #e8d48a;border-radius:6px;padding:10px 12px;margin-bottom:12px">
-<strong>正在查阅他人对话</strong> · 员工 {% if employee_name %}{{ employee_name }}{% endif %} <span class="mono">#{{ key.actor }}</span> · {{ agent.name }} · 会话 <span class="mono">{{ key.session_id|stringformat:"s"|slice:":8" }}</span> · 范围 {{ date_from|default:"最近 7 天" }} ~ {{ date_to|default:"今天" }}（{{ tz_name }}） · 理由：{{ reason_label }} · {{ page_desc }}
+<strong>正在查阅他人对话</strong> · 会话 <span class="mono">{{ key.session_id|stringformat:"s"|slice:":8" }}</span> · 理由：{{ reason_label }} · {{ page_desc }}{% if date_from %} · 范围 {{ date_from }} ~ {{ date_to }}{% endif %}
 </div>
-<div class="mw-chat-messageList" role="log" aria-label="会话消息" style="max-width:860px"><div class="mw-chat-messageListInner">
+<div class="mw-chat-messageList" role="log" aria-label="会话消息"><div class="mw-chat-messageListInner">
 {% for turn in turns %}
 <article>
   <div class="mw-chat-messageBubble mw-chat-userBubble">
-    <div class="mw-chat-bubbleContent"><div class="mw-chat-userText">{{ turn.question }}</div>
+    <div class="mw-chat-bubbleContent">
+      <div class="rv-sender rv-senderUser">{% if employee_name %}{{ employee_name }}{% else %}#{{ key.actor }}{% endif %}</div>
+      <div class="mw-chat-userText">{{ turn.question }}</div>
       <div class="mw-chat-msgTime mw-chat-msgTimeRight">{{ turn.created_at|date:"Y-m-d H:i" }}</div>
     </div>
-    <div class="mw-chat-avatarCol"><span>问</span></div>
   </div>
   <div class="mw-chat-messageBubble mw-chat-assistantBubble">
-    <div class="mw-chat-avatarCol"><span>答</span></div>
     <div class="mw-chat-bubbleContent">
+      <div class="rv-sender">{{ agent.name }}</div>
       <div class="mw-chat-assistantText">{% if turn.answer %}{{ turn.answer }}{% elif turn.status == "running" or turn.status == "dispatching" %}尚无已保存回复{% else %}{{ turn.get_status_display }}{% endif %}</div>
       <div class="mw-chat-msgTime">{{ turn.updated_at|date:"Y-m-d H:i" }}</div>
     </div>
@@ -25,7 +30,7 @@
 {% endfor %}
 </div></div>
 {% if next_cursor %}
-<form method="post" action="/review/conversations/read" style="max-width:860px;margin-top:12px">{% csrf_token %}
+<form method="post" action="/review/conversations/read" style="margin-top:12px">{% csrf_token %}
 <input type="hidden" name="employee" value="{{ key.actor }}">
 <input type="hidden" name="agent" value="{{ key.agent_id }}">
 <input type="hidden" name="session" value="{{ key.session_id }}">

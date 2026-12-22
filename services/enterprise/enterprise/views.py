@@ -214,6 +214,12 @@ def page(request, area):
             except ServiceError as exc:
                 ctx["error"] = str(exc)
                 return render(request, "console.html", ctx, status=exc.status)
+            ids = {a.operator_id for a in ctx["review_page"].object_list}
+            ids.update(a.target_actor_id for a in ctx["review_page"].object_list if a.target_actor_id)
+            names = review.resolve_names(ids)
+            for a in ctx["review_page"].object_list:
+                a.operator_name = names.get(a.operator_id, "")
+                a.target_name = names.get(a.target_actor_id, "") if a.target_actor_id else ""
         else:
             ctx["audits"] = Audit.objects.order_by("-id")[:150]
     return render(request, "console.html", ctx)

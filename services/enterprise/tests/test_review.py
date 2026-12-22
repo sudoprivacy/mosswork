@@ -48,11 +48,20 @@ class ReviewFlow(TestCase):
             )
         )
         self.enterContext(patch("enterprise.catalog.bridge", return_value={"items": []}))
+        self.user_search_items = []
+
+        def review_bridge(path, data):
+            if path == "user-search":
+                return {"items": self.user_search_items}
+            wanted = data.get("user_ids", [])
+            return {
+                "items": [
+                    {"id": uid, "name": self.actors[uid].name} for uid in wanted if uid in self.actors
+                ]
+            }
+
         self.identities = self.enterContext(
-            patch(
-                "enterprise.review.bridge",
-                return_value={"items": [{"id": EMPLOYEE.id, "name": EMPLOYEE.name}]},
-            )
+            patch("enterprise.review.bridge", side_effect=review_bridge)
         )
         self.login(ADMIN)
         self.client.post("/api/agents", {"name": "预算", "department": "finance"})
@@ -116,6 +125,8 @@ class TestT01MainFlow(ReviewFlow):
             {"employee": EMPLOYEE.id, "agent": self.agent.pk, "session": session, **params},
         )
         self.assertEqual(confirm.status_code, 200)
+        self.assertContains(confirm, params["from"])
+        self.assertNotContains(confirm, "Asia/Shanghai")
         body = self.client.post(
             "/review/conversations/read",
             {
@@ -129,6 +140,11 @@ class TestT01MainFlow(ReviewFlow):
         self.assertEqual(body.status_code, 200)
         self.assertEqual(body["Cache-Control"], "private, no-store")
         self.assertContains(body, "正在查阅他人对话")
+        self.assertNotContains(body, "Asia/Shanghai")
+        self.assertContains(body, f'<div class="rv-sender rv-senderUser">{EMPLOYEE.name}</div>')
+        self.assertContains(body, f'<div class="rv-sender">{self.agent.name}</div>')
+        self.assertNotContains(body, "<span>问</span>")
+        self.assertNotContains(body, "<span>答</span>")
         for index in range(3):
             self.assertContains(body, f"问题一{index}")
         event = ReviewAudit.objects.get(kind="read")
@@ -407,7 +423,21 @@ class TestT10FilterErrors(ReviewFlow):
         half = self.client.get("/review/conversations", {"from": str(today)})
         self.assertContains(half, "请同时填写开始与结束日期。", status_code=400)
         bad_id = self.client.get("/review/conversations", {"employee": "abc"})
-        self.assertContains(bad_id, "员工 ID 无效。", status_code=400)
+        self.assertContains(bad_id, "未找到员工", status_code=400)
+
+    def test_list_filter_accepts_employee_name(self):
+        session = self.make_turns(1)
+        self.grant_admin()
+        self.user_search_items = [{"id": EMPLOYEE.id, "name": EMPLOYEE.name}]
+        found = self.client.get("/review/conversations", {"employee": EMPLOYEE.name})
+        self.assertEqual(found.status_code, 200)
+        self.assertContains(found, str(session)[:8])
+        self.user_search_items = [
+            {"id": EMPLOYEE.id, "name": EMPLOYEE.name},
+            {"id": OTHER.id, "name": EMPLOYEE.name},
+        ]
+        ambiguous = self.client.get("/review/conversations", {"employee": EMPLOYEE.name})
+        self.assertContains(ambiguous, "匹配到多人", status_code=400)
 
     def test_confirm_and_read_errors_render_inline(self):
         session = self.make_turns(1)
@@ -442,6 +472,8 @@ class TestAuditPage(ReviewFlow):
         self.assertContains(page, "对话查阅")
         self.assertContains(page, str(session)[:8])
         self.assertContains(page, "技术问题排查")
+        self.assertContains(page, f'{ADMIN.name} <span class="mono">#{ADMIN.id}</span>')
+        self.assertContains(page, f'{EMPLOYEE.name} <span class="mono">#{EMPLOYEE.id}</span>')
         filtered = self.client.get(
             "/console/audit", {"kind": "review", "operator": ADMIN.id, "target": EMPLOYEE.id}
         )
@@ -450,7 +482,7 @@ class TestAuditPage(ReviewFlow):
         self.assertContains(empty, "暂无对话查阅记录")
         invalid = self.client.get("/console/audit", {"kind": "review", "operator": "abc"})
         self.assertEqual(invalid.status_code, 400)
-        self.assertContains(invalid, "查阅人 ID 无效。", status_code=400)
+        self.assertContains(invalid, "未找到查阅人", status_code=400)
         self.assertContains(invalid, 'value="abc"', status_code=400)
         # The default management-operations tab keeps rendering untouched.
         self.assertContains(self.client.get("/console/audit"), "创建智能体")

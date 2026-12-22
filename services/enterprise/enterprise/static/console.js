@@ -98,3 +98,15 @@ for (const input of document.querySelectorAll("input[type=date]")) {
   shell.classList.add("enhanced");
   sync();
 }
+
+// Keep range filters coherent: the start date may never exceed the end date.
+for (const form of document.querySelectorAll("form")) {
+  const from = form.elements.namedItem("from");
+  const to = form.elements.namedItem("to");
+  if (!(from instanceof HTMLInputElement && to instanceof HTMLInputElement)) continue;
+  if (from.type !== "date" || to.type !== "date") continue;
+  const sync = () => { to.min = from.value; from.max = to.value; };
+  from.addEventListener("input", sync);
+  to.addEventListener("input", sync);
+  sync();
+}

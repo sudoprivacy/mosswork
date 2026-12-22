@@ -142,6 +142,16 @@ async def identities(body: IdentityBatch, server: Any = Depends(get_server)) -> 
     return {"items": items}
 
 
+class UserSearch(BaseModel):
+    query: str = Field(min_length=1, max_length=100)
+
+
+@router.post("/user-search")
+async def user_search(body: UserSearch, server: Any = Depends(get_server)) -> dict[str, Any]:
+    rows = await offload(server.services.user_repo.search_by_exact_name, body.query)
+    return {"items": [{"id": r.id, "name": r.display_name or r.username} for r in rows]}
+
+
 class Binding(BaseModel):
     issuer: str = Field(max_length=2048)
     subject: str = Field(min_length=1, max_length=512)

@@ -73,6 +73,25 @@ def parse_id(raw, message):
     return int(raw)
 
 
+def resolve_user_ref(raw, label):
+    """Pure digits resolve by id; anything else exact-matches username/display_name."""
+    text = (raw or "").strip()
+    if not text:
+        return None
+    if text.isdecimal():
+        return int(text)
+    try:
+        items = bridge("user-search", {"query": text}).get("items", [])
+        ids = [int(item["id"]) for item in items]
+    except (ServiceError, KeyError, TypeError, ValueError):
+        raise ServiceError(f"按名称解析{label}失败，请稍后重试或改用 ID。", 503) from None
+    if not ids:
+        raise ServiceError(f"未找到{label}“{text}”。", 400)
+    if len(ids) > 1:
+        raise ServiceError(f"{label}名称“{text}”匹配到多人，请改用员工 ID 筛选。", 400)
+    return ids[0]
+
+
 def parse_range(params):
     """Parse from/to dates into a UTC [lo, hi) window in the enterprise timezone."""
     raw_from = (params.get("from") or "").strip()
@@ -246,7 +265,7 @@ def review_list(request):
         _, policy = require_grant(request)
         lo, hi = parse_range(request.GET)
         lo, hi = policy_window(policy, lo, hi)
-        employee_id = parse_id(request.GET.get("employee"), "员工 ID 无效。")
+        employee_id = resolve_user_ref(request.GET.get("employee"), "员工")
         agent_id = parse_id(request.GET.get("agent"), "Agent ID 无效。")
         after = decode_list_cursor(request.GET, employee_id, agent_id)
     except ServiceError as exc:
@@ -461,8 +480,8 @@ def review_read(request):
 def review_events(params):
     """Filtered, paginated review-audit listing for the console audit page."""
     rows = ReviewAudit.objects.order_by("-id")
-    operator = parse_id(params.get("operator"), "查阅人 ID 无效。")
-    target = parse_id(params.get("target"), "目标员工 ID 无效。")
+    operator = resolve_user_ref(params.get("operator"), "查阅人")
+    target = resolve_user_ref(params.get("target"), "目标员工")
     if operator is not None:
         rows = rows.filter(operator_id=operator)
     if target is not None:

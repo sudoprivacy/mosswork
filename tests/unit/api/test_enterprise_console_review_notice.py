@@ -53,6 +53,39 @@ def test_identities_rejects_unauthenticated_calls():
     assert response.status_code == 403
 
 
+def test_user_search_exact_names(runtime_secret):
+    rows = [
+        SimpleNamespace(id=2, disabled=False, display_name="员工", username="emp2"),
+        SimpleNamespace(id=3, disabled=False, display_name=None, username="员工"),
+    ]
+    user_repo = Mock()
+    user_repo.search_by_exact_name.side_effect = lambda query: rows if query == "员工" else []
+    app = _runtime_app(user_repo)
+    with TestClient(app) as client:
+        response = client.post(
+            "/internal/enterprise/user-search",
+            headers=runtime_secret,
+            json={"query": "员工"},
+        )
+        missing = client.post(
+            "/internal/enterprise/user-search",
+            headers=runtime_secret,
+            json={"query": "nobody"},
+        )
+        unauthenticated = client.post("/internal/enterprise/user-search", json={"query": "员工"})
+    assert response.status_code == 200
+    assert response.json() == {
+        "items": [{"id": 2, "name": "员工"}, {"id": 3, "name": "员工"}]
+    }
+    assert user_repo.search_by_exact_name.call_args_list == [
+        (("员工",),),
+        (("nobody",),),
+    ]
+    assert missing.status_code == 200
+    assert missing.json() == {"items": []}
+    assert unauthenticated.status_code == 403
+
+
 def _chat_app(monkeypatch, catalog, notice) -> tuple[FastAPI, list[str]]:
     actions: list[str] = []
 
