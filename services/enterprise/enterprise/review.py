@@ -32,7 +32,7 @@ def review_grant(actor):
         .filter(Q(expires_at__isnull=True) | Q(expires_at__gt=timezone.now()))
         .first()
     )
-    policy = ReviewPolicy.objects.first()
+    policy = ReviewPolicy.objects.filter(enabled_at__lte=timezone.now()).first()
     if not access or not policy:
         return None
     return access, policy
@@ -49,6 +49,7 @@ def review_notice_data():
         "effective_at": policy.enabled_at.isoformat(),
         "earliest_from": policy.earliest_from.isoformat(),
         "contact": policy.contact,
+        "policy_version": policy.policy_version,
     }
 
 
@@ -108,7 +109,7 @@ def parse_range(params):
         raise ServiceError("日期格式无效，应为 YYYY-MM-DD。", 400) from None
     if d_to < d_from:
         raise ServiceError("结束日期不能早于开始日期。", 400)
-    if (d_to - d_from).days > MAX_SPAN_DAYS:
+    if (d_to - d_from).days >= MAX_SPAN_DAYS:
         raise ServiceError("单次查询跨度不能超过 90 天，请分段查询。", 400)
     tz = timezone.get_current_timezone()
     lo = timezone.make_aware(datetime.combine(d_from, time.min), tz)
@@ -119,6 +120,14 @@ def parse_range(params):
 def policy_window(policy, lo, hi):
     """Clamp the query window to the approved earliest readable time."""
     return max(lo, policy.earliest_from), hi
+
+
+def range_labels(lo, hi):
+    """Round-trip the effective window into the date strings forms carry."""
+    return (
+        timezone.localdate(lo).isoformat(),
+        timezone.localdate(hi - timedelta(microseconds=1)).isoformat(),
+    )
 
 
 def parse_key(params):
@@ -246,7 +255,7 @@ def list_error_response(request, params, exc):
             "actor": request.actor,
             "error": str(exc),
             "rows": [],
-            "agents": Agent.objects.order_by("name"),
+            "agents": [],
             "filters": {
                 k: (params.get(k) or "").strip() for k in ("employee", "agent", "from", "to")
             },
@@ -350,8 +359,8 @@ def review_confirm(request):
             "agent_archived": agent["archived"],
             "turns": base.count(),
             "reasons": ReviewAudit.REASONS,
-            "date_from": (request.GET.get("from") or "").strip(),
-            "date_to": (request.GET.get("to") or "").strip(),
+            "date_from": range_labels(lo, hi)[0],
+            "date_to": range_labels(lo, hi)[1],
             "tz_name": timezone.get_current_timezone_name(),
         },
     )
@@ -415,6 +424,8 @@ def review_read(request):
         page = list(rows[:PAGE_SIZE])
         total = base.count()
         page_desc = f"本页 {len(page)} 轮 / 区间内共 {total} 轮"
+        if page:
+            page_desc += f" / 轮次 #{page[0].id}–{page[-1].id}"
         try:
             log_review(
                 request.actor.id,

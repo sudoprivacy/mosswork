@@ -1,9 +1,11 @@
+import re
 import uuid
 from datetime import timedelta
 from io import StringIO
 from unittest.mock import patch
 
 from django.core.management import call_command
+from django.db import IntegrityError, transaction
 from django.test import TestCase
 from django.utils import timezone
 
@@ -161,7 +163,9 @@ class TestT02DefaultRoles(ReviewFlow):
         params = self.date_params()
         for actor in (EMPLOYEE, MANAGER, ADMIN):
             self.login(actor)
-            self.assertEqual(self.client.get("/review/conversations", params).status_code, 403)
+            denied = self.client.get("/review/conversations", params)
+            self.assertEqual(denied.status_code, 403)
+            self.assertNotContains(denied, "预算", status_code=403)
             response = self.client.post(
                 "/review/conversations/read",
                 {
@@ -175,6 +179,17 @@ class TestT02DefaultRoles(ReviewFlow):
             self.assertEqual(response.status_code, 403)
             self.assertContains(response, "查阅权限已失效。", status_code=403)
         self.assertFalse(ReviewAudit.objects.filter(kind="read").exists())
+
+    def test_future_policy_not_yet_enforced_blocks_admin(self):
+        self.make_turns(1)
+        self.grant_admin()
+        self.policy.enabled_at = timezone.now() + timedelta(days=1)
+        self.policy.save()
+        params = self.date_params()
+        self.assertEqual(self.client.get("/review/conversations", params).status_code, 403)
+        self.policy.enabled_at = timezone.now() - timedelta(days=1)
+        self.policy.save()
+        self.assertEqual(self.client.get("/review/conversations", params).status_code, 200)
 
     def test_runs_page_has_no_employee_dialog_tab_without_grant(self):
         self.login(ADMIN)
@@ -359,6 +374,76 @@ class TestT08PaginationAndRendering(ReviewFlow):
         payload["from"] = "2026/01/01"
         self.assertEqual(self.client.post("/review/conversations/read", payload).status_code, 400)
 
+    def test_span_boundary_allows_exactly_90_days(self):
+        self.make_turns(1)
+        self.grant_admin()
+        today = timezone.localtime().date()
+        allowed = self.client.get(
+            "/review/conversations",
+            {"from": str(today - timedelta(days=89)), "to": str(today)},
+        )
+        self.assertEqual(allowed.status_code, 200)
+        rejected = self.client.get(
+            "/review/conversations",
+            {"from": str(today - timedelta(days=90)), "to": str(today)},
+        )
+        self.assertEqual(rejected.status_code, 400)
+
+    def test_default_window_is_pinned_in_confirm_form(self):
+        session = self.make_turns(1)
+        self.grant_admin()
+        confirm = self.client.get(
+            "/review/conversations/confirm",
+            {"employee": EMPLOYEE.id, "agent": self.agent.pk, "session": session},
+        )
+        self.assertEqual(confirm.status_code, 200)
+        m_from = re.search(rb'name="from" value="(\d{4}-\d{2}-\d{2})"', confirm.content)
+        m_to = re.search(rb'name="to" value="(\d{4}-\d{2}-\d{2})"', confirm.content)
+        self.assertTrue(m_from)
+        self.assertTrue(m_to)
+        body = self.client.post(
+            "/review/conversations/read",
+            {
+                "employee": EMPLOYEE.id,
+                "agent": self.agent.pk,
+                "session": session,
+                "reason": "troubleshoot",
+                "from": m_from.group(1).decode(),
+                "to": m_to.group(1).decode(),
+            },
+        )
+        self.assertEqual(body.status_code, 200)
+        self.assertContains(body, "问题一0")
+
+    @patch("enterprise.review.PAGE_SIZE", 2)
+    def test_second_page_via_server_cursor_no_overlap_no_gap(self):
+        session = self.make_turns(3)
+        self.grant_admin()
+        payload = {
+            "employee": EMPLOYEE.id,
+            "agent": self.agent.pk,
+            "session": session,
+            "reason": "troubleshoot",
+            **self.date_params(),
+        }
+        first = self.client.post("/review/conversations/read", payload)
+        self.assertEqual(first.status_code, 200)
+        self.assertContains(first, "问题一0")
+        self.assertContains(first, "问题一1")
+        self.assertNotContains(first, "问题一2")
+        match = re.search(rb'name="cursor" value="([^"]+)"', first.content)
+        self.assertTrue(match)
+        second = self.client.post(
+            "/review/conversations/read", {**payload, "cursor": match.group(1).decode()}
+        )
+        self.assertEqual(second.status_code, 200)
+        self.assertContains(second, "问题一2")
+        self.assertNotContains(second, "问题一0")
+        self.assertNotContains(second, "问题一1")
+        events = ReviewAudit.objects.filter(kind="read").order_by("id")
+        self.assertEqual(events.count(), 2)
+        self.assertNotEqual(events[0].page_desc, events[1].page_desc)
+
     def test_span_over_90_days_rejected_and_default_window(self):
         session = self.make_turns(1)
         self.grant_admin()
@@ -526,3 +611,57 @@ class TestManagementCommands(ReviewFlow):
         self.assertEqual(self.policy.policy_version, 2)
         self.assertTrue(ReviewAudit.objects.filter(kind="policy").exists())
         self.assertTrue(Audit.objects.filter(action="更新对话查阅策略").exists())
+
+    def test_grant_rolls_back_when_audit_write_fails(self):
+        with self.assertRaises(RuntimeError):
+            with patch(
+                "enterprise.management.commands.grant_review_access.ReviewAudit.objects.create",
+                side_effect=RuntimeError("audit store down"),
+            ):
+                call_command(
+                    "grant_review_access", user_id=ADMIN.id, granted_by=9, stdout=StringIO()
+                )
+        self.assertFalse(ReviewAccess.objects.filter(admin_id=ADMIN.id).exists())
+
+    def test_revoke_rolls_back_when_audit_write_fails(self):
+        call_command("grant_review_access", user_id=ADMIN.id, granted_by=9, stdout=StringIO())
+        with self.assertRaises(RuntimeError):
+            with patch(
+                "enterprise.management.commands.revoke_review_access.ReviewAudit.objects.create",
+                side_effect=RuntimeError("audit store down"),
+            ):
+                call_command("revoke_review_access", user_id=ADMIN.id, by=9, stdout=StringIO())
+        self.assertTrue(
+            ReviewAccess.objects.filter(admin_id=ADMIN.id, revoked_at__isnull=True).exists()
+        )
+
+    def test_policy_update_rolls_back_when_audit_write_fails(self):
+        version = self.policy.policy_version
+        with self.assertRaises(RuntimeError):
+            with patch(
+                "enterprise.management.commands.set_review_policy.ReviewAudit.objects.create",
+                side_effect=RuntimeError("audit store down"),
+            ):
+                call_command(
+                    "set_review_policy",
+                    enabled_at="2027-02-01T00:00:00",
+                    earliest_from="2026-12-15T00:00:00",
+                    notice_zh="应回滚的告知",
+                    contact="应回滚的联系人",
+                    by=9,
+                    stdout=StringIO(),
+                )
+        self.policy.refresh_from_db()
+        self.assertEqual(self.policy.policy_version, version)
+        self.assertNotEqual(self.policy.notice_zh, "应回滚的告知")
+
+    def test_policy_singleton_rejects_a_second_row(self):
+        with self.assertRaises(IntegrityError):
+            with transaction.atomic():
+                ReviewPolicy.objects.create(
+                    enabled_at=timezone.now(),
+                    earliest_from=timezone.now() - timedelta(days=30),
+                    notice_zh="第二条策略",
+                    notice_en="dup",
+                    contact="联系人",
+                )

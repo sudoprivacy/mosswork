@@ -1,6 +1,7 @@
 from datetime import datetime
 
 from django.core.management.base import BaseCommand, CommandError
+from django.db import transaction
 from django.utils import timezone
 
 from enterprise.models import Audit, ReviewAudit, ReviewPolicy
@@ -35,36 +36,37 @@ class Command(BaseCommand):
     def handle(self, *args, **options):
         enabled_at = parse_datetime(options["enabled_at"])
         earliest_from = parse_datetime(options["earliest_from"])
-        policy = ReviewPolicy.objects.first()
-        if policy:
-            policy.enabled_at = enabled_at
-            policy.earliest_from = earliest_from
-            policy.notice_zh = options["notice_zh"]
-            policy.notice_en = options["notice_en"]
-            policy.contact = options["contact"][:200]
-            policy.include_hidden = options["include_hidden"]
-            policy.policy_version += 1
-            policy.save()
-        else:
-            policy = ReviewPolicy.objects.create(
-                enabled_at=enabled_at,
-                earliest_from=earliest_from,
-                notice_zh=options["notice_zh"],
-                notice_en=options["notice_en"],
-                contact=options["contact"][:200],
-                include_hidden=options["include_hidden"],
+        with transaction.atomic():
+            policy = ReviewPolicy.objects.select_for_update().first()
+            if policy:
+                policy.enabled_at = enabled_at
+                policy.earliest_from = earliest_from
+                policy.notice_zh = options["notice_zh"]
+                policy.notice_en = options["notice_en"]
+                policy.contact = options["contact"][:200]
+                policy.include_hidden = options["include_hidden"]
+                policy.policy_version += 1
+                policy.save()
+            else:
+                policy = ReviewPolicy.objects.create(
+                    enabled_at=enabled_at,
+                    earliest_from=earliest_from,
+                    notice_zh=options["notice_zh"],
+                    notice_en=options["notice_en"],
+                    contact=options["contact"][:200],
+                    include_hidden=options["include_hidden"],
+                )
+            ReviewAudit.objects.create(
+                operator_id=options["by"],
+                kind="policy",
+                result="ok",
+                policy_version=policy.policy_version,
             )
-        ReviewAudit.objects.create(
-            operator_id=options["by"],
-            kind="policy",
-            result="ok",
-            policy_version=policy.policy_version,
-        )
-        Audit.objects.create(
-            actor=options["by"],
-            action="更新对话查阅策略",
-            target=f"v{policy.policy_version}",
-        )
+            Audit.objects.create(
+                actor=options["by"],
+                action="更新对话查阅策略",
+                target=f"v{policy.policy_version}",
+            )
         self.stdout.write(
             f"对话查阅策略已更新到 v{policy.policy_version}"
             f"（最早可查 {policy.earliest_from:%Y-%m-%d %H:%M}，"

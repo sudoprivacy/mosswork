@@ -8,6 +8,7 @@ export interface ReviewNotice {
   effective_at?: string;
   earliest_from?: string;
   contact?: string;
+  policy_version?: number;
 }
 
 export interface ChatWelcomeResponse {

@@ -13,23 +13,31 @@ import { pickLocale } from "../../../utils/localizedText";
 
 export const REVIEW_NOTICE_READ_KEY = "mosswork:review-notice-read";
 
-function readKey(userId?: number | null): string {
-  return userId == null || userId <= 0
-    ? REVIEW_NOTICE_READ_KEY
-    : `${REVIEW_NOTICE_READ_KEY}:${userId}`;
+function readKey(userId?: number | null, version?: number | null): string {
+  const base =
+    userId == null || userId <= 0
+      ? REVIEW_NOTICE_READ_KEY
+      : `${REVIEW_NOTICE_READ_KEY}:${userId}`;
+  return version == null ? base : `${base}:v${version}`;
 }
 
-export function isReviewNoticeRead(userId?: number | null): boolean {
+export function isReviewNoticeRead(
+  userId?: number | null,
+  version?: number | null,
+): boolean {
   try {
-    return localStorage.getItem(readKey(userId)) === "1";
+    return localStorage.getItem(readKey(userId, version)) === "1";
   } catch {
     return false;
   }
 }
 
-export function markReviewNoticeRead(userId?: number | null): void {
+export function markReviewNoticeRead(
+  userId?: number | null,
+  version?: number | null,
+): void {
   try {
-    localStorage.setItem(readKey(userId), "1");
+    localStorage.setItem(readKey(userId, version), "1");
   } catch {
     // quota / private mode — notice may resurface, which is safe.
   }

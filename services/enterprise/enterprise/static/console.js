@@ -116,8 +116,8 @@ for (const form of document.querySelectorAll("form")) {
   const sync = () => {
     to.min = from.value;
     from.max = to.value;
-    to.max = shiftDate(from.value, MAX_SPAN_DAYS);
-    from.min = shiftDate(to.value, -MAX_SPAN_DAYS);
+    to.max = shiftDate(from.value, MAX_SPAN_DAYS - 1);
+    from.min = shiftDate(to.value, -(MAX_SPAN_DAYS - 1));
   };
   from.addEventListener("input", sync);
   to.addEventListener("input", sync);

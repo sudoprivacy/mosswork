@@ -174,6 +174,7 @@ class ReviewPolicy(models.Model):
     notice_en = models.TextField(blank=True)
     contact = models.CharField(max_length=200)
     include_hidden = models.BooleanField(default=False)
+    singleton = models.BooleanField(default=True, unique=True)
     updated_at = models.DateTimeField(auto_now=True)
 
 
