@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Sourced by lifecycle.sh in the verified target bundle, under the host deploy lock.
 preflight_site() {
-  local data docker_root kind bytes available needed=1048576
+  local data docker_root kind bytes current available needed=1048576
   data=$(sed -n 's/^DATA_ROOT=//p' "$settings")
   docker_root=$(docker info -f '{{.DockerRootDir}}')
   [[ -d $data && -d $docker_root ]] || die "Missing DATA_ROOT or Docker storage"
@@ -10,9 +10,12 @@ preflight_site() {
       im) [[ " ${services[*]} " =~ ' communication '|' control ' ]] || continue;;
       pg|edge) [[ " ${services[*]} " == *" $kind "* ]] || continue;;
     esac
-    verified_image "$release" "$kind" >/dev/null
-    if [[ -z $(verified_image "$source" "$kind" --optional) ]]; then
-      bytes=$(gzip -dc -- "$source/images/$kind.tar.gz" | wc -c)
+    verified_image "$release" "$kind" --fast >/dev/null || die "Cannot verify current $kind image"
+    if ! current=$(verified_image "$source" "$kind" --optional --fast 2>/dev/null); then
+      die "Cannot verify target $kind image"
+    fi
+    if [[ -z $current ]]; then
+      bytes=$(bundle_image_bytes "$source" "$kind")
       needed=$((needed + (bytes + 1023) / 1024))
     fi
   done
@@ -54,7 +57,6 @@ select_backup() {
 
 migration_task() {
   local service=$1 operation=$2
-  verified_image "$target" app >/dev/null
   "${compose[@]}" --profile bootstrap run --rm --no-deps -T \
     -v "$target/compose:/migration:ro" --entrypoint python "$service" \
     -u /migration/site_migration.py "$operation" --site "${project#moss-}" --bundle "$digest" \
@@ -186,10 +188,14 @@ run_site_upgrade() {
   local pid code=0 log=$site/.upgrade.log backup_dir upgrade_image
   select_backup
   preflight_site
-  upgrade_image=$(verified_image "$source" app --optional)
+  if ! upgrade_image=$(verified_image "$source" app --optional --fast); then
+    die 'Cannot verify target app image'
+  fi
   if [[ -z $upgrade_image ]]; then
     docker load -i "$source/images/app.tar.gz"
-    upgrade_image=$(verified_image "$source" app)
+    gzip -dc -- "$source/images/app.tar.gz" |
+      "$source/compose/image-check" --cache "$site/.image-checks" --verify-archive - "$source/images.tsv" app >/dev/null
+    upgrade_image=$(verified_image "$source" app --fast)
   fi
   site_task validate
   if has_role control && [[ $phase == stop ]]; then site_task preflight; fi

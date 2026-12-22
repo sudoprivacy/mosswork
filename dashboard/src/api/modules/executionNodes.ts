@@ -5,6 +5,8 @@ export interface ExecutionNode {
   incarnation: string;
   role: string;
   state: string;
+  origin: string | null;
+  address: string | null;
   lease_until: number;
   updated_at: number;
   running_slots: number;

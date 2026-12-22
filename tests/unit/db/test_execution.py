@@ -544,3 +544,32 @@ def test_runtime_host_and_new_boot_require_verified_stop(execution):
     assert next_run["token"] > run["token"]
     with pytest.raises(ExecutionConflict, match="fenced"):
         repo.append(*fence(run), key="late", payload={})
+
+
+def test_node_views_include_configured_worker_addresses(execution):
+    pool, repo, _ = execution
+    with pool.transaction() as conn:
+        conn.execute(
+            "INSERT INTO settings(key,value) VALUES('execution.workers',?) "
+            "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            (json.dumps({"worker": "http://10.0.1.5:8090"}),),
+        )
+    nodes = {row["node_id"]: row for row in repo.nodes()}
+    assert nodes["worker"]["origin"] == "http://10.0.1.5:8090"
+    assert nodes["worker"]["address"] == "10.0.1.5:8090"
+    assert nodes["worker2"]["origin"] is None
+    assert nodes["worker2"]["address"] is None
+    overview = {row["node_id"]: row for row in repo.node_overview()}
+    assert overview["worker"]["origin"] == "http://10.0.1.5:8090"
+    assert overview["worker"]["address"] == "10.0.1.5:8090"
+    assert overview["worker2"]["origin"] is None
+    assert overview["worker2"]["address"] is None
+
+
+def test_node_views_without_topology_have_null_addresses(execution):
+    _, repo, _ = execution
+    rows = repo.nodes() + repo.node_overview()
+    assert rows
+    for row in rows:
+        assert row["origin"] is None
+        assert row["address"] is None

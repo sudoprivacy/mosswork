@@ -29,9 +29,9 @@ GitHub Actions 的 `offline-compose-v0.0.19-linux-amd64.zip` 是下载外包装�
 | `compose/image-check` | 离线核验主机上的 Linux amd64 镜像。Docker 返回索引或清单 ID 时，首次核验会读取本机镜像归档流。无需修改镜像存储设置。 |
 | `config/site.env.example` | 首装模板。运维复制为同目录的 `site.env`，填写站点地址和按 Worker 配置的资源清单。 |
 | `deploy.sh`、`init.sh` | 部署本机指定角色，检查连通性或登记新节点。分步部署时用 `init.sh` 签发站点材料、运行迁移和初始化。 |
-| `start.sh`、`stop.sh`、`status.sh`、`upgrade.sh` | 日常启停和查询从安装目录调用。升级时在每台主机的**新包解压目录**执行 `upgrade.sh --site`。 |
-| `lifecycle.sh` | 上述四个运维脚本共用的实现，由脚本加载。 |
-| `images/app.tar.gz`、`images/im.tar.gz`、`images/pg.tar.gz`、`images/edge.tar.gz` | 四个离线镜像依次用于应用（Web、Control、Worker、初始化与专家沙箱）、通信服务、PostgreSQL 和 Nginx。安装器按本机角色导入所需镜像。 |
+| `start.sh`、`stop.sh`、`status.sh`、`upgrade.sh`、`verify.sh` | 日常启停和查询从安装目录调用。升级时在每台主机的**新包解压目录**执行 `upgrade.sh --site`。`verify.sh` 为已装镜像补齐核验记录，用于核验记录丢失后的恢复。 |
+| `lifecycle.sh` | 上述五个运维脚本共用的实现，由脚本加载。 |
+| `images/app.tar.gz`、`images/im.tar.gz`、`images/pg.tar.gz`、`images/edge.tar.gz` | 四个离线镜像依次用于应用（Web、Control、Worker、初始化与专家沙箱）、通信服务、PostgreSQL 和 Nginx。安装器按本机角色导入所需镜像。`images/sizes.tsv` 记录每个归档的准确未压缩字节数，安装与升级的磁盘估算直接读取它；没有该文件的旧包才解压一次计数。 |
 | `desktop-clients/mosswork-company-macos-arm64-0.0.19.dmg`、`desktop-clients/mosswork-company-windows-amd64-0.0.19.exe` | 随版本交付的两个完整桌面安装程序。Web 安装时校验并复制到本机 `DATA_ROOT/desktop-clients/`，供员工从登录页下载。 |
 | `compose/manage.py`、`compose/provisioning.py`、`compose/render.py`、`compose/checks.py` | 安装器分别用它们协调安装操作、签发与校验角色材料、生成本机编排、检查监听端口和跨机连接。 |
 | `compose/init-databases.sh`、`compose/initialize.py` | 前者在包内 PG 首次初始化时建库和账号，后者在 Control 的一次性作业中检查站点身份并初始化业务。 |
@@ -41,6 +41,8 @@ GitHub Actions 的 `offline-compose-v0.0.19-linux-amd64.zip` 是下载外包装�
 | `compose/migrate_resources.md`、`compose/site_backup.md` | 旧资源逐机盘点与迁移、全站停写备份与恢复。对应 Python 脚本位于同一目录。 |
 
 每台机器的 `docker-compose.yml`、`installed.json`、`releases/`、`current` 和站点凭据在安装过程中生成。保留原交付归档及摘要，以便在新增角色或恢复主机时重新导入镜像。
+
+安装目录下的 `verify.sh` 应指向 `current/verify.sh`。如果同名文件、目录或其他链接已占用该路径，安装或升级会保留原内容并停止。请先确认其用途并移到其他位置，再重试原命令。
 
 <a id="site-config"></a>
 
@@ -102,7 +104,8 @@ ROOT=/srv/moss-server
 
 | 从任意目录执行（默认安装根） | 时机 |
 | --- | --- |
-| `sudo /data/moss-server/status.sh` | 列出本机角色及容器状态。若本机 Control 运行中，同时列出全站节点、租约与代次。 |
+| `sudo /data/moss-server/status.sh` | 列出本机角色及容器状态。若本机 Control 运行中，同时列出全站节点、租约与代次。不导入、不核验镜像。Docker 不可用、`installed.json` 无法解析、已记录角色在本机没有容器，或本机存在未登记的容器时，均以非零状态退出并说明原因。 |
+| `sudo /data/moss-server/verify.sh` | 为已安装版本所需的镜像补齐核验记录。核验记录（`安装目录/.image-checks/`）被清空或丢失后，启动、停止、升级入口也会自动补齐；也可在恢复前单独执行本脚本。 |
 | `sudo /data/moss-server/stop.sh` | 先关闭员工流量。脚本排空本机 Worker、核对代次和停止证明后停止本机常驻服务。多机时先处理各 Worker，保持 PG、Control 和节点入口可达。 |
 | `sudo /data/moss-server/start.sh` | 按 PG、通信与 Control、Web 与 Edge、Worker 的依赖关系恢复，在原节点读回验收文件。 |
 | 在新包解压目录运行 `sudo bash ./upgrade.sh --site` | 按[升级步骤](#site-upgrade)安排维护窗口。同一批包，每机执行一次，先后顺序不限，默认自动生成同一批次编号。 |

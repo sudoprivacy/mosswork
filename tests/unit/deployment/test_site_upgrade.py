@@ -1,5 +1,6 @@
 """Exercise the production Bash upgrade driver with stand-ins for Docker and system tools."""
 
+import gzip
 import hashlib
 import os
 import subprocess
@@ -42,8 +43,7 @@ site_upgrade=true
 preflight=$PREFLIGHT
 backup_id=$BACKUP
 package_tool() { echo v0.0.20; }
-verified_image() { echo verified; }
-df() { echo a b c 1048577; }
+df() { echo a b c "${DF_AVAIL:-1048577}"; }
 stop_services() {
     for role in "$@"; do
         if has_role "$role"; then echo "stop $role" >> events; fi
@@ -55,6 +55,7 @@ realpath() { if [[ $* == *current ]]; then readlink "$prefix/current"; else echo
 tail() { :; }
 docker() {
     if [[ $1 == info ]]; then echo "$PWD"; return; fi
+    if [[ $1 == load ]]; then return 0; fi
     if [[ $1 == run ]]; then
         local args="$*"
         while [[ $# -gt 0 && $1 != /migration/upgrade_host.py ]]; do shift; done
@@ -115,7 +116,9 @@ backup_site_files() {
 """
 
 
-def run_upgrade(root: Path, *, roles="control web a b", fail="", backup="", preflight=False):
+def run_upgrade(
+    root: Path, *, roles="control web a b", fail="", backup="", preflight=False, df_avail=""
+):
     delivery = root / "delivery"
     if not delivery.exists():
         delivery.mkdir()
@@ -123,6 +126,15 @@ def run_upgrade(root: Path, *, roles="control web a b", fail="", backup="", pref
         (delivery / "upgrade_files.sh").write_text(FILES)
         (delivery / "deploy.sh").write_text(INSTALLER)
         (delivery / "SHA256SUMS").write_text("test release")
+        (delivery / "images.tsv").write_text("")
+        (delivery / "compose").mkdir()
+        checker = delivery / "compose/image-check"
+        checker.write_text(
+            "#!/usr/bin/env bash\n"
+            'echo "$*" >> "$PWD/checks.log"\n'
+            'echo "sha256:"$(printf "b%.0s" {1..64})\n'
+        )
+        checker.chmod(0o755)
     return subprocess.run(
         ["bash", "-c", DRIVER, "driver", OFFLINE],
         cwd=root,
@@ -132,6 +144,7 @@ def run_upgrade(root: Path, *, roles="control web a b", fail="", backup="", pref
             "FAIL": fail,
             "PREFLIGHT": str(preflight).lower(),
             "BACKUP": backup,
+            "DF_AVAIL": df_avail,
         },
         stdin=subprocess.DEVNULL,
         capture_output=True,
@@ -152,7 +165,19 @@ def test_preflight_and_unknown_runs_do_not_stop(tmp_path, preflight, fail):
     assert not (tmp_path / ".upgrade-state").exists()
 
 
+@pytest.mark.parametrize("preflight", [True, False])
+def test_upgrade_preserves_existing_verify_script_before_stopping(tmp_path, preflight):
+    entry = tmp_path / "verify.sh"
+    entry.write_text("local script")
+    result = run_upgrade(tmp_path, preflight=preflight)
+    assert result.returncode != 0 and "Refusing to replace" in result.stderr
+    assert entry.read_text() == "local script"
+    assert not (tmp_path / ".upgrade-state").exists()
+    assert not (tmp_path / "events").exists()
+
+
 def test_resume_after_switch_recovers_journal_without_stopping(tmp_path):
+    (tmp_path / "verify.sh").symlink_to("current/verify.sh")
     assert run_upgrade(tmp_path, roles="control", fail="activate").returncode != 0
     assert (tmp_path / "current").resolve().name == "v0.0.20"
     journal = tmp_path / ".upgrade-state"
@@ -246,6 +271,41 @@ def test_interrupted_upgrade_resumes_without_stopping_again(tmp_path, phase, cod
     assert (tmp_path / "current").resolve().name == "v0.0.20"
 
 
+def test_each_image_kind_is_slow_verified_at_most_once(tmp_path):
+    result = run_upgrade(tmp_path, roles="control a")
+    assert result.returncode == 0, (result, (tmp_path / ".upgrade.log").read_text())
+    lines = (tmp_path / "checks.log").read_text().splitlines()
+    slow = [line.split()[-1] for line in lines if "--fast" not in line]
+    assert sorted(slow) == ["app", "edge", "im", "pg"]
+    fast_app = [line for line in lines if "--fast" in line and line.split()[-1] == "app"]
+    # preflight checks the installed and target app tags; the upgrade entry
+    # probes the target once. Migration tasks never verify images.
+    assert len(fast_app) == 3
+
+
+def test_preflight_verify_error_is_not_treated_as_missing_image(tmp_path):
+    delivery = tmp_path / "delivery"
+    delivery.mkdir()
+    (delivery / "site_upgrade.sh").symlink_to(OFFLINE / "site_upgrade.sh")
+    (delivery / "upgrade_files.sh").write_text(FILES)
+    (delivery / "deploy.sh").write_text(INSTALLER)
+    (delivery / "SHA256SUMS").write_text("test release")
+    (delivery / "images.tsv").write_text("")
+    (delivery / "compose").mkdir()
+    checker = delivery / "compose/image-check"
+    checker.write_text(
+        "#!/usr/bin/env bash\n"
+        "if [[ $* == *--fast* && $* == */delivery/images.tsv* ]]; then\n"
+        '  echo "inspect failed" >&2; exit 1\n'
+        "fi\n"
+        'echo "sha256:"$(printf "b%.0s" {1..64})\n'
+    )
+    checker.chmod(0o755)
+    result = run_upgrade(tmp_path, roles="control", preflight=True)
+    assert result.returncode != 0
+    assert "Cannot verify target app image" in result.stderr
+
+
 @pytest.mark.parametrize(
     "failure,code,completed", [("files", 22, "stopped"), ("backup", 21, "files")]
 )
@@ -262,3 +322,37 @@ def test_backup_failure_blocks_migration_and_resumes(tmp_path, failure, code, co
     assert events.count("stop control") == 1
     assert events.count("local snapshot") == (2 if failure == "files" else 1)
     assert progress.read_text().strip() == "published"
+
+
+def test_preflight_reads_recorded_uncompressed_sizes_instead_of_gzip_l(tmp_path):
+    delivery = tmp_path / "delivery"
+    delivery.mkdir()
+    (delivery / "site_upgrade.sh").symlink_to(OFFLINE / "site_upgrade.sh")
+    (delivery / "upgrade_files.sh").write_text(FILES)
+    (delivery / "deploy.sh").write_text(INSTALLER)
+    (delivery / "SHA256SUMS").write_text("test release")
+    (delivery / "images.tsv").write_text("")
+    (delivery / "compose").mkdir()
+    checker = delivery / "compose/image-check"
+    # Target images report "truly missing" on the fast probe; the current
+    # release images verify normally.
+    checker.write_text(
+        "#!/usr/bin/env bash\n"
+        "if [[ $* == */delivery/images.tsv* && $* == *--fast* ]]; then exit 0; fi\n"
+        'echo "sha256:"$(printf "b%.0s" {1..64})\n'
+    )
+    checker.chmod(0o755)
+    (delivery / "images").mkdir()
+    sizes = delivery / "images/sizes.tsv"
+    # 5 GiB, which gzip -l reports as ~1 GiB on gzip < 1.12; the preflight
+    # must trust sizes.tsv and refuse the upgrade with a small disk.
+    sizes.write_text("app 5368709120\nim 5368709120\n")
+    result = run_upgrade(tmp_path, roles="control", preflight=True)
+    assert result.returncode != 0
+    assert "Docker storage needs" in result.stderr
+    assert "11534336" in result.stderr
+    sizes.write_text("app 256\nim 256\n")
+    (delivery / "images/app.tar.gz").write_bytes(gzip.compress(b"tar"))
+    result = run_upgrade(tmp_path, roles="control", preflight=True, df_avail="2000000")
+    assert result.returncode == 0, result.stderr
+    assert "Preflight passed" in result.stdout

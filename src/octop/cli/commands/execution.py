@@ -17,10 +17,32 @@ def execution() -> None:
 
 
 @execution.command("nodes")
-def nodes() -> None:
-    """列出节点、启动代次及停止状态。"""
+@click.option("--json", "as_json", is_flag=True, help="输出原始 JSON。")
+@click.pass_context
+def nodes(ctx: click.Context, as_json: bool) -> None:
+    """列出节点、地址、启动代次及停止状态。"""
+    as_json = as_json or bool((ctx.obj or {}).get("json_out"))
     with open_cli_services(migrate=False) as services:
-        click.echo(json.dumps(services.execution_repo.nodes(), ensure_ascii=False, indent=2))
+        rows = services.execution_repo.nodes()
+    if as_json:
+        click.echo(json.dumps(rows, ensure_ascii=False, indent=2))
+        return
+    table = [("NODE", "ADDRESS", "ROLE", "STATE", "INCARNATION", "LEASE_UNTIL")]
+    for row in rows:
+        lease = row.get("lease_until")
+        table.append(
+            (
+                str(row.get("node_id", "")),
+                str(row.get("address") or "-"),
+                str(row.get("role", "")),
+                str(row.get("state", "")),
+                str(row.get("incarnation", "")),
+                "-" if lease is None else str(lease),
+            )
+        )
+    widths = [max(len(cell) for cell in column) for column in zip(*table)]
+    for line in table:
+        click.echo("  ".join(cell.ljust(width) for cell, width in zip(line, widths)).rstrip())
 
 
 @execution.command("add-worker")

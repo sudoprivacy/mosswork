@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Shared by start.sh, stop.sh, status.sh and upgrade.sh.
+# Shared by start.sh, stop.sh, status.sh, upgrade.sh and verify.sh.
 die() { echo "$*" >&2; exit 1; }
 
 # Always use the helper shipped with the invoking scripts. Older installed
@@ -17,8 +17,87 @@ check_bundle_images() {
   done
 }
 
+# Fast check first; fall back to the one-time digest verification so the
+# receipt exists afterwards. Prints the verified image ID on both paths.
+# Never called from status.
+verified_or_record() {
+  local id
+  if id=$(verified_image "$@" --fast 2>/dev/null) && [[ -n $id ]]; then
+    printf '%s\n' "$id"
+  else
+    verified_image "$@"
+  fi
+}
+
+# Recreate missing receipts for every image this host needs. Runs at the
+# upgrade and verify entries so later fast-only checks (start, stop, site
+# preflight) never fail on a host whose receipts were lost.
+verify_release_images() {
+  local root=$1 kind id
+  local -a kinds=(app)
+  if [[ " ${roles[*]} " == *' communication '* || " ${roles[*]} " == *' control '* ]]; then
+    kinds+=(im)
+  fi
+  if [[ " ${roles[*]} " == *' pg '* ]]; then kinds+=(pg); fi
+  if [[ " ${roles[*]} " == *' edge '* ]]; then kinds+=(edge); fi
+  for kind in "${kinds[@]}"; do
+    id=$(verified_or_record "$root" "$kind") && [[ -n $id ]] || die "Cannot verify $kind image from $root"
+  done
+}
+
+# Accurate uncompressed size of a bundled image archive. New bundles record it
+# in images/sizes.tsv at packaging time; older bundles without that record
+# fall back to decompressing the archive once.
+bundle_image_bytes() {
+  local root=$1 kind=$2 bytes=''
+  if [[ -f $root/images/sizes.tsv ]]; then
+    bytes=$(awk -v k="$kind" '$1 == k && $2 ~ /^[0-9]+$/ && $2 + 0 > 0 { print $2; exit }' "$root/images/sizes.tsv")
+  fi
+  if [[ -z $bytes ]]; then
+    [[ -f $root/images/$kind.tar.gz ]] || die "Missing $root/images/$kind.tar.gz; use the original offline bundle"
+    bytes=$(gzip -dc -- "$root/images/$kind.tar.gz" | wc -c | tr -d '[:space:]')
+  fi
+  [[ $bytes =~ ^[0-9]+$ && $bytes -gt 0 ]] || die "Cannot measure $root/images/$kind.tar.gz"
+  printf '%s\n' "$bytes"
+}
+
+# Role names recorded for this host in installed.json, without Python or Docker.
+installed_roles() {
+  "$base/compose/image-check" --installed-roles "$1" "$2"
+}
+
+# Roles already recorded on this host's Compose containers; lets status report
+# without starting a temporary container from the app image.
+container_roles() {
+  local ids id role
+  local -a found=() ordered=()
+  ids=$(docker ps -aq --no-trunc --filter "label=com.docker.compose.project=$project" \
+      --filter 'label=com.docker.compose.oneoff=False') || return 1
+  for id in $ids; do
+    role=$(docker inspect -f '{{index .Config.Labels "com.docker.compose.service"}}' "$id") || return 1
+    [[ -n $role && " ${found[*]} " != *" $role "* ]] && found+=("$role")
+  done
+  for role in pg communication control web edge; do
+    [[ " ${found[*]} " == *" $role "* ]] && ordered+=("$role")
+  done
+  for role in "${found[@]}"; do
+    case $role in pg|communication|control|web|edge) ;; *) ordered+=("$role");; esac
+  done
+  printf '%s\n' "${ordered[@]}"
+}
+
+# Older installations may already have a local script under this new name.
+verify_script_link() {
+  local entry=$1/verify.sh
+  if [[ -L $entry && $(readlink "$entry") == current/verify.sh ]]; then return 0; fi
+  [[ ! -e $entry && ! -L $entry ]] || die "Refusing to replace $entry. Move it aside and retry."
+  if [[ $2 == install ]]; then ln -sT current/verify.sh "$entry"; fi
+}
+
 activate_release() {
   local prefix=$1 site=$2 release=$3 item
+  [[ -x $release/verify.sh ]] || die 'Missing management script verify.sh'
+  verify_script_link "$prefix" install
   if [[ $prefix != "$site" ]]; then
     for item in .env docker-compose.yml installed.json deploy.lock; do
       ln -sfnT "$site/$item" "$prefix/$item"
@@ -130,6 +209,7 @@ restore_local() {
 
 upgrade_local() {
   local source name sidehash digest version phase=stop record target
+  verify_script_link "$prefix" check
   source=$(realpath -e -- "$bundle")
   if [[ -f $source ]]; then
     if [[ -f $source.sha256 ]]; then
@@ -199,7 +279,7 @@ finish_upgrade() {
 
 lifecycle_main() {
   local action=$1 invoked base helpers prefix site model settings record release project current_version app
-  local bundle='' timeout=300 journal text role id explicit=''
+  local bundle='' timeout=300 journal text role id explicit='' declared='' missing='' extra='' declared_set=''
   local site_upgrade=false preflight=false backup_id=''
   local -a compose roles=() workers=() services=()
   shift
@@ -273,33 +353,85 @@ lifecycle_main() {
   project=moss-$project
   compose=(docker compose --env-file "$settings" -p "$project" -f "$model")
   if $site_upgrade; then (cd "$base" && sha256sum -c --quiet SHA256SUMS); fi
-  app=$(verified_image "$release" app)
-  text=$(package_tool -v "$record:/installed.json:ro" -v "$settings:/site.env:ro" roles /installed.json /site.env)
+  journal=$site/.upgrade-state
+  if [[ $action == status ]]; then
+    # status never verifies or exports images: it reports the containers on
+    # this host and compares them with the recorded installation.
+    docker info >/dev/null 2>&1 || die 'Docker daemon is unavailable on this host'
+    text=$(container_roles) || die "Cannot read Compose containers for $project"
+  else
+    # start, stop, upgrade and verify all repair missing receipts here so
+    # fast-only checks in deploy.sh and site_upgrade.sh never fail afterwards.
+    app=$(verified_or_record "$release" app)
+    text=$(package_tool -v "$record:/installed.json:ro" -v "$settings:/site.env:ro" roles /installed.json /site.env)
+  fi
   while IFS= read -r role; do
+    [[ -n $role ]] || continue
     roles+=("$role")
     case $role in pg|communication|control|web|edge) services+=("$role");; *) workers+=("$role");; esac
   done <<< "$text"
+  if [[ $action == status ]]; then
+    if ! declared=$(installed_roles "$record" "$settings"); then
+      die "Cannot read recorded roles from $record; check installed.json and site.env."
+    fi
+    if [[ ${#roles[@]} -eq 0 ]]; then
+      echo "$project $current_version ($prefix): no local containers"
+      if [[ -n $declared ]]; then
+        echo "Recorded roles have no containers on this host: ${declared//$'\n'/ }" >&2
+      fi
+      if [[ -f $journal ]]; then
+        echo "Upgrade in progress: $journal"
+        cat -- "$journal"
+        if [[ -s $site/.upgrade.log ]]; then tail -n 12 "$site/.upgrade.log"; fi
+      fi
+      "${compose[@]}" ps -a 2>/dev/null || true
+      exit 1
+    fi
+  fi
   owned_containers
-  journal=$site/.upgrade-state
   case $action in
     status)
+      declared_set=" ${declared//$'\n'/ } "
+      missing='' extra=''
+      for role in $declared; do
+        case " ${roles[*]} " in *" $role "*) ;; *) missing+="$role ";; esac
+      done
+      for role in "${roles[@]}"; do
+        case $declared_set in *" $role "*) ;; *) extra+="$role ";; esac
+      done
       echo "$project $current_version ($prefix): ${roles[*]}"
       if [[ -f $journal ]]; then
         echo "Upgrade in progress: $journal"
         cat -- "$journal"
         if [[ -s $site/.upgrade.log ]]; then tail -n 12 "$site/.upgrade.log"; fi
       fi
-      "${compose[@]}" ps -a "${roles[@]}"
+      if [[ -n $extra ]]; then
+        echo "Unrecorded roles have containers on this host: ${extra% }" >&2
+      fi
+      if [[ -n $missing ]]; then
+        echo "Recorded roles have no containers on this host: ${missing% }" >&2
+      fi
+      # An orphaned service may no longer be a valid Compose service argument.
+      "${compose[@]}" ps -a
       if [[ " ${services[*]} " == *' control '* ]]; then
+        local running
         id=$(service_id control)
-        if [[ -n $id && $(docker inspect -f '{{.State.Running}}' "$id") == true ]]; then
+        [[ -n $id ]] || die "Control container disappeared in project $project"
+        running=$(docker inspect -f '{{.State.Running}}' "$id") || die "Cannot inspect Control container $id"
+        if [[ $running == true ]]; then
           docker exec "$id" mosswork execution nodes
         fi
-      fi;;
+      fi
+      [[ -z $missing && -z $extra ]] || exit 1;;
     stop) stop_local;;
     start)
       [[ ! -e $journal ]] || die "Resume upgrade.sh with the original bundle ($journal). For site migrations use --site"
       restore_local "$release/deploy.sh";;
-    upgrade) upgrade_local;;
+    upgrade)
+      verify_release_images "$release"
+      upgrade_local;;
+    verify)
+      verify_release_images "$release"
+      echo "Verified images for $project ($current_version)";;
   esac
 }

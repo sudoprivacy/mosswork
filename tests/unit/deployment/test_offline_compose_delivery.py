@@ -2,6 +2,7 @@
 
 import base64
 import functools
+import gzip
 import hashlib
 import http.server
 import io
@@ -150,6 +151,7 @@ def test_package_contents_identity_and_failure_cleanup(tmp_path, fault):
             "upgrade.sh",
             "site_upgrade.sh",
             "upgrade_files.sh",
+            "verify.sh",
             "compose/upgrade_sync.py",
             "compose/upgrade_database.py",
             "compose/upgrade_host.py",
@@ -180,6 +182,10 @@ def test_package_contents_identity_and_failure_cleanup(tmp_path, fault):
         manifest = json.loads((bundle / "manifest.json").read_bytes())
         assert (manifest["revision"], manifest["source_sha256"]) == ("a" * 40, "b" * 64)
         assert set(manifest["images"]) == {"app", "im", "pg", "edge"}
+        sizes = dict(line.split() for line in (bundle / "images/sizes.tsv").read_text().splitlines())
+        for role in ("app", "im", "pg", "edge"):
+            raw = (cache / f"{role}.tar.gz").read_bytes()
+            assert int(sizes[role]) == len(gzip.decompress(raw))
         assert (bundle / "images/app.tar.gz").read_bytes() == (cache / "app.tar.gz").read_bytes()
         for script in (ROOT / "docker/enterprise/offline").glob("*.sh"):
             packaged = bundle / script.name

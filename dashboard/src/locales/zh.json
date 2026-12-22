@@ -16,6 +16,7 @@
     "asOf": "读取时间 {{time}}（{{timezone}}）",
     "loadError": "读取失败，可刷新重试。",
     "node": "节点",
+    "address": "服务器地址",
     "incarnation": "节点代次",
     "state": "状态",
     "updated": "状态更新",

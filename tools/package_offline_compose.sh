@@ -31,7 +31,7 @@ chmod 755 "$dest/compose/image-check"
 # These public helpers are bind-mounted into containers running as an unprivileged UID.
 chmod 644 "$dest/compose/"*.py "$dest/compose/"*.md
 chmod 755 "$dest/"*.sh "$dest/compose/init-databases.sh"
-for helper in upgrade.sh lifecycle.sh site_upgrade.sh upgrade_files.sh \
+for helper in upgrade.sh lifecycle.sh site_upgrade.sh upgrade_files.sh verify.sh \
     compose/{image-check,site_migration.py,migrate_resources.py,site_backup.py,upgrade_database.py,upgrade_sync.py,upgrade_host.py}; do
   [[ -s "$dest/$helper" ]] || { echo "Missing or empty site upgrade tool: $helper" >&2; exit 1; }
   if [[ $helper == *.sh ]]; then bash -n "$dest/$helper"; fi
@@ -102,6 +102,17 @@ free = shutil.disk_usage(root).free
 if free < required:
     sys.exit(f"Insufficient space in {root.parent.parent}: need {required} bytes, available {free}")
 
+class CountingReader:
+    def __init__(self, stream):
+        self.stream = stream
+        self.count = 0
+
+    def read(self, size=-1):
+        chunk = self.stream.read(size)
+        self.count += len(chunk)
+        return chunk
+
+sizes = {}
 for role, image in images.items():
     archive = root / "images" / f"{role}.tar.gz"
     config_id = image["id"].split(":", 1)[1]
@@ -109,7 +120,8 @@ for role, image in images.items():
     metadata = {}
     members = set()
     try:
-        with gzip.open(archive, "rb") as stream:
+        with gzip.open(archive, "rb") as raw:
+            stream = CountingReader(raw)
             with tarfile.open(fileobj=stream, mode="r|") as saved:
                 for member in saved:
                     path = member.name[2:] if member.name.startswith("./") else member.name
@@ -119,6 +131,7 @@ for role, image in images.items():
                             metadata[path] = saved.extractfile(member).read()
             while stream.read(1024**2):  # Consume the gzip trailer and validate its CRC.
                 pass
+            sizes[role] = stream.count
         entries = json.loads(metadata["manifest.json"])
         candidates = [
             entry for entry in entries
@@ -149,6 +162,10 @@ for role, image in images.items():
 manifest = dict(brand=os.environ.get("MOSSWORK_BUILD_BRAND", "mosswork"), version=version, revision=revision, source_sha256=digest,
                 platform="linux/amd64", images=images)
 (root / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
+# Uncompressed archive sizes measured while validating each stream; the
+# installers read them instead of trusting `gzip -l` (wrong above 4 GiB before
+# gzip 1.12) or decompressing the archives again.
+(root / "images" / "sizes.tsv").write_text("".join(f"{role} {sizes[role]}\n" for role in sorted(sizes)))
 PY
 (cd "$dest" && find -L . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum) > "$scratch/SHA256SUMS"
 mv "$scratch/SHA256SUMS" "$dest/"

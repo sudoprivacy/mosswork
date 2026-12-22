@@ -5,6 +5,7 @@ die() { echo "$*" >&2; exit 1; }
 base=$(dirname -- "$(realpath -- "$0")")
 install_dir='' role=''
 action=deploy node='' generation='' defer=false migrate=false
+usage() { echo "Usage: deploy.sh [deploy|init|check|status|add-worker|configure-worker|recover-worker] [--install-dir PATH] [--role ROLE] [--node ID] [--incarnation GEN] [--defer-init] [--migrate-only]"; }
 if [[ ${1:-} != -* && -n ${1:-} ]]; then action=$1; shift; fi
 while (($#)); do
   case $1 in
@@ -12,7 +13,8 @@ while (($#)); do
     --role) role+=${role:+,}${2:?}; shift 2;; --node) node=${2:?}; shift 2;;
     --incarnation) generation=${2:?}; shift 2;;
     --defer-init) defer=true; shift;; --migrate-only) migrate=true; shift;;
-    --prepare-site) action=prepare; shift;; *) die "Unknown argument $1";;
+    --prepare-site) action=prepare; shift;; -h|--help) usage; exit 0;;
+    *) usage >&2; die "Unknown argument $1";;
   esac
 done
 case $action in deploy|init|prepare|check|status|add-worker|configure-worker|recover-worker) ;; *) die "Unknown action $action";; esac
@@ -124,6 +126,7 @@ if [[ $base != "$release" ]]; then
   fi
 fi
 source "$base/lifecycle.sh"
+case $action in deploy|init|prepare|recover-worker) verify_script_link "$prefix" check;; esac
 activate() { activate_release "$prefix" "$site" "$release"; }
 journal=$site/.upgrade-state
 upgrading=false
@@ -162,6 +165,19 @@ need_space() {
 }
 mkdir -p -m 0700 "$data"
 reserve_kib=1048576
+# Accurate uncompressed archive size: new bundles record it in images/sizes.tsv
+# at packaging time; older bundles fall back to decompressing the archive once.
+bundle_image_bytes() {
+  local bytes=''
+  if [[ -f $base/images/sizes.tsv ]]; then
+    bytes=$(awk -v k="$1" '$1 == k && $2 ~ /^[0-9]+$/ && $2 + 0 > 0 { print $2; exit }' "$base/images/sizes.tsv")
+  fi
+  if [[ -z $bytes ]]; then
+    bytes=$(gzip -dc -- "$base/images/$1.tar.gz" | wc -c | tr -d '[:space:]')
+  fi
+  [[ $bytes =~ ^[0-9]+$ && $bytes -gt 0 ]] || die "Cannot measure $base/images/$1.tar.gz"
+  printf '%s\n' "$bytes"
+}
 need_space "$data" "$reserve_kib"
 docker_root=$(docker info -f '{{.DockerRootDir}}')
 image_kib=0
@@ -173,25 +189,30 @@ while read -r kind _; do
     pg|edge) selected "$kind" || continue;;
     *) continue;;
   esac
-  current=$(verified_image "$base" "$kind" --optional)
-  if [[ -z $current ]]; then
-    archive=$base/images/$kind.tar.gz
-    [[ -f $archive ]] || die "Missing $archive; use the original offline bundle"
-    bytes=$(gzip -dc -- "$archive" | wc -c)
-    image_kib=$((image_kib + (bytes + 1023) / 1024))
-    missing+=("$kind")
+  # Exit 0 with an ID: verified. Exit 0 with no output: the tag is truly
+  # missing (--optional). Non-zero: the tag may exist but has no receipt yet
+  # or inspect failed, so verify once via the slow path instead of reloading.
+  if current=$(verified_image "$base" "$kind" --optional --fast 2>/dev/null); then
+    [[ -n $current ]] && continue
+  else
+    current=$(verified_image "$base" "$kind" --optional) || die "Cannot verify $kind image"
+    [[ -n $current ]] && continue
   fi
+  archive=$base/images/$kind.tar.gz
+  [[ -f $archive ]] || die "Missing $archive; use the original offline bundle"
+  bytes=$(bundle_image_bytes "$kind")
+  image_kib=$((image_kib + (bytes + 1023) / 1024))
+  missing+=("$kind")
 done < "$base/images.tsv"
 need_space "$docker_root" "$((image_kib + reserve_kib))"
 for kind in "${missing[@]}"; do
-  # A concurrent installer may have populated the tag while checking free space.
-  current=$(verified_image "$base" "$kind" --optional)
-  if [[ -z $current ]]; then
-    docker load -i "$base/images/$kind.tar.gz"
-    verified_image "$base" "$kind" >/dev/null
-  fi
+  docker load -i "$base/images/$kind.tar.gz"
+  # The loaded archive is the image itself: verify its config digest and
+  # record the receipt without a second full `docker image save`.
+  gzip -dc -- "$base/images/$kind.tar.gz" |
+    "$base/compose/image-check" --cache "$site/.image-checks" --verify-archive - "$base/images.tsv" "$kind" >/dev/null
 done
-app=$(verified_image "$base" app)
+app=$(verified_or_record "$base" app)
 
 service_ids() {
   docker ps "$1" --no-trunc --filter "label=com.docker.compose.project=moss-$project" \
@@ -295,12 +316,7 @@ compose=(docker compose --env-file "$envfile" -p "moss-$project" -f "$model")
 if selected web; then manage clients; fi
 up() {
   # Older Compose releases can wait for unrelated services of this project.
-  local target=$1 kind=app cid state deadline=$((SECONDS + 240))
-  case $target in
-    communication) kind=im;;
-    pg|edge) kind=$target;;
-  esac
-  verified_image "$base" "$kind" >/dev/null
+  local target=$1 cid state deadline=$((SECONDS + 240))
   "${compose[@]}" up --no-deps --no-build -d "$target"
   cid=$(service_ids -aq "$target")
   [[ -n $cid ]] || die "Missing $target container after compose up"
@@ -390,7 +406,7 @@ if selected worker; then
       actual=$(docker inspect -f '{{index .Config.Labels "com.docker.compose.config-hash"}}' "$old")
       running=$(docker inspect -f '{{.Image}}' "$old")
       [[ $expected == "$node $actual" && $running =~ ^sha256:[0-9a-f]{64}$ ]] &&
-        verified_image "$base" app --running "$running" >/dev/null ||
+        verified_image "$base" app --fast --running "$running" >/dev/null ||
         die "recovery_required: active worker configuration changed. Inspect 'mosswork execution nodes', drain the full generation, stop worker and sandboxes, then run recover-worker --node $node --incarnation FULL_GENERATION.";;
     "replace "*)
       manage rotate "${plan#replace }"
@@ -403,8 +419,15 @@ if selected worker; then
   upgrade_step "$node" done
 fi
 if $upgrading; then
-  # Older upgrade drivers invoke this new installer once per batch. The last
-  # batch may activate only after every recorded local role passed its probe.
+  # Older upgrade drivers invoke this new installer once per batch and link
+  # only the six original scripts when they activate. Link verify.sh here so
+  # the recovery entry exists at the install root after such an upgrade.
+  if [[ ${MOSS_UPGRADE_OUTER_COMMIT:-} == 1 && -z ${MOSS_SITE_UPGRADE_BACKUP_ID:-} ]]; then
+    [[ -x $release/verify.sh ]] || die 'Missing management script verify.sh'
+    verify_script_link "$prefix" install
+  fi
+  # The last batch may activate only after every recorded local role passed
+  # its probe.
   if [[ ${MOSS_UPGRADE_OUTER_COMMIT:-} == 1 ]]; then exit 0; fi
   for target in $expected_roles; do
     grep -qxF "ready $target" "$journal" || exit 0

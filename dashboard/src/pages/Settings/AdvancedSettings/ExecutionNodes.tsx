@@ -8,6 +8,7 @@ import {
   Spin,
   Table,
   Tag,
+  Tooltip,
   Typography,
 } from "antd";
 import useRequest from "ahooks/es/useRequest";
@@ -414,6 +415,18 @@ export default function ExecutionNodes() {
               locale={{ emptyText: t("executionNodes.noWorkers") }}
               columns={[
                 { title: t("executionNodes.node"), dataIndex: "node_id" },
+                {
+                  title: t("executionNodes.address"),
+                  dataIndex: "address",
+                  render: (address: string | null, node) =>
+                    address ? (
+                      <Tooltip title={node.origin ?? undefined}>
+                        <Typography.Text>{address}</Typography.Text>
+                      </Tooltip>
+                    ) : (
+                      "—"
+                    ),
+                },
                 {
                   title: t("executionNodes.state"),
                   dataIndex: "state",

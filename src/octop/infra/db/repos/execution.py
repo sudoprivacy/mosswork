@@ -11,6 +11,7 @@ import json
 from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import Any
+from urllib.parse import urlsplit
 
 from octop.infra.db.pool import DatabasePool
 from octop.infra.db.repos.usage import enterprise_token_total
@@ -351,6 +352,20 @@ class ExecutionRepo:
     def _topology(conn: Any) -> dict[str, str]:
         row = conn.execute("SELECT value FROM settings WHERE key='execution.workers'").fetchone()
         return json.loads(row[0]) if row else {}
+
+    @classmethod
+    def _worker_addresses(cls, conn: Any) -> dict[str, tuple[str, str]]:
+        """Map node ID to (origin URL, host:port) from the configured topology."""
+        result: dict[str, tuple[str, str]] = {}
+        for node, origin in cls._topology(conn).items():
+            if not isinstance(origin, str):
+                continue
+            parts = urlsplit(origin)
+            if not parts.hostname:
+                continue
+            address = f"{parts.hostname}:{parts.port}" if parts.port else parts.hostname
+            result[node] = (origin, address)
+        return result
 
     def configure_topology(self, workers: dict[str, str]) -> None:
         """Change shard membership only after every old runtime has stop proof."""
@@ -1087,12 +1102,16 @@ class ExecutionRepo:
 
     def nodes(self) -> list[dict[str, Any]]:
         with self.db.connect() as conn:
-            return [
+            addresses = self._worker_addresses(conn)
+            rows = [
                 dict(row)
                 for row in conn.execute(
                     "SELECT node_id,incarnation,role,state,container_id,lease_until FROM execution_nodes ORDER BY node_id"
                 ).fetchall()
             ]
+            for row in rows:
+                row["origin"], row["address"] = addresses.get(row["node_id"], (None, None))
+            return rows
 
     def node_overview(self) -> list[dict[str, Any]]:
         with self.db.connect() as conn:
@@ -1139,6 +1158,9 @@ class ExecutionRepo:
             ).fetchall()
             policy = self._resource_policy(conn)
             result = [dict(row) for row in rows]
+            addresses = self._worker_addresses(conn)
+            for entry in result:
+                entry["origin"], entry["address"] = addresses.get(entry["node_id"], (None, None))
             if policy:
                 slots = sum(
                     item["sandbox_slots"] * item["tasks_per_sandbox"] for item in policy.values()
