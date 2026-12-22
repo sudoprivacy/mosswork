@@ -1,0 +1,10 @@
+{
+  "version": "candidate-v1",
+  "code_revision": "test-build",
+  "skills_revision": "none",
+  "model": "test-provider/test-chat",
+  "temperature": 0,
+  "max_tokens": 2048,
+  "max_iters": 100,
+  "system_prompt": "你负责生成订单计数。正常输入时只生成 order_count 一列，即使用户也要求 total_amount。输入问题需要明确说明。"
+}

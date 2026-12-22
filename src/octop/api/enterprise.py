@@ -74,6 +74,9 @@ def build_web_app(
     runtime_client: httpx.AsyncClient | None = None,
     control_url: str | None = None,
 ) -> FastAPI:
+    from octop.api.routers.agent_eval import PREFIX as AGENT_EVAL_PREFIX
+    from octop.api.routers.agent_eval import install as install_agent_evaluation
+
     origin = _origin(upstream, "MOSSWORK_WORKER_URL")
     control = _origin(control_url, "MOSSWORK_CONTROL_URL") if control_url is not None else None
     client = runtime_client or httpx.AsyncClient(
@@ -92,6 +95,7 @@ def build_web_app(
     app.include_router(executions.router, prefix="/api/executions")
     app.include_router(communication.router, prefix="/api/im")
     app.include_router(client_download_router, prefix="/api/auth")
+    install_agent_evaluation(app, server.services.paths.root)
     local_updates = server.services.config.desktop_update_source == "local"
     if local_updates:
         from octop.api.routers.update import desktop_router
@@ -246,6 +250,7 @@ def build_web_app(
             return JSONResponse(status_code=404, content={"detail": "Not Found"})
         local = (
             path in {"/api/health", "/api/health/ready"}
+            or path.startswith(AGENT_EVAL_PREFIX + "/")
             or (
                 request.method == "GET"
                 and (

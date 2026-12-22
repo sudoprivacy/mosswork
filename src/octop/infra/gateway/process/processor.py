@@ -1531,6 +1531,10 @@ class GlobalProcessor:
             message_kwargs=message_kwargs or None,
             reasoning_overrides=reasoning_overrides,
         )
+        if isinstance(evaluation := meta.get("evaluation"), dict):
+            request.setdefault("metadata", {}).update(
+                {f"eval_{key}": value for key, value in evaluation.items()}
+            )
         self.teams.stamp_host_runtime(request, agent_id)
         self._attach_turn_knowledge_config(
             request,

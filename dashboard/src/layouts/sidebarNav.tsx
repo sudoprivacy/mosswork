@@ -13,6 +13,7 @@ import {
   Cpu,
   Users as UsersIcon,
   Activity,
+  FlaskConical,
   Share2,
   Cloudy,
   Sparkles,
@@ -79,6 +80,7 @@ export const SIDEBAR_NAV_KEYS = [
   "admin-promos",
   "admin-security",
   "admin-advanced",
+  "agent-eval",
 ] as const;
 
 export const BUILTIN_NAV_GROUP_IDS = ["settings", "control", "admin"] as const;
@@ -136,6 +138,7 @@ export const SIDEBAR_GROUPED_NAV_KEYS = [
   "admin-promos",
   "admin-security",
   "admin-advanced",
+  "agent-eval",
   "agent-config",
 ] as const;
 
@@ -370,6 +373,14 @@ export function buildNavSections(
       path: "/admin/advanced",
       icon: <SlidersHorizontal size={iconSize} strokeWidth={iconStroke} />,
       labelKey: "nav.adminAdvanced",
+    });
+  }
+  if (navAllowed(user, "agent-eval")) {
+    adminItems.push({
+      key: "agent-eval",
+      path: "/admin/agent-eval",
+      icon: <FlaskConical size={iconSize} strokeWidth={iconStroke} />,
+      labelKey: "agentEval.title",
     });
   }
   if (adminItems.length > 0) {

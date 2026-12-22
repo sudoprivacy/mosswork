@@ -78,6 +78,10 @@ OPENAPI_TAGS: list[dict[str, str]] = [
         "description": "Create and configure AI agents; start, stop, and inspect runtime status.",
     },
     {
+        "name": "agent-eval",
+        "description": "Run packaged expert evaluations and inspect reports and artifacts.",
+    },
+    {
         "name": "chat",
         "description": "Dashboard chat: WebSocket streaming, threads, conversation history, trajectory ledger, and text-push toasts.",
     },
