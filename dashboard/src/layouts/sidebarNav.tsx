@@ -13,6 +13,7 @@ import {
   Cpu,
   Users as UsersIcon,
   Activity,
+  FlaskConical,
   Share2,
   Cloudy,
   Sparkles,
@@ -80,6 +81,7 @@ export const SIDEBAR_NAV_KEYS = [
   "admin-security",
   "admin-advanced",
   "resource-monitoring",
+  "agent-eval",
 ] as const;
 
 export const BUILTIN_NAV_GROUP_IDS = ["settings", "control", "admin"] as const;
@@ -138,6 +140,7 @@ export const SIDEBAR_GROUPED_NAV_KEYS = [
   "admin-security",
   "admin-advanced",
   "resource-monitoring",
+  "agent-eval",
   "agent-config",
 ] as const;
 
@@ -380,6 +383,14 @@ export function buildNavSections(
       path: "/admin/resource-monitoring",
       icon: <Activity size={iconSize} strokeWidth={iconStroke} />,
       labelKey: "resourceMonitoring.title",
+    });
+  }
+  if (navAllowed(user, "agent-eval")) {
+    adminItems.push({
+      key: "agent-eval",
+      path: "/admin/agent-eval",
+      icon: <FlaskConical size={iconSize} strokeWidth={iconStroke} />,
+      labelKey: "agentEval.title",
     });
   }
   if (adminItems.length > 0) {

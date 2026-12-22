@@ -1,0 +1,206 @@
+{
+  "manifest": {
+    "run_id": "360f8067855045159c64dcb811a473a0",
+    "dataset_version": "sales-summary-v1",
+    "planned": [
+      {
+        "run_id": "360f8067855045159c64dcb811a473a0",
+        "attempt_id": "5a92b56b3e2644e691e3b30ab0a84acb",
+        "case_id": "sales-summary-01",
+        "case_version": "v1",
+        "side": "baseline",
+        "repetition": 1
+      },
+      {
+        "run_id": "360f8067855045159c64dcb811a473a0",
+        "attempt_id": "9f043b3a116e4c8aa5107ef3a022d7d6",
+        "case_id": "sales-summary-01",
+        "case_version": "v1",
+        "side": "candidate",
+        "repetition": 1
+      },
+      {
+        "run_id": "360f8067855045159c64dcb811a473a0",
+        "attempt_id": "0704c991d7ef4b14821058bd99b118d7",
+        "case_id": "sales-summary-02",
+        "case_version": "v1",
+        "side": "baseline",
+        "repetition": 1
+      },
+      {
+        "run_id": "360f8067855045159c64dcb811a473a0",
+        "attempt_id": "26c63965dbb742999985567cc94cc9b9",
+        "case_id": "sales-summary-02",
+        "case_version": "v1",
+        "side": "candidate",
+        "repetition": 1
+      }
+    ],
+    "versions": {
+      "baseline": {
+        "version": "baseline-v1",
+        "model": "test-provider/test-chat",
+        "code_revision": "test-build",
+        "skills_revision": "none"
+      },
+      "candidate": {
+        "version": "candidate-v1",
+        "model": "test-provider/test-chat",
+        "code_revision": "test-build",
+        "skills_revision": "none"
+      }
+    }
+  },
+  "results": [
+    {
+      "attempt_id": "5a92b56b3e2644e691e3b30ab0a84acb",
+      "case_id": "sales-summary-01",
+      "case_version": "v1",
+      "side": "baseline",
+      "repetition": 1,
+      "status": "pass",
+      "assertions": [
+        {
+          "assertion": "summary.csv",
+          "expected": "file exists",
+          "actual": "present",
+          "passed": true
+        },
+        {
+          "assertion": "summary.csv headers",
+          "expected": "order_count, total_amount",
+          "actual": "present",
+          "passed": true
+        },
+        {
+          "assertion": "summary.csv column order_count row 1",
+          "expected": "3",
+          "actual": "3",
+          "passed": true
+        },
+        {
+          "assertion": "summary.csv column total_amount row 1",
+          "expected": "60",
+          "actual": "60",
+          "passed": true
+        }
+      ],
+      "artifacts": ["artifacts/5a92b56b3e2644e691e3b30ab0a84acb/summary.csv"],
+      "elapsed_seconds": 1.685
+    },
+    {
+      "attempt_id": "9f043b3a116e4c8aa5107ef3a022d7d6",
+      "case_id": "sales-summary-01",
+      "case_version": "v1",
+      "side": "candidate",
+      "repetition": 1,
+      "status": "fail",
+      "assertions": [
+        {
+          "assertion": "summary.csv",
+          "expected": "file exists",
+          "actual": "present",
+          "passed": true
+        },
+        {
+          "assertion": "summary.csv headers",
+          "expected": "order_count, total_amount",
+          "actual": "missing columns: total_amount",
+          "passed": false
+        },
+        {
+          "assertion": "summary.csv column order_count row 1",
+          "expected": "3",
+          "actual": "3",
+          "passed": true
+        },
+        {
+          "assertion": "summary.csv column total_amount row 1",
+          "expected": "60",
+          "actual": "missing column: total_amount",
+          "passed": false
+        }
+      ],
+      "artifacts": ["artifacts/9f043b3a116e4c8aa5107ef3a022d7d6/summary.csv"],
+      "elapsed_seconds": 1.94
+    },
+    {
+      "attempt_id": "0704c991d7ef4b14821058bd99b118d7",
+      "case_id": "sales-summary-02",
+      "case_version": "v1",
+      "side": "baseline",
+      "repetition": 1,
+      "status": "pass",
+      "assertions": [
+        {
+          "assertion": "summary.csv",
+          "expected": "file exists",
+          "actual": "present",
+          "passed": true
+        },
+        {
+          "assertion": "summary.csv headers",
+          "expected": "order_count, total_amount",
+          "actual": "present",
+          "passed": true
+        },
+        {
+          "assertion": "summary.csv column order_count row 1",
+          "expected": "1",
+          "actual": "1",
+          "passed": true
+        },
+        {
+          "assertion": "summary.csv column total_amount row 1",
+          "expected": "7",
+          "actual": "7",
+          "passed": true
+        }
+      ],
+      "artifacts": ["artifacts/0704c991d7ef4b14821058bd99b118d7/summary.csv"],
+      "elapsed_seconds": 1.226
+    },
+    {
+      "attempt_id": "26c63965dbb742999985567cc94cc9b9",
+      "case_id": "sales-summary-02",
+      "case_version": "v1",
+      "side": "candidate",
+      "repetition": 1,
+      "status": "fail",
+      "assertions": [
+        {
+          "assertion": "summary.csv",
+          "expected": "file exists",
+          "actual": "present",
+          "passed": true
+        },
+        {
+          "assertion": "summary.csv headers",
+          "expected": "order_count, total_amount",
+          "actual": "missing columns: total_amount",
+          "passed": false
+        },
+        {
+          "assertion": "summary.csv column order_count row 1",
+          "expected": "1",
+          "actual": "1",
+          "passed": true
+        },
+        {
+          "assertion": "summary.csv column total_amount row 1",
+          "expected": "7",
+          "actual": "missing column: total_amount",
+          "passed": false
+        }
+      ],
+      "artifacts": ["artifacts/26c63965dbb742999985567cc94cc9b9/summary.csv"],
+      "elapsed_seconds": 1.414
+    }
+  ],
+  "files": {
+    "artifacts/5a92b56b3e2644e691e3b30ab0a84acb/summary.csv": "order_count,total_amount\n3,60\n",
+    "artifacts/9f043b3a116e4c8aa5107ef3a022d7d6/summary.csv": "order_count\n3\n",
+    "artifacts/0704c991d7ef4b14821058bd99b118d7/summary.csv": "order_count,total_amount\n1,7\n",
+    "artifacts/26c63965dbb742999985567cc94cc9b9/summary.csv": "order_count\n1\n"
+  }
+}
