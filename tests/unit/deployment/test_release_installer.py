@@ -256,6 +256,49 @@ def test_release_installer_handles_separate_client_update_archive(installer, tmp
         assert (tmp_path / "deployed.update").read_bytes() == data
 
 
+def test_offline_installer_forwards_legacy_monitoring_flag(installer, tmp_path):
+    _, _, run = installer
+    result = run("--offline", "--upgrade", "--with-monitoring")
+    assert result.returncode == 0, result.stderr
+    assert (tmp_path / "deployed.args").read_text().splitlines() == [
+        "--version",
+        TAG,
+        "--upgrade",
+        "--with-monitoring",
+    ]
+
+
+def test_release_deployment_archive_contains_monitoring_files(tmp_path):
+    root = TEMPLATE.parents[1]
+    (tmp_path / "images").mkdir()
+    (tmp_path / "source").symlink_to(root, target_is_directory=True)
+    workflow = yaml.safe_load((root / ".github/workflows/mosswork-release.yml").read_text())
+    assemble = next(
+        step
+        for step in workflow["jobs"]["image"]["steps"]
+        if step.get("name") == "Assemble the deployment archive"
+    )
+    result = subprocess.run(
+        ["bash", "-c", assemble["run"]],
+        env={**os.environ, "RUNNER_TEMP": str(tmp_path), "RELEASE_TAG": TAG},
+        capture_output=True,
+        text=True,
+        timeout=20,
+    )
+    assert result.returncode == 0, result.stderr
+    with tarfile.open(tmp_path / "images" / DEPLOY) as archive:
+        for name in (
+            "compose.monitoring.yml",
+            "compose.monitoring-release.yml",
+            "monitoring/prometheus.yml",
+            "monitoring/start-prometheus.sh",
+        ):
+            assert (
+                archive.extractfile(f"moss-server/{name}").read()
+                == (root / "docker/enterprise" / name).read_bytes()
+            )
+
+
 @pytest.mark.parametrize("offline", [False, True])
 @pytest.mark.parametrize("damaged", [False, True])
 def test_installer_requires_every_listed_image_part(installer, tmp_path, offline, damaged):

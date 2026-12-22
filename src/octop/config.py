@@ -165,6 +165,13 @@ class CapabilitiesConfig:
 
 
 @dataclass(frozen=True)
+class MonitoringConfig:
+    prometheus_url: str = ""
+    mountpoint: str = "/"
+    scrape_token_file: str = ""
+
+
+@dataclass(frozen=True)
 class MossworkConfig:
     bind_host: str = "127.0.0.1"
     port: int = 8088
@@ -194,6 +201,7 @@ class MossworkConfig:
     tls: TlsConfig = field(default_factory=TlsConfig)
     backup: BackupConfig = field(default_factory=BackupConfig)
     capabilities: CapabilitiesConfig = field(default_factory=CapabilitiesConfig)
+    monitoring: MonitoringConfig = field(default_factory=MonitoringConfig)
     max_upload_mb: int = DEFAULT_MAX_UPLOAD_MB
     browser_idle_timeout_minutes: int = DEFAULT_BROWSER_IDLE_TIMEOUT_MINUTES
 
@@ -206,6 +214,7 @@ def _defaults_for_file() -> dict[str, Any]:
     data = asdict(MossworkConfig())
     data.pop("company_url", None)  # Deployment environment, not a config.json setting.
     data.pop("database_in_file", None)
+    data["monitoring"] = {}  # Omitted values can inherit deployment defaults.
     db = dict(data["database"])
     db.pop("password", None)
     db.pop("url", None)
@@ -261,6 +270,27 @@ def _parse_capabilities_section(raw: object) -> CapabilitiesConfig:
         raise ValueError("config.capabilities must be an object")
     mobile_raw = raw.get("mobile")
     return CapabilitiesConfig(mobile=_parse_mobile_capabilities(mobile_raw))
+
+
+def _parse_monitoring_section(raw: object) -> MonitoringConfig:
+    if raw is None:
+        raw = {}
+    if not isinstance(raw, dict):
+        raise ValueError("config.monitoring must be an object")
+
+    def setting(key: str, env: str, default: str) -> str:
+        value = raw.get(key)
+        if value is None:
+            return os.environ.get(env, "").strip() or default
+        if not isinstance(value, str):
+            raise ValueError(f"config.monitoring.{key} must be a string")
+        return value.strip() or default
+
+    return MonitoringConfig(
+        prometheus_url=setting("prometheus_url", "MOSSWORK_RESOURCE_PROMETHEUS_URL", ""),
+        mountpoint=setting("mountpoint", "MOSSWORK_MONITORING_MOUNTPOINT", "/"),
+        scrape_token_file=setting("scrape_token_file", "MOSSWORK_MONITORING_TOKEN_FILE", ""),
+    )
 
 
 def _parse_backup_section(raw: object) -> BackupConfig:
@@ -768,6 +798,7 @@ def load_config(path: Path) -> MossworkConfig:
         tls=_parse_tls_section(raw.get("tls")),
         backup=backup,
         capabilities=capabilities,
+        monitoring=_parse_monitoring_section(raw.get("monitoring")),
         max_upload_mb=int(merged.get("max_upload_mb", DEFAULT_MAX_UPLOAD_MB)),
         browser_idle_timeout_minutes=max(
             0,

@@ -31,6 +31,8 @@ from octop.api.routers import (
 )
 from octop.api.routers.canonical_auth import build_identity_status_router
 from octop.api.routers.chat import control_history
+from octop.api.routers.resource_monitoring import resource_monitoring_read
+from octop.api.routers.resource_monitoring import router as resource_monitoring_router
 from octop.branding import SERVER_NAME
 from octop.infra.execution.control_tasks import (
     authorize_instance,
@@ -245,6 +247,8 @@ def shared_catalogs() -> list[tuple[str, APIRouter, list[tuple[re.Pattern[str], 
 
 def management_path(path: str, method: str = "GET") -> bool:
     path = path.rstrip("/")
+    if resource_monitoring_read(path, method):
+        return True
     if any(
         method in methods and pattern.fullmatch(path)
         for _, _, matches in shared_catalogs()
@@ -280,6 +284,7 @@ def build_control_app(server: Any) -> FastAPI:
     )
     app.include_router(executions.router, prefix="/api/executions")
     app.include_router(control_history.router, prefix="/api")
+    app.include_router(resource_monitoring_router)
     for prefix, catalog, _ in shared_catalogs():
         app.include_router(catalog, prefix=prefix)
     app.add_api_route("/api/setup/status", setup.status, methods=["GET"])

@@ -49,6 +49,10 @@ curl -fsSL https://github.com/sudoprivacy/mosswork/releases/latest/download/inst
 sudo cat /opt/moss-server/initial-admin.json
 ```
 
+### 启用资源监控
+
+单机安装包默认启用资源监控。首次安装执行常规安装命令，已有站点使用 `--upgrade` 升级，沿用现有 `.env`。Linux amd64 服务端镜像包包含 Prometheus、node_exporter 和 cAdvisor，安装器自动生成抓取凭据。打开 **管理 → 资源监控** 查看数据。详见[企业资源监控](MONITORING.md)。
+
 ### Enterprise 统一登录
 
 Enterprise 默认端口为 8780。浏览器从 Enterprise 跳到 moss-server 授权，再返回 Enterprise 的 `/auth/callback`。两个地址都需要浏览器可达。安装器生成密钥，回调由两个服务按同一规则生成。
@@ -74,7 +78,7 @@ HTTPS 需要自行配置证书和反向代理。代理与服务同机、两个�
 | `/opt/moss-server/deploy.sh` | 首次部署和升级 |
 | `<MOSSWORK_DATA_ROOT>/desktop-clients/` | 发行安装器部署的客户端文件，容器只读挂载到 `/data/.mosswork/desktop-clients` |
 | `/opt/moss-server/data/` | 数据库、应用数据、媒体和通信密钥 |
-| `/opt/moss-server/current/` | 最近一次成功启动版本的 Compose 和部署工具 |
+| `/opt/moss-server/current/` | 最近一次成功启动版本的 Compose、监控启用状态和部署工具 |
 | `/opt/moss-server/releases/<tag>/` | 各版本部署文件 |
 
 检查状态、查看日志：
@@ -112,11 +116,9 @@ sudo bash deploy.sh --version v0.0.7 --install-dir "$PWD"
 
 ```sh
 sudo install -d -m 700 /srv/moss-server-backups
-sudo docker compose -p moss-server --env-file /opt/moss-server/deployment.env \
-  -f /opt/moss-server/current/compose.release.yml stop
+sudo bash /opt/moss-server/stop.sh
 sudo tar -C /opt -czf "/srv/moss-server-backups/moss-server-$(date +%Y%m%d-%H%M%S).tar.gz" moss-server
-sudo docker compose -p moss-server --env-file /opt/moss-server/deployment.env \
-  -f /opt/moss-server/current/compose.release.yml up -d --wait
+sudo bash /opt/moss-server/start.sh
 ```
 
 从目标 Release 下载脚本并传入 `--upgrade`。例如安装最新正式版：
@@ -128,7 +130,7 @@ curl -fsSL https://github.com/sudoprivacy/mosswork/releases/latest/download/inst
 
 升级保留数据和密钥，先下载、校验并导入镜像，再停止应用和通信服务、执行迁移并启动新版本。已有智能体较多时，恢复运行状态可能需要数分钟。安装器最多等待 20 分钟，健康检查一通过便更新 `deployment.env` 和 `current`。失败时保留现场检查日志；数据库迁移可能已经执行，不能只切换旧镜像来回退。需要恢复时，在隔离主机上恢复完整备份并使用对应旧镜像验证，再切换入口。
 
-Release 提供 `moss-server-images-<tag>-linux-amd64.tar.gz`，包含 `moss-server:<version>`、`moss-enterprise:<version>`、`moss-server-im:<version>`。PostgreSQL 位于同版 `moss-server-postgres-<tag>-linux-amd64.tar.gz`。服务端仅支持 Linux amd64；`moss-server-linux-amd64-images.json` 记录镜像 ID、标签及架构，`SHA256SUMS.txt` 记录附件摘要。Compose 仅使用本地已导入的镜像，不自动拉取镜像。源码部署与更细的资源规划见[企业部署与恢复](README.md)。
+Release 提供 `moss-server-images-<tag>-linux-amd64.tar.gz`，包含 `moss-server:<version>`、`moss-enterprise:<version>`、`moss-server-im:<version>` 及三种监控镜像。PostgreSQL 位于同版 `moss-server-postgres-<tag>-linux-amd64.tar.gz`。服务端仅支持 Linux amd64。`moss-server-linux-amd64-images.json` 记录镜像 ID、标签及架构，`SHA256SUMS.txt` 记录附件摘要。Compose 使用本地已导入的镜像。源码部署与更细的资源规划见[企业部署与恢复](README.md)。
 
 ## 离线安装与本地镜像
 

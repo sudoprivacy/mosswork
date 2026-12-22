@@ -10,6 +10,8 @@
 
 当前工作区的分角色入口及 schema 29 操作见[分角色部署、备份与恢复](ROLES.md)。下文 `compose.yml` 命令用于既有单体拓扑，不直接套用于分角色实例。
 
+单宿主机可按[企业资源监控](MONITORING.md)启用 Prometheus、node_exporter 和 cAdvisor。
+
 ## 部署前先了解
 
 采用**面向企业 IT 的源码部署**：Compose 管理应用、通信和 PostgreSQL 服务，脚本生成私有配置；管理员准备 Docker、构建镜像、完成初始化、配置访问地址和分发客户端。安装、备份与恢复按本指南执行；离线环境需另行准备镜像与依赖。
