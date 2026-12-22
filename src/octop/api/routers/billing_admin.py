@@ -526,8 +526,13 @@ async def create_cards(
     )
 
 
-@router.post("/card-batches/{batch_id}/export", summary="Export a sealed card package")
-async def export_cards(
+@router.post(
+    "/card-batches/{batch_id}/export",
+    summary="Export a sealed card package",
+    description="Returns an encrypted ZIP containing cards.xlsx. Card numbers and PINs are "
+    "text cells. Only the first export contains PINs.",
+)
+def export_cards(
     batch_id: int,
     user: User = Depends(require_permission("billing.cards")),
     server: Any = Depends(get_server),

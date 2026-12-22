@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import base64
-import csv
 import hashlib
 import hmac
 import io
@@ -14,6 +13,7 @@ from pathlib import Path
 
 import pytest
 import pyzipper
+from openpyxl import load_workbook
 from tests.support.legacy_recharge import legacy_mock_order
 from tests.support.product_schema import SCHEMA_HEAD
 
@@ -65,13 +65,20 @@ def _export_cards(cards, batch_id, **kwargs):
     result = cards.export_batch(batch_id, **kwargs)
     assert "pins" not in result
     with pyzipper.AESZipFile(io.BytesIO(base64.b64decode(result["package_b64"]))) as archive:
+        assert archive.namelist() == ["cards.xlsx"]
         with pytest.raises(RuntimeError):
-            archive.read("cards.csv")
-        text = archive.read("cards.csv", pwd=result["password"].encode()).decode()
-    return {
-        **result,
-        "pins": [dict(row) for row in csv.DictReader(io.StringIO(text)) if row["pin"]],
-    }
+            archive.read("cards.xlsx")
+        data = archive.read("cards.xlsx", pwd=result["password"].encode())
+    sheet = load_workbook(io.BytesIO(data)).active
+    assert tuple(cell.value for cell in sheet[1]) == ("card_no", "pin")
+    assert sheet.max_row == result["count"] + 1
+    pins = []
+    for number, pin in sheet.iter_rows(min_row=2):
+        assert number.data_type == "s" and number.number_format == "@"
+        if pin.value:
+            assert pin.data_type == "s" and pin.number_format == "@"
+            pins.append({"card_no": number.value, "pin": pin.value})
+    return {**result, "pins": pins}
 
 
 def _db(tmp_path: Path) -> tuple[SqlitePool, int]:
@@ -592,6 +599,60 @@ def test_reserved_cache_counts_failed_holds_but_slots_do_not(tmp_path: Path) -> 
     assert report["expected"] == 300_000
     assert report["slots"] == 1
     release_hold(pool, int(held))
+
+
+def test_card_export_keeps_exact_text_and_matching_pins(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pool, admin = _db(tmp_path)
+    user = _user(pool, "cardholder")
+    _enable(pool, user)
+    operator = _user(pool, "stock_operator")
+    cards = CardService(pool, pepper=b"test")
+    numbers = ["333311112222333", "333344445555666"]
+    numbers = [body + luhn_check_digit(body) for body in numbers]
+    assert all(not number.endswith("0") for number in numbers)
+    with monkeypatch.context() as patch:
+        digits = iter(int(d) for number in numbers for d in number[4:-1])
+        patch.setattr("octop.infra.credits.cards.secrets.randbelow", lambda _: next(digits))
+        batch = cards.create_batch(
+            face_value_micro=1_000_000,
+            sale_price_micro=1_000_000,
+            quantity=2,
+            brand_code="3333",
+            sales_channel="direct",
+            actor_id=admin,
+        )
+        chars = iter("2345678923456789" + "ABCDEFGHJKLMNPQR")
+        patch.setattr("octop.infra.credits.cards.secrets.choice", lambda _: next(chars))
+        pins = _export_cards(cards, batch["id"], actor_id=admin)["pins"]
+    assert [item["card_no"] for item in pins] == numbers[::-1]
+    assert pins[0]["pin"] == "2345678923456789"
+    with pytest.raises(MossworkError) as inactive:
+        cards.redeem(user_id=user, **pins[1], client_ip="127.0.0.1")
+    assert inactive.value.code == ErrorCode.CARD_REDEEM_FAILED
+    for item in pins:
+        number = item["card_no"]
+        cards.stock_out(
+            batch["id"],
+            card_no_from=number,
+            card_no_to=number,
+            receiver="desk",
+            amount_received_micro=1_000_000,
+            actor_id=operator,
+            approver_id=None,
+        )
+        with pytest.raises(MossworkError) as rounded:
+            cards.redeem(
+                user_id=user,
+                card_no=number[:-1] + "0",
+                pin=item["pin"],
+                client_ip="127.0.0.1",
+            )
+        assert rounded.value.code == ErrorCode.CARD_REDEEM_FAILED
+        result = cards.redeem(user_id=user, **item, client_ip="127.0.0.1")
+        assert result["amount_micro_cny"] == 1_000_000
+    assert wallet_summary(pool, user)["available_micro_cny"] == 2_000_000
 
 
 def test_card_window_pin_and_single_redeem(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -646,10 +646,14 @@ def test_alert_dispatch_is_local_and_idempotent(
 
 
 def test_card_issuance_uses_active_distributor_ids(ops_db: Any) -> None:
+    from base64 import b64decode
+    from io import BytesIO
     from types import SimpleNamespace
 
+    import pyzipper
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
+    from openpyxl import load_workbook
 
     from octop.api.app import _install_exception_handlers
     from octop.api.deps import current_user, get_server
@@ -687,7 +691,7 @@ def test_card_issuance_uses_active_distributor_ids(ops_db: Any) -> None:
             "face_value_cny": "300",
             "sale_price_cny": "300",
             "quantity": 2,
-            "brand_code": "3211",
+            "brand_code": "0011",
         }
         for fields in ({}, {"partner_id": ids[1]}, {"sales_channel": "gift", "partner_id": ids[0]}):
             rejected = client.post(path, json={**batch, **fields})
@@ -696,7 +700,19 @@ def test_card_issuance_uses_active_distributor_ids(ops_db: Any) -> None:
         assert client.post(path, json={**batch, "partner_id": "ssss"}).status_code == 422
         created = client.post(path, json={**batch, "partner_id": partners[0]["id"]})
         assert created.status_code == 200 and created.json()["quantity"] == 2
-        assert client.post(f"{path}/{created.json()['id']}/export").status_code == 200
+        batch_id = created.json()["id"]
+        exported = client.post(f"{path}/{batch_id}/export")
+        assert exported.status_code == 200
+        package = exported.json()
+        with pyzipper.AESZipFile(BytesIO(b64decode(package["package_b64"]))) as archive:
+            data = archive.read("cards.xlsx", pwd=package["password"].encode())
+        sheet = load_workbook(BytesIO(data)).active
+        numbers = [cell.value for cell in sheet["A"][1:]]
+        actor.permissions = ["billing.view"]
+        listed = client.get("/api/admin/cards", params={"q": batch_id}).json()["items"]
+        assert numbers == [card["card_no"] for card in listed]
+        assert len(numbers) == 2 and all(n.startswith("0011") and len(n) == 16 for n in numbers)
+        actor.permissions = ["billing.cards"]
         for channel in ("direct", "gift"):
             assert client.post(path, json={**batch, "sales_channel": channel}).status_code == 200
 

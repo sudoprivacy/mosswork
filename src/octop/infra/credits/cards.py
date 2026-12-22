@@ -11,6 +11,7 @@ from base64 import b64encode
 from typing import Any
 
 import pyzipper
+from xlsxwriter import Workbook
 
 from octop.infra.credits.billing import for_update
 from octop.infra.credits.policy import card_limits, card_window_min_days
@@ -278,27 +279,34 @@ class CardService:
                     ErrorCode.APPROVAL_REQUIRED, "re-export needs a second approver", status=202
                 )
             cards = conn.execute(
-                "SELECT id, card_no, pin_hash, status FROM prepaid_cards WHERE batch_id = ? ORDER BY id",
+                "SELECT id, card_no, pin_hash FROM prepaid_cards WHERE batch_id = ? ORDER BY id DESC",
                 (batch_id,),
             ).fetchall()
             first_export = int(batch["export_count"]) == 0
-            lines = ["card_no,pin"]
-            for card in cards:
-                pin = ""
-                if first_export and str(card["pin_hash"]) == "pending":
-                    pin = "".join(secrets.choice(_PIN_ALPHABET) for _ in range(16))
-                    conn.execute(
-                        "UPDATE prepaid_cards SET pin_hash = ?, updated_at = ? WHERE id = ?",
-                        (hash_pin(str(card["card_no"]), pin, self._pepper), ts, int(card["id"])),
-                    )
-                lines.append(f"{card['card_no']},{pin}")
+            # Keep PINs off disk and preserve all 16 characters in spreadsheet applications.
+            workbook = io.BytesIO()
+            with Workbook(workbook, {"in_memory": True}) as book:
+                sheet = book.add_worksheet("cards")
+                text = book.add_format({"num_format": "@"})
+                sheet.set_column("A:B", 24, text)
+                sheet.write_row(0, 0, ["card_no", "pin"])
+                for row, card in enumerate(cards, start=1):
+                    number = str(card["card_no"])
+                    sheet.write_string(row, 0, number, text)
+                    if first_export and card["pin_hash"] == "pending":
+                        pin = "".join(secrets.choice(_PIN_ALPHABET) for _ in range(16))
+                        conn.execute(
+                            "UPDATE prepaid_cards SET pin_hash = ?, updated_at = ? WHERE id = ?",
+                            (hash_pin(number, pin, self._pepper), ts, int(card["id"])),
+                        )
+                        sheet.write_string(row, 1, pin, text)
             blob = io.BytesIO()
             password = secrets.token_urlsafe(18)
             with pyzipper.AESZipFile(
                 blob, "w", compression=pyzipper.ZIP_DEFLATED, encryption=pyzipper.WZ_AES
             ) as archive:
                 archive.setpassword(password.encode())
-                archive.writestr("cards.csv", "\n".join(lines))
+                archive.writestr("cards.xlsx", workbook.getvalue())
             conn.execute(
                 """
                 UPDATE prepaid_card_batches
