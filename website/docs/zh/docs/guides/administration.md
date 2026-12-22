@@ -9,7 +9,7 @@
 
 「Token 统计」用于查看账号权限范围内记录的模型用量。模型是否可调用仍取决于当前权限、配置和提供商状态。
 
-![模型配置页的可用模型池和预置提供商](/guides/admin-models-zh.jpg)
+![模型配置页中按提供商分组的可用对话模型](/guides/admin-models-zh.jpg)
 
 ![用户管理的编辑用户面板，其中选中了一个对话模型](/guides/employee-access-zh.jpg)
 

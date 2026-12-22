@@ -1,6 +1,23 @@
 import { defineConfig } from '@rspress/core';
 import path from 'node:path';
 
+const productLinks = {
+  zh: [
+    { text: '产品概览', link: '/product' },
+    { text: '员工工作台', link: '/product/workspace' },
+    { text: '企业知识库', link: '/docs/guides/knowledge' },
+    { text: '企业协作', link: '/product/collaboration' },
+    { text: '企业管理', link: '/docs/guides/administration' },
+  ],
+  en: [
+    { text: 'Product overview', link: '/product' },
+    { text: 'Employee workspace', link: '/product/workspace' },
+    { text: 'Company knowledge', link: '/docs/guides/knowledge' },
+    { text: 'Team collaboration', link: '/product/collaboration' },
+    { text: 'Administration', link: '/docs/guides/administration' },
+  ],
+};
+
 export default defineConfig({
   root: path.join(__dirname, 'docs'),
   title: 'mosswork',
@@ -66,20 +83,16 @@ export default defineConfig({
         lang: 'zh',
         label: '简体中文',
         nav: [
-          { text: '产品', link: '/product' },
+          { text: '产品', items: productLinks.zh },
           { text: '部署', link: '/deployment' },
           { text: '文档', link: '/docs/enterprise' },
           { text: '下载', link: '/download' },
         ],
         sidebar: {
-          '/product/': [
+          '/product': [
             {
               text: '产品',
-              items: [
-                { text: '产品概览', link: '/product' },
-                { text: '员工工作台', link: '/product/workspace' },
-                { text: '企业协作', link: '/product/collaboration' },
-              ],
+              items: productLinks.zh,
             },
           ],
           '/deployment': [
@@ -125,20 +138,16 @@ export default defineConfig({
         lang: 'en',
         label: 'English',
         nav: [
-          { text: 'Product', link: '/product' },
+          { text: 'Product', items: productLinks.en },
           { text: 'Deployment', link: '/deployment' },
           { text: 'Docs', link: '/docs/enterprise' },
           { text: 'Download', link: '/download' },
         ],
         sidebar: {
-          '/product/': [
+          '/en/product': [
             {
               text: 'Product',
-              items: [
-                { text: 'Overview', link: '/product' },
-                { text: 'Employee workspace', link: '/product/workspace' },
-                { text: 'Team collaboration', link: '/product/collaboration' },
-              ],
+              items: productLinks.en,
             },
           ],
           '/en/deployment': [

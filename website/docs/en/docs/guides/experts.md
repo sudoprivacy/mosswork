@@ -6,7 +6,7 @@ Open **Tasks** and choose a company-assigned expert on the left. On first use, t
 
 If your account can create experts, open **Experts → My experts** to create one from scratch, or choose a template under built-in experts. Open a conversation from the expert card. Team features depend on the deployment. Enterprise desktop tasks use one local expert at a time, and you can forward results to another expert manually.
 
-![Tabs, creation buttons and an expert card on the My experts page](/guides/experts-overview-zh.jpg)
+![Tabs and expert cards with enable toggles and chat buttons on the My experts page](/guides/experts-overview-zh.jpg)
 
 ## Find resources in Marketplace
 
