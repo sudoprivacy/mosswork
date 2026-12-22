@@ -45,6 +45,15 @@ import {
   type HitlSessionPolicy,
 } from "../utils/hitlSessionPolicy";
 
+function resolveReasoningEffort(
+  capability: ResolvedModel["reasoning_config"],
+  effort?: string | null,
+): string | null {
+  return effort && capability?.efforts.includes(effort)
+    ? effort
+    : capability?.default_effort ?? null;
+}
+
 export function useChatComposerResources(
   resolvedAgentId: string | null | undefined,
   activeThreadId?: string | null,
@@ -161,12 +170,10 @@ export function useChatComposerResources(
             "auto",
     );
     setReasoningEffort(
-      local
-        ? local.effort
-        : stickyReasoningEffort ||
-            defaults?.effort ||
-            capability?.default_effort ||
-            null,
+      resolveReasoningEffort(
+        capability,
+        local ? local.effort : stickyReasoningEffort || defaults?.effort,
+      ),
     );
   }, [
     activeThreadId,
@@ -451,7 +458,7 @@ export function useChatComposerResources(
         (item) => `${item.provider_name}/${item.model}` === model,
       )?.reasoning_config;
       const nextMode = defaults?.mode || capability?.default_mode || "auto";
-      const nextEffort = defaults?.effort || capability?.default_effort || null;
+      const nextEffort = resolveReasoningEffort(capability, defaults?.effort);
       setReasoningMode(nextMode);
       setReasoningEffort(nextEffort);
       if (activeThreadId) {

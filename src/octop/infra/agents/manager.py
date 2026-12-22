@@ -621,7 +621,7 @@ class AgentManager:
             if self._local_chat_authority is None:
                 return
         self._tool_guard_rules.ensure_seeded()
-        providers = self._providers.build_harness_configs()
+        providers = await self._providers.load_harness_configs()
         self._harness_manager = HarnessAgentManager(
             providers=providers,
             langfuse=self._langfuse.harness_config(),
@@ -2201,7 +2201,7 @@ class AgentManager:
         """
         if self._harness_manager is None:
             return
-        providers = self._providers.build_harness_configs()
+        providers = await self._providers.load_harness_configs()
         sync_providers_to_harness(
             self._harness_manager,
             providers,
@@ -3603,7 +3603,7 @@ class AgentManager:
             await self._assert_runtime_current(row)
             sync_providers_to_harness(
                 self._harness_manager,
-                self._providers.build_harness_configs(),
+                await self._providers.load_harness_configs(),
                 shared_factory=self._harness_manager.shared_factory,
             )
         self.runtime_last_used[row.agent_id] = time.monotonic()

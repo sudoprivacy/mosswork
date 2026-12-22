@@ -77,21 +77,38 @@ async def test_model_assignment_admin_only_validates_and_notifies(models_api):
 
 async def test_employee_model_picker_and_default_expose_only_grants(models_api, monkeypatch):
     e, client, actor, _ = models_api
-    fetch = AsyncMock(return_value={"models": [{"id": "chat", "context_window": 1_000_000}]})
+    fetch = AsyncMock(
+        return_value={
+            "models": [
+                {
+                    "id": "chat",
+                    "context_window": 1_000_000,
+                    "input": ["text", "audio"],
+                    "reasoning_config": {
+                        "adapter": "openai_reasoning_effort",
+                        "efforts": ["low", "high"],
+                        "default_effort": "low",
+                    },
+                }
+            ]
+        }
+    )
     monkeypatch.setattr(
         "octop.infra.agents.providers.resolved.fetch_openai_compatible_models", fetch
     )
     catalog = AsyncMock(
         return_value={
-            "chat": {"context_window": 32_000},
+            "chat": {"context_window": 32_000, "input": ["text"], "reasoning": False},
             "vision": {
                 "context_window": 262_144,
                 "max_input_tokens": 250_000,
                 "max_output_tokens": 12_144,
+                "input": ["text", "audio"],
+                "reasoning": True,
             },
         }
     )
-    monkeypatch.setattr("octop.infra.agents.providers.resolved.public_model_limits", catalog)
+    monkeypatch.setattr("octop.infra.agents.providers.resolved.public_model_metadata", catalog)
     actor["user"] = User(e.employee, "employee", "user", None)
     assert (await client.get("/api/providers/resolved")).json() == []
     fetch.assert_not_awaited()
@@ -103,6 +120,9 @@ async def test_employee_model_picker_and_default_expose_only_grants(models_api, 
     listed = (await client.get("/api/providers/resolved")).json()
     assert [(row["provider_name"], row["model"]) for row in listed] == [("beta", "chat")]
     assert listed[0]["context_window"] == 1_000_000
+    assert listed[0]["input"] == ["text", "audio"]
+    assert listed[0]["reasoning_config"]["efforts"] == ["low", "high"]
+    assert listed[0]["reasoning_config"]["default_effort"] == "low"
     fetch.assert_awaited_once()
     assert fetch.await_args.kwargs["provider_name"] == "beta"
     catalog.assert_not_awaited()
@@ -114,6 +134,8 @@ async def test_employee_model_picker_and_default_expose_only_grants(models_api, 
     assert vision["context_window"] == 262_144
     assert vision["max_input_tokens"] == 250_000
     assert vision["max_tokens"] == vision["max_output_tokens"] == 12_144
+    assert vision["input"] == ["text", "image"]
+    assert vision["reasoning_config"]["adapter"] == "status_only"
     catalog.assert_awaited_once()
     actor["user"] = User(e.employee, "employee", "user", None)
     assert (await client.get("/api/providers/active-model")).json() == {

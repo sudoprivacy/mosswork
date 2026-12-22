@@ -207,6 +207,38 @@ describe("useChatComposerResources — new chat model selection", () => {
     expect(result.current.selectedModel).toBeNull();
   });
 
+  it("uses the model default when a saved effort is no longer supported", async () => {
+    vi.mocked(providerApi.listResolvedModels).mockResolvedValueOnce([
+      {
+        provider_id: 1,
+        provider_name: "other",
+        provider_kind: "openai",
+        model: "saved-model",
+        name: "Saved model",
+        reasoning_config: {
+          supported: true,
+          toggle: true,
+          default_mode: "auto",
+          efforts: ["low", "medium", "high"],
+          default_effort: "medium",
+          effort_type: "enum",
+          adapter: "openai_reasoning_effort",
+        },
+      },
+    ]);
+    const { result } = renderHook(() =>
+      useChatComposerResources(
+        "expertA",
+        "existing-thread",
+        "other/saved-model",
+        "enabled",
+        "minimal",
+      ),
+    );
+    await waitFor(() => expect(result.current.reasoningEffort).toBe("medium"));
+    expect(result.current.reasoningMode).toBe("enabled");
+  });
+
   it("keeps a manual choice when preferences finish loading", async () => {
     let resolvePreferences!: (value: typeof preferences) => void;
     vi.mocked(preferencesApi.get).mockReturnValueOnce(

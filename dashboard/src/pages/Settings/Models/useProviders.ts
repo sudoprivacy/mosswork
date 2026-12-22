@@ -17,6 +17,7 @@ export interface ProviderModel {
   name: string;
   enabled: boolean;
   input?: string[];
+  input_override?: boolean;
   thinking?: boolean | null;
   reasoning?: boolean;
   reasoning_config?: ResolvedModel["reasoning_config"];

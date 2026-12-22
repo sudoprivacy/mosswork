@@ -329,6 +329,80 @@ def test_build_harness_configs_infers_vision_from_model_id(store: ProviderStore)
     assert deepseek.input == ["text"]
 
 
+async def test_public_catalog_applies_to_runtime(store: ProviderStore, monkeypatch) -> None:
+    from unittest.mock import AsyncMock
+
+    from octop.infra.agents.providers import resolved
+    from octop.infra.agents.providers.reasoning import reasoning_request_parameters
+
+    monkeypatch.setattr(
+        resolved, "fetch_openai_compatible_models", AsyncMock(return_value={"models": []})
+    )
+    catalog = {
+        "multimodal": {
+            "input": ["text", "image", "audio"],
+            "openrouter": {
+                "id": "openai/multimodal",
+                "supported_parameters": ["reasoning", "reasoning_effort"],
+                "reasoning": {
+                    "supported_efforts": ["none", "low", "medium", "high"],
+                    "default_effort": "medium",
+                },
+            },
+        },
+        "other-model": {"input": ["text", "image"]},
+    }
+    monkeypatch.setattr(resolved, "public_model_metadata", AsyncMock(return_value=catalog))
+    monkeypatch.setattr(resolved, "cached_public_model_metadata", lambda: catalog)
+    for name, base_url in (
+        ("one", "https://one.example.com/v1"),
+        ("two", "https://two.example.com/v1"),
+    ):
+        model = {"id": "multimodal", "input": ["text"]}
+        if name == "one":
+            model["reasoning_config"] = {
+                "adapter": "openai_reasoning_effort",
+                "efforts": ["minimal", "medium", "high"],
+                "default_effort": "minimal",
+            }
+        store._provider_repo.create(
+            name=name,
+            kind="openai",
+            base_url=base_url,
+            api_key="sk-test",
+            models_json=json.dumps(
+                [
+                    model,
+                    {"id": "other-model", "input": ["text"], "input_override": True},
+                ]
+            ),
+        )
+
+    for config in await store.load_harness_configs():
+        assert config.models[0].input == ["audio", "image", "text"]
+        assert config.models[1].input == ["text"]
+        ref = f"{config.id}/multimodal"
+        assert store.is_model_ref_multimodal(ref)
+        capability = await store.get_model_reasoning_capability(ref)
+        assert capability is not None and capability["default_effort"] == "medium"
+        assert "minimal" not in capability["efforts"]
+        assert reasoning_request_parameters(capability, mode="enabled", effort="minimal") == {
+            "model_fields": {"reasoning_effort": "medium"}
+        }
+        assert reasoning_request_parameters(capability, mode="enabled", effort="high") == {
+            "model_fields": {"reasoning_effort": "high"}
+        }
+
+    providers = list(store.iter_usable_rows())
+    models = await resolved.discover_model_metadata(
+        resolved.list_resolved_models(providers), providers
+    )
+    edited_model = next(
+        item for item in models if item["provider_name"] == "one" and item["model"] == "multimodal"
+    )
+    assert edited_model["reasoning_config"]["efforts"] == ["medium", "high"]
+
+
 @pytest.mark.parametrize(
     ("model_ref", "expected"),
     [

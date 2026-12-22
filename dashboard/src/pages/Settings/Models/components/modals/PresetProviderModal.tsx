@@ -135,7 +135,11 @@ export function PresetProviderModal({
           id: m.id,
           name: m.name || m.id,
           enabled: false,
-          input: ["text"],
+          input: m.input,
+          reasoning: m.reasoning,
+          reasoning_config: m.reasoning_config,
+          context_window: m.context_window,
+          max_input_tokens: m.max_input_tokens,
           thinking: null,
         }));
       if (missing.length === 0) {
