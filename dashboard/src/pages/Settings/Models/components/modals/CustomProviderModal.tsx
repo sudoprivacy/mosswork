@@ -130,7 +130,9 @@ export function CustomProviderModal({
         context_window: m.context_window,
         max_input_tokens: m.max_input_tokens,
         enabled: false,
-        input: ["text"],
+        input: m.input,
+        reasoning: m.reasoning,
+        reasoning_config: m.reasoning_config,
         thinking: null,
       }));
       let addedCount = 0;
@@ -167,14 +169,16 @@ export function CustomProviderModal({
           id: m.id,
           name: m.name,
           enabled: m.enabled,
-          input: m.input?.length ? m.input : ["text"],
+          input: m.input,
+          input_override: m.input_override,
           thinking: null,
         };
         if (m.max_tokens != null) entry.max_tokens = m.max_tokens;
         if (m.context_window != null) entry.context_window = m.context_window;
         if (m.max_input_tokens != null)
           entry.max_input_tokens = m.max_input_tokens;
-        if (m.reasoning) entry.reasoning = true;
+        if (m.reasoning != null) entry.reasoning = m.reasoning;
+        if (m.reasoning_config) entry.reasoning_config = m.reasoning_config;
         if (isEmbeddingModel(m)) {
           entry.embedding = true;
           entry.task = "embedding";

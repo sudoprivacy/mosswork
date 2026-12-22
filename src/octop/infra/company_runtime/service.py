@@ -19,10 +19,8 @@ from langchain_core.exceptions import ContextOverflowError
 from langchain_core.messages import message_to_dict, messages_from_dict
 from moss_harness.usage import normalize_usage_metadata
 
-from octop.infra.agents.providers.reasoning import (
-    reasoning_capability,
-    reasoning_request_parameters,
-)
+from octop.infra.agents.providers.reasoning import reasoning_request_parameters
+from octop.infra.agents.providers.resolved import resolve_model_reasoning
 from octop.infra.agents.settings.runtime_limits import agent_model_settings, agent_runtime_values
 from octop.infra.company_runtime import CHECKPOINT_FORMAT, PROTOCOL_VERSION, event_access_error
 from octop.infra.company_runtime.compatibility import validated_snapshot
@@ -617,13 +615,15 @@ class CompanyRuntimeService:
         model = factory.get_chat_model(ref)
         provider_name, _, model_id = ref.partition("/")
         provider = await offload(self.services.provider_repo.get_by_name, provider_name)
-        if provider is not None:
-            entry: dict[str, Any] = next(
-                (item for item in provider.get_models() if item.get("id") == model_id), {}
-            )
+        entry = (
+            next((item for item in provider.get_models() if item.get("id") == model_id), None)
+            if provider is not None
+            else None
+        )
+        if provider is not None and entry is not None:
             requested = json.loads(task["request_json"])
             overrides = reasoning_request_parameters(
-                reasoning_capability(entry, base_url=provider.base_url),
+                await resolve_model_reasoning(provider, entry),
                 mode=requested.get("reasoning_mode"),
                 effort=requested.get("reasoning_effort"),
             )

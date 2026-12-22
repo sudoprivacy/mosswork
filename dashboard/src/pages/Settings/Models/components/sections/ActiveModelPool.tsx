@@ -187,6 +187,10 @@ export function ActiveModelPool({
       mode: capability.default_mode,
       effort: capability.default_effort,
     };
+    const effort =
+      preference.effort && !capability.efforts.includes(preference.effort)
+        ? capability.default_effort
+        : preference.effort;
     const content = (
       <div style={{ width: 250, display: "grid", gap: 10 }}>
         <div style={{ fontWeight: 600 }}>
@@ -210,12 +214,13 @@ export function ActiveModelPool({
           onChange={(value) =>
             void handleReasoningChange(key, {
               mode: value as "auto" | "enabled" | "disabled",
+              effort,
             })
           }
         />
         {capability.efforts.length > 0 && (
           <Select
-            value={preference.effort || undefined}
+            value={effort || undefined}
             allowClear
             placeholder={t("chat.reasoningEffort", "思考强度")}
             options={capability.efforts.map((effort) => ({
@@ -233,7 +238,7 @@ export function ActiveModelPool({
       <Popover trigger="click" placement="left" content={content}>
         <Tag color="purple" style={{ cursor: "pointer", marginInlineEnd: 0 }}>
           <Brain size={12} style={{ marginRight: 4, verticalAlign: -2 }} />
-          {preference.effort ||
+          {effort ||
             (preference.mode === "enabled"
               ? t("chat.reasoningEnabled", "开启")
               : preference.mode === "disabled"

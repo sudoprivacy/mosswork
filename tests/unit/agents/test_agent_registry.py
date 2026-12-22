@@ -954,8 +954,8 @@ async def test_on_provider_changed_bootstraps_factory_when_none(
     fake_provider_cfg = MagicMock()
     fake_provider_cfg.id = "test-openai"
     monkeypatch.setattr(
-        "octop.infra.agents.providers.store.ProviderStore.build_harness_configs",
-        lambda self: [fake_provider_cfg],
+        "octop.infra.agents.providers.store.ProviderStore.load_harness_configs",
+        AsyncMock(return_value=[fake_provider_cfg]),
     )
     reload_mock = AsyncMock()
     monkeypatch.setattr(registry, "_reload_agents", reload_mock)
@@ -984,8 +984,8 @@ async def test_on_provider_changed_reloads_agents_when_factory_bootstraps(
     fake_provider_cfg = MagicMock()
     fake_provider_cfg.id = "test-openai"
     monkeypatch.setattr(
-        "octop.infra.agents.providers.store.ProviderStore.build_harness_configs",
-        lambda self: [fake_provider_cfg],
+        "octop.infra.agents.providers.store.ProviderStore.load_harness_configs",
+        AsyncMock(return_value=[fake_provider_cfg]),
     )
     reload_mock = AsyncMock()
     monkeypatch.setattr(registry, "_reload_agents", reload_mock)
@@ -1042,8 +1042,8 @@ async def test_on_provider_changed_reloads_all_when_factory_ready(
     reload_mock = AsyncMock()
     monkeypatch.setattr(registry, "_reload_agents", reload_mock)
     monkeypatch.setattr(
-        "octop.infra.agents.providers.store.ProviderStore.build_harness_configs",
-        lambda self: [],
+        "octop.infra.agents.providers.store.ProviderStore.load_harness_configs",
+        AsyncMock(return_value=[]),
     )
 
     await registry.on_provider_changed()
@@ -1081,8 +1081,8 @@ async def test_on_provider_changed_adds_new_provider(tmp_path: Path, monkeypatch
     fake_provider_cfg = MagicMock()
     fake_provider_cfg.id = "openai"
     monkeypatch.setattr(
-        "octop.infra.agents.providers.store.ProviderStore.build_harness_configs",
-        lambda self: [fake_provider_cfg],
+        "octop.infra.agents.providers.store.ProviderStore.load_harness_configs",
+        AsyncMock(return_value=[fake_provider_cfg]),
     )
 
     await registry.on_provider_changed()
@@ -1104,10 +1104,10 @@ async def test_on_provider_changed_removes_stale_provider(tmp_path: Path, monkey
 
     registry = _attach_registry(services, fake_hm=fake_hm)
 
-    # No providers in DB → _build_provider_configs returns []
+    # No providers are configured.
     monkeypatch.setattr(
-        "octop.infra.agents.providers.store.ProviderStore.build_harness_configs",
-        lambda self: [],
+        "octop.infra.agents.providers.store.ProviderStore.load_harness_configs",
+        AsyncMock(return_value=[]),
     )
 
     await registry.on_provider_changed()

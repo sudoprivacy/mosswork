@@ -245,16 +245,18 @@ export function ModelListEditor({
       id,
       name,
       enabled: true,
-      input: ["text"],
       thinking: null,
     };
     if (embedding) {
+      entry.input = ["text"];
       entry.embedding = true;
       entry.task = "embedding";
       return entry;
     }
-    if (values.input != null) {
-      entry.input = (values.input as string[] | undefined) || ["text"];
+    const inputs = values.input as string[] | undefined;
+    if (inputs?.length) {
+      entry.input = inputs;
+      entry.input_override = true;
     }
     if (values.context_window != null)
       entry.context_window = values.context_window as number;
@@ -345,7 +347,12 @@ export function ModelListEditor({
         model.reasoning_config?.default_effort ?? undefined,
       reasoning_effort_type: model.reasoning_config?.effort_type ?? "enum",
       reasoning_adapter: model.reasoning_config?.adapter ?? "thinking",
-      input: model.input ?? ["text"],
+      input:
+        model.input?.length === 1 &&
+        model.input[0] === "text" &&
+        !model.input_override
+          ? undefined
+          : model.input,
       purpose:
         model.embedding || model.task === "embedding" ? "embedding" : "chat",
     });
@@ -370,7 +377,6 @@ export function ModelListEditor({
     setShowReasoningProtocol(false);
     form.setFieldsValue({
       purpose: "chat",
-      input: ["text"],
     });
   };
 
@@ -597,7 +603,6 @@ export function ModelListEditor({
                 <Form.Item
                   name="input"
                   label={t("models.inputTypes")}
-                  initialValue={["text"]}
                   style={{ marginBottom: 12 }}
                 >
                   <Select

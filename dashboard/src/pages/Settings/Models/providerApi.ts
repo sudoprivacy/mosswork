@@ -1,4 +1,5 @@
 import { request } from "../../../api/request";
+import type { ReasoningCapability } from "../../../api/types/provider";
 
 export interface TestProviderDraftParams {
   name: string;
@@ -46,6 +47,9 @@ export interface FetchedProviderModel {
   name: string;
   context_window?: number;
   max_input_tokens?: number;
+  input?: string[];
+  reasoning?: boolean;
+  reasoning_config?: ReasoningCapability;
 }
 
 export interface FetchProviderModelsResult {

@@ -36,7 +36,7 @@ from octop.infra.agents.providers.probe import (
     provider_headers,
 )
 from octop.infra.agents.providers.reasoning import reasoning_capability
-from octop.infra.agents.providers.resolved import discover_context_windows
+from octop.infra.agents.providers.resolved import discover_model_metadata
 from octop.infra.agents.providers.resolved import list_resolved_models as _list_resolved_models
 from octop.infra.agents.providers.store import (
     clear_stale_pins_for_provider,
@@ -204,7 +204,7 @@ async def list_provider_presets(
     return load_provider_presets()
 
 
-@router.get("/resolved", summary="List available chat models and their token limits")
+@router.get("/resolved", summary="List available chat models, capabilities, and token limits")
 async def list_resolved_models(
     user: Any = Depends(current_user),
     server: Any = Depends(get_server),
@@ -225,7 +225,7 @@ async def list_resolved_models(
         return [m for m in models if f"{m['provider_name']}/{m['model']}" in allowed], providers
 
     models, providers = await management_read(server, visible)
-    return await discover_context_windows(models, providers)
+    return await discover_model_metadata(models, providers)
 
 
 class ActiveModelBody(BaseModel):

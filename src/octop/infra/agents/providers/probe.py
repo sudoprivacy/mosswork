@@ -13,6 +13,7 @@ import httpx
 
 from octop.infra.agents.providers import KIND_TO_PROTOCOL
 from octop.infra.agents.providers.opencode_session import ensure_opencode_session_header
+from octop.infra.agents.providers.reasoning import listed_reasoning
 
 logger = logging.getLogger(__name__)
 
@@ -346,6 +347,23 @@ async def fetch_openai_compatible_models(
                 if type(value) is int and value > 0:
                     model[target] = value
                     break
-        models.append(model)
+        architecture = item.get("architecture")
+        modalities = item.get("modalities")
+        for inputs in (
+            item.get("input"),
+            item.get("input_modalities"),
+            architecture.get("input_modalities") if isinstance(architecture, dict) else None,
+            modalities.get("input") if isinstance(modalities, dict) else None,
+        ):
+            if isinstance(inputs, list) and inputs and all(isinstance(v, str) for v in inputs):
+                model["input"] = inputs
+                break
+        if isinstance(item.get("reasoning"), bool):
+            model["reasoning"] = item["reasoning"]
+        elif isinstance(item.get("supports_reasoning"), bool):
+            model["reasoning"] = item["supports_reasoning"]
+        if isinstance(item.get("reasoning_config"), dict):
+            model["reasoning_config"] = item["reasoning_config"]
+        models.append({**listed_reasoning(item, base_url=base_url), **model})
     models.sort(key=lambda m: m["id"])
     return {"ok": True, "models": models}
