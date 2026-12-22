@@ -1,7 +1,7 @@
 {% extends 'base.html' %}{% block page %}
 <header class="page-head"><div><h1>员工对话 · 专项授权查阅</h1></div></header>
-<nav class="tabs" aria-label="运行记录入口"><a class="tab" href="/console/runs">运行记录</a><a class="tab active" href="/review/conversations">员工对话 🔒</a></nav>
-<p style="margin:0 0 12px;color:#666;font-size:13px">查阅他人对话会记录审计。日期时区：{{ tz_name }}；未填写日期时默认最近 7 天，单次跨度最多 90 天。</p>
+<nav class="tabs" aria-label="运行记录入口"><a class="tab" href="/console/runs">运行记录</a><a class="tab active" href="/review/conversations">员工对话</a></nav>
+<p style="margin:0 0 12px;color:#666;font-size:13px">查阅他人对话会记录审计。未填写日期时默认最近 7 天，单次跨度最多 90 天。</p>
 {% if error %}<div class="form-error" role="alert">{{ error }}</div>{% endif %}
 <div class="list-card">
 <form method="get" action="/review/conversations" class="filter-bar">
