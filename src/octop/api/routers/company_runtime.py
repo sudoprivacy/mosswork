@@ -101,6 +101,7 @@ async def capabilities(
 
 
 class StartTask(Document):
+    project_id: str | None = Field(default=None, pattern=r"^folder_[a-f0-9]{32}$")
     task_id: str = Field(pattern=ID)
     thread_id: str = Field(pattern=ID)
     agent_id: str = Field(pattern=ID)
@@ -669,6 +670,11 @@ async def skill_asset(
 
 
 class CreateThread(Document):
+    project_id: str | None = Field(
+        default=None,
+        pattern=r"^folder_[a-f0-9]{32}$",
+        description="Opaque desktop folder grant. Omit for an automatic conversation directory.",
+    )
     execution_mode: Literal["local"] = "local"
     agent_id: str = Field(pattern=ID)
     title: str = Field(default="", max_length=200)
@@ -686,4 +692,4 @@ async def create_thread(
     ),
     svc: CompanyRuntimeService = Depends(service),
 ) -> dict[str, str]:
-    return await svc.create_thread(body.agent_id, body.title, request_id)
+    return await svc.create_thread(body.agent_id, body.title, request_id, body.project_id)

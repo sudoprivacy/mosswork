@@ -18,6 +18,7 @@ func (a *App) companyCreateThread(nonce, base string, params json.RawMessage) (a
 	var input struct {
 		AgentID   string `json:"agent_id"`
 		RequestID string `json:"request_id"`
+		ProjectID string `json:"project_id"`
 	}
 	if err := json.Unmarshal(params, &input); err != nil || strings.TrimSpace(input.AgentID) == "" {
 		return nil, errors.New("invalid_create_thread_request")
@@ -25,12 +26,9 @@ func (a *App) companyCreateThread(nonce, base string, params json.RawMessage) (a
 
 	ctx, cancel := context.WithTimeout(context.Background(), companyCreateThreadTimeout)
 	defer cancel()
-	body, err := json.Marshal(map[string]any{
+	payload := map[string]any{
 		"agent_id":       input.AgentID,
 		"execution_mode": "local",
-	})
-	if err != nil {
-		return nil, errors.WithStack(err)
 	}
 	a.companyMu.Lock()
 	if a.workspaceNonce != nonce || a.companyURL != base {
@@ -38,7 +36,37 @@ func (a *App) companyCreateThread(nonce, base string, params json.RawMessage) (a
 		return nil, errors.New("runtime_scope_changed")
 	}
 	client := a.company
+	var selected projectFolder
+	var state string
+	if input.ProjectID != "" {
+		var err error
+		state, err = a.projectStateLocked()
+		if err != nil {
+			a.companyMu.Unlock()
+			return nil, err
+		}
+		c, err := readProjects(state)
+		if err != nil {
+			a.companyMu.Unlock()
+			return nil, err
+		}
+		for _, p := range c.Recent {
+			if p.ID == input.ProjectID {
+				selected = p
+				break
+			}
+		}
+		if selected.ID == "" || !selected.available() {
+			a.companyMu.Unlock()
+			return nil, errors.New("project_unavailable")
+		}
+		payload["project_id"] = selected.ID
+	}
 	a.companyMu.Unlock()
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return nil, err
+	}
 	path := "/api/company-runtime/threads"
 	if input.RequestID != "" {
 		path += "?request_id=" + url.QueryEscape(input.RequestID)
@@ -79,6 +107,30 @@ func (a *App) companyCreateThread(nonce, base string, params json.RawMessage) (a
 			return nil, errors.New("thread_create_unconfirmed")
 		}
 		return nil, errors.Wrapf(err, "company_runtime_invalid_response")
+	}
+	if selected.ID != "" {
+		thread, _ := result["thread_id"].(string)
+		if !forwardMediaID.MatchString(thread) || result["project_id"] != selected.ID {
+			return nil, errors.New("project_binding_required")
+		}
+		a.companyMu.Lock()
+		defer a.companyMu.Unlock()
+		current, err := a.projectStateLocked()
+		if err != nil || state != current || a.workspaceNonce != nonce || a.companyURL != base {
+			return nil, errors.New("runtime_scope_changed")
+		}
+		c, err := readProjects(state)
+		if err != nil {
+			return nil, err
+		}
+		selected.Agent = input.AgentID
+		if old, ok := c.Threads[thread]; ok && old != selected {
+			return nil, errors.New("project_binding_required")
+		}
+		c.Threads[thread] = selected
+		if err = c.save(state, selected); err != nil {
+			return nil, err
+		}
 	}
 	return result, nil
 }

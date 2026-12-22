@@ -46,7 +46,11 @@ func (a *App) threadWorkspace(nonce, base string, raw json.RawMessage) (any, err
 		return nil, errors.New("请先授权当前账号的本地工作目录")
 	}
 	identity, _, err := a.company.RuntimeIdentity()
+	project, projectErr := a.projectForThreadLocked(p.Thread)
 	a.companyMu.Unlock()
+	if projectErr != nil {
+		return nil, projectErr
+	}
 	if err != nil {
 		return nil, errors.WithStack(err)
 	}
@@ -72,16 +76,22 @@ func (a *App) threadWorkspace(nonce, base string, raw json.RawMessage) (any, err
 		return nil, errors.New("无法核对本机会话目录")
 	}
 	var receipt struct {
-		Thread  string `json:"thread_id"`
-		Agent   string `json:"agent_id"`
-		Project string `json:"project_path"`
+		Thread    string `json:"thread_id"`
+		Agent     string `json:"agent_id"`
+		Project   string `json:"project_path"`
+		ProjectID string `json:"project_id"`
 	}
 	receiptData, err := os.ReadFile(filepath.Join(companyStateDir(base, identity.OwnerUserID), "tasks", binding.Task, "task.json"))
 	if err != nil || json.Unmarshal(receiptData, &receipt) != nil || receipt.Thread != p.Thread || receipt.Agent != p.Agent {
 		return nil, errors.New("请在运行此会话的电脑上打开工作区")
 	}
 	parent, err := filepath.EvalSymlinks(workspace)
-	if err != nil || filepath.Clean(filepath.Dir(receipt.Project)) != filepath.Clean(parent) {
+	if project.ID != "" {
+		if project.ID != binding.Root || project.Agent != p.Agent || receipt.ProjectID != project.ID {
+			return nil, errors.New("project_binding_required")
+		}
+		parent, binding.Root = filepath.Dir(project.Path), filepath.Base(project.Path)
+	} else if err != nil || receipt.ProjectID != "" || filepath.Clean(filepath.Dir(receipt.Project)) != filepath.Clean(parent) {
 		return nil, errors.New("请切换到运行此会话时授权的工作目录")
 	}
 	listing, target, isDir, err := browseThreadDirectory(parent, binding.Root, p.Path, p.Reveal)

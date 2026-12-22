@@ -90,7 +90,7 @@ def test_browser_matrices_stop_siblings_after_first_failure() -> None:
         "product",
         "startup",
     ]
-    assert browser["needs"] == "native-host-regressions"
+    assert "needs" not in browser
 
 
 def _pytest_commands(body: str) -> list[list[str]]:

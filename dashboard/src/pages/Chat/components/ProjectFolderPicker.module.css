@@ -1,0 +1,18 @@
+.trigger {
+  min-width: 30px;
+  max-width: min(152px, 17vw);
+  flex-shrink: 1;
+}
+
+.name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (max-width: 900px) {
+  .trigger .name,
+  .trigger .indicator {
+    display: none;
+  }
+}

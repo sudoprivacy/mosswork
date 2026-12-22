@@ -77,6 +77,7 @@ export interface ChatInputHandle {
 }
 
 interface ChatInputProps {
+  folderPicker?: React.ReactNode;
   onSend: (text: string, attachments?: ChatAttachment[]) => void;
   /** Queue a message while the current turn is still streaming. */
   onQueue?: (item: EnqueueChatItemInput) => "ok" | "empty" | "full";
@@ -200,6 +201,7 @@ const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
       availableExperts = availableAgents,
       availableSubagents = [],
       agentId,
+      folderPicker,
       threadId,
       defaultModel,
       contextUsedTokens = null,
@@ -998,6 +1000,7 @@ const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
           )}
 
           <ChatInputActionsRow
+            folderPicker={folderPicker}
             isMobile={isMobile}
             isStreaming={isStreaming || holdSend}
             isTeam={isTeam}

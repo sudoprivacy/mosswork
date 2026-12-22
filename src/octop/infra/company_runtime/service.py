@@ -159,7 +159,7 @@ class CompanyRuntimeService:
         self.owner = int(identity["owner_user_id"])
 
     async def create_thread(
-        self, agent_id: str, title: str, request_id: uuid.UUID | None
+        self, agent_id: str, title: str, request_id: uuid.UUID | None, project_id: str | None = None
     ) -> dict[str, str]:
         from octop.infra.utils.ulid import new_short_id
 
@@ -171,10 +171,23 @@ class CompanyRuntimeService:
             else new_short_id()
         )
         thread_id = "thr_" + suffix
-        await offload(
-            self.repo.create_local_thread, thread_id, agent_id, self.owner, session_key, title
-        )
-        return {"thread_id": thread_id, "session_key": session_key, "execution_mode": "local"}
+        try:
+            await offload(
+                self.repo.create_local_thread,
+                thread_id,
+                agent_id,
+                self.owner,
+                session_key,
+                title,
+                project_id,
+                self.identity["device_id"] if project_id else None,
+            )
+        except RuntimeConflict as exc:
+            raise denied(str(exc)) from exc
+        result = {"thread_id": thread_id, "session_key": session_key, "execution_mode": "local"}
+        if project_id:
+            result["project_id"] = project_id
+        return result
 
     async def authorize(
         self, agent_id: str, thread_id: str | None = None, *, execution: bool = True
@@ -450,6 +463,8 @@ class CompanyRuntimeService:
         request = {
             k: v for k, v in body.items() if k not in {"recovery_token", "installation_token"}
         }
+        if not request.get("project_id"):
+            request.pop("project_id", None)
         if not request.get("edit_message_id"):
             request.pop("edit_message_id", None)
         from octop.infra.agents.security.hitl_session import parse_hitl_session_policy

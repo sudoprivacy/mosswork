@@ -48,6 +48,8 @@ def rpc_failure(method: str, exc: Exception) -> dict[str, Any]:
             "legacy_thread_read_only",
             "server_thread_running",
             "project_binding_required",
+            "project_unavailable",
+            "project_busy",
             "employee_resources_changed",
             "recovery_not_owned",
             "task_not_found",
@@ -61,7 +63,9 @@ def rpc_failure(method: str, exc: Exception) -> dict[str, Any]:
             code = reason
         if code == "company_protocol_incompatible" or code == "feature_not_supported":
             action = "check_compatibility"
-        elif code in EVENT_ACCESS_ERRORS:
+        elif code == "project_unavailable":
+            action = "check_workspace"
+        elif code == "project_busy" or code in EVENT_ACCESS_ERRORS:
             action = ""
         elif code == "task_result_unknown":
             stage = "task_reconcile"

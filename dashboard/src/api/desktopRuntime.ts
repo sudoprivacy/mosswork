@@ -83,7 +83,18 @@ interface RuntimeTaskReceipt {
   pending_approval?: HitlPendingPayload | null;
   last_approval?: { pending_id: string; rejected: boolean } | null;
 }
+export interface ProjectFolder {
+  id: string;
+  name: string;
+  path: string;
+  missing?: boolean;
+}
 export interface DesktopRuntimeBridge {
+  projectFolder?(params: {
+    choose?: boolean;
+    thread_id?: string;
+    agent_id?: string;
+  }): Promise<ProjectFolder | ProjectFolder[] | null>;
   version: 1;
   /** Read active work without starting tools or requiring project pairing. */
   refreshStatus?(): Promise<{
@@ -96,7 +107,11 @@ export interface DesktopRuntimeBridge {
     execute_authorized?: boolean;
   }>;
   start(params: RuntimeStart): Promise<{ task_id: string }>;
-  createThread?(params: { agent_id: string; request_id?: string }): Promise<{
+  createThread?(params: {
+    agent_id: string;
+    request_id?: string;
+    project_id?: string;
+  }): Promise<{
     thread_id: string;
     session_key: string;
     execution_mode: "local";

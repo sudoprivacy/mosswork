@@ -1753,6 +1753,14 @@
       "hostNote": "主持人负责调度；下面是会在群聊中发言的专家。"
     },
     "composerMore": "更多工具",
+    "projectFolder": {
+      "label": "工作目录",
+      "auto": "自动创建",
+      "choose": "选择已有目录…",
+      "recent": "最近使用",
+      "missing": "目录不可用，重新定位…",
+      "error": "无法使用所选目录，请检查本机授权并重新选择。"
+    },
     "knowledgePicker": "知识库",
     "knowledgePickerSearch": "搜索知识库",
     "knowledgePickerEmpty": "暂无可用知识库",

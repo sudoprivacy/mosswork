@@ -91,6 +91,7 @@ func (a *App) transferRuntimeArtifact(nonce, base, method string, raw json.RawMe
 	a.companyMu.Lock()
 	workspace, epoch := a.workspacePath, a.runtimeEpoch
 	current := a.runtimePreviewScopeCurrent(nonce, base, workspace, epoch)
+	source := a.artifactRootLocked(params.Path)
 	a.companyMu.Unlock()
 	if !current || workspace == "" {
 		return nil, errors.New("请先授权当前账号的本地工作目录")
@@ -129,7 +130,7 @@ func (a *App) transferRuntimeArtifact(nonce, base, method string, raw json.RawMe
 		return response, nil
 	}
 	if method == "upload_artifact" {
-		data, err := readForwardArtifact(workspace, params.Path, params.SHA256)
+		data, err := readForwardArtifact(source, params.Path, params.SHA256)
 		if err != nil {
 			return nil, errors.WithStack(err)
 		}
@@ -185,13 +186,26 @@ func (a *App) transferRuntimeArtifact(nonce, base, method string, raw json.RawMe
 	if !forwardMediaID.MatchString(params.ThreadID) {
 		return nil, errors.New("目标 Agent 会话编号无效")
 	}
-	root, err := os.OpenRoot(workspace)
+	a.companyMu.Lock()
+	project, err := a.projectForThreadLocked(params.ThreadID)
+	a.companyMu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	target, subdir := workspace, params.ThreadID
+	if project.ID != "" {
+		if params.AgentID != "" && params.AgentID != project.Agent {
+			return nil, errors.New("project_binding_required")
+		}
+		target, subdir = project.Path, "."
+	}
+	root, err := os.OpenRoot(target)
 	if err != nil {
 		return nil, errors.New("本机工作目录不可用")
 	}
 	defer root.Close()
 	if params.Path != "" {
-		data, err := readForwardArtifact(workspace, params.Path, params.SHA256)
+		data, err := readForwardArtifact(source, params.Path, params.SHA256)
 		if err != nil {
 			return nil, errors.WithStack(err)
 		}
@@ -200,7 +214,7 @@ func (a *App) transferRuntimeArtifact(nonce, base, method string, raw json.RawMe
 		if !a.runtimePreviewScopeCurrent(nonce, base, workspace, epoch) {
 			return nil, errors.New("账号或工作目录已切换，附件复制已取消")
 		}
-		return saveForwardAttachment(root, workspace, params.ThreadID, filepath.Base(params.Path), data)
+		return saveForwardAttachment(root, target, subdir, filepath.Base(params.Path), data)
 	}
 	downloadPath := ""
 	if params.AgentID != "" {
@@ -246,7 +260,7 @@ func (a *App) transferRuntimeArtifact(nonce, base, method string, raw json.RawMe
 	if !a.runtimePreviewScopeCurrent(nonce, base, workspace, epoch) {
 		return nil, errors.New("账号或工作目录已切换，附件保存已取消")
 	}
-	return saveForwardAttachment(root, workspace, params.ThreadID, params.Filename, data)
+	return saveForwardAttachment(root, target, subdir, params.Filename, data)
 }
 
 func saveForwardAttachment(root *os.Root, workspace, thread, name string, data []byte) (runtimeForwardFile, error) {
@@ -265,13 +279,16 @@ func saveForwardAttachment(root *os.Root, workspace, thread, name string, data [
 	if _, err := rand.Read(random[:]); err != nil {
 		return runtimeForwardFile{}, errors.New("无法创建本地附件")
 	}
-	if !forwardMediaID.MatchString(thread) {
+	if thread != "." && !forwardMediaID.MatchString(thread) {
 		return runtimeForwardFile{}, errors.New("目标 Agent 会话编号无效")
 	}
 	if info, err := root.Lstat(thread); err == nil && info.Mode()&os.ModeSymlink != 0 {
 		return runtimeForwardFile{}, errors.New("目标 Agent 任务目录不能是符号链接")
 	}
 	directory := filepath.Join(thread, "inbound")
+	if info, err := root.Lstat(directory); err == nil && !info.IsDir() {
+		return runtimeForwardFile{}, errors.New("project_unavailable")
+	}
 	if err := root.MkdirAll(directory, 0700); err != nil {
 		return runtimeForwardFile{}, errors.New("无法创建本地附件目录")
 	}

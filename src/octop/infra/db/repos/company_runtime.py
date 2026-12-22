@@ -37,7 +37,14 @@ class CompanyRuntimeRepo:
         self.db = db
 
     def create_local_thread(
-        self, thread: str, agent: str, owner: int, session: str, title: str
+        self,
+        thread: str,
+        agent: str,
+        owner: int,
+        session: str,
+        title: str,
+        project_id: str | None = None,
+        device_id: str | None = None,
     ) -> None:
         now = int(time.time())
         with self.db.transaction() as conn:
@@ -49,7 +56,19 @@ class CompanyRuntimeRepo:
                 (thread, agent, owner, session, clip_thread_title(title) if title else None, now),
             ).fetchone()
             if created is None:
+                bound = conn.execute(
+                    "SELECT project_id FROM thread_project_bindings WHERE thread_id=?", (thread,)
+                ).fetchone()
+                if (bound[0] if bound else None) != project_id:
+                    raise RuntimeConflict("project_binding_required")
                 return
+            if project_id:
+                conn.execute(
+                    "INSERT INTO thread_project_bindings(thread_id, owner_user_id, agent_id, "
+                    "project_id, display_name, device_id, grant_id, created_at, updated_at) "
+                    "VALUES (?,?,?,?,?,?,?,?,?)",
+                    (thread, owner, agent, project_id, project_id, device_id, project_id, now, now),
+                )
             conn.execute(
                 "INSERT INTO thread_history_projection(thread_id, status, updated_at) VALUES (?, 'ready', ?)",
                 (thread, now),
@@ -181,6 +200,23 @@ class CompanyRuntimeRepo:
             ).fetchone()
             if not thread or thread["user_id"] != owner or thread["agent_id"] != agent_id:
                 raise RuntimeConflict("thread_not_owned")
+            project = conn.execute(
+                "SELECT project_id, device_id FROM thread_project_bindings WHERE thread_id=?",
+                (thread_id,),
+            ).fetchone()
+            if project and project[0].startswith("folder_"):
+                if project[0] != request.get("project_id"):
+                    raise RuntimeConflict("project_binding_required")
+                if (
+                    project[1] != device_id
+                    and not conn.execute(
+                        "SELECT 1 FROM company_runtime_threads WHERE thread_id=? AND installation_hash=?",
+                        (thread_id, installation_hash),
+                    ).fetchone()
+                ):
+                    raise RuntimeConflict("project_on_another_device")
+            elif request.get("project_id"):
+                raise RuntimeConflict("project_binding_required")
             existing = conn.execute(
                 "SELECT * FROM company_runtime_tasks WHERE task_id=?", (task_id,)
             ).fetchone()

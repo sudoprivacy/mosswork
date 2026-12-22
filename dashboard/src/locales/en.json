@@ -1753,6 +1753,14 @@
       "hostNote": "The host schedules work. Members below speak in this group chat."
     },
     "composerMore": "More tools",
+    "projectFolder": {
+      "label": "Working folder",
+      "auto": "Create automatically",
+      "choose": "Choose existing folder…",
+      "recent": "Recent folders",
+      "missing": "Folder unavailable. Locate…",
+      "error": "Check desktop access and select the folder again."
+    },
     "knowledgePicker": "Knowledge bases",
     "knowledgePickerSearch": "Search knowledge bases",
     "knowledgePickerEmpty": "No knowledge bases available",

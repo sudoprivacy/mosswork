@@ -95,6 +95,7 @@ function resolveModelLogo(model: {
 const _sttAvailable = isSttAvailable();
 
 interface ChatInputActionsRowProps {
+  folderPicker?: React.ReactNode;
   isMobile: boolean;
   isStreaming: boolean;
   /** Team host room — stop control uses clearer wording. */
@@ -155,6 +156,7 @@ interface ChatInputActionsRowProps {
 }
 
 export default function ChatInputActionsRow({
+  folderPicker,
   isMobile,
   isStreaming,
   isTeam = false,
@@ -991,6 +993,7 @@ export default function ChatInputActionsRow({
             {plusButton}
           </Tooltip>
         </Popover>
+        {folderPicker}
         {!useCompactControls && (showModePicker || showModelPicker) && (
           <Popover
             trigger="click"

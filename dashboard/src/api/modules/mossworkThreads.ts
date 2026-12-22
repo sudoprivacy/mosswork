@@ -209,9 +209,18 @@ export const mossworkThreadsApi = {
     wait?: DesktopDeviceWait,
     retryIntent?: string,
     operationId = createRuntimeTaskId(),
+    projectId?: string,
   ) => {
     if (isEnterpriseAgentId(agentId)) cloudTask = true;
     const runtime = window.__mossworkRuntime;
+    if (
+      projectId &&
+      (cloudTask ||
+        !isCompanyDesktop() ||
+        !runtime?.projectFolder ||
+        !runtime.createThread)
+    )
+      throw new Error("project_binding_required");
     if (!cloudTask && isCompanyDesktop() && runtime?.createThread) {
       const create = runtime.createThread;
       const scope = JSON.stringify([
@@ -228,6 +237,7 @@ export const mossworkThreadsApi = {
           const result = await create({
             agent_id: agentId,
             request_id: requestId,
+            ...(projectId && { project_id: projectId }),
           });
           if (unconfirmedCreations.get(scope)?.requestId === requestId)
             unconfirmedCreations.delete(scope);

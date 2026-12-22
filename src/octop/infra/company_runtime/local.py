@@ -278,16 +278,65 @@ class ProjectBackend(ProjectProcesses, HarnessLocalShellBackend):
         )
 
 
+def existing_project(state: Path, thread: str, agent: str) -> tuple[str, Path] | None:
+    try:
+        catalog = json.loads((state / "projects.json").read_bytes())
+    except FileNotFoundError:
+        return None
+    record = catalog["threads"].get(thread)
+    if not record:
+        return None
+    if record["agent_id"] != agent:
+        raise RuntimeError("project_binding_required")
+    path = Path(record["path"])
+    if (
+        not path.is_absolute()
+        or not path.is_dir()
+        or path.resolve() != path
+        or state.is_relative_to(path)
+        or path.is_relative_to(state)
+    ):
+        raise RuntimeError("project_unavailable")
+    return record["id"], path
+
+
+def project_snapshot(project: Path) -> dict[Path, tuple[int, int]]:
+    snapshot = {}
+    for parent, dirs, files in project.walk():
+        dirs[:] = [
+            d
+            for d in dirs
+            if d not in {".git", ".venv", "node_modules", "__pycache__"}
+            and not (parent / d).is_junction()
+        ]
+        for name in files:
+            path = parent / name
+            if _ignored_artifact(path) or path.is_symlink():
+                continue
+            try:
+                info = path.stat()
+            except FileNotFoundError:
+                continue
+            snapshot[path] = (info.st_mtime_ns, info.st_size)
+    return snapshot
+
+
 def artifact_index(
     project: Path,
     *,
     previous: list[dict[str, Any]] | None = None,
+    snapshot: dict[Path, tuple[int, int]] | None = None,
     limit: int | None = 1000,
 ) -> list[dict[str, Any]]:
     """Index only new/changed bytes when a pre-turn snapshot is supplied."""
     known = {item["path"]: item["sha256"] for item in previous or []}
     outputs = []
-    for path in sorted(project.rglob("*")):
+    paths = (
+        project.rglob("*")
+        if snapshot is None
+        else (p for p, stamp in project_snapshot(project).items() if snapshot.get(p) != stamp)
+    )
+    for path in sorted(paths):
         if (
             _ignored_artifact(path)
             or path.is_symlink()

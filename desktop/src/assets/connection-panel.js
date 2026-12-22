@@ -45,6 +45,7 @@ function mountConnectionPanel(config) {
   }
   const extendRuntimeTimeouts = () => {
     for (const [id, call] of runtimePending) {
+      if (call.method === "project_folder") continue;
       clearTimeout(call.timer);
       call.timer = setTimeout(() => {
         runtimePending.delete(id);
@@ -57,7 +58,7 @@ function mountConnectionPanel(config) {
       const id = String(++sequence);
       const requestId = params.request_id || (method === "start" && params.task_id) ||
         Array.from(crypto.getRandomValues(new Uint8Array(16)), value => value.toString(16).padStart(2, "0")).join("");
-      const timer = setTimeout(() => { runtimePending.delete(id); reject(timeoutError(method, requestId)); }, 60000);
+      const timer = setTimeout(() => { runtimePending.delete(id); reject(timeoutError(method, requestId)); }, method === "project_folder" && params.choose ? 600000 : 60000);
       runtimePending.set(id, { resolve, reject, timer, method, requestId });
       emit(`runtime:${config.nonce}:${id}:${method}:${encodeURIComponent(JSON.stringify({ ...params, request_id: requestId }))}`);
     });
@@ -90,6 +91,7 @@ function mountConnectionPanel(config) {
     refreshStatus: () => runtimeRequest("refresh_status"),
     start: params => runtimeRequest("start", params),
     createThread: params => runtimeRequest("create_thread", params),
+    projectFolder: params => runtimeRequest("project_folder", params),
     cancel: params => runtimeRequest("cancel", params),
     steer: params => runtimeRequest("steer", params),
     removeSteer: params => runtimeRequest("steer_remove", params),

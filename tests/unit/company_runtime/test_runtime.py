@@ -16,7 +16,7 @@ from octop.infra.company_runtime.runtime import EnterpriseRuntime
 from octop.infra.utils.stream_timeout import StreamTimeout
 
 
-@pytest.mark.parametrize("existing_project", [None, "saved-project"])
+@pytest.mark.parametrize("existing_project", [None, "saved-project", "external"])
 async def test_desktop_task_uses_thread_folder_or_existing_project(
     company, tmp_path, existing_project
 ):
@@ -25,6 +25,8 @@ async def test_desktop_task_uses_thread_folder_or_existing_project(
     server, client, _, owner = company
     install_agent(server)
     params = {"agent_id": "expert"}
+    if existing_project == "external":
+        params["project_id"] = "folder_" + "a" * 32
     if not existing_project:
         params["execution_mode"] = "local"
     created = await client.request("threads", params)
@@ -34,7 +36,16 @@ async def test_desktop_task_uses_thread_folder_or_existing_project(
     runtime = native_runtime(client, tmp_path, [])
     task = {"agent_id": "expert", "thread_id": thread, "text": "Create the local report"}
     try:
-        if existing_project:
+        target = runtime.workspace / (existing_project or thread)
+        if existing_project == "external":
+            assert created["project_id"] == params["project_id"]
+            target = tmp_path.resolve() / "existing project"
+            target.mkdir()
+            (target / "original.txt").write_text("original")
+            runtime.state.mkdir()
+            record = {"agent_id": "expert", "path": str(target), "id": params["project_id"]}
+            (runtime.state / "projects.json").write_text(json.dumps({"threads": {thread: record}}))
+        elif existing_project:
             # A v31 client has already used a named folder for this conversation.
             with server.services.db.transaction() as conn:
                 installation = hashlib.sha256(runtime.installation_token.encode()).hexdigest()
@@ -49,14 +60,30 @@ async def test_desktop_task_uses_thread_folder_or_existing_project(
                     (thread, owner, "expert", existing_project, existing_project, 0, 0),
                 )
         await runtime.start({**task, "task_id": "native-report"})
+        if existing_project == "external":
+            from octop.infra.company_runtime.rpc_errors import rpc_failure
+
+            other = await client.request("threads", params)
+            second = other["thread_id"]
+            (runtime.state / "projects.json").write_text(
+                json.dumps({"threads": {thread: record, second: record}})
+            )
+            with pytest.raises(RuntimeError, match="project_busy") as conflict:
+                await runtime.start({**task, "thread_id": second, "task_id": "concurrent"})
+            assert rpc_failure("start", conflict.value)["error_code"] == "project_busy"
         await asyncio.wait_for(runtime.work[thread], 15)
         assert runtime.tasks[thread]["status"] == "completed"
         await runtime.start({**task, "task_id": "native-followup", "text": "Confirm the report"})
         await asyncio.wait_for(runtime.work[thread], 15)
         assert runtime.tasks[thread]["status"] == "completed"
-        assert (runtime.workspace / (existing_project or thread) / "report.txt").read_text() == (
-            "local report 42"
-        )
+        assert (target / "report.txt").read_text() == "local report 42"
+        if existing_project == "external":
+            assert not (runtime.workspace / thread).exists()
+            assert (target / "original.txt").read_text() == "original"
+            target.rename(tmp_path / "moved")
+            with pytest.raises(RuntimeError, match="project_unavailable"):
+                await runtime.start({**task, "task_id": "missing-project"})
+            assert not target.exists()
     finally:
         await runtime.close()
 

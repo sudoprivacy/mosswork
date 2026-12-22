@@ -82,7 +82,6 @@ jobs:
           if-no-files-found: error
 
   browser:
-    needs: native-host-regressions
     strategy:
       fail-fast: true
       matrix:

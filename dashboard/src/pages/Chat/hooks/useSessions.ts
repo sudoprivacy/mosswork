@@ -564,6 +564,7 @@ export function useSessions(agentId: string | null) {
       wait?: DesktopDeviceWait,
       retryIntent?: string,
       requestId?: string,
+      projectId?: string,
     ): {
       session: Session;
       resolvedId: Promise<string>;
@@ -589,7 +590,14 @@ export function useSessions(agentId: string | null) {
         setModuleSessions((prev) => sortSessions([placeholder, ...prev]));
       }
       const resolvedId = mossworkThreadsApi
-        .create(targetAgentId, cloudTask, wait, retryIntent, requestId)
+        .create(
+          targetAgentId,
+          cloudTask,
+          wait,
+          retryIntent,
+          requestId,
+          projectId,
+        )
         .then((created) => {
           if (!cloudTask) markPendingThread(created.thread_id);
           if (created.cloud_task) chatStore.setCloudTask(created.thread_id);

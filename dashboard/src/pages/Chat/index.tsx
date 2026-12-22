@@ -65,6 +65,8 @@ import type { TokenUsage } from "../../api/types";
 import type { ChatAttachment } from "./hooks/useChat";
 import MessageList from "./components/MessageList";
 import ChatInput, { type ChatInputHandle } from "./components/ChatInput";
+import ProjectFolderPicker from "./components/ProjectFolderPicker";
+import type { ProjectFolder } from "@/api/desktopRuntime";
 import WelcomeScreen from "./components/WelcomeScreen";
 import AgentNotReadyScreen from "./components/AgentNotReadyScreen";
 import ModelConfigEmpty from "./components/ModelConfigEmpty";
@@ -731,7 +733,17 @@ function ChatPageInner() {
     [chatSkills, chatConnectors, chatKnowledgeBases, chatAgentOptions],
   );
 
+  const [draftFolder, setDraftFolder] = useState<ProjectFolder>();
+  useEffect(() => setDraftFolder(undefined), [activeThreadId, resolvedAgentId]);
+  const canSelectFolder = Boolean(
+    window.__mossworkRuntime?.projectFolder &&
+      !enterpriseChat &&
+      !isTeamChat &&
+      !composerSession?.cloudTask &&
+      !sharedExpertViewer,
+  );
   const { handleSend } = useChatSend({
+    projectId: canSelectFolder && !activeThreadId ? draftFolder?.id : undefined,
     resolvedAgentId,
     activeThreadId,
     sessions,
@@ -2016,6 +2028,18 @@ function ChatPageInner() {
               </div>
             </div>
             <ChatInput
+              folderPicker={
+                canSelectFolder &&
+                resolvedAgentId && (
+                  <ProjectFolderPicker
+                    key={JSON.stringify([resolvedAgentId, activeThreadId])}
+                    threadId={activeThreadId}
+                    agentId={resolvedAgentId}
+                    selected={draftFolder}
+                    onChange={setDraftFolder}
+                  />
+                )
+              }
               ref={chatInputRef}
               onSend={wrappedHandleSend}
               onQueue={(item) => enqueueQueued({ ...item, device })}

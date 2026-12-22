@@ -28,6 +28,7 @@ import { parseSkillSlugsInText } from "../utils/skillSlash";
 interface UseChatSendParams {
   resolvedAgentId: string | null | undefined;
   activeThreadId: string | null;
+  projectId?: string;
   sessions: Session[];
   messagesLength: number;
   selectedModel: string | null;
@@ -65,6 +66,7 @@ interface UseChatSendParams {
     wait?: DesktopDeviceWait,
     retryIntent?: string,
     requestId?: string,
+    projectId?: string,
   ) => { session: Session; resolvedId: Promise<string> };
   renameSession: (id: string, name: string, requestId?: string) => void;
   /** Called when auto-recording starts successfully from a pending message. */
@@ -98,6 +100,7 @@ export type ChatSendOverrides = {
 export function useChatSend({
   resolvedAgentId,
   activeThreadId,
+  projectId,
   sessions,
   messagesLength,
   selectedModel,
@@ -282,8 +285,9 @@ export function useChatSend({
         false,
         agent,
         wait,
-        JSON.stringify([trimmed, attachments ?? []]),
+        JSON.stringify([trimmed, attachments ?? [], projectId]),
         requestId,
+        projectId,
       );
       navigate(pendingPath);
 
@@ -350,6 +354,7 @@ export function useChatSend({
     },
     [
       activeThreadId,
+      projectId,
       sessions,
       messagesLength,
       sendMessage,

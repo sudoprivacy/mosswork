@@ -88,7 +88,7 @@ func parseRuntimeEvent(name, nonce string) (id, method string, params json.RawMe
 		return
 	}
 	switch p[2] {
-	case "status", "thread_workspace", "refresh_status", "start", "cancel", "reveal", "reconcile", "preview_image", "steer", "steer_remove", "hitl_resume", "upload_artifact", "import_attachment", "create_thread":
+	case "status", "thread_workspace", "refresh_status", "start", "cancel", "reveal", "reconcile", "preview_image", "steer", "steer_remove", "hitl_resume", "upload_artifact", "import_attachment", "create_thread", "project_folder":
 	default:
 		return
 	}
@@ -175,6 +175,10 @@ func (a *App) performRuntimeAction(nonce, base, method string, params json.RawMe
 		a.companyMu.Unlock()
 		return nil, errors.New("账号已切换，请重新打开当前会话")
 	}
+	if method == "project_folder" {
+		a.companyMu.Unlock()
+		return a.projectAction(nonce, base, params)
+	}
 	if method == "thread_workspace" {
 		a.companyMu.Unlock()
 		return a.threadWorkspace(nonce, base, params)
@@ -209,11 +213,12 @@ func (a *App) performRuntimeAction(nonce, base, method string, params json.RawMe
 			return nil, errors.New("图片预览请求无效")
 		}
 		workspace, epoch, granted := a.workspacePath, a.runtimeEpoch, a.workspaceGrant != nil
+		root := a.artifactRootLocked(p.Path)
 		a.companyMu.Unlock()
 		if !granted {
 			return nil, errors.New("请先授权当前账号的本地工作目录")
 		}
-		preview, err := previewRuntimeImage(workspace, p.Path, p.SHA256)
+		preview, err := previewRuntimeImage(root, p.Path, p.SHA256)
 		a.companyMu.Lock()
 		defer a.companyMu.Unlock()
 		if !a.runtimePreviewScopeCurrent(nonce, base, workspace, epoch) {
@@ -232,11 +237,12 @@ func (a *App) performRuntimeAction(nonce, base, method string, params json.RawMe
 		_ = json.Unmarshal(params, &p)
 		workspace, granted := a.workspacePath, a.workspaceGrant != nil
 		currentReceipt := a.runtimeArtifacts[p.Path]
+		root := a.artifactRootLocked(p.Path)
 		a.companyMu.Unlock()
 		if !granted {
 			return nil, errors.New("请先授权当前账号的本地工作目录")
 		}
-		path, err := checkedRuntimeArtifact(workspace, p.Path, p.SHA256, currentReceipt)
+		path, err := checkedRuntimeArtifact(root, p.Path, p.SHA256, currentReceipt)
 		if err != nil {
 			return nil, errors.WithStack(err)
 		}
@@ -713,6 +719,8 @@ var runtimeErrorMessages = map[string]string{
 	"execution_mode_server":                  "此会话已在网页端使用，请新建会话进行本机执行",
 	"server_thread_running":                  "此会话正在服务器执行，请等待完成后再试",
 	"project_binding_required":               "会话缺少本地项目绑定，请更新公司服务端后重试",
+	"project_unavailable":                    "目录已移动或无法访问，请重新选择工作目录。",
+	"project_busy":                           "另一个会话正在使用这个目录，请等待任务结束后再试。",
 	"device_reconnecting_timeout":            "本机连接正在恢复，但等待已超时；请确认客户端仍在运行后重试。",
 	"device_disconnected":                    "本机设备已断开公司服务，请检查网络和客户端连接后重试。",
 	"device_unpaired":                        "本机设备尚未连接公司服务，请在设置中完成配对。",

@@ -52,8 +52,10 @@ from octop.infra.company_runtime.local import (
     artifact_index,
     atomic_json,
     company_operation_id,
+    existing_project,
     image_reference_inputs,
     local_attachment_metadata,
+    project_snapshot,
 )
 from octop.infra.company_runtime.memory_middleware import CompanyMemoryMiddleware
 from octop.infra.company_runtime.model_context import company_model_profile
@@ -244,6 +246,7 @@ class EnterpriseRuntime:
 
         self.emit = emit_scoped
         self.work: dict[str, asyncio.Task[Any]] = {}
+        self.active_projects: set[Path] = set()
         self.sync_work: dict[str, asyncio.Task[Any]] = {}
         self.sync_locks: dict[str, asyncio.Lock] = {}
         self.workspace = Path()
@@ -379,9 +382,25 @@ class EnterpriseRuntime:
             thread=params.get("thread_id") or "",
             task=params.get("task_id") or "",
         ):
-            return await self._start(params)
+            thread = params["thread_id"]
+            selected = await offload(existing_project, self.state, thread, params["agent_id"])
+            project = selected[1] if selected else self.workspace / thread
+            if thread in self.work:
+                raise RuntimeError("thread_already_running")
+            if project in self.active_projects:
+                raise RuntimeError("project_busy")
+            self.active_projects.add(project)
+            try:
+                result = await self._start(params, selected)
+                self.work[thread].add_done_callback(lambda _: self.active_projects.discard(project))
+                return result
+            except BaseException:
+                self.active_projects.discard(project)
+                raise
 
-    async def _start(self, params: dict[str, Any]) -> dict[str, str]:
+    async def _start(
+        self, params: dict[str, Any], selected: tuple[str, Path] | None = None
+    ) -> dict[str, str]:
         if not self.client or not self.authorized:
             raise RuntimeError("workspace_authorization_required")
         if "ffmpeg" not in self.tools or any(
@@ -422,16 +441,22 @@ class EnterpriseRuntime:
             raise RuntimeError("feature_not_supported")
         request["installation_token"] = self.installation_token
         previous = self.tasks.get(thread)
+        project = selected[1] if selected else self.workspace / thread
+        if selected:
+            request["project_id"] = selected[0]
+        if previous and previous.get("project_id") != request.get("project_id"):
+            raise RuntimeError("project_binding_required")
         if previous and previous.get("sync_state") == "pending":
             await self.recover(previous, self.state / "tasks" / previous["task_id"])
         if (
             previous
+            and not selected
             and previous.get("project_path")
             and Path(previous["project_path"]).parent != self.workspace
         ):
             raise RuntimeError("此任务绑定原工作目录，请恢复原目录或创建新任务")
         inbound = await offload(
-            local_attachment_metadata, self.workspace / thread, params.get("local_attachments", [])
+            local_attachment_metadata, project, params.get("local_attachments", [])
         )
         task = {
             "task_id": params["task_id"],
@@ -444,7 +469,8 @@ class EnterpriseRuntime:
             "recovery_token": recovery,
             "started_at_ns": time.time_ns(),
             "seq": 0,
-            "project_path": str(self.workspace / thread),
+            "project_path": str(project),
+            **({"project_id": selected[0]} if selected else {}),
         }
         task_dir = self.state / "tasks" / task["task_id"]
         if await offload((task_dir / "task.json").exists):
@@ -622,7 +648,10 @@ class EnterpriseRuntime:
         assert self.client
         client = self.client
         thread, task_id = task["thread_id"], task["task_id"]
-        project = self.workspace / acquired["project_name"]
+        selected_id = task.get("project_id")
+        project = (
+            Path(task["project_path"]) if selected_id else self.workspace / acquired["project_name"]
+        )
         backend = None
         saver = None
         agent = None
@@ -647,11 +676,19 @@ class EnterpriseRuntime:
         sent_files: dict[str, dict[str, Any]] = {}
         try:
             snapshot = validated_snapshot(acquired.get("expert", {}))
-            if project.is_symlink() or not project.resolve().is_relative_to(self.workspace):
-                raise RuntimeError("project_path_invalid")
-            await offload(project.mkdir, parents=True, exist_ok=True)
-            # Unchanged files from earlier turns must never move into this turn.
-            before = await offload(artifact_index, project, limit=None)
+            before = None
+            snapshot_files = None
+            if selected_id:
+                if acquired["project_name"] != selected_id or await offload(
+                    existing_project, self.state, thread, task["agent_id"]
+                ) != (selected_id, project):
+                    raise RuntimeError("project_binding_required")
+                snapshot_files = await offload(project_snapshot, project)
+            else:
+                if project.is_symlink() or not project.resolve().is_relative_to(self.workspace):
+                    raise RuntimeError("project_path_invalid")
+                await offload(project.mkdir, parents=True, exist_ok=True)
+                before = await offload(artifact_index, project, limit=None)
             cache = await offload(cache_expert, self.state / "experts", snapshot)
             saver = LocalCheckpointSaver(client, task_id, thread, directory)
             backend = ProjectBackend(
@@ -1050,7 +1087,7 @@ class EnterpriseRuntime:
 
             instructions = (
                 snapshot["instructions"]
-                + f"\nEnterprise execution: project={project}; selected source folder={self.workspace}; Python={sys.executable}. Shell commands run with the current employee OS permissions. Preserve source files. Never overwrite or delete without user authorization. Do not upload raw media for local processing. Personal memory is provided by the company memory service through memory_search/memory_get/remember. Automatic recall contains durable saved memories; use memory_search and memory_get for details from earlier conversations. Historical assistant statements do not describe current tool availability or current task results. Project documents are project files and are not loaded as personal memory. Expert bootstrap is already complete. Company expert skills are cached at {cache}. Only this task's granted company tools are available. Team delegation is unavailable."
+                + f"\nEnterprise execution: project={project}; selected source folder={project if selected_id else self.workspace}; Python={sys.executable}. Shell commands run with the current employee OS permissions. Preserve source files. Never overwrite or delete without user authorization. Do not upload raw media for local processing. Personal memory is provided by the company memory service through memory_search/memory_get/remember. Automatic recall contains durable saved memories; use memory_search and memory_get for details from earlier conversations. Historical assistant statements do not describe current tool availability or current task results. Project documents are project files and are not loaded as personal memory. Expert bootstrap is already complete. Company expert skills are cached at {cache}. Only this task's granted company tools are available. Team delegation is unavailable."
             )
             if connector_tools:
                 instructions += "\nSelected external connectors and tool availability:\n"
@@ -1369,7 +1406,9 @@ class EnterpriseRuntime:
                 task, directory, {"kind": "messages", "messages": messages_to_dict(messages)}
             )
             artifacts_by_path = dict(sent_files)
-            for item in await offload(artifact_index, project, previous=before):
+            for item in await offload(
+                artifact_index, project, previous=before, snapshot=snapshot_files
+            ):
                 # Keep explicit delivery intent, using the latest bytes if edited.
                 artifacts_by_path[item["path"]] = {
                     **artifacts_by_path.get(item["path"], {}),
