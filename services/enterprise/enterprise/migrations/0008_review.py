@@ -12,7 +12,9 @@ class Migration(migrations.Migration):
             fields=[
                 (
                     "id",
-                    models.BigAutoField(auto_created=True, primary_key=True, serialize=False),
+                    models.BigAutoField(
+                        auto_created=True, primary_key=True, serialize=False, verbose_name="ID"
+                    ),
                 ),
                 ("admin_id", models.PositiveBigIntegerField()),
                 ("granted_by", models.PositiveBigIntegerField()),
@@ -36,7 +38,9 @@ class Migration(migrations.Migration):
             fields=[
                 (
                     "id",
-                    models.BigAutoField(auto_created=True, primary_key=True, serialize=False),
+                    models.BigAutoField(
+                        auto_created=True, primary_key=True, serialize=False, verbose_name="ID"
+                    ),
                 ),
                 ("earliest_from", models.DateTimeField()),
                 ("enabled_at", models.DateTimeField()),
@@ -53,7 +57,9 @@ class Migration(migrations.Migration):
             fields=[
                 (
                     "id",
-                    models.BigAutoField(auto_created=True, primary_key=True, serialize=False),
+                    models.BigAutoField(
+                        auto_created=True, primary_key=True, serialize=False, verbose_name="ID"
+                    ),
                 ),
                 (
                     "request_id",
@@ -92,7 +98,7 @@ class Migration(migrations.Migration):
                     ),
                 ),
                 ("result", models.CharField(max_length=20)),
-                ("policy_version", models.PositiveBigIntegerField(null=True)),
+                ("policy_version", models.PositiveIntegerField(null=True)),
                 ("created_at", models.DateTimeField(auto_now_add=True)),
             ],
             options={
