@@ -157,7 +157,7 @@ class TestT02DefaultRoles(ReviewFlow):
                 },
             )
             self.assertEqual(response.status_code, 403)
-            self.assertEqual(response.json()["error"], "查阅权限已失效。")
+            self.assertContains(response, "查阅权限已失效。", status_code=403)
         self.assertFalse(ReviewAudit.objects.filter(kind="read").exists())
 
     def test_runs_page_has_no_employee_dialog_tab_without_grant(self):
@@ -273,7 +273,7 @@ class TestT05RevocationAndKeyMismatch(ReviewFlow):
         ReviewAccess.objects.update(revoked_at=timezone.now())
         response = self.client.post("/review/conversations/read", payload)
         self.assertEqual(response.status_code, 403)
-        self.assertEqual(response.json()["error"], "查阅权限已失效。")
+        self.assertContains(response, "查阅权限已失效。", status_code=403)
         # A mismatched composite key never leaks another session.
         payload["session"] = uuid.uuid4()
         ReviewAccess.objects.update(revoked_at=None)
@@ -352,6 +352,7 @@ class TestT08PaginationAndRendering(ReviewFlow):
             {"from": str(today - timedelta(days=120)), "to": str(today)},
         )
         self.assertEqual(response.status_code, 400)
+        self.assertContains(response, "单次查询跨度不能超过 90 天", status_code=400)
         page = self.client.get("/review/conversations")
         self.assertEqual(page.status_code, 200)
         self.assertContains(page, str(session)[:8])
@@ -390,6 +391,40 @@ class TestT09Notice(ReviewFlow):
         self.assertContains(page, f"#{EMPLOYEE.id}")
 
 
+class TestT10FilterErrors(ReviewFlow):
+    def test_list_filter_errors_render_inline_with_preserved_values(self):
+        session = self.make_turns(1)
+        self.grant_admin()
+        today = timezone.localtime().date()
+        yesterday = today - timedelta(days=1)
+        response = self.client.get(
+            "/review/conversations",
+            {"from": str(today), "to": str(yesterday)},
+        )
+        self.assertContains(response, "结束日期不能早于开始日期。", status_code=400)
+        self.assertContains(response, f'value="{today}"', status_code=400)
+        self.assertContains(response, f'value="{yesterday}"', status_code=400)
+        half = self.client.get("/review/conversations", {"from": str(today)})
+        self.assertContains(half, "请同时填写开始与结束日期。", status_code=400)
+        bad_id = self.client.get("/review/conversations", {"employee": "abc"})
+        self.assertContains(bad_id, "员工 ID 无效。", status_code=400)
+
+    def test_confirm_and_read_errors_render_inline(self):
+        session = self.make_turns(1)
+        self.grant_admin()
+        params = self.date_params()
+        missing = self.client.get(
+            "/review/conversations/confirm",
+            {"employee": EMPLOYEE.id, "agent": self.agent.pk, "session": uuid.uuid4(), **params},
+        )
+        self.assertContains(missing, "该记录不可查阅。", status_code=404)
+        no_reason = self.client.post(
+            "/review/conversations/read",
+            {"employee": EMPLOYEE.id, "agent": self.agent.pk, "session": session, **params},
+        )
+        self.assertContains(no_reason, "请选择查阅理由。", status_code=400)
+
+
 class TestAuditPage(ReviewFlow):
     def test_review_category_lists_events_and_filters(self):
         session = self.make_turns(1)
@@ -413,10 +448,10 @@ class TestAuditPage(ReviewFlow):
         self.assertContains(filtered, str(session)[:8])
         empty = self.client.get("/console/audit", {"kind": "review", "operator": 777})
         self.assertContains(empty, "暂无对话查阅记录")
-        self.assertEqual(
-            self.client.get("/console/audit", {"kind": "review", "operator": "abc"}).status_code,
-            400,
-        )
+        invalid = self.client.get("/console/audit", {"kind": "review", "operator": "abc"})
+        self.assertEqual(invalid.status_code, 400)
+        self.assertContains(invalid, "查阅人 ID 无效。", status_code=400)
+        self.assertContains(invalid, 'value="abc"', status_code=400)
         # The default management-operations tab keeps rendering untouched.
         self.assertContains(self.client.get("/console/audit"), "创建智能体")
 

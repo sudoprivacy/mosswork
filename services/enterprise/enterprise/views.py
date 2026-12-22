@@ -205,11 +205,15 @@ def page(request, area):
         ctx["catalog"] = bridge("models", {"user_id": actor.id})
     elif area == "audit":
         if request.GET.get("kind") == "review":
-            ctx["review_page"] = review.review_events(request.GET)
             ctx["audit_kind"] = "review"
             ctx["audit_filters"] = {
                 k: request.GET.get(k, "") for k in ("operator", "target", "session", "from", "to")
             }
+            try:
+                ctx["review_page"] = review.review_events(request.GET)
+            except ServiceError as exc:
+                ctx["error"] = str(exc)
+                return render(request, "console.html", ctx, status=exc.status)
         else:
             ctx["audits"] = Audit.objects.order_by("-id")[:150]
     return render(request, "console.html", ctx)

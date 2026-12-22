@@ -84,3 +84,17 @@ if (connectorTypes) {
     renderFields();
   }
 }
+
+for (const input of document.querySelectorAll("input[type=date]")) {
+  const shell = input.parentElement;
+  const face = shell && shell.querySelector(".date-face");
+  if (!face || typeof input.showPicker !== "function") continue;
+  const sync = () => { face.textContent = input.value; };
+  input.addEventListener("input", sync);
+  input.addEventListener("click", () => {
+    input.focus();
+    try { input.showPicker().catch(() => {}); } catch (_) {}
+  });
+  shell.classList.add("enhanced");
+  sync();
+}

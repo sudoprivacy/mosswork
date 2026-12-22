@@ -216,16 +216,41 @@ def decode_list_cursor(request_get, employee_id, agent_id):
     return after
 
 
+def list_error_response(request, params, exc):
+    """Re-render the conversation list with an inline error banner and preserved filters."""
+    return render(
+        request,
+        "review_list.html",
+        {
+            "area": "runs",
+            "title": "员工对话",
+            "actor": request.actor,
+            "error": str(exc),
+            "rows": [],
+            "agents": Agent.objects.order_by("name"),
+            "filters": {
+                k: (params.get(k) or "").strip() for k in ("employee", "agent", "from", "to")
+            },
+            "next_cursor": "",
+            "tz_name": timezone.get_current_timezone_name(),
+        },
+        status=exc.status,
+    )
+
+
 @protected
 @never_cache
 @require_GET
 def review_list(request):
-    _, policy = require_grant(request)
-    lo, hi = parse_range(request.GET)
-    lo, hi = policy_window(policy, lo, hi)
-    employee_id = parse_id(request.GET.get("employee"), "员工 ID 无效。")
-    agent_id = parse_id(request.GET.get("agent"), "Agent ID 无效。")
-    after = decode_list_cursor(request.GET, employee_id, agent_id)
+    try:
+        _, policy = require_grant(request)
+        lo, hi = parse_range(request.GET)
+        lo, hi = policy_window(policy, lo, hi)
+        employee_id = parse_id(request.GET.get("employee"), "员工 ID 无效。")
+        agent_id = parse_id(request.GET.get("agent"), "Agent ID 无效。")
+        after = decode_list_cursor(request.GET, employee_id, agent_id)
+    except ServiceError as exc:
+        return list_error_response(request, request.GET, exc)
     rows = session_rows(policy, employee_id, agent_id, lo, hi, after)
     names = resolve_names({row["actor"] for row in rows})
     status_labels = dict(Run._meta.get_field("status").choices)
@@ -268,24 +293,27 @@ def review_list(request):
 @never_cache
 @require_GET
 def review_confirm(request):
-    _, policy = require_grant(request)
-    key = parse_key(request.GET)
-    lo, hi = parse_range(request.GET)
-    lo, hi = policy_window(policy, lo, hi)
-    base = visible_runs(policy, lo, hi).filter(
-        actor=key["actor"], agent_id=key["agent_id"], session_id=key["session_id"]
-    )
-    if not base.exists():
-        log_denied(
-            request.actor.id,
-            "404",
-            target_actor_id=key["actor"],
-            agent_id=key["agent_id"],
-            session_id=key["session_id"],
-            date_from=lo,
-            date_to=hi,
+    try:
+        _, policy = require_grant(request)
+        key = parse_key(request.GET)
+        lo, hi = parse_range(request.GET)
+        lo, hi = policy_window(policy, lo, hi)
+        base = visible_runs(policy, lo, hi).filter(
+            actor=key["actor"], agent_id=key["agent_id"], session_id=key["session_id"]
         )
-        raise ServiceError("该记录不可查阅。", 404)
+        if not base.exists():
+            log_denied(
+                request.actor.id,
+                "404",
+                target_actor_id=key["actor"],
+                agent_id=key["agent_id"],
+                session_id=key["session_id"],
+                date_from=lo,
+                date_to=hi,
+            )
+            raise ServiceError("该记录不可查阅。", 404)
+    except ServiceError as exc:
+        return list_error_response(request, request.GET, exc)
     agent = Agent.objects.filter(pk=key["agent_id"]).values("name", "archived").first() or {
         "name": f"Agent #{key['agent_id']}",
         "archived": True,
@@ -336,52 +364,59 @@ def decode_turn_cursor(request_post, key, reason):
 @protected
 @require_POST
 def review_read(request):
-    _, policy = require_grant(request)
-    key = parse_key(request.POST)
-    reason = request.POST.get("reason", "")
-    if reason not in dict(ReviewAudit.REASONS):
-        raise ServiceError("请选择查阅理由。", 400)
-    lo, hi = parse_range(request.POST)
-    lo, hi = policy_window(policy, lo, hi)
-    base = visible_runs(policy, lo, hi).filter(
-        actor=key["actor"], agent_id=key["agent_id"], session_id=key["session_id"]
-    )
-    if not base.exists():
-        log_denied(
-            request.actor.id,
-            "404",
-            target_actor_id=key["actor"],
-            agent_id=key["agent_id"],
-            session_id=key["session_id"],
-            date_from=lo,
-            date_to=hi,
-        )
-        raise ServiceError("该记录不可查阅。", 404)
-    after = decode_turn_cursor(request.POST, key, reason)
-    rows = base.order_by("created_at", "id")
-    if after:
-        cursor_at, cursor_id = after
-        rows = rows.filter(Q(created_at__gt=cursor_at) | Q(created_at=cursor_at, id__gt=cursor_id))
-    page = list(rows[:PAGE_SIZE])
-    total = base.count()
-    page_desc = f"本页 {len(page)} 轮 / 区间内共 {total} 轮"
     try:
-        log_review(
-            request.actor.id,
-            "read",
-            "ok",
-            policy_version=policy.policy_version,
-            target_actor_id=key["actor"],
-            agent_id=key["agent_id"],
-            session_id=key["session_id"],
-            date_from=lo,
-            date_to=hi,
-            page_desc=page_desc,
-            reason=reason,
+        _, policy = require_grant(request)
+        key = parse_key(request.POST)
+        reason = request.POST.get("reason", "")
+        if reason not in dict(ReviewAudit.REASONS):
+            raise ServiceError("请选择查阅理由。", 400)
+        lo, hi = parse_range(request.POST)
+        lo, hi = policy_window(policy, lo, hi)
+        base = visible_runs(policy, lo, hi).filter(
+            actor=key["actor"], agent_id=key["agent_id"], session_id=key["session_id"]
         )
-    except Exception:
-        logger.error("查阅审计写入失败 operator=%s session=%s", request.actor.id, key["session_id"])
-        raise ServiceError("暂时无法登记本次查阅，请稍后重试。", 503) from None
+        if not base.exists():
+            log_denied(
+                request.actor.id,
+                "404",
+                target_actor_id=key["actor"],
+                agent_id=key["agent_id"],
+                session_id=key["session_id"],
+                date_from=lo,
+                date_to=hi,
+            )
+            raise ServiceError("该记录不可查阅。", 404)
+        after = decode_turn_cursor(request.POST, key, reason)
+        rows = base.order_by("created_at", "id")
+        if after:
+            cursor_at, cursor_id = after
+            rows = rows.filter(
+                Q(created_at__gt=cursor_at) | Q(created_at=cursor_at, id__gt=cursor_id)
+            )
+        page = list(rows[:PAGE_SIZE])
+        total = base.count()
+        page_desc = f"本页 {len(page)} 轮 / 区间内共 {total} 轮"
+        try:
+            log_review(
+                request.actor.id,
+                "read",
+                "ok",
+                policy_version=policy.policy_version,
+                target_actor_id=key["actor"],
+                agent_id=key["agent_id"],
+                session_id=key["session_id"],
+                date_from=lo,
+                date_to=hi,
+                page_desc=page_desc,
+                reason=reason,
+            )
+        except Exception:
+            logger.error(
+                "查阅审计写入失败 operator=%s session=%s", request.actor.id, key["session_id"]
+            )
+            raise ServiceError("暂时无法登记本次查阅，请稍后重试。", 503) from None
+    except ServiceError as exc:
+        return list_error_response(request, request.POST, exc)
     next_cursor = ""
     if len(page) == PAGE_SIZE and rows.count() > PAGE_SIZE:
         last = page[-1]
