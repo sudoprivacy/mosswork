@@ -117,6 +117,30 @@ def parse_range(params):
     return lo, hi
 
 
+def parse_window(params):
+    """Resolve the read window: pinned confirm timestamps first, then date strings."""
+    ts_from = (params.get("from_ts") or "").strip()
+    ts_to = (params.get("to_ts") or "").strip()
+    if not ts_from and not ts_to:
+        if not (params.get("from") or "").strip() and not (params.get("to") or "").strip():
+            raise ServiceError("查阅需通过确认页携带明确的时间范围。", 400)
+        return parse_range(params)
+    if not ts_from or not ts_to:
+        raise ServiceError("查阅时间范围不完整。", 400)
+    try:
+        lo = datetime.fromisoformat(ts_from)
+        hi = datetime.fromisoformat(ts_to)
+    except ValueError:
+        raise ServiceError("查阅时间范围格式无效。", 400) from None
+    if timezone.is_naive(lo) or timezone.is_naive(hi):
+        raise ServiceError("查阅时间范围格式无效。", 400)
+    if hi <= lo:
+        raise ServiceError("结束时间不能早于开始时间。", 400)
+    if hi - lo > timedelta(days=MAX_SPAN_DAYS):
+        raise ServiceError("单次查询跨度不能超过 90 天，请分段查询。", 400)
+    return lo, hi
+
+
 def policy_window(policy, lo, hi):
     """Clamp the query window to the approved earliest readable time."""
     return max(lo, policy.earliest_from), hi
@@ -216,7 +240,10 @@ def session_rows(policy, employee_id, agent_id, lo, hi, after):
                 & (Q(actor__gt=cursor_actor) | Q(actor=cursor_actor, session_id__gt=cursor_session))
             )
         )
-    return list(rows.order_by("-last_at", "actor", "session_id")[:PAGE_SIZE])
+    ordered = rows.order_by("-last_at", "actor", "session_id")
+    page = list(ordered[:PAGE_SIZE])
+    has_more = len(page) == PAGE_SIZE and ordered.count() > PAGE_SIZE
+    return page, has_more
 
 
 def list_cursor_payload(request_get, employee_id, agent_id):
@@ -279,14 +306,14 @@ def review_list(request):
         after = decode_list_cursor(request.GET, employee_id, agent_id)
     except ServiceError as exc:
         return list_error_response(request, request.GET, exc)
-    rows = session_rows(policy, employee_id, agent_id, lo, hi, after)
+    rows, has_more = session_rows(policy, employee_id, agent_id, lo, hi, after)
     names = resolve_names({row["actor"] for row in rows})
     status_labels = dict(Run._meta.get_field("status").choices)
     for row in rows:
         row["actor_name"] = names.get(row["actor"], "")
         row["status_display"] = status_labels.get(row["last_status"], row["last_status"] or "")
     next_cursor = ""
-    if len(rows) == PAGE_SIZE:
+    if has_more:
         last = rows[-1]
         next_cursor = encode_cursor(
             {
@@ -361,6 +388,8 @@ def review_confirm(request):
             "reasons": ReviewAudit.REASONS,
             "date_from": range_labels(lo, hi)[0],
             "date_to": range_labels(lo, hi)[1],
+            "ts_from": lo.isoformat(),
+            "ts_to": hi.isoformat(),
             "tz_name": timezone.get_current_timezone_name(),
         },
     )
@@ -378,6 +407,8 @@ def decode_turn_cursor(request_post, key, reason):
         "s": str(key["session_id"]),
         "f": (request_post.get("from") or "").strip(),
         "t": (request_post.get("to") or "").strip(),
+        "fts": (request_post.get("from_ts") or "").strip(),
+        "tts": (request_post.get("to_ts") or "").strip(),
         "r": reason,
     }
     if not data or {k: data.get(k) for k in expected} != expected:
@@ -398,7 +429,7 @@ def review_read(request):
         reason = request.POST.get("reason", "")
         if reason not in dict(ReviewAudit.REASONS):
             raise ServiceError("请选择查阅理由。", 400)
-        lo, hi = parse_range(request.POST)
+        lo, hi = parse_window(request.POST)
         lo, hi = policy_window(policy, lo, hi)
         base = visible_runs(policy, lo, hi).filter(
             actor=key["actor"], agent_id=key["agent_id"], session_id=key["session_id"]
@@ -458,6 +489,8 @@ def review_read(request):
                 "s": str(key["session_id"]),
                 "f": (request.POST.get("from") or "").strip(),
                 "t": (request.POST.get("to") or "").strip(),
+                "fts": (request.POST.get("from_ts") or "").strip(),
+                "tts": (request.POST.get("to_ts") or "").strip(),
                 "r": reason,
                 "ck": last.created_at.isoformat(),
                 "ci": str(last.id),
@@ -479,6 +512,8 @@ def review_read(request):
             "next_cursor": next_cursor,
             "date_from": (request.POST.get("from") or "").strip(),
             "date_to": (request.POST.get("to") or "").strip(),
+            "ts_from": (request.POST.get("from_ts") or "").strip(),
+            "ts_to": (request.POST.get("to_ts") or "").strip(),
             "reason_code": reason,
             "reason_label": dict(ReviewAudit.REASONS)[reason],
             "tz_name": timezone.get_current_timezone_name(),

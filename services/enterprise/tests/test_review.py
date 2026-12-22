@@ -5,8 +5,8 @@ from io import StringIO
 from unittest.mock import patch
 
 from django.core.management import call_command
-from django.db import IntegrityError, transaction
-from django.test import TestCase
+from django.db import IntegrityError, connection, transaction
+from django.test import TestCase, TransactionTestCase
 from django.utils import timezone
 
 from enterprise.identity import Actor, ServiceError
@@ -401,6 +401,10 @@ class TestT08PaginationAndRendering(ReviewFlow):
         m_to = re.search(rb'name="to" value="(\d{4}-\d{2}-\d{2})"', confirm.content)
         self.assertTrue(m_from)
         self.assertTrue(m_to)
+        m_ts_from = re.search(rb'name="from_ts" value="([^"]+)"', confirm.content)
+        m_ts_to = re.search(rb'name="to_ts" value="([^"]+)"', confirm.content)
+        self.assertTrue(m_ts_from)
+        self.assertTrue(m_ts_to)
         body = self.client.post(
             "/review/conversations/read",
             {
@@ -410,10 +414,55 @@ class TestT08PaginationAndRendering(ReviewFlow):
                 "reason": "troubleshoot",
                 "from": m_from.group(1).decode(),
                 "to": m_to.group(1).decode(),
+                "from_ts": m_ts_from.group(1).decode(),
+                "to_ts": m_ts_to.group(1).decode(),
             },
         )
         self.assertEqual(body.status_code, 200)
         self.assertContains(body, "问题一0")
+
+    def test_read_window_pinned_at_confirmation_excludes_later_turns(self):
+        session = self.make_turns(1)
+        self.grant_admin()
+        confirm = self.client.get(
+            "/review/conversations/confirm",
+            {"employee": EMPLOYEE.id, "agent": self.agent.pk, "session": session},
+        )
+        m_ts_from = re.search(rb'name="from_ts" value="([^"]+)"', confirm.content)
+        m_ts_to = re.search(rb'name="to_ts" value="([^"]+)"', confirm.content)
+        self.assertTrue(m_ts_from and m_ts_to)
+        self.start(actor=EMPLOYEE, session=session, question="确认后新增")
+        body = self.client.post(
+            "/review/conversations/read",
+            {
+                "employee": EMPLOYEE.id,
+                "agent": self.agent.pk,
+                "session": session,
+                "reason": "troubleshoot",
+                "from_ts": m_ts_from.group(1).decode(),
+                "to_ts": m_ts_to.group(1).decode(),
+            },
+        )
+        self.assertEqual(body.status_code, 200)
+        self.assertContains(body, "问题一0")
+        self.assertNotContains(body, "确认后新增")
+        event = ReviewAudit.objects.filter(kind="read").latest("id")
+        later_run = Run.objects.get(question="确认后新增")
+        self.assertLess(event.date_to, later_run.created_at)
+
+    def test_read_without_any_window_is_rejected(self):
+        session = self.make_turns(1)
+        self.grant_admin()
+        response = self.client.post(
+            "/review/conversations/read",
+            {
+                "employee": EMPLOYEE.id,
+                "agent": self.agent.pk,
+                "session": session,
+                "reason": "troubleshoot",
+            },
+        )
+        self.assertContains(response, "查阅需通过确认页携带明确的时间范围。", status_code=400)
 
     @patch("enterprise.review.PAGE_SIZE", 2)
     def test_second_page_via_server_cursor_no_overlap_no_gap(self):
@@ -443,6 +492,51 @@ class TestT08PaginationAndRendering(ReviewFlow):
         events = ReviewAudit.objects.filter(kind="read").order_by("id")
         self.assertEqual(events.count(), 2)
         self.assertNotEqual(events[0].page_desc, events[1].page_desc)
+
+    @patch("enterprise.review.PAGE_SIZE", 2)
+    def test_second_page_via_pinned_window_cursor(self):
+        session = self.make_turns(3)
+        self.grant_admin()
+        confirm = self.client.get(
+            "/review/conversations/confirm",
+            {"employee": EMPLOYEE.id, "agent": self.agent.pk, "session": session},
+        )
+        m_ts_from = re.search(rb'name="from_ts" value="([^"]+)"', confirm.content)
+        m_ts_to = re.search(rb'name="to_ts" value="([^"]+)"', confirm.content)
+        self.assertTrue(m_ts_from and m_ts_to)
+        payload = {
+            "employee": EMPLOYEE.id,
+            "agent": self.agent.pk,
+            "session": session,
+            "reason": "troubleshoot",
+            "from_ts": m_ts_from.group(1).decode(),
+            "to_ts": m_ts_to.group(1).decode(),
+        }
+        first = self.client.post("/review/conversations/read", payload)
+        self.assertEqual(first.status_code, 200)
+        self.assertContains(first, "问题一0")
+        self.assertContains(first, "问题一1")
+        self.assertNotContains(first, "问题一2")
+        match = re.search(rb'name="cursor" value="([^"]+)"', first.content)
+        self.assertTrue(match)
+        second = self.client.post(
+            "/review/conversations/read", {**payload, "cursor": match.group(1).decode()}
+        )
+        self.assertEqual(second.status_code, 200)
+        self.assertContains(second, "问题一2")
+        self.assertNotContains(second, "问题一0")
+        self.assertNotContains(second, "问题一1")
+
+    @patch("enterprise.review.PAGE_SIZE", 1)
+    def test_list_hides_load_more_when_page_exactly_full(self):
+        self.make_turns(1)
+        self.grant_admin()
+        page = self.client.get("/review/conversations", self.date_params())
+        self.assertEqual(page.status_code, 200)
+        self.assertNotContains(page, "加载更多")
+        self.make_turns(1)
+        page = self.client.get("/review/conversations", self.date_params())
+        self.assertContains(page, "加载更多")
 
     def test_span_over_90_days_rejected_and_default_window(self):
         session = self.make_turns(1)
@@ -494,7 +588,7 @@ class TestT09Notice(ReviewFlow):
 
 class TestT10FilterErrors(ReviewFlow):
     def test_list_filter_errors_render_inline_with_preserved_values(self):
-        session = self.make_turns(1)
+        self.make_turns(1)
         self.grant_admin()
         today = timezone.localtime().date()
         yesterday = today - timedelta(days=1)
@@ -663,5 +757,40 @@ class TestManagementCommands(ReviewFlow):
                     earliest_from=timezone.now() - timedelta(days=30),
                     notice_zh="第二条策略",
                     notice_en="dup",
+                    contact="联系人",
+                )
+
+
+class MigrationDedupTest(TransactionTestCase):
+    """0009 must collapse duplicate policies before adding the unique index."""
+
+    def test_0009_collapses_duplicates_before_unique_index(self):
+        self.addCleanup(call_command, "migrate", "enterprise", verbosity=0)
+        call_command("migrate", "enterprise", "0008", verbosity=0)
+        with connection.cursor() as cursor:
+            for version in (1, 3):
+                cursor.execute(
+                    """
+                    INSERT INTO enterprise_reviewpolicy
+                        (earliest_from, enabled_at, policy_version, notice_zh,
+                         notice_en, contact, include_hidden, updated_at)
+                    VALUES (now() - interval '30 days', now() - interval '30 days',
+                            %s, '告知', '', '合规部', false, now())
+                    """,
+                    [version],
+                )
+        call_command("migrate", "enterprise", "0009", verbosity=0)
+        kept = list(
+            ReviewPolicy.objects.order_by("-policy_version", "-id").values_list(
+                "policy_version", flat=True
+            )
+        )
+        self.assertEqual(kept, [3])
+        with self.assertRaises(IntegrityError):
+            with transaction.atomic():
+                ReviewPolicy.objects.create(
+                    enabled_at=timezone.now(),
+                    earliest_from=timezone.now() - timedelta(days=30),
+                    notice_zh="第二条策略",
                     contact="联系人",
                 )
