@@ -19,8 +19,8 @@
 <td>{{ row.turns }}</td>
 <td>{{ row.last_at|date:"Y-m-d H:i" }}</td>
 <td><span class="tag">{{ row.status_display }}</span></td>
-<td><a class="btn link" href="/review/conversations/confirm?employee={{ row.actor }}&agent={{ row.agent_id }}&session={{ row.session_id }}&from={{ filters.from }}&to={{ filters.to }}">查阅 ›</a></td>
+<td><a class="btn link" href="/review/conversations/confirm?employee={{ row.actor }}&agent={{ row.agent_id }}&session={{ row.session_id }}&from={{ filters.from }}&to={{ filters.to }}&from_ts={{ ts_from|urlencode }}&to_ts={{ ts_to|urlencode }}">查阅 ›</a></td>
 </tr>{% empty %}<tr><td colspan="7" class="blank">此条件下没有可查阅的企业 Agent 对话</td></tr>{% endfor %}</tbody></table>
-{% if next_cursor %}<div style="padding:10px;text-align:center"><a class="btn" href="/review/conversations?employee={{ filters.employee|urlencode }}&agent={{ filters.agent }}&from={{ filters.from }}&to={{ filters.to }}&cursor={{ next_cursor }}">加载更多 ›</a></div>{% endif %}
+{% if next_cursor %}<div style="padding:10px;text-align:center"><a class="btn" href="/review/conversations?employee={{ filters.employee|urlencode }}&agent={{ filters.agent }}&from={{ filters.from }}&to={{ filters.to }}&from_ts={{ ts_from|urlencode }}&to_ts={{ ts_to|urlencode }}&cursor={{ next_cursor }}">加载更多 ›</a></div>{% endif %}
 </div>
 {% endblock %}

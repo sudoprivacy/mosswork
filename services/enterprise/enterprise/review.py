@@ -124,12 +124,14 @@ def parse_range(params):
     return lo, hi
 
 
-def parse_window(params):
+def parse_window(params, allow_default=False):
     """Resolve the read window: pinned confirm timestamps first, then date strings."""
     ts_from = (params.get("from_ts") or "").strip()
     ts_to = (params.get("to_ts") or "").strip()
     if not ts_from and not ts_to:
         if not (params.get("from") or "").strip() and not (params.get("to") or "").strip():
+            if allow_default:
+                return parse_range(params)
             raise ServiceError("查阅需通过确认页携带明确的时间范围。", 400)
         return parse_range(params)
     if not ts_from or not ts_to:
@@ -259,6 +261,8 @@ def list_cursor_payload(request_get, employee_id, agent_id):
         "fa": agent_id,
         "ff": (request_get.get("from") or "").strip(),
         "ft": (request_get.get("to") or "").strip(),
+        "fts": (request_get.get("from_ts") or "").strip(),
+        "tts": (request_get.get("to_ts") or "").strip(),
     }
 
 
@@ -305,7 +309,7 @@ def list_error_response(request, params, exc):
 def review_list(request):
     try:
         _, policy = require_grant(request)
-        lo, hi = parse_range(request.GET)
+        lo, hi = parse_window(request.GET, allow_default=True)
         lo, hi = policy_window(policy, lo, hi)
         employee_id = resolve_user_ref(request.GET.get("employee"), "员工")
         agent_id = parse_id(request.GET.get("agent"), "Agent ID 无效。")
@@ -324,6 +328,10 @@ def review_list(request):
         next_cursor = encode_cursor(
             {
                 **list_cursor_payload(request.GET, employee_id, agent_id),
+                # Pin the resolved window so pagination compares against the
+                # timestamps the page itself carries, not the raw query params.
+                "fts": lo.isoformat(),
+                "tts": hi.isoformat(),
                 "ck": last["last_at"].isoformat(),
                 "ce": last["actor"],
                 "cs": str(last["session_id"]),
@@ -345,6 +353,8 @@ def review_list(request):
                 "to": (request.GET.get("to") or "").strip(),
             },
             "next_cursor": next_cursor,
+            "ts_from": lo.isoformat(),
+            "ts_to": hi.isoformat(),
             "tz_name": timezone.get_current_timezone_name(),
         },
     )
@@ -357,7 +367,7 @@ def review_confirm(request):
     try:
         _, policy = require_grant(request)
         key = parse_key(request.GET)
-        lo, hi = parse_range(request.GET)
+        lo, hi = parse_window(request.GET, allow_default=True)
         lo, hi = policy_window(policy, lo, hi)
         base = visible_runs(policy, lo, hi).filter(
             actor=key["actor"], agent_id=key["agent_id"], session_id=key["session_id"]

@@ -640,6 +640,48 @@ class TestSpanUnification(ReviewFlow):
         self.assertEqual(timezone.localtime(event.date_to).date().isoformat(), "2026-04-10")
 
 
+class TestPinnedWindowChain(ReviewFlow):
+    def test_default_window_confirm_link_pins_first_query(self):
+        self.grant_admin()
+        session = self.make_turns(1)
+        t0 = timezone.now()
+        Run.objects.update(created_at=t0 - timedelta(days=7) + timedelta(seconds=10))
+        with patch("enterprise.review.timezone.now", return_value=t0):
+            page = self.client.get("/review/conversations")
+            self.assertEqual(page.status_code, 200)
+            self.assertContains(page, str(session)[:8])
+            link = re.search(rb'href="(/review/conversations/confirm\?[^"]+)"', page.content)
+            self.assertTrue(link)
+            self.assertIn(b"from_ts=", link.group(1))
+        with patch("enterprise.review.timezone.now", return_value=t0 + timedelta(seconds=15)):
+            confirm = self.client.get(link.group(1).decode())
+            self.assertEqual(confirm.status_code, 200)
+            self.assertContains(confirm, "区间内轮数")
+
+    def test_list_pagination_keeps_pinned_window(self):
+        self.grant_admin()
+        newer = self.make_turns(1, first_question="较新会话")
+        older = self.make_turns(1, first_question="较早会话")
+        t0 = timezone.now()
+        Run.objects.filter(question="较早会话0").update(
+            created_at=t0 - timedelta(days=7) + timedelta(seconds=10)
+        )
+        Run.objects.filter(question="较新会话0").update(created_at=t0 - timedelta(days=1))
+        with patch("enterprise.review.timezone.now", return_value=t0):
+            with patch("enterprise.review.PAGE_SIZE", 1):
+                first = self.client.get("/review/conversations")
+                self.assertEqual(first.status_code, 200)
+                self.assertContains(first, str(newer)[:8])
+                self.assertNotContains(first, str(older)[:8])
+                more = re.search(rb'href="(/review/conversations\?[^"]*cursor=[^"]+)"', first.content)
+                self.assertTrue(more)
+                self.assertIn(b"from_ts=", more.group(1))
+        with patch("enterprise.review.timezone.now", return_value=t0 + timedelta(seconds=15)):
+            second = self.client.get(more.group(1).decode())
+            self.assertEqual(second.status_code, 200)
+            self.assertContains(second, str(older)[:8])
+
+
 class TestEmptyState(ReviewFlow):
     def test_no_turns_shows_policy_empty_copy(self):
         self.grant_admin()
