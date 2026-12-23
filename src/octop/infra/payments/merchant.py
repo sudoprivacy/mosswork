@@ -562,9 +562,8 @@ class WeChat(Merchant):
 
     def query_refund(self, order: Any, refund_no: str, receipt: str) -> str:
         result = self.api("GET", "/v3/refund/domestic/refunds/" + quote(refund_no, safe=""))
-        return {"SUCCESS": "paid", "CLOSED": "failed", "ABNORMAL": "failed"}.get(
-            result["status"], "processing"
-        )
+        # ABNORMAL can still be paid to an alternate account. Do not restore credit yet.
+        return {"SUCCESS": "paid", "CLOSED": "failed"}.get(result["status"], "processing")
 
 
 METHODS: dict[str, type[Stripe] | type[WeChat] | type[Alipay] | type[Airwallex]] = {

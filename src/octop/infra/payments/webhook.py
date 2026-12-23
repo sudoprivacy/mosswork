@@ -435,9 +435,7 @@ def pay_original_refund(
             state = provider.query_refund(order, str(refund["refund_no"]), str(receipt))
             if state != "paid":
                 if state == "failed":
-                    conn.execute(
-                        "UPDATE credit_refunds SET status='failed' WHERE id=?", (refund_id,)
-                    )
+                    RechargeService(db).fail_original_refund(conn, refund, actor_id, ts)
                 return {"id": refund_id, "status": state, "payout_ref": receipt}
             reference = str(receipt)
         else:

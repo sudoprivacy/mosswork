@@ -60,7 +60,7 @@ class RefundBody(BaseModel):
     amount_cny: CnyAmount
     reason: str = Field(min_length=5)
     idempotency_key: str
-    payout_method: str = "offline"
+    payout_method: Literal["offline", "original"] = "offline"
     identity_verified: bool = False
     payee_name: str = ""
 
@@ -91,7 +91,7 @@ class CardBatchBody(BaseModel):
 class StockOutBody(BaseModel):
     card_no_from: str
     card_no_to: str
-    receiver: str
+    receiver: str = Field(min_length=1, pattern=r"\S")
     amount_received_cny: CnyAmount = "0"
     approver_id: int | None = None
 
@@ -579,7 +579,7 @@ async def unfreeze_card(
 class CardReturnBody(BaseModel):
     identity_verified: bool
     payee_name: str = Field(min_length=1, max_length=80)
-    payout_method: str = "original"
+    payout_method: str = "offline"
 
 
 @router.post("/cards/{card_no}/loss", summary="Report a named prepaid card lost")
@@ -772,7 +772,7 @@ async def finance_summary(
             """
             SELECT COALESCE(SUM(principal_micro_cny), 0) AS total
             FROM recharge_orders
-            WHERE status IN ('credited', 'partially_refunded', 'refunded')
+            WHERE status IN ('credited', 'refunding', 'partially_refunded', 'refunded')
               AND credited_at >= ? AND credited_at < ?
             """,
             (start, end),

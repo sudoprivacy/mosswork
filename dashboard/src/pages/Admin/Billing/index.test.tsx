@@ -259,7 +259,12 @@ describe("billing pages", () => {
     expect(
       await modal.findByText("billingOps.stockReceiverRequired"),
     ).toBeVisible();
-    await user.type(receiver, "华东代理商");
+    await user.type(receiver, "   ");
+    await user.click(submit);
+    expect(
+      await modal.findByText("billingOps.stockReceiverRequired"),
+    ).toBeVisible();
+    await user.type(receiver, "华东代理商  ");
     await user.click(submit);
     const path = "/admin/card-batches/5/stock-out";
     await waitFor(() =>

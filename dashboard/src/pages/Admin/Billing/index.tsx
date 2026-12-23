@@ -1207,7 +1207,16 @@ export default function AdminBillingPage() {
           <Form.Item
             name="amount_cny"
             label="退款金额"
-            rules={[{ required: true, message: "请填写金额" }]}
+            rules={[
+              { required: true, message: "请填写金额" },
+              {
+                validator: (_, value) =>
+                  Number.isFinite(Number(value)) && Number(value) > 0
+                    ? Promise.resolve()
+                    : Promise.reject(new Error(t("billingOps.positiveRefund"))),
+              },
+            ]}
+            validateFirst
           >
             <Input />
           </Form.Item>
@@ -1330,7 +1339,7 @@ export default function AdminBillingPage() {
                   body: JSON.stringify({
                     card_no_from: values.card_no_from,
                     card_no_to: values.card_no_to,
-                    receiver: values.receiver,
+                    receiver: values.receiver.trim(),
                     amount_received_cny: values.amount_received_cny || "0",
                   }),
                 },
@@ -1373,13 +1382,18 @@ export default function AdminBillingPage() {
             rules={[
               {
                 required: true,
+                whitespace: true,
                 message: t("billingOps.stockReceiverRequired"),
               },
             ]}
           >
             <Input placeholder={t("billingOps.stockReceiverPlaceholder")} />
           </Form.Item>
-          <Form.Item name="amount_received_cny" label="实收金额">
+          <Form.Item
+            name="amount_received_cny"
+            label="实收金额"
+            extra={t("billingOps.stockPaymentHint")}
+          >
             <Input />
           </Form.Item>
           <Button onClick={() => setStockOpen(false)}>
@@ -1410,7 +1424,7 @@ export default function AdminBillingPage() {
                   body: JSON.stringify({
                     identity_verified: true,
                     payee_name: values.payee_name,
-                    payout_method: "original",
+                    payout_method: "offline",
                   }),
                 }).then(() => {
                   message.success("已登记退卡");
@@ -1426,6 +1440,7 @@ export default function AdminBillingPage() {
           <Form.Item
             name="payee_name"
             label="同名收款人"
+            extra={t("billingOps.returnPayout")}
             rules={[{ required: true, message: "请填写与账户同名的收款人" }]}
           >
             <Input />

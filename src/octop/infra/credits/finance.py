@@ -180,7 +180,11 @@ def month_report(
                     (end,),
                 ).fetchone()[0]
             )
-        for key in ("refund", "expire", "debt", "debt_repay", "writeoff"):
+        # A later month can contain the restoration of an earlier refund debit.
+        result["refund_micro_cny"] = -sum(
+            item["movements"].get("refund", 0) for item in rows.values()
+        )
+        for key in ("expire", "debt", "debt_repay", "writeoff"):
             result[key + "_micro_cny"] = abs(
                 sum(item["movements"].get(key, 0) for item in rows.values())
             )

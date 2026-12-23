@@ -13,7 +13,7 @@ from typing import Any
 import pyzipper
 from xlsxwriter import Workbook
 
-from octop.infra.credits.billing import for_update
+from octop.infra.credits.billing import for_update, format_cny, lock_wallet
 from octop.infra.credits.policy import card_limits, card_window_min_days
 from octop.infra.credits.recharge import RechargeService, order_no
 from octop.infra.db.pool import DatabasePool
@@ -354,9 +354,18 @@ class CardService:
         now: int | None = None,
     ) -> dict[str, int]:
         ts = now if now is not None else now_ts()
+        receiver = receiver.strip()
+        if not receiver:
+            raise MossworkError(
+                ErrorCode.CARD_STATE_INVALID,
+                "missing stock receiver",
+                status=422,
+                details={"billing_issue": "receiver_required"},
+            )
         with self._db.transaction() as conn:
             batch = conn.execute(
-                "SELECT * FROM prepaid_card_batches WHERE id = ?", (batch_id,)
+                "SELECT * FROM prepaid_card_batches WHERE id = ?" + for_update(self._db.dialect),
+                (batch_id,),
             ).fetchone()
             if batch is None:
                 raise MossworkError(ErrorCode.NOT_FOUND, "card batch not found")
@@ -373,23 +382,13 @@ class CardService:
                     status=403,
                     details={"billing_issue": "card_separate_operator"},
                 )
-            if (
-                str(batch["sales_channel"]) == "direct"
-                and str(batch["payment_status"]) not in {"paid"}
-                and amount_received_micro <= 0
-            ):
-                raise MossworkError(
-                    ErrorCode.CARD_STATE_INVALID,
-                    "direct sale requires receipt",
-                    status=409,
-                    details={"billing_issue": "receipt_required"},
-                )
             rows = conn.execute(
                 """
                 SELECT id, card_no FROM prepaid_cards
                 WHERE batch_id = ? AND card_no >= ? AND card_no <= ? AND status = 'inactive'
                 ORDER BY card_no
-                """,
+                """
+                + for_update(self._db.dialect),
                 (batch_id, card_no_from, card_no_to),
             ).fetchall()
             if not rows:
@@ -398,6 +397,23 @@ class CardService:
                     "no inactive cards in range",
                     status=409,
                     details={"billing_issue": "no_inactive_cards"},
+                )
+            channel = batch["sales_channel"]
+            price = 0 if channel == "gift" else int(batch["sale_price_micro_cny"])
+            due = len(rows) * price
+            if channel == "direct" and (due <= 0 or amount_received_micro != due):
+                raise MossworkError(
+                    ErrorCode.CARD_STATE_INVALID,
+                    "direct sale requires exact payment for this release",
+                    status=409,
+                    details={"billing_issue": "direct_payment", "due_cny": format_cny(due)},
+                )
+            if not 0 <= amount_received_micro <= due:
+                raise MossworkError(
+                    ErrorCode.CARD_STATE_INVALID,
+                    "receipt exceeds sale amount",
+                    status=409,
+                    details={"billing_issue": "stock_receipt", "due_cny": format_cny(due)},
                 )
             stock_id = int(
                 conn.execute(
@@ -430,10 +446,21 @@ class CardService:
                     """,
                     (ts, stock_id, ts, int(row["id"])),
                 )
-            if amount_received_micro > 0:
+            if channel != "gift":
+                totals = conn.execute(
+                    """SELECT SUM(quantity), SUM(amount_received_micro_cny)
+                       FROM prepaid_card_stock_outs WHERE batch_id=?""",
+                    (batch_id,),
+                ).fetchone()
+                received = int(totals[1])
+                payment = (
+                    "paid"
+                    if received == int(totals[0]) * price
+                    else ("partially_paid" if received else "unpaid")
+                )
                 conn.execute(
-                    "UPDATE prepaid_card_batches SET payment_status = 'paid', updated_at = ? WHERE id = ?",
-                    (ts, batch_id),
+                    "UPDATE prepaid_card_batches SET payment_status = ?, updated_at = ? WHERE id = ?",
+                    (payment, ts, batch_id),
                 )
             _audit(
                 conn,
@@ -682,14 +709,15 @@ class CardService:
             )
         refund_id = None
         if outcome == "refund_requested":
-            method = "offline" if payout_method == "cash" else payout_method
+            # Older clients send "original" for a same-name card return.
+            # A prepaid card has no online payment transaction to reverse.
             requested = self._recharge.request_refund(
                 int(order_id),
                 amount_micro=amount,
                 reason=f"card return {card_no}",
                 actor_id=actor_id,
                 idempotency_key=f"card-return-{card_no}",
-                payout_method=method,
+                payout_method="offline",
                 identity_verified=True,
                 payee_name=payee_name,
                 now=ts,
@@ -734,10 +762,11 @@ class CardService:
             )
             owner = card["redeemed_by_user_id"]
             if owner is not None:
+                lock_wallet(conn, int(owner))
                 conn.execute(
                     """
                     UPDATE credit_accounts
-                    SET status = 'frozen', frozen_reason = ?, frozen_at = ?, updated_at = ?
+                    SET status = 'frozen', frozen_reason = ?, frozen_at = ?, frozen_by = NULL, updated_at = ?
                     WHERE user_id = ? AND status='active'
                     """,
                     (f"card_loss:{card_no}", ts, ts, int(owner)),
@@ -845,17 +874,15 @@ class CardService:
 
     @staticmethod
     def _release_loss(conn: Any, card: Any, ts: int) -> None:
+        owner = int(card["redeemed_by_user_id"])
+        lock_wallet(conn, owner)
         conn.execute(
             """UPDATE credit_accounts SET status='active',frozen_reason=NULL,frozen_at=NULL,updated_at=?
-            WHERE user_id=? AND status='frozen' AND frozen_reason=? AND NOT EXISTS (
-            SELECT 1 FROM prepaid_cards WHERE redeemed_by_user_id=? AND status='frozen' AND id<>?)""",
-            (
-                ts,
-                card["redeemed_by_user_id"],
-                "card_loss:" + str(card["card_no"]),
-                card["redeemed_by_user_id"],
-                card["id"],
-            ),
+            WHERE user_id=? AND status='frozen' AND frozen_by IS NULL
+              AND substr(frozen_reason,1,10)='card_loss:' AND NOT EXISTS (
+                SELECT 1 FROM prepaid_cards WHERE redeemed_by_user_id=? AND status='frozen'
+                AND frozen_from_status='redeemed')""",
+            (ts, owner, owner),
         )
 
     def replace_card(

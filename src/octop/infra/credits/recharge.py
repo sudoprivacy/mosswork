@@ -13,6 +13,7 @@ from octop.config import MossworkConfig, RechargeConfig
 from octop.infra.credits.billing import (
     _insert_ledger,
     cny_to_micro,
+    expire_due_grants,
     fefo_debit,
     for_update,
     format_cny,
@@ -627,6 +628,31 @@ class RechargeService:
         room = remaining - reserved - debt
         return max(0, min(unrefunded, remaining, room))
 
+    @staticmethod
+    def _validate_payout(order: Any, method: str, amount: int) -> None:
+        if amount <= 0 or method not in {"original", "offline", "reversal"}:
+            raise MossworkError(
+                ErrorCode.RECHARGE_STATE_INVALID,
+                "invalid refund",
+                status=422,
+                details={"billing_issue": "invalid_refund"},
+            )
+        if method == "original":
+            if order["channel"] != "online":
+                raise MossworkError(
+                    ErrorCode.RECHARGE_STATE_INVALID,
+                    "online order required",
+                    status=409,
+                    details={"billing_issue": "refund_channel"},
+                )
+            if amount % 10_000:
+                raise MossworkError(
+                    ErrorCode.RECHARGE_STATE_INVALID,
+                    "whole cents required",
+                    status=422,
+                    details={"billing_issue": "refund_cents"},
+                )
+
     def request_refund(
         self,
         order_id: int,
@@ -635,7 +661,7 @@ class RechargeService:
         reason: str,
         actor_id: int,
         idempotency_key: str,
-        payout_method: str = "original",
+        payout_method: str | None = None,
         identity_verified: bool = False,
         payee_name: str = "",
         now: int | None = None,
@@ -649,6 +675,11 @@ class RechargeService:
                 "SELECT * FROM recharge_orders WHERE id = ?" + for_update(self._db.dialect),
                 (order_id,),
             ).fetchone()
+            if order is None:
+                raise MossworkError(ErrorCode.NOT_FOUND, "recharge order not found")
+            if payout_method is None:
+                payout_method = "original" if order["channel"] == "online" else "offline"
+            self._validate_payout(order, payout_method, amount_micro)
             prior = conn.execute(
                 "SELECT * FROM credit_refunds WHERE idempotency_key = ?",
                 (idempotency_key,),
@@ -657,6 +688,7 @@ class RechargeService:
                 if (
                     int(prior["order_id"]) != order_id
                     or int(prior["amount_micro_cny"]) != amount_micro
+                    or prior["payout_method"] != payout_method
                 ):
                     raise MossworkError(
                         ErrorCode.IDEMPOTENCY_CONFLICT, "idempotency conflict", status=409
@@ -667,7 +699,7 @@ class RechargeService:
                     "refund_no": str(prior["refund_no"]),
                     "payout_method": str(prior["payout_method"]),
                 }
-            if order is None or str(order["status"]) not in {
+            if str(order["status"]) not in {
                 "credited",
                 "partially_refunded",
                 "refunding",
@@ -740,6 +772,20 @@ class RechargeService:
             "refundable_micro_cny": allowed,
         }
 
+    @staticmethod
+    def _refresh_refund_status(conn: Any, order_id: int, ts: int) -> str:
+        row = conn.execute(
+            """UPDATE recharge_orders SET status = CASE
+                   WHEN refunded_micro_cny >= principal_micro_cny THEN 'refunded'
+                   WHEN EXISTS (SELECT 1 FROM credit_refunds WHERE order_id=? AND status='requested')
+                       THEN 'refunding'
+                   WHEN refunded_micro_cny > 0 THEN 'partially_refunded'
+                   ELSE 'credited' END, updated_at=?
+               WHERE id=? RETURNING status""",
+            (order_id, ts, order_id),
+        ).fetchone()
+        return str(row["status"])
+
     def approve_refund(
         self, refund_id: int, *, actor_id: int, now: int | None = None
     ) -> dict[str, Any]:
@@ -776,6 +822,9 @@ class RechargeService:
                 (int(refund["order_id"]),),
             ).fetchone()
             amount = int(refund["amount_micro_cny"])
+            self._validate_payout(order, refund["payout_method"], amount)
+            user_id = int(order["user_id"])
+            lock_account(conn, user_id, ts, self._db.dialect)
             allowed = self.refundable(conn, order)
             if amount > allowed:
                 raise MossworkError(
@@ -788,8 +837,6 @@ class RechargeService:
                         "refundable_cny": format_cny(allowed),
                     },
                 )
-            user_id = int(order["user_id"])
-            lock_account(conn, user_id, ts, self._db.dialect)
             debt = conn.execute(
                 "SELECT debt_micro_cny FROM credit_accounts WHERE user_id = ?",
                 (user_id,),
@@ -825,6 +872,8 @@ class RechargeService:
                     model_ref=None,
                     pricing_id=None,
                     meta={"reason": "refund_debt", "order_id": int(order["id"])},
+                    refund_id=refund_id,
+                    recharge_order_id=int(order["id"]),
                     now=ts,
                 )
             if cash:
@@ -840,20 +889,10 @@ class RechargeService:
                     dialect=self._db.dialect,
                     meta={"reason": "refund", "order_id": int(order["id"]), "refund_id": refund_id},
                 )
-            claw = _clawback_bonus(conn, order, amount, ts, self._db.dialect)
-            refunded = int(order["refunded_micro_cny"]) + amount
-            status = (
-                "refunded"
-                if refunded >= int(order["principal_micro_cny"])
-                else "partially_refunded"
-            )
+            claw = _clawback_bonus(conn, order, amount, ts, self._db.dialect, refund_id)
             conn.execute(
-                """
-                UPDATE recharge_orders
-                SET refunded_micro_cny = ?, status = ?, updated_at = ?
-                WHERE id = ?
-                """,
-                (refunded, status, ts, int(order["id"])),
+                "UPDATE recharge_orders SET refunded_micro_cny=refunded_micro_cny+? WHERE id=?",
+                (amount, order["id"]),
             )
             conn.execute(
                 """
@@ -863,6 +902,7 @@ class RechargeService:
                 """,
                 (actor_id, ts, claw, refund_id),
             )
+            status = self._refresh_refund_status(conn, order["id"], ts)
             conn.execute(
                 """UPDATE credit_refunds SET invoice_reversal=1 WHERE id=? AND EXISTS (
                 SELECT 1 FROM credit_invoice_requests WHERE order_id=? AND status IN ('issued','mailed'))""",
@@ -883,6 +923,86 @@ class RechargeService:
             "refundable_was": allowed,
         }
 
+    def fail_original_refund(self, conn: Any, refund: Any, actor_id: int, ts: int) -> None:
+        """Reverse the approval debit once, within the channel confirmation transaction."""
+        rid, oid, uid = refund["id"], refund["order_id"], refund["user_id"]
+        changed = conn.execute(
+            """UPDATE credit_refunds SET status='failed', invoice_reversal=0
+               WHERE id=? AND status='processing' AND payout_method='original'""",
+            (rid,),
+        )
+        if not changed.rowcount:
+            return
+        order = conn.execute(
+            "SELECT * FROM recharge_orders WHERE id=?" + for_update(self._db.dialect),
+            (oid,),
+        ).fetchone()
+        # A late payment on a closed order never entered the wallet.
+        if order["status"] == "closed" and order["credited_at"] is None:
+            _audit(conn, ts, str(actor_id), "credits.refund.failed", refund["refund_no"], {})
+            return
+        lock_account(conn, uid, ts, self._db.dialect)
+        entries = conn.execute(
+            """SELECT kind, grant_id, bucket, campaign_id, delta_micro_cny FROM credit_ledger
+               WHERE refund_id=? AND recharge_order_id=? AND user_id=? ORDER BY id""",
+            (rid, oid, uid),
+        ).fetchall()
+        amount = int(refund["amount_micro_cny"])
+        if sum(-r["delta_micro_cny"] for r in entries if r["kind"] == "refund") != amount:
+            raise MossworkError(
+                ErrorCode.RECHARGE_STATE_INVALID, "refund ledger mismatch", status=409
+            )
+        for entry in entries:
+            delta = -int(entry["delta_micro_cny"])
+            if entry["kind"] == "debt_repay":
+                conn.execute(
+                    "UPDATE credit_accounts SET debt_micro_cny=debt_micro_cny-?,updated_at=? WHERE user_id=?",
+                    (delta, ts, uid),
+                )
+            else:
+                restored = conn.execute(
+                    """UPDATE credit_grants SET remaining_micro_cny=remaining_micro_cny+?, expired_at=NULL
+                       WHERE id=? AND recharge_order_id=? AND user_id=?
+                         AND remaining_micro_cny+? <= initial_micro_cny""",
+                    (delta, entry["grant_id"], oid, uid, delta),
+                )
+                if not restored.rowcount:
+                    raise MossworkError(
+                        ErrorCode.RECHARGE_STATE_INVALID, "refund grant mismatch", status=409
+                    )
+            _insert_ledger(
+                conn,
+                user_id=uid,
+                grant_id=entry["grant_id"],
+                campaign_id=entry["campaign_id"],
+                usage_log_id=None,
+                kind=entry["kind"],
+                delta=delta,
+                bucket=entry["bucket"],
+                balance_after=net_balance(conn, uid),
+                model_ref=None,
+                pricing_id=None,
+                meta={"reason": "original_refund_failed", "refund_id": rid},
+                now=ts,
+                recharge_order_id=oid,
+                refund_id=rid,
+            )
+        # Restoring a bonus must not extend its original expiry.
+        expire_due_grants(conn, uid, ts)
+        conn.execute(
+            "UPDATE recharge_orders SET refunded_micro_cny=refunded_micro_cny-? WHERE id=?",
+            (amount, oid),
+        )
+        self._refresh_refund_status(conn, oid, ts)
+        _audit(
+            conn,
+            ts,
+            str(actor_id),
+            "credits.refund.restored",
+            refund["refund_no"],
+            {"amount": amount},
+        )
+
     def mark_refund_paid(
         self, refund_id: int, *, payout_ref: str, actor_id: int, now: int | None = None
     ) -> dict[str, Any]:
@@ -892,7 +1012,7 @@ class RechargeService:
                 """
                 UPDATE credit_refunds
                 SET status = 'paid', payout_ref = ?, paid_at = ?
-                WHERE id = ? AND status = 'approved' AND payout_method <> 'reversal'
+                WHERE id = ? AND status = 'approved' AND payout_method = 'offline'
                 """,
                 (payout_ref, ts, refund_id),
             )
@@ -919,7 +1039,8 @@ class RechargeService:
         ts = now if now is not None else now_ts()
         with self._db.transaction() as conn:
             refund = conn.execute(
-                "SELECT * FROM credit_refunds WHERE id = ?", (refund_id,)
+                "SELECT * FROM credit_refunds WHERE id = ?" + for_update(self._db.dialect),
+                (refund_id,),
             ).fetchone()
             if refund is None or str(refund["status"]) != "requested":
                 raise MossworkError(
@@ -929,21 +1050,14 @@ class RechargeService:
                     details={"billing_issue": "refund_reviewed"},
                 )
             conn.execute(
+                "SELECT id FROM recharge_orders WHERE id=?" + for_update(self._db.dialect),
+                (refund["order_id"],),
+            ).fetchone()
+            conn.execute(
                 "UPDATE credit_refunds SET status = 'rejected', approved_by = ?, approved_at = ? WHERE id = ?",
                 (actor_id, ts, refund_id),
             )
-            conn.execute(
-                """
-                UPDATE recharge_orders SET status = CASE
-                    WHEN EXISTS (SELECT 1 FROM credit_refunds r
-                                 WHERE r.order_id=recharge_orders.id AND r.status='requested')
-                        THEN 'refunding'
-                    WHEN refunded_micro_cny > 0 THEN 'partially_refunded'
-                    ELSE 'credited' END, updated_at = ?
-                WHERE id = ? AND status = 'refunding'
-                """,
-                (ts, int(refund["order_id"])),
-            )
+            self._refresh_refund_status(conn, refund["order_id"], ts)
         return {"id": refund_id, "status": "rejected"}
 
     def writeoff(
@@ -1055,6 +1169,9 @@ class RechargeService:
                 f"""WITH refunds AS (
                     SELECT f.id, f.order_id, f.status, f.payout_method, f.refund_no,
                         CASE WHEN f.status='paid' OR (f.status='approved' AND f.payout_method='reversal')
+                            OR (f.status='failed' AND EXISTS (
+                                SELECT 1 FROM credit_ledger l WHERE l.refund_id=f.id
+                                AND l.kind='refund' AND l.delta_micro_cny>0))
                             THEN 0 ELSE 1 END AS outstanding
                     FROM credit_refunds f JOIN recharge_orders original ON original.id=f.order_id
                     WHERE f.status <> 'rejected'
@@ -1063,7 +1180,7 @@ class RechargeService:
                       {"AND original.user_id=?" if user_id is not None else ""}
                 ), ranked AS (
                     SELECT *, ROW_NUMBER() OVER (PARTITION BY order_id ORDER BY
-                        outstanding DESC, CASE WHEN status='failed' THEN 0 ELSE 1 END, id DESC
+                        outstanding DESC, CASE WHEN outstanding=1 AND status='failed' THEN 0 ELSE 1 END, id DESC
                     ) AS priority FROM refunds
                 )
                 SELECT o.*,u.username,r.status AS refund_status,r.payout_method,r.refund_no,r.outstanding
@@ -1400,7 +1517,9 @@ def debt_blocks(conn: Any, user_id: int) -> bool:
     return row is not None and int(row["debt_micro_cny"]) > 0
 
 
-def _clawback_bonus(conn: Any, order: Any, refund_amount: int, now: int, dialect: str) -> int:
+def _clawback_bonus(
+    conn: Any, order: Any, refund_amount: int, now: int, dialect: str, refund_id: int
+) -> int:
     bonus = int(order["bonus_micro_cny"])
     principal = int(order["principal_micro_cny"])
     if bonus <= 0 or principal <= 0:
@@ -1429,6 +1548,7 @@ def _clawback_bonus(conn: Any, order: Any, refund_amount: int, now: int, dialect
         kind="adjust",
         now=now,
         bucket="bonus",
+        refund_id=refund_id,
         recharge_order_id=int(order["id"]),
         dialect=dialect,
         meta={"reason": "refund_bonus_clawback", "order_id": int(order["id"])},
