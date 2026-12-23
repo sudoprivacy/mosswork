@@ -227,6 +227,54 @@ describe("billing pages", () => {
     expect(screen.getByLabelText("售价")).toHaveValue("");
   });
 
+  it("records the handover recipient separately from the redeeming user", async () => {
+    const user = userEvent.setup();
+    const card = {
+      card_no: "0011223344556677",
+      batch_id: 5,
+      status: "inactive",
+    };
+    vi.mocked(request).mockResolvedValueOnce({ items: [card] });
+    render(
+      <MemoryRouter>
+        <AdminBillingPage />
+      </MemoryRouter>,
+    );
+    await user.click(
+      screen.getByRole("tab", { name: "billingAdmin.tabs.cards" }),
+    );
+    const action = { name: "billingOps.stockOut" };
+    await user.click(await screen.findByRole("button", action));
+    const modal = within(await screen.findByRole("dialog", action));
+    const receiver = modal.getByLabelText("billingOps.stockReceiver");
+    expect(receiver).toHaveAttribute(
+      "placeholder",
+      "billingOps.stockReceiverPlaceholder",
+    );
+    expect(receiver).toHaveAccessibleDescription(
+      "billingOps.stockReceiverHint",
+    );
+    const submit = modal.getByRole("button", action);
+    await user.click(submit);
+    expect(
+      await modal.findByText("billingOps.stockReceiverRequired"),
+    ).toBeVisible();
+    await user.type(receiver, "华东代理商");
+    await user.click(submit);
+    const path = "/admin/card-batches/5/stock-out";
+    await waitFor(() =>
+      expect(request).toHaveBeenCalledWith(path, expect.anything()),
+    );
+    const posts = vi.mocked(request).mock.calls.filter(([url]) => url === path);
+    expect(posts).toHaveLength(1);
+    expect(JSON.parse(String(posts[0][1]?.body))).toEqual({
+      card_no_from: card.card_no,
+      card_no_to: card.card_no,
+      receiver: "华东代理商",
+      amount_received_cny: "0",
+    });
+  });
+
   it("requires a selection and sends the numeric distributor ID", async () => {
     const { user, partner, confirm } = await openPartnerBatch();
     await user.type(partner, "ssss");

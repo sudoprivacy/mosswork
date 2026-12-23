@@ -783,7 +783,7 @@ export default function AdminBillingPage() {
                         setStockOpen(true);
                       }}
                     >
-                      出库
+                      {t("billingOps.stockOut")}
                     </Button>
                     <Popconfirm
                       title="确认作废这张卡？"
@@ -1308,7 +1308,7 @@ export default function AdminBillingPage() {
         />
       )}
       <Modal
-        title="出库"
+        title={t("billingOps.stockOut")}
         open={stockOpen}
         onCancel={() => setStockOpen(false)}
         footer={null}
@@ -1335,11 +1335,13 @@ export default function AdminBillingPage() {
                   }),
                 },
               );
-              message.success("已出库");
+              message.success(t("billingOps.stockOutSuccess"));
               setStockOpen(false);
               loadCards();
             } catch (exc) {
-              message.error(apiErrorMessage(exc, "出库失败"));
+              message.error(
+                apiErrorMessage(exc, t("billingOps.stockOutFailed"), t),
+              );
             }
           }}
         >
@@ -1366,17 +1368,25 @@ export default function AdminBillingPage() {
           </Form.Item>
           <Form.Item
             name="receiver"
-            label="领取人"
-            rules={[{ required: true, message: "请填写领取人" }]}
+            label={t("billingOps.stockReceiver")}
+            extra={t("billingOps.stockReceiverHint")}
+            rules={[
+              {
+                required: true,
+                message: t("billingOps.stockReceiverRequired"),
+              },
+            ]}
           >
-            <Input />
+            <Input placeholder={t("billingOps.stockReceiverPlaceholder")} />
           </Form.Item>
           <Form.Item name="amount_received_cny" label="实收金额">
             <Input />
           </Form.Item>
-          <Button onClick={() => setStockOpen(false)}>取消</Button>
+          <Button onClick={() => setStockOpen(false)}>
+            {t("common.cancel")}
+          </Button>
           <Button htmlType="submit" type="primary" style={{ marginLeft: 8 }}>
-            确定
+            {t("billingOps.stockOut")}
           </Button>
         </Form>
       </Modal>
