@@ -12,6 +12,7 @@ class Command(BaseCommand):
         if not rows:
             self.stdout.write("暂无对话查阅授权记录。")
             return
+        tz_name = timezone.get_current_timezone_name()
         for access in rows:
             if access.revoked_at is not None:
                 state = "已撤销"
@@ -19,10 +20,14 @@ class Command(BaseCommand):
                 state = "已过期"
             else:
                 state = "有效"
-            expires = f"{access.expires_at:%Y-%m-%d %H:%M}" if access.expires_at else "-"
+            expires = (
+                timezone.localtime(access.expires_at).strftime("%Y-%m-%d %H:%M")
+                if access.expires_at
+                else "-"
+            )
             self.stdout.write(
                 f"管理员 {access.admin_id} · {state} · 授予人 {access.granted_by}"
                 f" · 工单 {access.ticket_ref or '-'}"
-                f" · 授予 {access.granted_at:%Y-%m-%d %H:%M}"
-                f" · 到期 {expires}"
+                f" · 授予 {timezone.localtime(access.granted_at):%Y-%m-%d %H:%M}"
+                f" · 到期 {expires}（{tz_name}）"
             )

@@ -298,15 +298,15 @@ function ChatPageInner() {
     if (
       enterpriseChat &&
       reviewNotice?.enabled &&
-      !isReviewNoticeRead(user?.id)
+      !isReviewNoticeRead(user?.id, reviewNotice?.policy_version)
     ) {
       setReviewNoticeOpen(true);
     }
   }, [enterpriseChat, reviewNotice, user?.id]);
   const closeReviewNotice = useCallback(() => {
-    markReviewNoticeRead(user?.id);
+    markReviewNoticeRead(user?.id, reviewNotice?.policy_version);
     setReviewNoticeOpen(false);
-  }, [user?.id]);
+  }, [user?.id, reviewNotice?.policy_version]);
   const { skills: chatSkills } = useSkills(
     chatSkillCatalogAgentId(resolvedAgentId, agentChatReady, agentsLoading),
   );

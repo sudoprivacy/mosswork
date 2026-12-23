@@ -32,7 +32,7 @@ def review_grant(actor):
         .filter(Q(expires_at__isnull=True) | Q(expires_at__gt=timezone.now()))
         .first()
     )
-    policy = ReviewPolicy.objects.first()
+    policy = ReviewPolicy.objects.filter(enabled_at__lte=timezone.now()).first()
     if not access or not policy:
         return None
     return access, policy
@@ -48,7 +48,12 @@ def review_notice_data():
         "notice": {"zh": policy.notice_zh, "en": policy.notice_en},
         "effective_at": policy.enabled_at.isoformat(),
         "earliest_from": policy.earliest_from.isoformat(),
+        # Rendered in the enterprise timezone so every surface shows the same dates.
+        "effective_display": timezone.localtime(policy.enabled_at).strftime("%Y-%m-%d %H:%M"),
+        "earliest_display": timezone.localtime(policy.earliest_from).strftime("%Y-%m-%d"),
+        "tz_name": timezone.get_current_timezone_name(),
         "contact": policy.contact,
+        "policy_version": policy.policy_version,
     }
 
 
@@ -70,7 +75,10 @@ def parse_id(raw, message):
         return None
     if not raw.isdecimal():
         raise ServiceError(message, 400)
-    return int(raw)
+    value = int(raw)
+    if value > 9223372036854775807:  # PositiveBigIntegerField upper bound
+        raise ServiceError(message, 400)
+    return value
 
 
 def resolve_user_ref(raw, label):
@@ -92,6 +100,14 @@ def resolve_user_ref(raw, label):
     return ids[0]
 
 
+def validate_span(lo, hi):
+    """Reject windows spanning more than MAX_SPAN_DAYS calendar days in the enterprise timezone."""
+    days = (timezone.localdate(hi - timedelta(microseconds=1))
+            - timezone.localdate(lo)).days + 1
+    if days > MAX_SPAN_DAYS:
+        raise ServiceError("单次查询跨度不能超过 90 天，请分段查询。", 400)
+
+
 def parse_range(params):
     """Parse from/to dates into a UTC [lo, hi) window in the enterprise timezone."""
     raw_from = (params.get("from") or "").strip()
@@ -108,12 +124,44 @@ def parse_range(params):
         raise ServiceError("日期格式无效，应为 YYYY-MM-DD。", 400) from None
     if d_to < d_from:
         raise ServiceError("结束日期不能早于开始日期。", 400)
-    if (d_to - d_from).days > MAX_SPAN_DAYS:
-        raise ServiceError("单次查询跨度不能超过 90 天，请分段查询。", 400)
     tz = timezone.get_current_timezone()
     lo = timezone.make_aware(datetime.combine(d_from, time.min), tz)
     hi = timezone.make_aware(datetime.combine(d_to + timedelta(days=1), time.min), tz)
+    validate_span(lo, hi)
     return lo, hi
+
+
+def parse_window(params, allow_default=False):
+    """Resolve the read window: pinned confirm timestamps first, then date strings.
+
+    Windows never reach past the current moment — explicit dates clamp to the
+    first-query time so turns added after the query stay out of the read. The
+    clamp sits after the span checks so over-wide future windows are still
+    rejected on their original bounds.
+    """
+    ts_from = (params.get("from_ts") or "").strip()
+    ts_to = (params.get("to_ts") or "").strip()
+    if not ts_from and not ts_to:
+        if not (params.get("from") or "").strip() and not (params.get("to") or "").strip():
+            if allow_default:
+                lo, hi = parse_range(params)
+                return lo, min(hi, timezone.now())
+            raise ServiceError("查阅需通过确认页携带明确的时间范围。", 400)
+        lo, hi = parse_range(params)
+        return lo, min(hi, timezone.now())
+    if not ts_from or not ts_to:
+        raise ServiceError("查阅时间范围不完整。", 400)
+    try:
+        lo = datetime.fromisoformat(ts_from)
+        hi = datetime.fromisoformat(ts_to)
+    except ValueError:
+        raise ServiceError("查阅时间范围格式无效。", 400) from None
+    if timezone.is_naive(lo) or timezone.is_naive(hi):
+        raise ServiceError("查阅时间范围格式无效。", 400)
+    if hi <= lo:
+        raise ServiceError("结束时间不能早于开始时间。", 400)
+    validate_span(lo, hi)
+    return lo, min(hi, timezone.now())
 
 
 def policy_window(policy, lo, hi):
@@ -121,11 +169,25 @@ def policy_window(policy, lo, hi):
     return max(lo, policy.earliest_from), hi
 
 
+def range_labels(lo, hi):
+    """Round-trip the effective window into the date strings forms carry."""
+    return (
+        timezone.localdate(lo).isoformat(),
+        timezone.localdate(hi - timedelta(microseconds=1)).isoformat(),
+    )
+
+
 def parse_key(params):
     try:
+        # parse_id rejects negatives and out-of-range ids so denial audits can
+        # always persist the parsed target fields.
+        actor = parse_id(params.get("employee"), "会话定位参数无效。")
+        agent_id = parse_id(params.get("agent"), "会话定位参数无效。")
+        if actor is None or agent_id is None:
+            raise ValueError
         return {
-            "actor": int(params.get("employee", "")),
-            "agent_id": int(params.get("agent", "")),
+            "actor": actor,
+            "agent_id": agent_id,
             "session_id": uuid.UUID(params.get("session", "")),
         }
     except (TypeError, ValueError):
@@ -207,7 +269,10 @@ def session_rows(policy, employee_id, agent_id, lo, hi, after):
                 & (Q(actor__gt=cursor_actor) | Q(actor=cursor_actor, session_id__gt=cursor_session))
             )
         )
-    return list(rows.order_by("-last_at", "actor", "session_id")[:PAGE_SIZE])
+    ordered = rows.order_by("-last_at", "actor", "session_id")
+    page = list(ordered[:PAGE_SIZE])
+    has_more = len(page) == PAGE_SIZE and ordered.count() > PAGE_SIZE
+    return page, has_more
 
 
 def list_cursor_payload(request_get, employee_id, agent_id):
@@ -217,6 +282,8 @@ def list_cursor_payload(request_get, employee_id, agent_id):
         "fa": agent_id,
         "ff": (request_get.get("from") or "").strip(),
         "ft": (request_get.get("to") or "").strip(),
+        "fts": (request_get.get("from_ts") or "").strip(),
+        "tts": (request_get.get("to_ts") or "").strip(),
     }
 
 
@@ -235,7 +302,7 @@ def decode_list_cursor(request_get, employee_id, agent_id):
     return after
 
 
-def list_error_response(request, params, exc):
+def list_error_response(request, params, exc, authorized=False):
     """Re-render the conversation list with an inline error banner and preserved filters."""
     return render(
         request,
@@ -246,7 +313,7 @@ def list_error_response(request, params, exc):
             "actor": request.actor,
             "error": str(exc),
             "rows": [],
-            "agents": Agent.objects.order_by("name"),
+            "agents": Agent.objects.order_by("name") if authorized else [],
             "filters": {
                 k: (params.get(k) or "").strip() for k in ("employee", "agent", "from", "to")
             },
@@ -261,27 +328,35 @@ def list_error_response(request, params, exc):
 @never_cache
 @require_GET
 def review_list(request):
+    grant = None
     try:
-        _, policy = require_grant(request)
-        lo, hi = parse_range(request.GET)
+        grant = require_grant(request)
+        _, policy = grant
+        lo, hi = parse_window(request.GET, allow_default=True)
         lo, hi = policy_window(policy, lo, hi)
         employee_id = resolve_user_ref(request.GET.get("employee"), "员工")
         agent_id = parse_id(request.GET.get("agent"), "Agent ID 无效。")
         after = decode_list_cursor(request.GET, employee_id, agent_id)
     except ServiceError as exc:
-        return list_error_response(request, request.GET, exc)
-    rows = session_rows(policy, employee_id, agent_id, lo, hi, after)
+        return list_error_response(
+            request, request.GET, exc, authorized=grant is not None
+        )
+    rows, has_more = session_rows(policy, employee_id, agent_id, lo, hi, after)
     names = resolve_names({row["actor"] for row in rows})
     status_labels = dict(Run._meta.get_field("status").choices)
     for row in rows:
         row["actor_name"] = names.get(row["actor"], "")
         row["status_display"] = status_labels.get(row["last_status"], row["last_status"] or "")
     next_cursor = ""
-    if len(rows) == PAGE_SIZE:
+    if has_more:
         last = rows[-1]
         next_cursor = encode_cursor(
             {
                 **list_cursor_payload(request.GET, employee_id, agent_id),
+                # Pin the resolved window so pagination compares against the
+                # timestamps the page itself carries, not the raw query params.
+                "fts": lo.isoformat(),
+                "tts": hi.isoformat(),
                 "ck": last["last_at"].isoformat(),
                 "ce": last["actor"],
                 "cs": str(last["session_id"]),
@@ -303,6 +378,8 @@ def review_list(request):
                 "to": (request.GET.get("to") or "").strip(),
             },
             "next_cursor": next_cursor,
+            "ts_from": lo.isoformat(),
+            "ts_to": hi.isoformat(),
             "tz_name": timezone.get_current_timezone_name(),
         },
     )
@@ -312,10 +389,12 @@ def review_list(request):
 @never_cache
 @require_GET
 def review_confirm(request):
+    grant = None
     try:
-        _, policy = require_grant(request)
+        grant = require_grant(request)
+        _, policy = grant
         key = parse_key(request.GET)
-        lo, hi = parse_range(request.GET)
+        lo, hi = parse_window(request.GET, allow_default=True)
         lo, hi = policy_window(policy, lo, hi)
         base = visible_runs(policy, lo, hi).filter(
             actor=key["actor"], agent_id=key["agent_id"], session_id=key["session_id"]
@@ -332,7 +411,9 @@ def review_confirm(request):
             )
             raise ServiceError("该记录不可查阅。", 404)
     except ServiceError as exc:
-        return list_error_response(request, request.GET, exc)
+        return list_error_response(
+            request, request.GET, exc, authorized=grant is not None
+        )
     agent = Agent.objects.filter(pk=key["agent_id"]).values("name", "archived").first() or {
         "name": f"Agent #{key['agent_id']}",
         "archived": True,
@@ -350,8 +431,10 @@ def review_confirm(request):
             "agent_archived": agent["archived"],
             "turns": base.count(),
             "reasons": ReviewAudit.REASONS,
-            "date_from": (request.GET.get("from") or "").strip(),
-            "date_to": (request.GET.get("to") or "").strip(),
+            "date_from": range_labels(lo, hi)[0],
+            "date_to": range_labels(lo, hi)[1],
+            "ts_from": lo.isoformat(),
+            "ts_to": hi.isoformat(),
             "tz_name": timezone.get_current_timezone_name(),
         },
     )
@@ -369,6 +452,8 @@ def decode_turn_cursor(request_post, key, reason):
         "s": str(key["session_id"]),
         "f": (request_post.get("from") or "").strip(),
         "t": (request_post.get("to") or "").strip(),
+        "fts": (request_post.get("from_ts") or "").strip(),
+        "tts": (request_post.get("to_ts") or "").strip(),
         "r": reason,
     }
     if not data or {k: data.get(k) for k in expected} != expected:
@@ -383,13 +468,16 @@ def decode_turn_cursor(request_post, key, reason):
 @protected
 @require_POST
 def review_read(request):
+    grant = None
+    key = None
     try:
-        _, policy = require_grant(request)
+        grant = require_grant(request)
+        _, policy = grant
         key = parse_key(request.POST)
         reason = request.POST.get("reason", "")
         if reason not in dict(ReviewAudit.REASONS):
             raise ServiceError("请选择查阅理由。", 400)
-        lo, hi = parse_range(request.POST)
+        lo, hi = parse_window(request.POST)
         lo, hi = policy_window(policy, lo, hi)
         base = visible_runs(policy, lo, hi).filter(
             actor=key["actor"], agent_id=key["agent_id"], session_id=key["session_id"]
@@ -427,6 +515,8 @@ def review_read(request):
                 date_from=lo,
                 date_to=hi,
                 page_desc=page_desc,
+                first_run_id=page[0].id if page else None,
+                last_run_id=page[-1].id if page else None,
                 reason=reason,
             )
         except Exception:
@@ -435,7 +525,27 @@ def review_read(request):
             )
             raise ServiceError("暂时无法登记本次查阅，请稍后重试。", 503) from None
     except ServiceError as exc:
-        return list_error_response(request, request.POST, exc)
+        # 403 and 404 are already logged at their raise sites; 400s are recorded here
+        # so every read attempt leaves a trail. Only fields parsed as typed values
+        # are stored — raw POST input is never persisted.
+        if exc.status == 400:
+            log_denied(
+                request.actor.id,
+                "400",
+                **(
+                    {
+                        "target_actor_id": key["actor"],
+                        "agent_id": key["agent_id"],
+                        "session_id": key["session_id"],
+                    }
+                    if key
+                    else {}
+                ),
+            )
+        return list_error_response(
+            request, request.POST, exc, authorized=grant is not None
+        )
+    label_from, label_to = range_labels(lo, hi)
     next_cursor = ""
     if len(page) == PAGE_SIZE and rows.count() > PAGE_SIZE:
         last = page[-1]
@@ -445,8 +555,13 @@ def review_read(request):
                 "e": key["actor"],
                 "a": key["agent_id"],
                 "s": str(key["session_id"]),
-                "f": (request.POST.get("from") or "").strip(),
-                "t": (request.POST.get("to") or "").strip(),
+                "f": label_from,
+                "t": label_to,
+                # Pin the effective window, not the raw request values: a
+                # date-only first read must paginate against the timestamps it
+                # was actually served under, so later turns stay out.
+                "fts": lo.isoformat(),
+                "tts": hi.isoformat(),
                 "r": reason,
                 "ck": last.created_at.isoformat(),
                 "ci": str(last.id),
@@ -466,8 +581,10 @@ def review_read(request):
             "total": total,
             "page_desc": page_desc,
             "next_cursor": next_cursor,
-            "date_from": (request.POST.get("from") or "").strip(),
-            "date_to": (request.POST.get("to") or "").strip(),
+            "date_from": label_from,
+            "date_to": label_to,
+            "ts_from": lo.isoformat(),
+            "ts_to": hi.isoformat(),
             "reason_code": reason,
             "reason_label": dict(ReviewAudit.REASONS)[reason],
             "tz_name": timezone.get_current_timezone_name(),

@@ -47,15 +47,16 @@ describe("ReviewNoticeModal", () => {
     ).toBeInTheDocument();
   });
 
-  it("acknowledges via the ack button and records the read per user", () => {
+  it("acknowledges via the ack button and records the read per user and policy version", () => {
     const onClose = vi.fn();
     render(<ReviewNoticeModal open notice={notice} onClose={onClose} />);
     fireEvent.click(screen.getByRole("button", { name: "我知道了" }));
     expect(onClose).toHaveBeenCalledOnce();
     expect(isReviewNoticeRead(undefined)).toBe(false);
-    markReviewNoticeRead(42);
-    expect(isReviewNoticeRead(42)).toBe(true);
-    expect(isReviewNoticeRead(7)).toBe(false);
+    markReviewNoticeRead(42, 1);
+    expect(isReviewNoticeRead(42, 1)).toBe(true);
+    expect(isReviewNoticeRead(42, 2)).toBe(false);
+    expect(isReviewNoticeRead(7, 1)).toBe(false);
   });
 
   it("renders nothing visible when closed", () => {

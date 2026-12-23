@@ -7,7 +7,7 @@
 <tr><th>企业 Agent</th><td>{{ agent_name }}{% if agent_archived %}（已归档）{% endif %}</td></tr>
 <tr><th>会话编号</th><td class="mono">{{ key.session_id }}</td></tr>
 <tr><th>日期范围</th><td>{{ date_from|default:"最近 7 天" }} ~ {{ date_to|default:"今天" }}</td></tr>
-<tr><th>区间内轮数</th><td>{{ turns }}</td></tr>
+<tr><th>区间内轮数</th><td>{{ turns }}（确认时刻统计）</td></tr>
 </tbody></table>
 <form method="post" action="/review/conversations/read">{% csrf_token %}
 <input type="hidden" name="employee" value="{{ key.actor }}">
@@ -15,6 +15,8 @@
 <input type="hidden" name="session" value="{{ key.session_id }}">
 <input type="hidden" name="from" value="{{ date_from }}">
 <input type="hidden" name="to" value="{{ date_to }}">
+<input type="hidden" name="from_ts" value="{{ ts_from }}">
+<input type="hidden" name="to_ts" value="{{ ts_to }}">
 <fieldset style="border:1px solid #ddd;border-radius:6px;padding:10px 12px;margin:14px 0">
 <legend>查阅理由（必选）</legend>
 {% for value, label in reasons %}<label style="display:block;margin:6px 0"><input type="radio" name="reason" value="{{ value }}" required> {{ label }}</label>{% endfor %}

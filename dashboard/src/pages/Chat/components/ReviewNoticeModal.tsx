@@ -13,29 +13,38 @@ import { pickLocale } from "../../../utils/localizedText";
 
 export const REVIEW_NOTICE_READ_KEY = "mosswork:review-notice-read";
 
-function readKey(userId?: number | null): string {
-  return userId == null || userId <= 0
-    ? REVIEW_NOTICE_READ_KEY
-    : `${REVIEW_NOTICE_READ_KEY}:${userId}`;
+function readKey(userId?: number | null, version?: number | null): string {
+  const base =
+    userId == null || userId <= 0
+      ? REVIEW_NOTICE_READ_KEY
+      : `${REVIEW_NOTICE_READ_KEY}:${userId}`;
+  return version == null ? base : `${base}:v${version}`;
 }
 
-export function isReviewNoticeRead(userId?: number | null): boolean {
+export function isReviewNoticeRead(
+  userId?: number | null,
+  version?: number | null,
+): boolean {
   try {
-    return localStorage.getItem(readKey(userId)) === "1";
+    return localStorage.getItem(readKey(userId, version)) === "1";
   } catch {
     return false;
   }
 }
 
-export function markReviewNoticeRead(userId?: number | null): void {
+export function markReviewNoticeRead(
+  userId?: number | null,
+  version?: number | null,
+): void {
   try {
-    localStorage.setItem(readKey(userId), "1");
+    localStorage.setItem(readKey(userId, version), "1");
   } catch {
     // quota / private mode — notice may resurface, which is safe.
   }
 }
 
-function formatDate(iso?: string): string {
+function formatDate(iso?: string, display?: string): string {
+  if (display) return display;
   if (!iso) return "";
   const parsed = new Date(iso);
   if (Number.isNaN(parsed.getTime())) return iso.slice(0, 10);
@@ -85,13 +94,13 @@ export default function ReviewNoticeModal({
         {notice?.effective_at && (
           <Typography.Paragraph type="secondary" style={{ marginBottom: 4 }}>
             {t("chat.reviewNoticeEffectiveAt", "生效时间")}:{" "}
-            {formatDate(notice.effective_at)}
+            {formatDate(notice.effective_at, notice.effective_display)}
           </Typography.Paragraph>
         )}
         {notice?.earliest_from && (
           <Typography.Paragraph type="secondary" style={{ marginBottom: 4 }}>
             {t("chat.reviewNoticeEarliestFrom", "历史适用范围")}:{" "}
-            {formatDate(notice.earliest_from)}
+            {formatDate(notice.earliest_from, notice.earliest_display)}
           </Typography.Paragraph>
         )}
         {notice?.contact && (

@@ -174,11 +174,26 @@ class ReviewPolicy(models.Model):
     notice_en = models.TextField(blank=True)
     contact = models.CharField(max_length=200)
     include_hidden = models.BooleanField(default=False)
+    singleton = models.BooleanField(default=True, unique=True)
     updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [
+            # The unique index alone still allows one True row alongside one
+            # explicitly-written False row; only True is a valid state.
+            models.CheckConstraint(
+                condition=models.Q(singleton=True),
+                name="review_policy_singleton_true",
+            ),
+        ]
 
 
 class ReviewAudit(models.Model):
-    """Write-ahead trail for every review attempt and grant/policy change."""
+    """Write-ahead trail for every review attempt and grant/policy change.
+
+    Read attempts are audited on every outcome (success, 403, 404 and 400); the
+    list and confirm pages do not produce audit rows.
+    """
 
     KINDS = [
         ("read", "成功读取"),
@@ -201,6 +216,8 @@ class ReviewAudit(models.Model):
     date_from = models.DateTimeField(null=True, blank=True)
     date_to = models.DateTimeField(null=True, blank=True)
     page_desc = models.CharField(max_length=100, blank=True)
+    first_run_id = models.UUIDField(null=True, blank=True)
+    last_run_id = models.UUIDField(null=True, blank=True)
     reason = models.CharField(max_length=20, choices=REASONS, blank=True)
     result = models.CharField(max_length=20)
     policy_version = models.PositiveIntegerField(null=True)
