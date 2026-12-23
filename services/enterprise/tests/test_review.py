@@ -3,6 +3,7 @@ import uuid
 from datetime import datetime, timedelta, timezone as dt_timezone
 from io import StringIO
 from unittest.mock import patch
+from urllib.parse import quote
 
 from django.core.management import call_command
 from django.db import IntegrityError, connection, transaction
@@ -658,6 +659,40 @@ class TestPinnedWindowChain(ReviewFlow):
             self.assertEqual(confirm.status_code, 200)
             self.assertContains(confirm, "区间内轮数")
 
+    def test_explicit_today_window_clamps_to_first_query(self):
+        self.grant_admin()
+        session = self.make_turns(1)
+        t0 = timezone.now()
+        Run.objects.update(created_at=t0 - timedelta(hours=2))
+        today = timezone.localdate(t0).isoformat()
+        with patch("enterprise.review.timezone.now", return_value=t0):
+            page = self.client.get("/review/conversations", {"from": today, "to": today})
+            self.assertEqual(page.status_code, 200)
+            link = re.search(rb'href="(/review/conversations/confirm\?[^"]+)"', page.content)
+            self.assertTrue(link)
+            # Explicit dates clamp to the first-query moment, not next midnight.
+            self.assertIn(("to_ts=" + quote(t0.isoformat())).encode(), link.group(1))
+        # A turn added after the first query stays out of the read.
+        self.start(actor=EMPLOYEE, session=session, question="钳制后新增轮")
+        confirm = self.client.get(link.group(1).decode())
+        self.assertEqual(confirm.status_code, 200)
+        fields = {
+            name: re.search(
+                rb'name="%s" value="([^"]*)"' % name.encode(), confirm.content
+            )
+            for name in ("employee", "agent", "session", "from", "to", "from_ts", "to_ts")
+        }
+        self.assertTrue(all(fields.values()))
+        body = self.client.post(
+            "/review/conversations/read",
+            {
+                **{k: m.group(1).decode() for k, m in fields.items()},
+                "reason": "troubleshoot",
+            },
+        )
+        self.assertEqual(body.status_code, 200)
+        self.assertNotContains(body, "钳制后新增轮")
+
     def test_list_pagination_keeps_pinned_window(self):
         self.grant_admin()
         newer = self.make_turns(1, first_question="较新会话")
@@ -723,6 +758,30 @@ class TestReadDenialAudit(ReviewFlow):
             ReviewAudit.objects.filter(kind="denied", result="404").count(), 1
         )
 
+    def test_out_of_range_employee_ids_are_rejected_and_audited(self):
+        session = self.make_turns(1)
+        self.grant_admin()
+        today = timezone.localdate().isoformat()
+        base = {
+            "agent": self.agent.pk,
+            "reason": "troubleshoot",
+            "from": today,
+            "to": today,
+            "session": session,
+        }
+        negative = self.client.post(
+            "/review/conversations/read", {**base, "employee": "-2"}
+        )
+        overflow = self.client.post(
+            "/review/conversations/read", {**base, "employee": "9" * 20}
+        )
+        self.assertEqual((negative.status_code, overflow.status_code), (400, 400))
+        denials = list(
+            ReviewAudit.objects.filter(kind="denied", result="400").order_by("id")
+        )
+        self.assertEqual(len(denials), 2)
+        self.assertTrue(all(d.target_actor_id is None for d in denials))
+
 
 class TestErrorPageCatalog(ReviewFlow):
     def test_authorized_filter_error_keeps_agent_options(self):
@@ -768,6 +827,29 @@ class TestAuditRunBounds(ReviewFlow):
         self.assertEqual(events[0].last_run_id, ordered[1])
         self.assertEqual(events[1].first_run_id, ordered[2])
         self.assertEqual(events[1].last_run_id, ordered[2])
+
+    @patch("enterprise.review.PAGE_SIZE", 2)
+    def test_audit_page_lists_full_run_bounds(self):
+        session = self.make_turns(3)
+        self.grant_admin()
+        payload = {
+            "employee": EMPLOYEE.id,
+            "agent": self.agent.pk,
+            "session": session,
+            "reason": "troubleshoot",
+            **self.date_params(),
+        }
+        first = self.client.post("/review/conversations/read", payload)
+        self.assertEqual(first.status_code, 200)
+        cursor = re.search(rb'name="cursor" value="([^"]+)"', first.content)
+        self.assertTrue(cursor)
+        second = self.client.post(
+            "/review/conversations/read", {**payload, "cursor": cursor.group(1).decode()}
+        )
+        self.assertEqual(second.status_code, 200)
+        page = self.client.get("/console/audit", {"kind": "review"})
+        for run_id in Run.objects.order_by("created_at", "id").values_list("id", flat=True):
+            self.assertContains(page, str(run_id))
 
 
 class TestEmptyState(ReviewFlow):
@@ -919,6 +1001,22 @@ class TestManagementCommands(ReviewFlow):
         out = StringIO()
         call_command("list_review_access", stdout=out)
         self.assertIn("有效", out.getvalue())
+
+    def test_list_shows_enterprise_timezone(self):
+        call_command(
+            "grant_review_access",
+            user_id=ADMIN.id,
+            granted_by=9,
+            ticket="T-TZ",
+            expires="2027-01-31T00:00:00",
+            stdout=StringIO(),
+        )
+        access = ReviewAccess.objects.get(admin_id=ADMIN.id, revoked_at__isnull=True)
+        out = StringIO()
+        call_command("list_review_access", stdout=out)
+        expected = timezone.localtime(access.expires_at).strftime("%Y-%m-%d %H:%M")
+        self.assertIn(expected, out.getvalue())
+        self.assertIn(f"（{timezone.get_current_timezone_name()}）", out.getvalue())
         call_command("revoke_review_access", user_id=ADMIN.id, by=9, stdout=StringIO())
         self.assertFalse(
             ReviewAccess.objects.filter(admin_id=ADMIN.id, revoked_at__isnull=True).exists()
@@ -999,17 +1097,15 @@ class MigrationDedupTest(TransactionTestCase):
     def test_0009_collapses_duplicates_before_unique_index(self):
         self.addCleanup(call_command, "migrate", "enterprise", verbosity=0)
         call_command("migrate", "enterprise", "0008", verbosity=0)
+        now = timezone.now()
         with connection.cursor() as cursor:
-            for version in (1, 3):
+            for _ in range(2):
                 cursor.execute(
-                    """
-                    INSERT INTO enterprise_reviewpolicy
-                        (earliest_from, enabled_at, policy_version, notice_zh,
-                         notice_en, contact, include_hidden, updated_at)
-                    VALUES (now() - interval '30 days', now() - interval '30 days',
-                            %s, '告知', '', '合规部', false, now())
-                    """,
-                    [version],
+                    "INSERT INTO enterprise_reviewpolicy"
+                    " (earliest_from, enabled_at, policy_version, notice_zh,"
+                    " notice_en, contact, include_hidden, updated_at)"
+                    " VALUES (%s, %s, 1, '告知', '', '合规部', false, %s)",
+                    [now - timedelta(days=30), now - timedelta(days=30), now],
                 )
         call_command("migrate", "enterprise", "0009", verbosity=0)
         kept = list(
@@ -1027,35 +1123,57 @@ class MigrationDedupTest(TransactionTestCase):
 
 
 class MigrationDedupSelectionTest(TransactionTestCase):
-    """0009 must keep the row the runtime grant check picks and audit dropped conflicts."""
+    """0009 collapses identical rows and aborts on real conflicts until ruled."""
 
     def setUp(self):
         self.addCleanup(call_command, "migrate", "enterprise", verbosity=0)
         call_command("migrate", "enterprise", "0008", verbosity=0)
 
-    def insert_policy(self, now, earliest, hidden, version=1):
+    def insert_policy(self, now, earliest, hidden, version=1, enabled=None):
         with connection.cursor() as cursor:
             cursor.execute(
                 "INSERT INTO enterprise_reviewpolicy"
                 " (earliest_from, enabled_at, policy_version, notice_zh,"
                 " notice_en, contact, include_hidden, updated_at)"
                 " VALUES (%s, %s, %s, '告知', '', '合规部', %s, %s)",
-                [earliest, now - timedelta(days=30), version, int(hidden), now],
+                [earliest, enabled if enabled is not None else now - timedelta(days=30),
+                 version, hidden, now],
             )
 
-    def test_same_version_conflict_keeps_runtime_row_and_audits(self):
+    def policies(self):
+        # The database sits at migration 0008 here, so the singleton column
+        # and the 0010 audit columns must stay out of the SQL.
+        return ReviewPolicy.objects.defer("singleton")
+
+    def policy_audits(self):
+        return ReviewAudit.objects.defer("first_run_id", "last_run_id").filter(kind="policy")
+
+    def clear_policies(self):
+        # Aborted cases must empty the table before addCleanup re-runs the
+        # full migrate, or the cleanup itself aborts on the same conflict.
+        with connection.cursor() as cursor:
+            cursor.execute("DELETE FROM enterprise_reviewpolicy")
+
+    def test_same_version_conflict_aborts_and_keeps_both_rows(self):
         now = timezone.now()
         self.insert_policy(now, now - timedelta(days=1), False)
         self.insert_policy(now, now - timedelta(days=365), True)
-        call_command("migrate", "enterprise", "0010", verbosity=0)
-        kept = list(ReviewPolicy.objects.values_list("earliest_from", "include_hidden"))
-        self.assertEqual(len(kept), 1)
-        self.assertEqual(kept[0][0], now - timedelta(days=1))
-        self.assertFalse(kept[0][1])
-        dropped = ReviewAudit.objects.filter(kind="policy", result="duplicate-dropped")
-        self.assertEqual(dropped.count(), 1)
-        self.assertEqual(dropped.get().policy_version, 1)
-        self.assertTrue(dropped.get().page_desc.startswith("pk="))
+        with self.assertRaises(RuntimeError):
+            call_command("migrate", "enterprise", "0010", verbosity=0)
+        self.assertEqual(self.policies().count(), 2)
+        self.assertFalse(self.policy_audits().exists())
+        self.clear_policies()
+
+    def test_pending_first_row_same_version_aborts(self):
+        now = timezone.now()
+        self.insert_policy(
+            now, now - timedelta(days=1), False, enabled=now + timedelta(days=2)
+        )
+        self.insert_policy(now, now - timedelta(days=365), True)
+        with self.assertRaises(RuntimeError):
+            call_command("migrate", "enterprise", "0010", verbosity=0)
+        self.assertEqual(self.policies().count(), 2)
+        self.clear_policies()
 
     def test_identical_duplicates_collapse_silently(self):
         now = timezone.now()
@@ -1065,12 +1183,29 @@ class MigrationDedupSelectionTest(TransactionTestCase):
         self.assertEqual(ReviewPolicy.objects.count(), 1)
         self.assertFalse(ReviewAudit.objects.filter(kind="policy").exists())
 
-    def test_cross_version_keeps_runtime_row(self):
+    def test_cross_version_conflict_aborts(self):
         now = timezone.now()
         self.insert_policy(now, now - timedelta(days=30), False, version=1)
         self.insert_policy(now, now - timedelta(days=30), False, version=3)
+        with self.assertRaises(RuntimeError):
+            call_command("migrate", "enterprise", "0010", verbosity=0)
+        self.assertEqual(self.policies().count(), 2)
+        self.clear_policies()
+
+    def test_manual_selection_then_migrate_completes(self):
+        now = timezone.now()
+        self.insert_policy(now, now - timedelta(days=1), False)
+        self.insert_policy(now, now - timedelta(days=365), True)
+        with self.assertRaises(RuntimeError):
+            call_command("migrate", "enterprise", "0010", verbosity=0)
+        keep = self.policies().get(include_hidden=True)
+        call_command("select_review_policy", pk=keep.pk, by=9, stdout=StringIO())
+        kept = self.policies().get()
+        self.assertEqual(kept.pk, keep.pk)
+        # The kept row widens both earliest_from and include_hidden: version bumps.
+        self.assertEqual(kept.policy_version, 2)
+        results = list(self.policy_audits().order_by("id").values_list("result", flat=True))
+        self.assertEqual(results, ["manual-dropped", "manual-selected"])
+        self.assertTrue(Audit.objects.filter(action="核定对话查阅策略").exists())
         call_command("migrate", "enterprise", "0010", verbosity=0)
-        kept = list(
-            ReviewPolicy.objects.order_by("pk").values_list("policy_version", flat=True)
-        )
-        self.assertEqual(kept, [1])
+        self.assertEqual(ReviewPolicy.objects.count(), 1)

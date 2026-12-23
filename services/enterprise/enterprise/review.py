@@ -75,7 +75,10 @@ def parse_id(raw, message):
         return None
     if not raw.isdecimal():
         raise ServiceError(message, 400)
-    return int(raw)
+    value = int(raw)
+    if value > 9223372036854775807:  # PositiveBigIntegerField upper bound
+        raise ServiceError(message, 400)
+    return value
 
 
 def resolve_user_ref(raw, label):
@@ -129,15 +132,23 @@ def parse_range(params):
 
 
 def parse_window(params, allow_default=False):
-    """Resolve the read window: pinned confirm timestamps first, then date strings."""
+    """Resolve the read window: pinned confirm timestamps first, then date strings.
+
+    Windows never reach past the current moment — explicit dates clamp to the
+    first-query time so turns added after the query stay out of the read. The
+    clamp sits after the span checks so over-wide future windows are still
+    rejected on their original bounds.
+    """
     ts_from = (params.get("from_ts") or "").strip()
     ts_to = (params.get("to_ts") or "").strip()
     if not ts_from and not ts_to:
         if not (params.get("from") or "").strip() and not (params.get("to") or "").strip():
             if allow_default:
-                return parse_range(params)
+                lo, hi = parse_range(params)
+                return lo, min(hi, timezone.now())
             raise ServiceError("查阅需通过确认页携带明确的时间范围。", 400)
-        return parse_range(params)
+        lo, hi = parse_range(params)
+        return lo, min(hi, timezone.now())
     if not ts_from or not ts_to:
         raise ServiceError("查阅时间范围不完整。", 400)
     try:
@@ -150,7 +161,7 @@ def parse_window(params, allow_default=False):
     if hi <= lo:
         raise ServiceError("结束时间不能早于开始时间。", 400)
     validate_span(lo, hi)
-    return lo, hi
+    return lo, min(hi, timezone.now())
 
 
 def policy_window(policy, lo, hi):
@@ -168,9 +179,15 @@ def range_labels(lo, hi):
 
 def parse_key(params):
     try:
+        # parse_id rejects negatives and out-of-range ids so denial audits can
+        # always persist the parsed target fields.
+        actor = parse_id(params.get("employee"), "会话定位参数无效。")
+        agent_id = parse_id(params.get("agent"), "会话定位参数无效。")
+        if actor is None or agent_id is None:
+            raise ValueError
         return {
-            "actor": int(params.get("employee", "")),
-            "agent_id": int(params.get("agent", "")),
+            "actor": actor,
+            "agent_id": agent_id,
             "session_id": uuid.UUID(params.get("session", "")),
         }
     except (TypeError, ValueError):

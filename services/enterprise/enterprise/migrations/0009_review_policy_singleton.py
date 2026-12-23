@@ -1,5 +1,4 @@
 from django.db import migrations, models
-from django.utils import timezone
 
 COMPARE_FIELDS = (
     "earliest_from",
@@ -13,32 +12,32 @@ COMPARE_FIELDS = (
 
 
 def drop_duplicate_policies(apps, schema_editor):
-    """Collapse rows created before the unique index, keeping the row the runtime grant check picks.
+    """Collapse identical pre-index rows; abort on real conflicts for manual ruling.
 
-    The grant check reads the lowest-pk enabled row, so keeping any other row would silently
-    change the live policy. Rows differing in content are logged before deletion.
+    Which duplicate survives changes the live policy, so the migration never
+    picks between differing rows by itself — it stops and asks the operator to
+    run select_review_policy, then re-run migrate. Identical rows are collapsed
+    to the lowest pk because either choice leaves the policy unchanged.
     """
     ReviewPolicy = apps.get_model("enterprise", "ReviewPolicy")
-    keep = (
-        ReviewPolicy.objects.filter(enabled_at__lte=timezone.now()).order_by("pk").first()
-        or ReviewPolicy.objects.order_by("pk").first()
-    )
-    if not keep:
+    rows = list(ReviewPolicy.objects.order_by("pk"))
+    if len(rows) <= 1:
         return
-    dupes = list(ReviewPolicy.objects.exclude(pk=keep.pk))
-    if not dupes:
-        return
-    ReviewAudit = apps.get_model("enterprise", "ReviewAudit")
-    for row in dupes:
-        if any(getattr(row, field) != getattr(keep, field) for field in COMPARE_FIELDS):
-            ReviewAudit.objects.create(
-                operator_id=0,
-                kind="policy",
-                result="duplicate-dropped",
-                policy_version=row.policy_version,
-                page_desc=(f"pk={row.pk} earliest={row.earliest_from} "
-                           f"hidden={row.include_hidden}")[:100],
-            )
+    keep, dupes = rows[0], rows[1:]
+    if any(
+        any(getattr(row, field) != getattr(keep, field) for field in COMPARE_FIELDS)
+        for row in dupes
+    ):
+        detail = "; ".join(
+            f"pk={row.pk} enabled={row.enabled_at} earliest={row.earliest_from}"
+            f" hidden={row.include_hidden} v{row.policy_version}"
+            for row in rows
+        )
+        raise RuntimeError(
+            "检测到内容不一致的重复查阅策略，为避免静默改变查阅范围已中止迁移："
+            f"{detail}。请先运行 select_review_policy --pk <保留行主键> --by <操作人ID>"
+            " 核定保留行后，再重新执行 migrate。"
+        )
     ReviewPolicy.objects.filter(pk__in=[row.pk for row in dupes]).delete()
 
 
