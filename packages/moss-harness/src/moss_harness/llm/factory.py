@@ -883,7 +883,16 @@ def _build_anthropic(provider: ProviderConfig, model: ModelConfig, *, max_retrie
     # Enable extended thinking when model.thinking is explicitly True.
     if model.thinking is True:
         kwargs["thinking"] = {"type": "adaptive"}
-    instance_a: BaseChatModel = ChatAnthropic(**kwargs)
+    hostname = urlsplit(provider.base_url).hostname
+    sudorouter_hosts = {
+        "sudorouter.ai", "www.sudorouter.ai", "hk.sudorouter.ai", "napi.sudorouter.ai", "api.sudorouter.ai",
+    }
+    if hostname in sudorouter_hosts and model.id.rsplit("/", 1)[-1].lower().startswith("claude-"):
+        from moss_harness.llm.sudorouter import SudoRouterChatAnthropic
+
+        instance_a: BaseChatModel = SudoRouterChatAnthropic(**kwargs)
+    else:
+        instance_a = ChatAnthropic(**kwargs)
     if provider.session_header:
         bind_anthropic_session_header(instance_a, provider.session_header)
     _stamp_native_tool_search_capability(instance_a, provider.protocol, model.native_tool_search)
