@@ -910,11 +910,9 @@ class MigrationDedupTest(TransactionTestCase):
                 )
         call_command("migrate", "enterprise", "0009", verbosity=0)
         kept = list(
-            ReviewPolicy.objects.order_by("-policy_version", "-id").values_list(
-                "policy_version", flat=True
-            )
+            ReviewPolicy.objects.order_by("pk").values_list("policy_version", flat=True)
         )
-        self.assertEqual(kept, [3])
+        self.assertEqual(kept, [1])
         with self.assertRaises(IntegrityError):
             with transaction.atomic():
                 ReviewPolicy.objects.create(
@@ -923,3 +921,53 @@ class MigrationDedupTest(TransactionTestCase):
                     notice_zh="第二条策略",
                     contact="联系人",
                 )
+
+
+class MigrationDedupSelectionTest(TransactionTestCase):
+    """0009 must keep the row the runtime grant check picks and audit dropped conflicts."""
+
+    def setUp(self):
+        self.addCleanup(call_command, "migrate", "enterprise", verbosity=0)
+        call_command("migrate", "enterprise", "0008", verbosity=0)
+
+    def insert_policy(self, now, earliest, hidden, version=1):
+        with connection.cursor() as cursor:
+            cursor.execute(
+                "INSERT INTO enterprise_reviewpolicy"
+                " (earliest_from, enabled_at, policy_version, notice_zh,"
+                " notice_en, contact, include_hidden, updated_at)"
+                " VALUES (%s, %s, %s, '告知', '', '合规部', %s, %s)",
+                [earliest, now - timedelta(days=30), version, int(hidden), now],
+            )
+
+    def test_same_version_conflict_keeps_runtime_row_and_audits(self):
+        now = timezone.now()
+        self.insert_policy(now, now - timedelta(days=1), False)
+        self.insert_policy(now, now - timedelta(days=365), True)
+        call_command("migrate", "enterprise", "0009", verbosity=0)
+        kept = list(ReviewPolicy.objects.values_list("earliest_from", "include_hidden"))
+        self.assertEqual(len(kept), 1)
+        self.assertEqual(kept[0][0], now - timedelta(days=1))
+        self.assertFalse(kept[0][1])
+        dropped = ReviewAudit.objects.filter(kind="policy", result="duplicate-dropped")
+        self.assertEqual(dropped.count(), 1)
+        self.assertEqual(dropped.get().policy_version, 1)
+        self.assertTrue(dropped.get().page_desc.startswith("pk="))
+
+    def test_identical_duplicates_collapse_silently(self):
+        now = timezone.now()
+        self.insert_policy(now, now - timedelta(days=30), False)
+        self.insert_policy(now, now - timedelta(days=30), False)
+        call_command("migrate", "enterprise", "0009", verbosity=0)
+        self.assertEqual(ReviewPolicy.objects.count(), 1)
+        self.assertFalse(ReviewAudit.objects.filter(kind="policy").exists())
+
+    def test_cross_version_keeps_runtime_row(self):
+        now = timezone.now()
+        self.insert_policy(now, now - timedelta(days=30), False, version=1)
+        self.insert_policy(now, now - timedelta(days=30), False, version=3)
+        call_command("migrate", "enterprise", "0009", verbosity=0)
+        kept = list(
+            ReviewPolicy.objects.order_by("pk").values_list("policy_version", flat=True)
+        )
+        self.assertEqual(kept, [1])
