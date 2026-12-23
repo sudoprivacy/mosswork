@@ -20,6 +20,9 @@ import {
   parseApiError,
   smsCooldownSeconds,
 } from "../../utils/apiError";
+import DownloadVerification, {
+  type DownloadPlatform,
+} from "../Login/DownloadVerification";
 import styles from "./index.module.less";
 
 type VoucherView = {
@@ -104,6 +107,7 @@ function VoucherPage({ qrToken }: { qrToken: string }) {
     : !/^\d{6}$/.test(smsCode)
     ? t("eventClaim.codeFormat")
     : "";
+  const [platform, selectPlatform] = useState<DownloadPlatform | null>(null);
   const [captchaToken, setCaptchaToken] = useState("");
   const navigate = useNavigate();
   const resultKey = "promo-claim:" + qrToken;
@@ -474,7 +478,7 @@ function VoucherPage({ qrToken }: { qrToken: string }) {
                   <Button
                     size="large"
                     block
-                    href={result.client_downloads.macos_url}
+                    onClick={() => selectPlatform("macos")}
                     style={{ borderRadius: 8 }}
                   >
                     {t("eventClaim.downloadMac")}
@@ -482,11 +486,18 @@ function VoucherPage({ qrToken }: { qrToken: string }) {
                   <Button
                     size="large"
                     block
-                    href={result.client_downloads.windows_url}
+                    onClick={() => selectPlatform("windows")}
                     style={{ borderRadius: 8 }}
                   >
                     {t("eventClaim.downloadWindows")}
                   </Button>
+                  {platform && (
+                    <DownloadVerification
+                      platform={platform}
+                      version={result.client_downloads.version}
+                      onClose={() => selectPlatform(null)}
+                    />
+                  )}
                 </>
               ) : (
                 <p className={styles.lead} role="status">

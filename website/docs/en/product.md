@@ -12,6 +12,10 @@ Employees can switch AI experts per task and have them work directly with local 
 - Request approval before dangerous commands execute
 - Save completed work back to the project directory
 
+## Company knowledge
+
+Choose an authorized knowledge base in a conversation, ask questions about company documents, and open citations to check the original sources. [Read the knowledge base guide](/en/docs/guides/knowledge).
+
 ## Team collaboration
 
 - Find colleagues through the company directory
@@ -25,6 +29,8 @@ Employees can switch AI experts per task and have them work directly with local 
 - Assign experts, skills, models and knowledge bases by department
 - Operate services, accounts, conversations and knowledge yourself
 - Maintain company data with backup and recovery tools
+
+[Read the administration guide](/en/docs/guides/administration) · [Explore deployment](/en/deployment)
 
 ## Data boundaries
 

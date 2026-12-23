@@ -17,9 +17,14 @@ def _same_pause_slot(
     existing: HitlPendingRecord,
     *,
     session_key: str,
+    thread_id: str,
     resume_agent_id: str | None,
 ) -> bool:
-    if existing.session_key != session_key or existing.status != "pending":
+    if (
+        existing.session_key != session_key
+        or existing.thread_id != thread_id
+        or existing.status != "pending"
+    ):
         return False
     if resume_agent_id:
         return existing.resume_agent_id == resume_agent_id
@@ -83,6 +88,7 @@ class HitlPendingStore:
             if not _same_pause_slot(
                 existing,
                 session_key=session_key,
+                thread_id=thread_id,
                 resume_agent_id=resume_agent_id,
             ):
                 continue
@@ -92,6 +98,7 @@ class HitlPendingStore:
             if not _same_pause_slot(
                 existing,
                 session_key=session_key,
+                thread_id=thread_id,
                 resume_agent_id=resume_agent_id,
             ):
                 continue

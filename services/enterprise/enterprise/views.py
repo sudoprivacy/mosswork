@@ -14,7 +14,7 @@ from django.views.decorators.cache import never_cache
 from django.views.decorators.debug import sensitive_post_parameters
 from django.views.decorators.http import require_GET, require_POST
 
-from . import catalog, runtime
+from . import catalog, review, runtime
 from .access import manages, runnable, visible_agents, visible_runs
 from .expert_keys import bind_model_key
 from .forms import AgentForm, DraftForm
@@ -130,6 +130,8 @@ def page(request, area):
         agents = agents.filter(department=actor.department)
     ctx["agents"] = agents.filter(name__icontains=needle)[:150]
     ctx["runs"] = runs[:100]
+    if area == "runs":
+        ctx["review_granted"] = review.review_grant(actor) is not None
     if area == "native":
         rows = bridge("native-agents", {"user_id": actor.id})["items"]
         imported = dict(
@@ -202,7 +204,24 @@ def page(request, area):
     elif area == "models":
         ctx["catalog"] = bridge("models", {"user_id": actor.id})
     elif area == "audit":
-        ctx["audits"] = Audit.objects.order_by("-id")[:150]
+        if request.GET.get("kind") == "review":
+            ctx["audit_kind"] = "review"
+            ctx["audit_filters"] = {
+                k: request.GET.get(k, "") for k in ("operator", "target", "session", "from", "to")
+            }
+            try:
+                ctx["review_page"] = review.review_events(request.GET)
+            except ServiceError as exc:
+                ctx["error"] = str(exc)
+                return render(request, "console.html", ctx, status=exc.status)
+            ids = {a.operator_id for a in ctx["review_page"].object_list}
+            ids.update(a.target_actor_id for a in ctx["review_page"].object_list if a.target_actor_id)
+            names = review.resolve_names(ids)
+            for a in ctx["review_page"].object_list:
+                a.operator_name = names.get(a.operator_id, "")
+                a.target_name = names.get(a.target_actor_id, "") if a.target_actor_id else ""
+        else:
+            ctx["audits"] = Audit.objects.order_by("-id")[:150]
     return render(request, "console.html", ctx)
 
 
@@ -736,5 +755,6 @@ def trace(request, pk):
             "next_key": uuid.uuid4(),
             "turns": turns,
             "can_reply": can_reply,
+            "review_notice": review.review_notice_data() if run.mode == "live" else None,
         },
     )

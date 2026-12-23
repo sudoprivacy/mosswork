@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import shutil
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from sqlite3 import IntegrityError as SqliteIntegrityError
@@ -38,6 +39,7 @@ from octop.infra.agents.manager import AgentCreateSpec
 from octop.infra.db.repos.published_experts import PublishedExpertRow
 from octop.infra.errors import ErrorCode, MossworkError
 from octop.infra.history.trajectory.settings import apply_enable_trajectory
+from octop.infra.resource_snapshots import ResourceSnapshots
 from octop.infra.users.identity import User
 from octop.infra.utils.ulid import new_ulid
 
@@ -69,8 +71,14 @@ class PublishedExpertInstallOptions:
     quick_prompts: list[dict[str, Any]] | None = None
 
 
-def _snapshot_dir(services: Any, expert_id: str) -> Path:
-    return Path(services.paths.published_experts_dir) / expert_id
+def published_snapshots(services: Any) -> ResourceSnapshots:
+    return ResourceSnapshots(
+        services, "published_expert", Path(services.paths.published_experts_dir)
+    )
+
+
+def published_snapshot_dir(services: Any, expert_id: str) -> Path:
+    return published_snapshots(services).read(expert_id)[1]
 
 
 def _read_snapshot_manifest(snapshot_dir: Path) -> dict[str, Any]:
@@ -204,7 +212,7 @@ async def publish_agent_expert(
 
     resolved_slug = resolve_published_expert_slug(repo=repo, name=name, slug=slug)
     expert_id = new_ulid()
-    snapshot_dir = _snapshot_dir(services, expert_id)
+    snapshots = published_snapshots(services)
     resolved_description = description or source.description or ""
     resolved_quick_prompts = quick_prompts or await _workspace_quick_prompts(workspace)
     resolved_task_examples = (
@@ -213,6 +221,8 @@ async def publish_agent_expert(
     color = _agent_color(registry, source.agent_id) or ""
     icon_name = getattr(source, "icon_name", None) or source.icon or ""
     source_icon_url = public_portrait_icon_url(getattr(source, "icon_url", None))
+    temporary = tempfile.TemporaryDirectory() if snapshots.shared else None
+    snapshot_dir = (Path(temporary.name) if temporary else snapshots.directory) / expert_id
     try:
         await export_agent_workspace_to_dir(
             workspace=workspace,
@@ -230,19 +240,26 @@ async def publish_agent_expert(
             ),
             manifest_id=resolved_slug,
         )
-        return cast(
-            PublishedExpertRow,
-            repo.create(
-                id=expert_id,
-                slug=resolved_slug,
-                name=name,
-                description=resolved_description,
-                created_by=str(user.id),
-                source_agent_id=source.agent_id,
-                icon_name=icon_name,
-                color=color,
-            ),
-        )
+
+        def create(connection: Any = None) -> PublishedExpertRow:
+            return cast(
+                PublishedExpertRow,
+                repo.create(
+                    connection=connection,
+                    id=expert_id,
+                    slug=resolved_slug,
+                    name=name,
+                    description=resolved_description,
+                    created_by=str(user.id),
+                    source_agent_id=source.agent_id,
+                    icon_name=icon_name,
+                    color=color,
+                ),
+            )
+
+        if snapshots.shared:
+            return await asyncio.to_thread(snapshots.publish, expert_id, snapshot_dir, None, create)
+        return create()
     except _DB_INTEGRITY_ERRORS as exc:
         await asyncio.to_thread(shutil.rmtree, snapshot_dir, ignore_errors=True)
         raise MossworkError.localized(
@@ -253,6 +270,9 @@ async def publish_agent_expert(
     except Exception:
         await asyncio.to_thread(shutil.rmtree, snapshot_dir, ignore_errors=True)
         raise
+    finally:
+        if temporary:
+            await asyncio.to_thread(temporary.cleanup)
 
 
 async def refresh_published_expert(
@@ -279,7 +299,8 @@ async def refresh_published_expert(
     color = _agent_color(registry, source.agent_id) or ""
     icon_name = getattr(source, "icon_name", None) or source.icon or ""
     source_icon_url = public_portrait_icon_url(getattr(source, "icon_url", None))
-    snapshot_dir = _snapshot_dir(services, row.id)
+    snapshots = published_snapshots(services)
+    version, snapshot_dir = await asyncio.to_thread(snapshots.read, row.id)
     existing_manifest = await asyncio.to_thread(_read_snapshot_manifest, snapshot_dir)
     existing_welcome_zh, existing_welcome_en = _manifest_welcome(existing_manifest)
     existing_quick_prompts = _manifest_quick_prompts(existing_manifest)
@@ -301,40 +322,64 @@ async def refresh_published_expert(
         resolved_task_examples = (
             workspace_examples if workspace_examples is not None else existing_task_examples
         )
+    metadata = _snapshot_meta(
+        source,
+        name=resolved_name,
+        description=resolved_description,
+        color=color or None,
+        welcome_message_zh=resolved_welcome_zh,
+        welcome_message_en=resolved_welcome_en,
+        quick_prompts=resolved_quick_prompts,
+        task_examples=resolved_task_examples,
+        icon_url=source_icon_url,
+    )
+
+    def update(connection: Any = None) -> PublishedExpertRow:
+        return cast(
+            PublishedExpertRow,
+            services.published_expert_repo.update_snapshot_meta(
+                row.id,
+                connection=connection,
+                icon_name=icon_name,
+                color=color,
+                name=resolved_name,
+                description=resolved_description,
+            ),
+        )
+
+    if snapshots.shared:
+        with tempfile.TemporaryDirectory() as temporary:
+            target = Path(temporary) / row.id
+            await export_agent_workspace_to_dir(
+                workspace=workspace,
+                dest=target,
+                metadata=metadata,
+                manifest_id=row.slug,
+            )
+            return await asyncio.to_thread(snapshots.publish, row.id, target, version, update)
     await export_agent_workspace_to_dir(
         workspace=workspace,
         dest=snapshot_dir,
-        metadata=_snapshot_meta(
-            source,
-            name=resolved_name,
-            description=resolved_description,
-            color=color or None,
-            welcome_message_zh=resolved_welcome_zh,
-            welcome_message_en=resolved_welcome_en,
-            quick_prompts=resolved_quick_prompts,
-            task_examples=resolved_task_examples,
-            icon_url=source_icon_url,
-        ),
+        metadata=metadata,
         manifest_id=row.slug,
     )
-    return cast(
-        PublishedExpertRow,
-        services.published_expert_repo.update_snapshot_meta(
-            row.id,
-            icon_name=icon_name,
-            color=color,
-            name=resolved_name,
-            description=resolved_description,
-        ),
-    )
+    return update()
 
 
 async def unpublish_expert(*, services: Any, user: User, expert_id: str) -> None:
     """Remove a published expert's listing and snapshot without deleting installed forks."""
     row = require_published_expert(services, expert_id)
     assert_can_mutate_published(row, user)
-    services.published_expert_repo.delete(row.id)
-    await asyncio.to_thread(shutil.rmtree, _snapshot_dir(services, row.id), ignore_errors=True)
+    snapshots = published_snapshots(services)
+    if snapshots.shared:
+        await asyncio.to_thread(
+            snapshots.withdraw,
+            row.id,
+            lambda conn: services.published_expert_repo.delete(row.id, connection=conn),
+        )
+    else:
+        services.published_expert_repo.delete(row.id)
+        await asyncio.to_thread(shutil.rmtree, snapshots.directory / row.id, ignore_errors=True)
 
 
 async def install_published_expert(
@@ -352,7 +397,7 @@ async def install_published_expert(
     may pass their own lists on this request.
     """
     row = require_published_expert(services, expert_id)
-    snapshot_dir = _snapshot_dir(services, row.id)
+    snapshot_dir = await asyncio.to_thread(published_snapshot_dir, services, row.id)
     if not snapshot_dir.is_dir():
         raise MossworkError(
             ErrorCode.NOT_FOUND, f"published expert {expert_id!r} snapshot not found"

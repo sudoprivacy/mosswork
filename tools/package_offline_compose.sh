@@ -2,7 +2,7 @@
 set -euo pipefail
 [[ $# == 5 || $# == 6 ]] || { echo 'Usage: package_offline_compose.sh TAG COMMIT SOURCE_SHA256 IMAGE_CACHE OUTPUT_DIR [CLIENT_DIR (default IMAGE_CACHE/desktop-clients)]' >&2; exit 2; }
 version=$1 revision=$2 digest=$3
-[[ $version =~ ^v[0-9A-Za-z._-]+$ && $revision =~ ^[0-9a-f]{40}$ && $digest =~ ^[0-9a-f]{64}$ ]] || {
+[[ $version =~ ^v[0-9A-Za-z._-]+([+]worker[.][0-9a-f]{7,64})?$ && $revision =~ ^[0-9a-f]{40}$ && $digest =~ ^[0-9a-f]{64}$ ]] || {
   echo 'Expected a release tag, a full Git commit and a source archive SHA-256' >&2
   exit 2
 }
@@ -24,17 +24,29 @@ for manifest in "$source_dir"/../../src/octop/infra/agents/plugins/bundled/*/plu
 done
 find "$dest/plugin-catalog" -type d -name __pycache__ -prune -exec rm -rf -- {} +
 cp "$source_dir/offline/"*.py "$source_dir/init-databases.sh" "$dest/compose/"
+cp "$source_dir/offline/"{migrate_resources.md,site_backup.md} "$dest/compose/"
+CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags='-s -w' \
+  -o "$dest/compose/image-check" "$source_dir/offline/image_check.go"
+chmod 755 "$dest/compose/image-check"
 # These public helpers are bind-mounted into containers running as an unprivileged UID.
-chmod 644 "$dest/compose/"*.py
+chmod 644 "$dest/compose/"*.py "$dest/compose/"*.md
 chmod 755 "$dest/"*.sh "$dest/compose/init-databases.sh"
+for helper in upgrade.sh lifecycle.sh site_upgrade.sh upgrade_files.sh \
+    compose/{image-check,site_migration.py,migrate_resources.py,site_backup.py,upgrade_database.py,upgrade_sync.py,upgrade_host.py}; do
+  [[ -s "$dest/$helper" ]] || { echo "Missing or empty site upgrade tool: $helper" >&2; exit 1; }
+  if [[ $helper == *.sh ]]; then bash -n "$dest/$helper"; fi
+done
 printf '%s\n' "$version" > "$dest/VERSION"
 cp "$cache/images.tsv" "$dest/"
 # Stage large inputs by reference even when the cache and output are on different filesystems.
-installers=("mosswork-company-macos-arm64-${version#v}.dmg" "mosswork-company-windows-amd64-${version#v}.exe")
+# Build metadata names an independent server directory. The installers retain the product version.
+client_version=${version%%+*}
+client_version=${client_version#v}
+installers=("mosswork-company-macos-arm64-${client_version}.dmg" "mosswork-company-windows-amd64-${client_version}.exe")
 checksum_files=("${installers[@]}")
 for installer in "${installers[@]}"; do
   [[ -f "$clients/$installer" && -s "$clients/$installer" ]] || { echo "Missing or empty desktop installer: $clients/$installer" >&2; exit 1; }
-  python3 "$(dirname -- "$0")/../src/octop/infra/setup/installer_brand.py" "${MOSSWORK_BUILD_BRAND:-mosswork}" "${version#v}" "$clients/$installer"
+  python3 "$(dirname -- "$0")/../src/octop/infra/setup/installer_brand.py" "${MOSSWORK_BUILD_BRAND:-mosswork}" "$client_version" "$clients/$installer"
   ln -s "$clients/$installer" "$dest/desktop-clients/$installer"
   if [[ -f "$clients/$installer.brand.json" ]]; then
     cp "$clients/$installer.brand.json" "$dest/desktop-clients/"
@@ -108,7 +120,11 @@ for role, image in images.items():
             while stream.read(1024**2):  # Consume the gzip trailer and validate its CRC.
                 pass
         entries = json.loads(metadata["manifest.json"])
-        candidates = [entry for entry in entries if image["ref"] in entry.get("RepoTags", [])]
+        candidates = [
+            entry for entry in entries
+            if any(tag.removeprefix("docker.io/") == image["ref"].removeprefix("docker.io/")
+                   for tag in (entry.get("RepoTags") or []))
+        ]
         if len(candidates) != 1:
             raise ValueError("archive does not contain exactly one matching image tag")
         entry = candidates[0]

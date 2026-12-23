@@ -136,6 +136,7 @@ def _store(server: MossworkServer) -> SkillPackageStore:
     if server.services is None:
         raise MossworkError(ErrorCode.INTERNAL_ERROR, "skill package store not initialized")
     return SkillPackageStore(
+        services=server.services,
         repo=server.services.skill_package_repo,
         market_repo=server.services.resource_market_repo,
         root=server.paths.skill_packages_dir,

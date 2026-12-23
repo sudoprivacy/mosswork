@@ -325,14 +325,19 @@ class HitlChannelCoordinator:
         *,
         agent_id: str,
         user_id: int,
+        thread_id: str | None = None,
     ) -> HitlPendingRecord | None:
         """Return the open ``ask_user_question`` pause this user may answer.
 
         Returns ``None`` for approval pauses (those keep using ``/approve``) and
         for questions addressed to a different user in the same group chat.
         """
-        record = self._store.resolve_for_session(session_key, agent_id=agent_id)
-        if record is None or record.status != "pending":
+        pending = self._store.list_pending_for_session(session_key, agent_id=agent_id)
+        record = next(
+            (r for r in pending if not thread_id or thread_id in (r.thread_id, r.resume_thread_id)),
+            None,
+        )
+        if record is None:
             return None
         if record.user_id != user_id:
             return None

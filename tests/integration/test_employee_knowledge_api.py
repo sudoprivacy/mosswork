@@ -97,3 +97,100 @@ async def test_employee_knowledge_assignment_browsing_revocation_and_acl(env):
         operation = spec["paths"]["/api/users/{user_id}/knowledge-bases"][method]
         assert operation["summary"]
         assert operation["responses"]["200"]["content"]["application/json"]["schema"]
+
+
+async def test_role_and_employee_grants_use_the_target_role(env, monkeypatch):
+    from octop.infra.users.model_access import ModelAccess
+
+    client, server, auth = env
+    await create_user(client, auth, username="former_admin", role="admin")
+    services = server.services
+    target = services.user_repo.get_by_username("former_admin")
+    admin = services.user_repo.get_by_username("admin")
+    base = services.knowledge_repo.create_base(owner_user_id=admin.id, name="Onboarding")
+    services.provider_repo.create(
+        name="demo",
+        kind="openai",
+        base_url="https://model.example/v1",
+        api_key="test",
+        models_json='[{"id":"demo-model","enabled":true}]',
+    )
+    data = {
+        "role": "user",
+        "knowledge_base_ids": [base.id],
+        "model_access": {"model_refs": ["demo/demo-model"], "expected_revision": "0"},
+        "capability_access": {
+            "skill_ids": [],
+            "expected_revision": server.employee_resources.state(target.id)["revision"],
+        },
+    }
+    url = f"/api/users/{target.id}"
+    invalid = await client.patch(
+        url,
+        headers=auth,
+        json={
+            **data,
+            "capability_access": {
+                "skill_ids": [],
+                "expected_revision": server.employee_resources.state(target.id)["revision"] + 1,
+            },
+        },
+    )
+    assert invalid.status_code == 409, invalid.text
+    assert services.user_repo.get(target.id).role == "admin"
+    assert services.knowledge_repo.assigned_base_ids(target.id) == []
+    assert ModelAccess(services)._stored(target.id)[0]["model_refs"] == []
+    from octop.infra.db.repos.employee_resources import EmployeeResourceRepo
+    from octop.infra.db.repos.expert_assignments import AssignmentConflict
+    from octop.infra.users.employee_resources import PLATFORM_SKILLS
+
+    chosen_skill = sorted(PLATFORM_SKILLS)[0]
+    data["capability_access"]["skill_ids"] = [chosen_skill]
+    save_skills = EmployeeResourceRepo.save_direct_skills
+
+    def fail_after_save(repo, *args):
+        assert save_skills(repo, *args)
+        with repo.db.connect() as conn:
+            assert (
+                conn.execute("SELECT role FROM users WHERE id=?", (target.id,)).fetchone()[0]
+                == "user"
+            )
+        raise AssignmentConflict("policy_revision_conflict")
+
+    with monkeypatch.context() as fault:
+        fault.setattr(EmployeeResourceRepo, "save_direct_skills", fail_after_save)
+        late = await client.patch(url, headers=auth, json=data)
+    assert late.status_code == 409, late.text
+    assert services.user_repo.get(target.id) == target
+    assert services.knowledge_repo.assigned_base_ids(target.id) == []
+    assert ModelAccess(services)._stored(target.id)[0] == {"model_refs": [], "revision": "0"}
+    assert services.employee_resource_repo.skills(target.id) == []
+    from octop.infra.users.model_access import MODEL_ACCESS_POLICY
+
+    persist = server.employee_resources.set_role_with_grants
+
+    def intervening_edit(**kwargs):
+        assert services.user_policy_repo.compare_and_set(
+            target.id,
+            MODEL_ACCESS_POLICY,
+            expected=None,
+            value='{"model_refs":[],"revision":"concurrent"}',
+            actor="admin",
+            action="employee.models",
+        )
+        return persist(**kwargs)
+
+    with monkeypatch.context() as race:
+        race.setattr(server.employee_resources, "set_role_with_grants", intervening_edit)
+        stale = await client.patch(url, headers=auth, json=data)
+    assert stale.status_code == 409, stale.text
+    assert services.user_repo.get(target.id) == target
+    assert services.knowledge_repo.assigned_base_ids(target.id) == []
+    assert services.employee_resource_repo.skills(target.id) == []
+    assert ModelAccess(services)._stored(target.id)[0]["revision"] == "concurrent"
+    data["model_access"]["expected_revision"] = "concurrent"
+    result = await client.patch(url, headers=auth, json=data)
+    assert result.status_code == 200, result.text
+    assert services.user_repo.get(target.id).role == "user"
+    assert services.knowledge_repo.assigned_base_ids(target.id) == [base.id]
+    assert ModelAccess(services).get(target.id)["model_refs"] == ["demo/demo-model"]

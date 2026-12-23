@@ -615,7 +615,7 @@ class GlobalProcessor:
             needs_multimodal=needs_multimodal,
         )
 
-    def _resolve_reasoning_overrides(
+    async def _resolve_reasoning_overrides(
         self,
         *,
         user_id: int,
@@ -625,7 +625,7 @@ class GlobalProcessor:
     ) -> dict[str, Any]:
         if not model_ref:
             return {}
-        capability = self._agent_manager.providers.get_model_reasoning_capability(model_ref)
+        capability = await self._agent_manager.providers.get_model_reasoning_capability(model_ref)
         if capability is None:
             return {}
         thread = self._thread_registry.get_thread(thread_id)
@@ -740,6 +740,7 @@ class GlobalProcessor:
                 session_key,
                 agent_id=agent_id,
                 user_id=user_id,
+                thread_id=msg.metadata.get("thread_id"),
             )
             if ask_record is not None:
                 usage_tracker = UsageTracker()
@@ -1059,10 +1060,9 @@ class GlobalProcessor:
                 session_key,
                 agent_id=agent_id,
                 user_id=user_id,
+                thread_id=msg.metadata.get("thread_id"),
             )
-            if ask_record is not None and (
-                not meta.get("thread_id") or meta["thread_id"] == ask_record.thread_id
-            ):
+            if ask_record is not None:
                 usage_tracker = UsageTracker()
                 history_tracker = await self._begin_history(
                     agent_id, ask_record.thread_id, {}, resume=True
@@ -1466,7 +1466,7 @@ class GlobalProcessor:
             user_id=user_id,
             needs_multimodal=content_blocks_need_vision(content),
         )
-        reasoning_overrides = self._resolve_reasoning_overrides(
+        reasoning_overrides = await self._resolve_reasoning_overrides(
             user_id=user_id,
             thread_id=thread_id,
             model_ref=model_ref,

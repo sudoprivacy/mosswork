@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from types import SimpleNamespace
 
 from octop.infra.db.migrate import run_migrations
@@ -12,7 +13,21 @@ from octop.infra.db.repos.settings import SettingsRepo
 from octop.infra.db.repos.users import UserRepo
 from octop.infra.knowledge import retrieve as retrieve_module
 from octop.infra.knowledge.citations import CITATIONS_MARKER_PREFIX
-from octop.infra.knowledge.index import KnowledgeIndex
+from octop.infra.knowledge.index import Hit, KnowledgeIndex
+
+
+def test_citations_match_chunks_in_context_budget() -> None:
+    base = SimpleNamespace(id="kb", name="Docs")
+    ranked = [
+        (base, Hit(str(i), doc, i, text, 1.0, {}), SimpleNamespace(id=doc, filename=doc))
+        for i, (doc, text) in enumerate(
+            [("empty", " "), ("one", "first"), ("one", "x" * 256), ("two", "last")]
+        )
+    ]
+    context = retrieve_module._format_context(ranked, char_budget=128, locale="en")
+    body, marker = context.split(CITATIONS_MARKER_PREFIX)
+    assert "first" in body and "xxx" in body and "last" not in body
+    assert [doc["doc_id"] for doc in json.loads(marker.removesuffix("-->"))] == ["one"]
 
 
 def test_retrieve_context_filters_unreadable_knowledge_base(tmp_path, monkeypatch) -> None:

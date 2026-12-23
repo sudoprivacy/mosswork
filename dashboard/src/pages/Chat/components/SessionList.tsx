@@ -19,6 +19,7 @@ import {
 } from "lucide-react";
 import type { Session } from "../hooks/useSessions";
 import type { MossworkAgent } from "../../../context/AgentContext";
+import { isEnterpriseAgentId } from "../../../api/modules/enterpriseAgents";
 import { isAgentChatReady } from "../../../utils/agentError";
 import { isImeComposing } from "../../../utils/ime";
 import { showConfirmModal } from "../../../utils/confirmModal";
@@ -61,6 +62,8 @@ interface SessionItemProps {
   onFork: (id: string) => void;
   forkDisabled?: boolean;
   forkDisabledHint?: string;
+  /** Enterprise agent session: "delete" only hides from this list. */
+  enterpriseConfirm?: boolean;
 }
 
 const SessionItem = memo(function SessionItem({
@@ -74,6 +77,7 @@ const SessionItem = memo(function SessionItem({
   onFork,
   forkDisabled,
   forkDisabledHint,
+  enterpriseConfirm = false,
 }: SessionItemProps) {
   const { t } = useTranslation();
   const [isEditing, setIsEditing] = useState(false);
@@ -146,7 +150,11 @@ const SessionItem = memo(function SessionItem({
       onClick: ({ domEvent }) => {
         domEvent.stopPropagation();
         showConfirmModal({
-          title: t("chat.deleteSessionConfirm"),
+          title: t(
+            enterpriseConfirm
+              ? "chat.hideEnterpriseSessionConfirm"
+              : "chat.deleteSessionConfirm",
+          ),
           okText: t("common.delete"),
           cancelText: t("common.cancel"),
           okButtonProps: { danger: true },
@@ -417,6 +425,7 @@ function ActiveAgentCard({
                   forkDisabledHint={
                     activeId === s.id ? activeForkDisabledHint : undefined
                   }
+                  enterpriseConfirm={isEnterpriseAgentId(agent.agent_id)}
                 />
               ))}
               {showExpandMore ? (

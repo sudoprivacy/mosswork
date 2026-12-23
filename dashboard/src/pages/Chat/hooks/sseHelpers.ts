@@ -77,6 +77,7 @@ export interface ChatMessage {
   attachments?: ChatAttachment[];
   /** Optimistic mid-turn steer that can still be withdrawn. */
   steerPending?: boolean;
+  localPending?: boolean;
   composerContext?: UserComposerContext;
   toolData?: ToolCallData;
   hitlData?: HitlRequestData;

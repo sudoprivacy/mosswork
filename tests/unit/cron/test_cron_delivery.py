@@ -289,7 +289,7 @@ async def test_agent_strips_orphan_thinking_prefix() -> None:
 
 
 @pytest.mark.asyncio
-async def test_fresh_thread_resets_before_require_session() -> None:
+async def test_fresh_thread_checks_ownership_before_reset_then_delivers_with_new_session() -> None:
     session = _session(channel_type="feishu")
     order: list[str] = []
 
@@ -313,7 +313,7 @@ async def test_fresh_thread_resets_before_require_session() -> None:
         repos=MagicMock(),
     )
     await service.deliver(_command(fresh_thread=True, task_type="text"))
-    assert order == ["reset", "require"]
+    assert order == ["require", "reset", "require"]
 
 
 @pytest.mark.asyncio
@@ -331,7 +331,8 @@ async def test_wrong_user_rejects_session() -> None:
         repos=MagicMock(),
     )
     with pytest.raises(ValueError, match="does not belong to user"):
-        await service.deliver(_command())
+        await service.deliver(_command(fresh_thread=True))
+    gateway.thread_registry.reset_by_session_key.assert_not_called()
     gateway.push_session_text.assert_not_awaited()
 
 

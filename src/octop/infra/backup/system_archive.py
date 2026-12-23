@@ -1,4 +1,4 @@
-"""Full-system backup and restore (database + local agent workspaces + config)."""
+"""Application archives (database, shared resources and selected local data)."""
 
 from __future__ import annotations
 
@@ -9,8 +9,11 @@ import logging
 import os
 import re
 import shutil
+import sqlite3
 import tarfile
 import tempfile
+from collections.abc import Iterator
+from contextlib import ExitStack, closing, contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -32,16 +35,19 @@ from octop.infra.backup.chats import (
 from octop.infra.backup.manifest import MANIFEST_VERSION, AgentBackupEntry, BackupManifest
 from octop.infra.backup.pg_dump import dump_postgres, memory_schemas, restore_postgres
 from octop.infra.backup.snapshot import (
+    capture_expert_grants,
     capture_jwt_secret_from_pool,
     capture_users_from_pool,
     infer_owner_user_id,
     prune_users_not_in,
     remap_ownership_to_user,
+    restore_expert_grants,
     restore_jwt_secret_into_pool,
     restore_sqlite_into_pool,
     snapshot_sqlite_file,
     upsert_users_into_pool,
 )
+from octop.infra.backup.source_store import export_objects, import_objects
 from octop.infra.db.migrate import _current_version, _max_discovered_version, run_migrations
 from octop.infra.db.pool import DatabasePool, SqlitePool
 from octop.infra.db.repos.agents import AgentRepo
@@ -58,9 +64,12 @@ _WORKSPACES_DIR = "workspaces"
 _SKILL_PACKAGES_DIR = "skill-packages"
 _PLUGINS_DIR = "plugins"
 _KNOWLEDGE_DIR = "knowledge"
+_EXPERTS_DIR = "published-experts"
+_SOURCE_DIR = "source-objects"
 _COMPANY_SKILLS_DIR = "company-runtime-skills"
 _MARKET_OBJECTS_DIR = "resource-market/objects"
 _MANIFEST_NAME = "manifest.json"
+_CHECKSUMS_NAME = "checksums.json"
 _SQLITE_DB_ARC = f"{_DB_DIR}/mosswork.db"
 _PG_DUMP_ARC = f"{_DB_DIR}/mosswork.dump"
 _MIGRATION_VERSION_SUFFIX = "-migrated-from-lightclaw"
@@ -108,6 +117,11 @@ def _should_skip_path(
     )
 
 
+def _digest(path: Path) -> str:
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
 def _add_dir(
     tf: tarfile.TarFile,
     src: Path,
@@ -115,6 +129,7 @@ def _add_dir(
     *,
     skip_chats: bool,
     system_files_path: str = "",
+    hashes: dict[str, str] | None = None,
 ) -> None:
     if not src.is_dir():
         return
@@ -127,13 +142,18 @@ def _add_dir(
         ):
             # In-flight writes have private temporary names and no durable hash.
             continue
-        if _should_skip_path(
+        if arc_root in {_EXPERTS_DIR, _SKILL_PACKAGES_DIR} and rel.parts[0] == ".versions":
+            continue
+        if arc_root not in {_EXPERTS_DIR, _SKILL_PACKAGES_DIR} and _should_skip_path(
             rel,
             skip_chats=skip_chats,
             system_files_path=system_files_path,
         ):
             continue
-        tf.add(path, arcname=f"{arc_root}/{rel.as_posix()}")
+        name = f"{arc_root}/{rel.as_posix()}"
+        if hashes is not None:
+            hashes[name] = _digest(path)
+        tf.add(path, arcname=name)
 
 
 def _system_files_path_from_row(row: Any) -> str:
@@ -193,6 +213,7 @@ def _build_manifest(
         includes_chats=include_chats,
         includes_company_runtime_skills=(paths.root / _COMPANY_SKILLS_DIR).is_dir(),
         includes_resource_market=(paths.root / _MARKET_OBJECTS_DIR).is_dir(),
+        includes_published_experts=paths.published_experts_dir.is_dir(),
         external_components=["desktop_projects", "external_secrets"]
         + (["sandbox_volumes"] if isolation_enabled() else [])
         + (
@@ -289,8 +310,12 @@ def create_system_backup(
                 if not include_chats:
                     strip_chat_tables_from_sqlite_file(db_dest)
 
-            manifest_path = root / _MANIFEST_NAME
-            manifest_path.write_text(manifest.to_json(), encoding="utf-8")
+            hashes = {db_arc: _digest(db_dest)}
+            manifest.includes_checksums = True
+            if pool.dialect == "postgresql":
+                manifest.source_object_backend = export_objects(root / _SOURCE_DIR, pool)
+                if manifest.source_object_backend:
+                    manifest.external_components.append("worker_local_data")
 
             if include_config and paths.config.is_file():
                 cfg_dir = root / _CONFIG_DIR
@@ -302,8 +327,18 @@ def create_system_backup(
                 shutil.copy2(env_path, cfg_dir / "env")
 
             with tarfile.open(partial, mode="w:gz") as tf:
+                manifest_path = root / _MANIFEST_NAME
+                manifest_path.write_text(manifest.to_json(), encoding="utf-8")
                 tf.add(manifest_path, arcname=_MANIFEST_NAME)
                 tf.add(db_dest, arcname=db_arc)
+                if manifest.source_object_backend == "s3":
+                    _add_dir(
+                        tf,
+                        root / _SOURCE_DIR,
+                        _SOURCE_DIR,
+                        skip_chats=False,
+                        hashes=hashes,
+                    )
                 if history_dest.exists():
                     tf.add(history_dest, arcname="history/history_v2.sqlite")
                     if marker.exists():
@@ -342,11 +377,27 @@ def create_system_backup(
                             )
                 if manifest.includes_company_runtime_skills:
                     _add_dir(
-                        tf, paths.root / _COMPANY_SKILLS_DIR, _COMPANY_SKILLS_DIR, skip_chats=False
+                        tf,
+                        paths.root / _COMPANY_SKILLS_DIR,
+                        _COMPANY_SKILLS_DIR,
+                        skip_chats=False,
+                        hashes=hashes,
                     )
                 if manifest.includes_resource_market:
                     _add_dir(
-                        tf, paths.root / _MARKET_OBJECTS_DIR, _MARKET_OBJECTS_DIR, skip_chats=False
+                        tf,
+                        paths.root / _MARKET_OBJECTS_DIR,
+                        _MARKET_OBJECTS_DIR,
+                        skip_chats=False,
+                        hashes=hashes,
+                    )
+                if manifest.includes_published_experts:
+                    _add_dir(
+                        tf,
+                        paths.published_experts_dir,
+                        _EXPERTS_DIR,
+                        skip_chats=False,
+                        hashes=hashes,
                     )
                 if include_skill_packages and paths.skill_packages_dir.is_dir():
                     _add_dir(
@@ -354,6 +405,7 @@ def create_system_backup(
                         paths.skill_packages_dir,
                         _SKILL_PACKAGES_DIR,
                         skip_chats=False,
+                        hashes=hashes,
                     )
                 if include_plugins and paths.plugins_dir.is_dir():
                     _add_dir(
@@ -368,7 +420,11 @@ def create_system_backup(
                         paths.knowledge_dir,
                         _KNOWLEDGE_DIR,
                         skip_chats=False,
+                        hashes=hashes,
                     )
+                index = root / _CHECKSUMS_NAME
+                index.write_text(json.dumps(hashes, sort_keys=True), encoding="utf-8")
+                tf.add(index, arcname=_CHECKSUMS_NAME)
 
         partial.replace(dest)
     except Exception:
@@ -445,6 +501,52 @@ def _replace_tree_from_archive(extracted: Path, dest: Path, arc_name: str) -> in
     return count
 
 
+@contextmanager
+def _replace_database(
+    archive: Path, pool: DatabasePool, config: DatabaseConfig, manifest: BackupManifest, root: Path
+) -> Iterator[None]:
+    root.mkdir(parents=True, exist_ok=True)
+    directory = Path(tempfile.mkdtemp(prefix=".restore-recovery-", dir=root))
+    snapshot = directory / "before-restore"
+    retain_snapshot = False
+    try:
+        if isinstance(pool, SqlitePool):
+            with pool.connect() as conn, closing(sqlite3.connect(snapshot)) as dest:
+                conn.backup(dest)
+        elif pool.dialect == "postgresql":
+            dump_postgres(config.postgresql_conninfo(), snapshot)
+        else:
+            raise MossworkError(ErrorCode.INTERNAL_ERROR, "unsupported restore pool")
+        try:
+            if isinstance(pool, SqlitePool):
+                restore_sqlite_into_pool(archive, pool)
+            else:
+                restore_postgres(
+                    config.postgresql_conninfo(),
+                    archive,
+                    preserve_memory=not manifest.includes_chats,
+                    archive_version=manifest.schema_version,
+                )
+            yield
+        except BaseException:
+            try:
+                if isinstance(pool, SqlitePool):
+                    restore_sqlite_into_pool(snapshot, pool)
+                else:
+                    restore_postgres(config.postgresql_conninfo(), snapshot)
+            except Exception as exc:
+                retain_snapshot = True
+                raise MossworkError(
+                    ErrorCode.INTERNAL_ERROR,
+                    f"Database rollback failed; recovery snapshot: {snapshot}",
+                    details={"recovery_snapshot": str(snapshot)},
+                ) from exc
+            raise
+    finally:
+        if not retain_snapshot:
+            shutil.rmtree(directory)
+
+
 def restore_system_backup(
     source: Path | bytes,
     *,
@@ -475,8 +577,8 @@ def restore_system_backup(
     performing the restore) receives all imported ``user_id`` ownership. When
     omitted, the first preserved admin (else first preserved user) is used.
     """
-    with tempfile.TemporaryDirectory() as tmp:
-        extracted = Path(tmp) / "extracted"
+    with tempfile.TemporaryDirectory() as tmp, ExitStack() as recovery:
+        extracted = Path(tmp).resolve() / "extracted"
         _extract_archive(source, extracted)
         manifest = _extract_manifest_from_dir(extracted)
         if (
@@ -517,7 +619,7 @@ def restore_system_backup(
             )
 
         db_path = extracted / manifest.db_file
-        if not db_path.is_file():
+        if not db_path.resolve().is_relative_to(extracted) or not db_path.is_file():
             raise MossworkError(ErrorCode.SLASH_BAD_ARGS, "backup archive missing database file")
 
         # Validate immutable skill contents before replacing any database state.
@@ -538,6 +640,29 @@ def restore_system_backup(
                     ):
                         raise MossworkError.localized(ErrorCode.MARKET_CONTENT_CORRUPT)
 
+        hashes = {}
+        if manifest.includes_checksums:
+            try:
+                hashes = json.loads((extracted / _CHECKSUMS_NAME).read_bytes())
+                if not isinstance(hashes, dict) or manifest.db_file not in hashes:
+                    raise ValueError("database digest missing")
+            except (OSError, ValueError) as exc:
+                raise MossworkError(ErrorCode.SLASH_BAD_ARGS, "invalid backup checksums") from exc
+        for name, expected in hashes.items():
+            member = extracted / name
+            if (
+                not member.resolve().is_relative_to(extracted)
+                or not member.is_file()
+                or _digest(member) != expected
+            ):
+                raise MossworkError(ErrorCode.SLASH_BAD_ARGS, "backup file missing or corrupt")
+        if manifest.source_object_backend:
+            backend = "s3" if os.environ.get("MOSSWORK_SOURCE_S3_BUCKET") else "database"
+            if manifest.source_object_backend != backend:
+                raise MossworkError(ErrorCode.SLASH_BAD_ARGS, "source object backend mismatch")
+            if backend == "s3":
+                import_objects(extracted / _SOURCE_DIR, pool)
+
         saved_chats = (
             capture_chat_tables(pool, Path(tmp) / "preserved-chats.sqlite")
             if not manifest.includes_chats
@@ -546,6 +671,7 @@ def restore_system_backup(
 
         # Capture current login credentials before overwriting the DB (only when needed).
         saved_users: list[tuple[object, ...]] = []
+        saved_grants = capture_expert_grants(pool) if effective_preserve_users else []
         saved_jwt: bytes | None = None
         if effective_preserve_users and pool is not None:
             saved_users = capture_users_from_pool(pool)
@@ -566,17 +692,7 @@ def restore_system_backup(
                     )
 
         ownership_remap: dict[str, int] | None = None
-        if pool.dialect == "postgresql":
-            restore_postgres(
-                db_config.postgresql_conninfo(),
-                db_path,
-                preserve_memory=not manifest.includes_chats,
-            )
-        else:
-            if isinstance(pool, SqlitePool):
-                restore_sqlite_into_pool(db_path, pool)
-            else:
-                raise MossworkError(ErrorCode.INTERNAL_ERROR, "sqlite restore requires SqlitePool")
+        recovery.enter_context(_replace_database(db_path, pool, db_config, manifest, paths.root))
 
         # Upgrade the restored database before any current-version repository or
         # preservation helper queries it. This keeps old backups usable after
@@ -595,17 +711,6 @@ def restore_system_backup(
                 details=details,
             ) from exc
 
-        if restore_config:
-            cfg_path = extracted / _CONFIG_DIR / "config.json"
-            if cfg_path.is_file():
-                paths.config.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(cfg_path, paths.config)
-            env_blob_path = extracted / _CONFIG_DIR / "env"
-            if env_blob_path.is_file():
-                env_path = env_file_path(paths.root)
-                env_path.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(env_blob_path, env_path)
-
         # Migration ownership remap must run after the target owner exists and
         # before pruning backup placeholder users (avoids ON DELETE CASCADE).
         if saved_users and pool is not None:
@@ -613,6 +718,7 @@ def restore_system_backup(
             if is_migration and effective_owner is not None:
                 ownership_remap = remap_ownership_to_user(pool, int(effective_owner))
             prune_users_not_in(pool, [row[0] for row in saved_users])
+            restore_expert_grants(pool, saved_grants)
 
         # Migration backups ship a foreign ``secrets`` table. Prefer the current
         # instance's JWT secret so outstanding sessions stay valid; only seed a
@@ -665,6 +771,12 @@ def restore_system_backup(
                 _SKILL_PACKAGES_DIR,
             )
 
+        restored_expert_files = 0
+        if manifest.includes_published_experts:
+            restored_expert_files = _replace_tree_from_archive(
+                extracted, paths.published_experts_dir, _EXPERTS_DIR
+            )
+
         restored_plugin_files = 0
         if manifest.includes_plugins:
             restored_plugin_files = _replace_tree_from_archive(
@@ -705,12 +817,26 @@ def restore_system_backup(
         )
         schema_version = _current_version(pool)
 
+        if restore_config:
+            cfg_path = extracted / _CONFIG_DIR / "config.json"
+            if cfg_path.is_file():
+                paths.config.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(cfg_path, paths.config)
+            env_blob_path = extracted / _CONFIG_DIR / "env"
+            if env_blob_path.is_file():
+                env_path = env_file_path(paths.root)
+                env_path.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(env_blob_path, env_path)
+
     result: dict[str, Any] = {
         "schema_version": schema_version,
         "mosswork_version": manifest.mosswork_version,
         "agents": len(manifest.agents),
         "workspace_files": restored_workspaces,
         "skill_package_files": restored_skill_package_files,
+        "published_expert_files": restored_expert_files,
+        "scope": "application",
+        "source_object_backend": manifest.source_object_backend,
         "plugin_files": restored_plugin_files,
         "knowledge_files": restored_knowledge_files,
         "company_skill_files": restored_company_skill_files,

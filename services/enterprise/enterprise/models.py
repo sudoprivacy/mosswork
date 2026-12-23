@@ -104,6 +104,12 @@ class Run(models.Model):
 
     class Meta:
         constraints = [models.UniqueConstraint(fields=["actor", "request_key"], name="run_request")]
+        indexes = [
+            models.Index(fields=["mode", "created_at"], name="run_mode_time"),
+            models.Index(fields=["actor", "mode", "created_at"], name="run_actor_mode_time"),
+            models.Index(fields=["agent", "mode", "created_at"], name="run_agent_mode_time"),
+            models.Index(fields=["session_id", "created_at"], name="run_session_time"),
+        ]
 
 
 class Event(models.Model):
@@ -135,4 +141,74 @@ class Conversation(models.Model):
     class Meta:
         indexes = [
             models.Index(fields=["actor", "agent", "-last_active"], name="ent_conversation_list")
+        ]
+
+
+class ReviewAccess(models.Model):
+    """Deploy-operator-issued grant letting one admin read cross-employee transcripts."""
+
+    admin_id = models.PositiveBigIntegerField()
+    granted_by = models.PositiveBigIntegerField()
+    ticket_ref = models.CharField(max_length=200, blank=True)
+    granted_at = models.DateTimeField(auto_now_add=True)
+    expires_at = models.DateTimeField(null=True, blank=True)
+    revoked_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["admin_id"],
+                condition=models.Q(revoked_at__isnull=True),
+                name="review_access_active_once",
+            )
+        ]
+
+
+class ReviewPolicy(models.Model):
+    """Single-row policy bounding cross-employee reads and the employee notice."""
+
+    earliest_from = models.DateTimeField()
+    enabled_at = models.DateTimeField()
+    policy_version = models.PositiveIntegerField(default=1)
+    notice_zh = models.TextField()
+    notice_en = models.TextField(blank=True)
+    contact = models.CharField(max_length=200)
+    include_hidden = models.BooleanField(default=False)
+    updated_at = models.DateTimeField(auto_now=True)
+
+
+class ReviewAudit(models.Model):
+    """Write-ahead trail for every review attempt and grant/policy change."""
+
+    KINDS = [
+        ("read", "成功读取"),
+        ("denied", "拒绝"),
+        ("granted", "授权"),
+        ("revoked", "撤销"),
+        ("policy", "策略变更"),
+    ]
+    REASONS = [
+        ("troubleshoot", "技术问题排查"),
+        ("support", "员工支持"),
+        ("compliance", "内部合规复核"),
+    ]
+    request_id = models.UUIDField(default=uuid.uuid4, editable=False)
+    kind = models.CharField(max_length=12, choices=KINDS)
+    operator_id = models.PositiveBigIntegerField()
+    target_actor_id = models.PositiveBigIntegerField(null=True, blank=True)
+    agent_id = models.PositiveBigIntegerField(null=True, blank=True)
+    session_id = models.UUIDField(null=True, blank=True)
+    date_from = models.DateTimeField(null=True, blank=True)
+    date_to = models.DateTimeField(null=True, blank=True)
+    page_desc = models.CharField(max_length=100, blank=True)
+    reason = models.CharField(max_length=20, choices=REASONS, blank=True)
+    result = models.CharField(max_length=20)
+    policy_version = models.PositiveIntegerField(null=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        indexes = [
+            models.Index(fields=["operator_id", "created_at"], name="review_audit_operator"),
+            models.Index(fields=["target_actor_id", "created_at"], name="review_audit_target"),
+            models.Index(fields=["session_id", "created_at"], name="review_audit_session"),
         ]

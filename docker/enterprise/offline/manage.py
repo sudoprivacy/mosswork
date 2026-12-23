@@ -22,7 +22,7 @@ def write_model(path, project, model):
 
 
 def install_clients(bundle, source, destination):
-    version = (bundle / "VERSION").read_text().strip().removeprefix("v")
+    version = (bundle / "VERSION").read_text().strip().removeprefix("v").partition("+")[0]
     expected = {
         f"mosswork-company-macos-arm64-{version}.dmg",
         f"mosswork-company-windows-amd64-{version}.exe",
@@ -188,7 +188,7 @@ def main():
         "Restore original installed.json",
     )
     saved = storage(root, prior, targets, pending, identity, bool(os.environ.get("PG_SEEN")))
-    if action in ("issue", "prepare", "add-worker"):
+    if action in ("issue", "prepare", "add-worker", "configure-worker"):
         require(
             (STATE / "authority.json").is_file() or not (prior or pending or identity),
             "Missing original site authority; restore site backup",

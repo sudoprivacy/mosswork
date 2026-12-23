@@ -2,6 +2,21 @@
 # Shared by start.sh, stop.sh, status.sh and upgrade.sh.
 die() { echo "$*" >&2; exit 1; }
 
+# Always use the helper shipped with the invoking scripts. Older installed
+# releases have images.tsv but no checker and may need it even for status.
+verified_image() {
+  local root=$1 kind=$2
+  shift 2
+  "$base/compose/image-check" --cache "$site/.image-checks" "$@" "$root/images.tsv" "$kind"
+}
+
+check_bundle_images() {
+  local source=$1 kind
+  for kind in app im pg edge; do
+    verified_image "$source" "$kind" --optional >/dev/null || die "Cannot verify target image: $kind"
+  done
+}
+
 activate_release() {
   local prefix=$1 site=$2 release=$3 item
   if [[ $prefix != "$site" ]]; then
@@ -21,7 +36,7 @@ usage() {
   local extra=''
   case $action in
     stop) extra=' [--drain-timeout SECONDS]';;
-    upgrade) extra=' --bundle EXTRACTED_DIR_OR_TAR_GZ [--drain-timeout SECONDS]';;
+    upgrade) extra=' (--bundle EXTRACTED_DIR_OR_TAR_GZ | --site [--preflight | --backup-id ID]) [--drain-timeout SECONDS]';;
   esac
   echo "Usage: $action.sh [--install-dir PATH]$extra"
 }
@@ -65,7 +80,7 @@ write_record() {
   mv -f -- "$temp" "$1"
 }
 
-stop_local() {
+stop_workers() {
   local role id receipt file
   for role in "${workers[@]}"; do
     id=$(service_id "$role")
@@ -77,14 +92,22 @@ stop_local() {
       - "$project" "$id" "$receipt" "$timeout" < "$helpers/lifecycle_worker.py")
     write_record "$file" "$receipt"
   done
-  # Leave the DB, control route and ingress available until all local workers have proof.
-  for role in edge web control communication pg; do
+}
+
+stop_services() {
+  local role id
+  for role in "$@"; do
     [[ " ${roles[*]} " == *" $role "* ]] || continue
     id=$(service_id "$role")
     if [[ -n $id && $(docker inspect -f '{{.State.Status}}' "$id") != exited ]]; then
       docker stop "$id"
     fi
   done
+}
+
+stop_local() {
+  stop_workers
+  stop_services edge web control communication pg
 }
 
 restore_local() {
@@ -106,7 +129,7 @@ restore_local() {
 }
 
 upgrade_local() {
-  local source name sidehash digest version phase=stop record target kind ref ident actual
+  local source name sidehash digest version phase=stop record target
   source=$(realpath -e -- "$bundle")
   if [[ -f $source ]]; then
     if [[ -f $source.sha256 ]]; then
@@ -126,19 +149,34 @@ upgrade_local() {
     cmp -s "$source/SHA256SUMS" "$target/SHA256SUMS" || die "Different content already installed for $version"
   fi
   # A tag collision would make the deployment fail even with a valid offline archive.
-  while read -r kind ref ident; do
-    actual=$(docker image ls -q --no-trunc "$ref")
-    [[ -z $actual || $actual == "$ident" ]] || die "Image tag collision: $ref"
-  done < "$source/images.tsv"
+  check_bundle_images "$source"
   digest=$(sha256sum "$source/SHA256SUMS"); digest=${digest%% *}
   record="$digest ${roles[*]}"
   if [[ -f $journal ]]; then
     read -r phase saved < "$journal"
+    if $site_upgrade && [[ $saved == "$record" && $phase == activate && -d $target ]]; then
+      if $preflight; then
+        echo "Activation pending: $project ($version)"
+      else
+        finish_upgrade
+      fi
+      return
+    fi
     [[ $saved == "$record" && ( $phase == stop || $phase == restore ) ]] ||
       die "Resume the original release and local roles recorded in $journal"
   elif [[ $version == "$current_version" ]]; then
+    if $site_upgrade; then
+      echo "Already installed: $version. Check status.sh before reopening traffic."
+      return
+    fi
     # A completed release can be retried without draining a ready worker again.
     phase=restore
+  fi
+  if $site_upgrade; then
+    source "$base/site_upgrade.sh"
+    source "$base/upgrade_files.sh"
+    run_site_upgrade
+    return
   fi
   if [[ ! -f $journal ]]; then write_record "$journal" "$phase $record"; fi
   if [[ $phase == stop ]]; then
@@ -147,6 +185,12 @@ upgrade_local() {
   fi
   export MOSS_UPGRADE_OUTER_COMMIT=1
   restore_local "$source/deploy.sh"
+  finish_upgrade
+}
+
+finish_upgrade() {
+  # The symlink change and removal of the journal are separate filesystem operations.
+  if $site_upgrade; then write_record "$journal" "activate $record"; fi
   activate_release "$prefix" "$site" "$target"
   [[ $(realpath -- "$prefix/current") == "$target" ]] || die "Installer did not activate $version"
   rm -- "$journal"
@@ -156,15 +200,20 @@ upgrade_local() {
 lifecycle_main() {
   local action=$1 invoked base helpers prefix site model settings record release project current_version app
   local bundle='' timeout=300 journal text role id explicit=''
+  local site_upgrade=false preflight=false backup_id=''
   local -a compose roles=() workers=() services=()
   shift
   umask 077
+  unset MOSS_SITE_UPGRADE_BACKUP_ID MOSS_SITE_MIGRATED MOSS_SITE_INTERNAL_EDGE
   invoked=$(cd -- "$(dirname -- "$0")" && pwd -P)
   base=$(dirname -- "$(realpath -- "$0")")
   helpers=$base/compose
   while (($#)); do
     case $1 in
       --install-dir) explicit=${2:?Missing install directory}; shift 2;;
+      --site) [[ $action == upgrade ]] || die 'Unexpected --site'; site_upgrade=true; shift;;
+      --preflight) preflight=true; shift;;
+      --backup-id) backup_id=${2:?Missing backup ID}; shift 2;;
       --bundle) [[ $action == upgrade ]] || die 'Unexpected --bundle'; bundle=${2:?Missing bundle}; shift 2;;
       --drain-timeout) [[ $action == stop || $action == upgrade ]] || die 'Unexpected --drain-timeout'
         timeout=${2:?Missing timeout}; shift 2;;
@@ -172,6 +221,15 @@ lifecycle_main() {
       *) die "Unknown argument $1";;
     esac
   done
+  if $site_upgrade; then
+    [[ -z $bundle ]] || die 'Run --site from the extracted target bundle without --bundle'
+    bundle=$base
+    for item in site_upgrade.sh upgrade_files.sh compose/{image-check,upgrade_host.py,upgrade_sync.py,upgrade_database.py,site_backup.py,site_migration.py,migrate_resources.py}; do
+      [[ -s $base/$item ]] || die "Missing site upgrade tool: $item"
+    done
+  elif $preflight || [[ -n $backup_id ]]; then
+    die 'Use --preflight or --backup-id with --site'
+  fi
   [[ $action != upgrade || -n $bundle ]] || { usage >&2; exit 2; }
   [[ $timeout =~ ^[0-9]+$ ]] || die 'Use a non-negative drain timeout in seconds'
   [[ $EUID == 0 && $(uname -s) == Linux ]] || die 'Run with sudo on the Linux Docker host'
@@ -189,7 +247,17 @@ lifecycle_main() {
   unset DOCKER_CONTEXT DOCKER_TLS_VERIFY DOCKER_CERT_PATH COMPOSE_PROJECT_NAME COMPOSE_FILE COMPOSE_PROFILES COMPOSE_ENV_FILES
   export DOCKER_HOST=unix:///var/run/docker.sock COMPOSE_IGNORE_ORPHANS=true
   exec 9>>"$site/deploy.lock"
-  if [[ $action == status ]]; then flock -s 9; else flock -x 9; fi
+  if $site_upgrade || [[ $action == status ]]; then
+    local lock_mode=-x
+    if [[ $action == status ]]; then lock_mode=-s; fi
+    if ! flock -n "$lock_mode" 9; then
+      echo "Local operation in progress: $site" >&2
+      if [[ -s $site/.upgrade.log ]]; then tail -n 12 "$site/.upgrade.log"; fi
+      exit 75
+    fi
+  else
+    flock -x 9
+  fi
 
   settings=$prefix/.env
   model=$prefix/docker-compose.yml
@@ -198,14 +266,14 @@ lifecycle_main() {
   model=$(realpath -e -- "$model")
   release=$(realpath -e -- "$prefix/current")
   current_version=$(cat "$release/VERSION")
-  [[ $current_version =~ ^v[0-9A-Za-z._-]+$ && $release == "$prefix/releases/$current_version" ]] ||
+  [[ $current_version =~ ^v[0-9A-Za-z._-]+([+]worker[.][0-9a-f]{7,64})?$ && $release == "$prefix/releases/$current_version" ]] ||
     die "Unexpected active release directory $release"
   project=$(sed -n 's/^SITE_ID=//p' "$settings")
   [[ $project =~ ^[a-z][a-z0-9-]{0,47}$ ]] || die 'Invalid SITE_ID'
   project=moss-$project
   compose=(docker compose --env-file "$settings" -p "$project" -f "$model")
-  app=$(awk '$1 == "app" {print $3}' "$release/images.tsv")
-  [[ $app =~ ^sha256:[0-9a-f]{64}$ ]] || die 'Missing installed application image ID'
+  if $site_upgrade; then (cd "$base" && sha256sum -c --quiet SHA256SUMS); fi
+  app=$(verified_image "$release" app)
   text=$(package_tool -v "$record:/installed.json:ro" -v "$settings:/site.env:ro" roles /installed.json /site.env)
   while IFS= read -r role; do
     roles+=("$role")
@@ -219,6 +287,7 @@ lifecycle_main() {
       if [[ -f $journal ]]; then
         echo "Upgrade in progress: $journal"
         cat -- "$journal"
+        if [[ -s $site/.upgrade.log ]]; then tail -n 12 "$site/.upgrade.log"; fi
       fi
       "${compose[@]}" ps -a "${roles[@]}"
       if [[ " ${services[*]} " == *' control '* ]]; then
@@ -229,7 +298,7 @@ lifecycle_main() {
       fi;;
     stop) stop_local;;
     start)
-      [[ ! -e $journal ]] || die "Resume upgrade.sh --bundle with the original bundle ($journal)"
+      [[ ! -e $journal ]] || die "Resume upgrade.sh with the original bundle ($journal). For site migrations use --site"
       restore_local "$release/deploy.sh";;
     upgrade) upgrade_local;;
   esac

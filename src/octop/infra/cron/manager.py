@@ -246,6 +246,10 @@ class CronManager:
             existing = self._repos.cron_repo.get(cron_id)
             if existing is None:
                 raise MossworkError(ErrorCode.NOT_FOUND, f"cron job {cron_id!r} not found")
+            if session_key is not None:
+                await self._ensure_session(
+                    session_key, agent_id=existing.agent_id, user_id=existing.user_id
+                )
             if trigger is not None or enabled_bool is True:
                 self._mail_source(trigger or existing.trigger, existing.user_id)
             repo_kwargs: dict[str, Any] = {

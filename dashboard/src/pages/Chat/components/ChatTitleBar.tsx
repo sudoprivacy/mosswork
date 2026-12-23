@@ -64,6 +64,8 @@ interface ChatTitleBarProps {
   workspaceExpanded?: boolean;
   onToggleWorkspace?: () => void;
   actions?: ReactNode;
+  /** Enterprise agent session: "delete" only hides from this list. */
+  enterpriseConfirm?: boolean;
 }
 
 export default function ChatTitleBar({
@@ -79,6 +81,7 @@ export default function ChatTitleBar({
   workspaceExpanded = false,
   onToggleWorkspace,
   actions,
+  enterpriseConfirm = false,
 }: ChatTitleBarProps) {
   const { t } = useTranslation();
   const [collapseThinking, setCollapseThinking] = useCollapseThinking(isTeam);
@@ -147,7 +150,11 @@ export default function ChatTitleBar({
         danger: true,
         onClick: () => {
           showConfirmModal({
-            title: t("chat.deleteSessionConfirm"),
+            title: t(
+              enterpriseConfirm
+                ? "chat.hideEnterpriseSessionConfirm"
+                : "chat.deleteSessionConfirm",
+            ),
             okText: t("common.delete"),
             cancelText: t("common.cancel"),
             okButtonProps: { danger: true },
@@ -168,6 +175,7 @@ export default function ChatTitleBar({
       onDelete,
       forkDisabled,
       forkDisabledHint,
+      enterpriseConfirm,
       t,
     ],
   );

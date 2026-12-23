@@ -138,6 +138,34 @@ def test_roundtrip_backup(layout: PathLayout, tmp_path: Path) -> None:
     assert manifest["database_driver"] == "sqlite"
 
 
+def test_expert_files_and_missing_snapshot_guard(layout: PathLayout, tmp_path: Path) -> None:
+    pool = SqlitePool(layout.db)
+    run_migrations(pool)
+    expert = layout.published_experts_dir / "example" / "manifest.json"
+    expert.parent.mkdir(parents=True)
+    expert.write_bytes(b"original")
+    archive = tmp_path / "experts.tar.gz"
+    damaged = tmp_path / "damaged.tar.gz"
+    try:
+        create_system_backup(
+            paths=layout, agent_rows=[], pool=pool, db_config=DatabaseConfig(), dest=archive
+        )
+        with tarfile.open(archive, "r:gz") as src, tarfile.open(damaged, "w:gz") as dst:
+            for item in src:
+                if item.name != "published-experts/example/manifest.json":
+                    dst.addfile(item, src.extractfile(item))
+        expert.write_bytes(b"live")
+        with pytest.raises(MossworkError, match="missing or corrupt"):
+            restore_system_backup(damaged, paths=layout, pool=pool, db_config=DatabaseConfig())
+        assert expert.read_bytes() == b"live"
+        result = restore_system_backup(archive, paths=layout, pool=pool, db_config=DatabaseConfig())
+        assert result["scope"] == "application"
+        assert result["published_expert_files"] == 1
+        assert expert.read_bytes() == b"original"
+    finally:
+        pool.close()
+
+
 def test_backup_packs_config_workspace_dir(layout: PathLayout, tmp_path: Path) -> None:
     db_path = layout.db
     pool = SqlitePool(db_path)
@@ -1010,6 +1038,45 @@ def test_migration_restore_preserves_current_users_and_imported_agents(
         assert lc_row is None, "lc_user from backup was not removed after user write-back"
 
     tgt_pool.close()
+
+
+@pytest.mark.parametrize("rollback_fails", [False, True])
+def test_restore_recovers_after_initial_replacement_fails(tmp_path, monkeypatch, rollback_fails):
+    from octop.infra.backup import system_archive
+
+    archive = tmp_path / "archive.tgz"
+    source = PathLayout(tmp_path / "source")
+    source.root.mkdir()
+    _make_migration_backup(source, archive, username="archived").close()
+    target = PathLayout(tmp_path / "target")
+    target.root.mkdir()
+    pool = SqlitePool(target.db)
+    run_migrations(pool)
+    with pool.connect() as conn:
+        conn.execute(
+            "INSERT INTO users(username,password_hash,role,created_at) VALUES ('live','hash','admin',1)"
+        )
+    restore = system_archive.restore_sqlite_into_pool
+
+    def fail_after_replace(file, active_pool):
+        if file.name == "before-restore":
+            if rollback_fails:
+                raise RuntimeError("rollback unavailable")
+            return restore(file, active_pool)
+        restore(file, active_pool)
+        raise RuntimeError("replace failed")
+
+    monkeypatch.setattr(system_archive, "restore_sqlite_into_pool", fail_after_replace)
+    with pytest.raises(
+        (RuntimeError, MossworkError),
+        match="rollback failed" if rollback_fails else "replace failed",
+    ):
+        restore_system_backup(archive, paths=target, pool=pool, db_config=DatabaseConfig())
+    pool.close()
+    snapshots = list(target.root.glob(".restore-recovery-*/before-restore"))
+    assert len(snapshots) == int(rollback_fails)
+    with sqlite3.connect(snapshots[0] if rollback_fails else target.db) as conn:
+        assert conn.execute("SELECT username FROM users").fetchall() == [("live",)]
 
 
 def test_migration_restore_remaps_ownership_to_admin_user_id_2(tmp_path: Path) -> None:

@@ -40,7 +40,7 @@ jobs:
           secret_id: ${{ secrets.TENCENT_SECRET_ID }}
           secret_key: ${{ secrets.TENCENT_SECRET_KEY }}
           cos_bucket: ${{ vars.MOSSWORK_COS_WEBSITE_BUCKET }}
-          cos_region: ${{ secrets.COS_REGION }}
+          cos_region: ${{ vars.MOSSWORK_COS_REGION }}
           local_path: website/doc_build
           remote_path: /
           clean: true

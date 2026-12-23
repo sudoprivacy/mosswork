@@ -119,7 +119,7 @@ def test_v29_repair_is_idempotent_and_preserves_live_reservations(budget):
     run_migrations(pool)
     assert repo.sandbox_budget()["limit_bytes"] == 0
     with pool.connect() as conn:
-        assert conn.execute("SELECT version FROM _schema_version").fetchone()[0] == 49
+        assert conn.execute("SELECT version FROM _schema_version").fetchone()[0] == 51
 
 
 def test_new_stop_verifier_can_confirm_old_workers_before_schema_repair(budget):
@@ -167,6 +167,8 @@ class Container:
                 "NetworkMode": "none",
                 "Memory": options["mem_limit"],
                 "MemorySwap": options["memswap_limit"],
+                "NanoCpus": options["nano_cpus"],
+                "PidsLimit": options["pids_limit"],
                 "CapDrop": ["ALL"],
                 "SecurityOpt": ["no-new-privileges:true"],
                 "Binds": [
@@ -187,13 +189,15 @@ class Container:
         pass
 
     def start(self):
+        if self.docker.fail_start == "unknown" and not self.name.endswith("_init"):
+            raise TimeoutError("start response lost")
         self.status = "running"
         self.attrs["State"].update(Running=True, Status="running")
         running = sum(
             c.options["mem_limit"] for c in self.docker.items.values() if c.status == "running"
         )
         assert running <= self.docker.repo.sandbox_budget()["used_bytes"] <= 2 * MEMORY
-        if self.docker.fail_start and not self.name.endswith("_init"):
+        if self.docker.fail_start == ("init" if self.name.endswith("_init") else "runtime"):
             raise TimeoutError("start response lost")
 
     def stop(self, **kwargs):
@@ -234,7 +238,7 @@ def docker(budget, monkeypatch):
     fake.api = SimpleNamespace(
         inspect_container=lambda name: get(name).attrs, containers=lambda **kwargs: []
     )
-    monkeypatch.setattr("docker.from_env", lambda: fake)
+    monkeypatch.setattr("docker.from_env", Mock(return_value=fake))
     monkeypatch.setattr(
         "moss_harness.backends.docker_sandbox.ensure_docker_image", lambda *args, **kwargs: None
     )
@@ -252,6 +256,49 @@ def backend(suffix=""):
         },
         managed_lifecycle=True,
     )
+
+
+@pytest.mark.parametrize(
+    "cpus,pids", [(None, None), (1_500_000_000, None), (None, 256), (750_000_000, 192)]
+)
+def test_sandbox_limits_apply_independently_and_reset_with_volume(docker, monkeypatch, cpus, pids):
+    for key, value in (("NANO_CPUS", cpus), ("PIDS_LIMIT", pids)):
+        name = "MOSSWORK_NODE_SANDBOX_" + key
+        if value is None:
+            monkeypatch.delenv(name, raising=False)
+        else:
+            monkeypatch.setenv(name, str(value))
+    handle = backend()
+    main = handle._container
+    init = docker.items[main.name + "_init"]
+    assert main.attrs["HostConfig"]["NanoCpus"] == (cpus or 1_000_000_000)
+    assert main.attrs["HostConfig"]["PidsLimit"] == (pids or 128)
+    assert init.attrs["HostConfig"]["NanoCpus"] == (cpus or 1_000_000_000)
+    assert init.attrs["HostConfig"]["PidsLimit"] == 16
+    handle.hibernate()
+    monkeypatch.delenv("MOSSWORK_NODE_SANDBOX_NANO_CPUS", raising=False)
+    monkeypatch.delenv("MOSSWORK_NODE_SANDBOX_PIDS_LIMIT", raising=False)
+    restored = backend()
+    assert restored._container.attrs["HostConfig"]["NanoCpus"] == 1_000_000_000
+    assert restored._container.attrs["HostConfig"]["PidsLimit"] == 128
+    assert restored._container.options["volumes"] == main.options["volumes"]
+    assert (restored._container is main) == (not cpus and not pids)
+    restored.hibernate()
+
+
+@pytest.mark.parametrize("key", ["NanoCpus", "PidsLimit"])
+@pytest.mark.parametrize("initializer", [True, False])
+def test_refuse_changed_docker_limits_on_reuse(docker, key, initializer):
+    handle = backend()
+    handle.hibernate()
+    name = handle._container.name
+    if initializer:
+        del docker.items[name]
+        name += "_init"
+    docker.items[name].attrs["HostConfig"][key] = 0
+    with pytest.raises(RuntimeError, match=key):
+        backend()
+    assert docker.items[name].status == "exited"
 
 
 def test_docker_initialization_reuse_hibernation_and_resume_share_budget(budget, docker):
@@ -322,10 +369,22 @@ def test_rejects_idle_sandbox_with_unlimited_swap_before_reserving(budget, docke
     assert repo.sandbox_budget()["used_bytes"] == 0
 
 
+@pytest.mark.parametrize("stage", ["init", "runtime"])
+def test_lost_start_response_reuses_confirmed_container_and_releases_idle(budget, docker, stage):
+    _, repo, _ = budget
+    docker.fail_start = stage
+    recovered = backend()
+    assert len(docker.items) == 2
+    assert recovered._container.status == "running"
+    assert repo.sandbox_budget()["used_bytes"] == MEMORY
+    recovered.hibernate(idle=True)
+    assert repo.sandbox_budget()["used_bytes"] == 0
+
+
 def test_denial_starts_no_container_and_uncertain_start_keeps_reservation(budget, docker):
     _, repo, _ = budget
     reserve(repo, "other", "worker2", "boot2")
-    docker.fail_start = True
+    docker.fail_start = "unknown"
     with pytest.raises(TimeoutError, match="start response lost"):
         backend()
     assert repo.sandbox_budget()["used_bytes"] == 2 * MEMORY

@@ -6,6 +6,7 @@ import asyncio
 import copy
 import hashlib
 import json
+import logging
 import uuid
 from collections.abc import AsyncGenerator, AsyncIterator
 from dataclasses import asdict, replace
@@ -29,6 +30,8 @@ from octop.infra.gateway.slash.catalog import HITL_APPROVAL_COMMANDS
 from octop.infra.gateway.slash.parser import parse_slash
 from octop.infra.identity.request_principal import CanonicalAuthenticatedRequest
 from octop.infra.utils.error_context import valid_identifier
+
+logger = logging.getLogger(__name__)
 
 
 class GatewayExecution:
@@ -83,17 +86,18 @@ class GatewayExecution:
         run = await self.service.io.run(self.service.repo.scheduled, command.cron_id, at)
         if run is None:
             gateway = self.server.app_runtime.gateway
-            if command.fresh_thread:
-                await gateway.thread_registry.reset_by_session_key(command.session_key)
             session = gateway.require_session(command.agent_id, command.session_key)
             if session.user_id != command.user_id:
                 raise ExecutionConflict("thread_not_owned")
+            thread = session.thread_id
+            if command.fresh_thread:
+                thread = await gateway.thread_registry.reset_by_session_key(command.session_key)
             payload = asdict(replace(command, fresh_thread=False, scheduled_at=at))
             run = await self.service.io.run(
                 self.service.repo.submit,
                 user=command.user_id,
                 agent=command.agent_id,
-                thread=session.thread_id,
+                thread=thread,
                 operation="cron",
                 key=command.cron_id + ":" + at,
                 request={"mode": "cron", "command": payload},
@@ -215,7 +219,10 @@ class GatewayExecution:
             cmd is None
             and message.text.strip()
             and hitl is not None
-            and hitl.resolve_ask_pending(session, agent_id=agent, user_id=user) is not None
+            and hitl.resolve_ask_pending(
+                session, agent_id=agent, user_id=user, thread_id=message.metadata.get("thread_id")
+            )
+            is not None
         ):
             previous = await self.service.io.run(
                 self.service.repo.by_request,
@@ -334,7 +341,9 @@ class GatewayExecution:
                 persisted_resume=resume,
             )
         else:
-            record = hitl.resolve_ask_pending(session, agent_id=agent, user_id=user)
+            record = hitl.resolve_ask_pending(
+                session, agent_id=agent, user_id=user, thread_id=message.metadata.get("thread_id")
+            )
             if record is None:
                 raise ExecutionConflict("approval_not_pending")
             events = hitl.iter_answer_resolution(
@@ -383,12 +392,31 @@ class GatewayExecution:
             for frame in public_frames(event, run=run["run_id"], thread=thread_id):
                 yield frame
 
+    async def _skip_proactive(self, run: dict[str, Any], session_key: str) -> bool:
+        reason = await self.service.io.run(
+            self.server.app_runtime.proactive_scheduler.scheduled_skip_reason,
+            agent_id=run["agent_id"],
+            user_id=run["user_id"],
+            thread_id=run["thread_id"],
+            session_key=session_key,
+            created_at=run["created_at"],
+        )
+        if reason:
+            logger.info(
+                "Skipping proactive push agent=%s run=%s reason=%s",
+                run["agent_id"],
+                run["run_id"],
+                reason,
+            )
+        return bool(reason)
+
     async def execute(
         self, run: dict[str, Any], decision: dict[str, Any] | None
     ) -> AsyncGenerator[dict[str, Any], None]:
         registry = self.server.app_runtime.agent_registry
         agent_id = run["agent_id"]
         managed = registry.uses_managed_backend_for(agent_id)
+        request = json.loads(run["request_json"])
         principal = None
         try:
             if self.service.human_admissions is not None:
@@ -396,6 +424,11 @@ class GatewayExecution:
                 if active is None or active.run["run_id"] != run["run_id"]:
                     raise CurrentAdmissionRequired("current_human_admission_required")
                 principal = await active.canonical_principal()
+            if request.get("mode") == "proactive" and await self._skip_proactive(
+                run, request["session_key"]
+            ):
+                yield {"type": "done"}
+                return
             if run["agent_id"] in getattr(registry, "_runtime_config_dirty", set()):
                 if self.service.human_admissions is not None:
                     raise CurrentAdmissionRequired("canonical_reload_adapter_required")
@@ -445,7 +478,6 @@ class GatewayExecution:
                 "retry_after": 5,
             }
             return
-        request = json.loads(run["request_json"])
         for index in request.get("message_indices", []):
             message = request["request"]["messages"][index]
             request["request"]["messages"][index] = messages_from_dict([message])[0]
@@ -525,21 +557,10 @@ class GatewayExecution:
                     ),
                 )
         elif request["mode"] == "proactive":
-            session = await self.service.io.run(
-                self.server.services.session_repo.get, request["session_key"]
-            )
-            if session is None or (session.agent_id, session.user_id, session.thread_id) != (
-                run["agent_id"],
-                run["user_id"],
-                run["thread_id"],
-            ):
-                raise ExecutionConflict("scheduled_session_changed")
-            config = await self.service.io.run(
-                self.server.services.repos.proactive_care_config_repo.get, run["agent_id"]
-            )
-            if config.enabled:
+            # The session or switch may have changed during a slow cold start.
+            if not await self._skip_proactive(run, request["session_key"]):
                 await self.server.app_runtime.proactive_scheduler._care_service._run(
-                    run["agent_id"], session.session_key
+                    run["agent_id"], request["session_key"]
                 )
             yield {"type": "done"}
             return

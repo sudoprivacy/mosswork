@@ -1,4 +1,4 @@
-"""Disk-backed content storage for global skill packages."""
+"""Content storage for global skill packages."""
 
 from __future__ import annotations
 
@@ -6,7 +6,9 @@ import json
 import logging
 import shutil
 import sqlite3
-from contextlib import nullcontext
+import tempfile
+from collections.abc import Iterator
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from typing import Any
 
@@ -21,6 +23,7 @@ from octop.infra.db.repos.resource_market import ResourceMarketRepo
 from octop.infra.db.repos.skill_packages import SkillPackageRepo, SkillPackageRow
 from octop.infra.errors import ErrorCode, MossworkError
 from octop.infra.market.skill_titles import chinese_skill_title
+from octop.infra.resource_snapshots import ResourceSnapshots
 from octop.infra.skills.documents import distribution_source_path, document_fields
 from octop.infra.skills.package_lock import package_lock
 from octop.infra.skills.presentation import apply_skill_presentation
@@ -75,7 +78,7 @@ def _allocate_package_id(repo: SkillPackageRepo) -> str:
 
 
 class SkillPackageStore:
-    """Persist skill package contents below a host-local root."""
+    """Keep cluster snapshots immutable, preserving local storage for standalone sites."""
 
     def __init__(
         self,
@@ -84,11 +87,22 @@ class SkillPackageStore:
         root: Path,
         lock_root: Path | None = None,
         market_repo: ResourceMarketRepo | None = None,
+        services: Any = None,
     ) -> None:
         self.market_repo = market_repo
         self.repo = repo
         self.root = root
         self.lock_root = lock_root or root
+        if (
+            services is None
+            and lock_root is None
+            and isinstance(repo, SkillPackageRepo)
+            and repo.db.dialect == "postgresql"
+        ):
+            from octop.infra.db.services import RepoBundle
+
+            services = RepoBundle.from_pool(repo.db)
+        self.snapshots = ResourceSnapshots(services, "skill_package", root)
 
     def create(
         self,
@@ -99,33 +113,81 @@ class SkillPackageStore:
         icon_name: str = "",
         icon_url: str = "",
     ) -> SkillPackageRow:
-        row = self.repo.create(
-            id=_allocate_package_id(self.repo),
-            name=name,
-            description=description,
-            created_by=created_by,
-            icon_name=icon_name,
-            icon_url=icon_url,
+        package_id = _allocate_package_id(self.repo)
+        self.root.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=self.root) as temp:
+            directory = Path(temp) / package_id
+            (directory / "skills").mkdir(parents=True)
+            return self.create_staged(
+                package_id,
+                directory,
+                name=name,
+                description=description,
+                created_by=created_by,
+                icon_name=icon_name,
+                icon_url=icon_url,
+            )
+
+    def create_staged(self, pack_id: str, directory: Path, **metadata: Any) -> SkillPackageRow:
+        if self.snapshots.shared:
+            return self.snapshots.publish(
+                pack_id,
+                directory,
+                None,
+                lambda conn: self.repo.create(id=pack_id, connection=conn, **metadata),
+            )
+        target = self.root / pack_id
+        directory.rename(target)
+        try:
+            return self.repo.create(id=pack_id, **metadata)
+        except BaseException:
+            shutil.rmtree(target, ignore_errors=True)
+            raise
+
+    def publish_edit(self, pack_id: str, directory: Path, expected: str) -> None:
+        stage = SkillPackageStore(repo=self.repo, root=directory.parent, lock_root=self.root)
+        count = len(stage.list_skill_summaries(pack_id))
+        self.snapshots.publish(
+            pack_id,
+            directory,
+            expected,
+            lambda conn: self.repo.update_skill_count(pack_id, count, connection=conn),
         )
-        self.package_skills_dir(row.id).mkdir(parents=True, exist_ok=True)
-        return row
+
+    @contextmanager
+    def _edit(self, pack_id: str) -> Iterator[Path]:
+        version, current = self.snapshots.read(pack_id)
+        if version is None:
+            yield current
+            if self.lock_root == self.root:
+                self._update_skill_count(pack_id)
+            return
+        with tempfile.TemporaryDirectory(dir=self.root) as temporary:
+            directory = Path(temporary) / pack_id
+            shutil.copytree(current, directory)
+            yield directory
+            self.publish_edit(pack_id, directory, version)
 
     def package_skills_dir(self, pack_id: str) -> Path:
-        return self.root / pack_id / "skills"
+        return self.snapshots.read(pack_id)[1] / "skills"
 
-    def market_source(self, pack_id: str) -> dict[str, Any] | None:
+    def market_source(
+        self, pack_id: str, *, directory: Path | None = None
+    ) -> dict[str, Any] | None:
         """Return the original local release receipt, retained across local edits."""
-        path = self.root / pack_id / "market-source.json"
+        path = (directory or self.snapshots.read(pack_id)[1]) / "market-source.json"
         if not path.is_file():
             return None
         value = json.loads(path.read_text(encoding="utf-8"))
         return value if isinstance(value, dict) else None
 
-    def market_skill_names(self, pack_id: str) -> dict[str, str | dict[str, str]]:
+    def market_skill_names(
+        self, pack_id: str, *, directory: Path | None = None
+    ) -> dict[str, str | dict[str, str]]:
         """Resolve each installed skill from its own receipt, including older package locks."""
         if self.market_repo is None:
             return {}
-        directory = self.root / pack_id
+        directory = directory or self.snapshots.read(pack_id)[1]
         try:
             receipt = read_json_object(directory / "market-installations.json")
             if receipt is not None:
@@ -174,7 +236,7 @@ class SkillPackageStore:
         if not skills_dir.is_dir():
             return []
 
-        market_names = self.market_skill_names(pack_id)
+        market_names = self.market_skill_names(pack_id, directory=skills_dir.parent)
         summaries: list[dict[str, Any]] = []
         for skill_dir in sorted(skills_dir.iterdir()):
             if not skill_dir.is_dir() or skill_dir.is_symlink():
@@ -185,7 +247,7 @@ class SkillPackageStore:
             except UnicodeDecodeError:
                 from octop.infra.utils.utf8_text import repair_skill_manifest_file
 
-                repaired = repair_skill_manifest_file(manifest)
+                repaired = None if self.snapshots.shared else repair_skill_manifest_file(manifest)
                 if repaired is None:
                     logger.warning(
                         "skipping package skill %s/%s: SKILL.md is not valid UTF-8",
@@ -245,14 +307,13 @@ class SkillPackageStore:
             normalized_files = normalize_skill_files(files)
         except SkillPackageError as exc:
             raise MossworkError(ErrorCode.SLASH_BAD_ARGS, str(exc)) from exc
-        skill_dir = self.package_skills_dir(pack_id) / safe_slug
-
         guard = (
             guard_declarations(self.root, self.repo, [normalized_files])
             if self.lock_root == self.root
             else nullcontext()
         )
-        with package_lock(self.lock_root, pack_id), guard:
+        with package_lock(self.lock_root, pack_id), guard, self._edit(pack_id) as directory:
+            skill_dir = directory / "skills" / safe_slug
             if self.lock_root == self.root and self.repo.get(pack_id) is None:
                 raise MossworkError.localized(ErrorCode.SKILL_PACKAGE_NOT_FOUND)
             if not overwrite and (skill_dir / "SKILL.md").is_file():
@@ -269,20 +330,19 @@ class SkillPackageStore:
                     continue
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_bytes(content)
-            self._update_skill_count(pack_id)
 
     def delete_skill(self, pack_id: str, slug: str) -> None:
         try:
             safe_slug = validate_skill_slug(slug)
         except SkillPackageError as exc:
             raise MossworkError(ErrorCode.SLASH_BAD_ARGS, str(exc)) from exc
-        skill_dir = self.package_skills_dir(pack_id) / safe_slug
         from octop.infra.utils.json_file import read_json_object, write_json_atomic
 
-        with package_lock(self.lock_root, pack_id):
-            receipt_path = self.root / pack_id / "market-installations.json"
+        with package_lock(self.lock_root, pack_id), self._edit(pack_id) as directory:
+            skill_dir = directory / "skills" / safe_slug
+            receipt_path = directory / "market-installations.json"
             receipt = read_json_object(receipt_path)
-            legacy_path = self.root / pack_id / "market-source.json"
+            legacy_path = directory / "market-source.json"
             legacy = read_json_object(legacy_path) if receipt is None else None
             if receipt is not None:
                 for resource_id, entry in list(receipt["resources"].items()):
@@ -294,10 +354,14 @@ class SkillPackageStore:
                 legacy["deleted_slugs"] = sorted(set(legacy.get("deleted_slugs", [])) | {safe_slug})
                 write_json_atomic(legacy_path, legacy)
             shutil.rmtree(skill_dir, ignore_errors=True)
-            self._update_skill_count(pack_id)
 
     def delete_package(self, pack_id: str) -> None:
         with package_lock(self.lock_root, pack_id):
+            if self.snapshots.shared:
+                self.snapshots.withdraw(
+                    pack_id, lambda conn: self.repo.delete(pack_id, connection=conn)
+                )
+                return
             self.repo.delete(pack_id)
             shutil.rmtree(self.root / pack_id, ignore_errors=True)
 

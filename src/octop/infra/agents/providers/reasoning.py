@@ -38,6 +38,42 @@ def _string_list(value: Any) -> list[str]:
     return [str(item).strip().lower() for item in value if str(item).strip()]
 
 
+def listed_reasoning(
+    model: dict[str, Any], *, base_url: str | None, public: bool = False
+) -> dict[str, Any]:
+    """Read reasoning metadata advertised by an OpenAI-compatible model list."""
+    parameters = set(_string_list(model.get("supported_parameters")))
+    details = model.get("reasoning")
+    if not isinstance(details, dict):
+        return (
+            {"reasoning": True}
+            if parameters.intersection({"reasoning", "reasoning_effort", "include_reasoning"})
+            else {}
+        )
+    efforts = _string_list(details.get("supported_efforts"))
+    is_openai_model = str(model.get("id") or "").startswith("openai/")
+    host = (base_url or "").partition("://")[2].partition("/")[0].casefold()
+    if host == "openrouter.ai" and "reasoning" in parameters:
+        adapter = "openrouter"
+    elif "reasoning_effort" in parameters and (not public or is_openai_model):
+        adapter = "openai_reasoning_effort"
+    else:
+        return {"reasoning": True}
+    if not efforts:
+        return {"reasoning": True}
+    mandatory = details.get("mandatory") is True
+    return {
+        "reasoning": True,
+        "reasoning_config": {
+            "adapter": adapter,
+            "toggle": not mandatory and "none" in efforts,
+            "default_mode": "enabled" if mandatory else "auto",
+            "efforts": [effort for effort in efforts if effort != "none"],
+            "default_effort": details.get("default_effort"),
+        },
+    }
+
+
 def _legacy_adapter(model_id: str, *, base_url: str | None) -> str:
     """Choose a conservative adapter for legacy ``reasoning: true`` metadata."""
     url = (base_url or "").lower()
@@ -65,6 +101,8 @@ def reasoning_capability(
 ) -> dict[str, Any] | None:
     """Return a stable capability shape, accepting legacy model metadata."""
     raw = model.get("reasoning_config")
+    if model.get("reasoning") is False:
+        return None
     legacy = model.get("reasoning") is True
     options = model.get("options")
     thinking_option = options.get("thinking") if isinstance(options, dict) else None
@@ -151,9 +189,9 @@ def _selected_reasoning(
         selected_mode = "enabled"
 
     allowed_efforts = set(_string_list(capability.get("efforts")))
-    selected_effort = (effort or capability.get("default_effort") or "").strip().lower()
+    selected_effort = (effort or "").strip().lower()
     if selected_effort not in allowed_efforts:
-        selected_effort = ""
+        selected_effort = capability.get("default_effort") or ""
     return selected_mode, selected_effort
 
 

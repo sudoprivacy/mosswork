@@ -938,7 +938,7 @@ export function setHistoryLoadingMore(sessionId: string, loading: boolean) {
 /** Append a user message to a session. */
 export function appendUserMessage(sessionId: string, msg: ChatMessage) {
   const state = getOrCreate(sessionId);
-  state.messages = [...state.messages, msg];
+  state.messages = [...state.messages, { ...msg, localPending: true }];
   notify(state);
 }
 
@@ -4405,6 +4405,7 @@ function appendOptimisticSteerMessage(
       attachments:
         attachments && attachments.length > 0 ? attachments : undefined,
       steerPending: true,
+      localPending: true,
       status: "done",
       timestamp: Date.now(),
     },

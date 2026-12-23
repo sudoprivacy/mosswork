@@ -170,6 +170,35 @@ jobs:
           python3 tools/check_public_source.py --root "$RUNNER_TEMP/source"
           mkdir -p "$RUNNER_TEMP/release"
           tar -czf "$RUNNER_TEMP/release/mosswork-source-${RELEASE_TAG}.tar.gz" -C "$RUNNER_TEMP/source" .
+      - name: Require automatic site migration on PostgreSQL
+        if: ${{ (github.ref_type == 'tag' && !inputs.qualify_clients_only) || inputs.offline_bundle_only }}
+        working-directory: ${{ runner.temp }}/source
+        run: |
+          set -euo pipefail
+          bin=$(pg_config --bindir)
+          export PATH="$bin:$PATH"
+          tar --version | grep -F 'GNU tar'
+          tmp=$(mktemp -d)
+          trap 'if [[ -f $tmp/db/postmaster.pid ]]; then "$bin/pg_ctl" -D "$tmp/db" -m fast -w stop; fi; rm -rf "$tmp"' EXIT
+          "$bin/initdb" -D "$tmp/db" -A trust -E UTF8 --locale=C --no-sync
+          "$bin/pg_ctl" -D "$tmp/db" -l "$tmp/postgres.log" -o "-h '' -k '$tmp'" -w start
+          export MOSSWORK_IM_TEST_DATABASE_URL="postgresql:///postgres?host=$tmp"
+          uv run --frozen pytest -q -o addopts='' --junitxml="$tmp/result.xml" \
+            tests/unit/deployment/test_site_upgrade.py tests/unit/deployment/test_site_migration.py \
+            tests/unit/deployment/test_site_deploy.py tests/unit/deployment/test_upgrade_sync.py \
+            tests/unit/deployment/test_upgrade_database.py tests/unit/deployment/test_upgrade_files.py
+          python3 - "$tmp/result.xml" <<'PY'
+          import sys
+          import xml.etree.ElementTree as ET
+          cases = ET.parse(sys.argv[1]).findall(".//testcase")
+          required = {
+              "test_site_migration_command", "test_automatic_site_migration_and_resume",
+              "test_simultaneous_hosts_and_resume", "test_upgrade_backup_and_restore",
+              "test_stopped_files_recoverable_and_idempotent",
+          }
+          if not required.issubset(case.get("name") for case in cases) or any(case.find("skipped") is not None for case in cases):
+              sys.exit("Site upgrade qualification failed: missing or skipped migration checks")
+          PY
       - name: Prepare the release deployment assets
         if: ${{ !inputs.offline_bundle_only }}
         env:
@@ -556,8 +585,11 @@ jobs:
             test "$(docker image inspect -f '{{.Os}}/{{.Architecture}}' "$image")" = linux/amd64
             id=$(docker image inspect -f '{{.Id}}' "$image")
             ref=moss-offline/$role:${id:7:20}
-            docker tag "$image" "$ref"; docker save "$ref" | gzip -1 > "$cache/$role.tar.gz"
-            echo "$role $ref $id" >> "$cache/images.tsv"
+            docker tag "$image" "$ref"
+            docker save "$ref" | gzip -1 > "$cache/$role.tar.gz"
+            # The Engine ID can identify an OCI index. Pin the saved config instead.
+            config=$(gzip -dc "$cache/$role.tar.gz" | go run "$RUNNER_TEMP/source/docker/enterprise/offline/image_check.go" --archive "$ref")
+            echo "$role $ref $config" >> "$cache/images.tsv"
           done
       - uses: actions/upload-artifact@v4
         if: env.BRANCH_INSTALLER != 'true'
@@ -739,7 +771,10 @@ jobs:
                   listing.raise_for_status()
                   for platform in ("macos", "windows"):
                       download = await web.get(listing.json()[platform + "_url"], headers={"Range": "bytes=0-0"})
-                      assert download.status_code == 206 and len(download.content) == 1
+                      assert download.status_code == 403
+                      from octop.infra.setup.desktop_release import installer_path
+                      with installer_path(config, home, __version__, platform).open("rb") as installer:
+                          assert installer.read(1)
                   if os.environ["PRERELEASE"] == "false":
                       feed = await web.get("/api/update/desktop/latest/desktop-update.json")
                       feed.raise_for_status()

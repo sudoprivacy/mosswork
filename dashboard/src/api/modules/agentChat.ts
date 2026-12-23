@@ -1,6 +1,15 @@
 import { request } from "../request";
 import type { LocalizedText } from "../../utils/localizedText";
 
+/** Enterprise review notice served alongside the welcome message. */
+export interface ReviewNotice {
+  enabled: boolean;
+  notice?: LocalizedText;
+  effective_at?: string;
+  earliest_from?: string;
+  contact?: string;
+}
+
 export interface ChatWelcomeResponse {
   welcome_message?: LocalizedText;
   quick_prompts?: Array<{
@@ -13,6 +22,7 @@ export interface ChatWelcomeResponse {
     agent_id?: string;
   }>;
   task_examples?: { zh?: string[]; en?: string[] } | null;
+  review_notice?: ReviewNotice;
 }
 
 export const agentChatApi = {

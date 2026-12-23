@@ -84,3 +84,42 @@ if (connectorTypes) {
     renderFields();
   }
 }
+
+for (const input of document.querySelectorAll("input[type=date]")) {
+  const shell = input.parentElement;
+  const face = shell && shell.querySelector(".date-face");
+  if (!face || typeof input.showPicker !== "function") continue;
+  const sync = () => { face.textContent = input.value; };
+  input.addEventListener("input", sync);
+  input.addEventListener("click", () => {
+    input.focus();
+    try { input.showPicker().catch(() => {}); } catch (_) {}
+  });
+  shell.classList.add("enhanced");
+  sync();
+}
+
+// Keep range filters coherent: the start may never exceed the end, and the
+// span may never exceed MAX_SPAN_DAYS (matching the server-side check).
+const MAX_SPAN_DAYS = 90;
+const shiftDate = (value, days) => {
+  if (!value) return "";
+  const d = new Date(`${value}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + days);
+  return d.toISOString().slice(0, 10);
+};
+for (const form of document.querySelectorAll("form")) {
+  const from = form.elements.namedItem("from");
+  const to = form.elements.namedItem("to");
+  if (!(from instanceof HTMLInputElement && to instanceof HTMLInputElement)) continue;
+  if (from.type !== "date" || to.type !== "date") continue;
+  const sync = () => {
+    to.min = from.value;
+    from.max = to.value;
+    to.max = shiftDate(from.value, MAX_SPAN_DAYS);
+    from.min = shiftDate(to.value, -MAX_SPAN_DAYS);
+  };
+  from.addEventListener("input", sync);
+  to.addEventListener("input", sync);
+  sync();
+}

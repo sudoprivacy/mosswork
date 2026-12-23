@@ -1,7 +1,12 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import ChatTitleBar, { WorkspaceToggle } from "./ChatTitleBar";
 import type { Session } from "../hooks/useSessions";
+import { showConfirmModal } from "../../../utils/confirmModal";
+
+vi.mock("../../../utils/confirmModal", () => ({
+  showConfirmModal: vi.fn(),
+}));
 
 const session: Session = {
   id: "s1",
@@ -141,4 +146,31 @@ describe("ChatTitleBar", () => {
     fireEvent.keyDown(input, { key: "Enter", keyCode: 13 });
     expect(onRename).toHaveBeenCalledWith("s1", "周报 zhou");
   });
+
+  it.each([
+    { enterpriseConfirm: true, expected: "chat.hideEnterpriseSessionConfirm" },
+    { enterpriseConfirm: false, expected: "chat.deleteSessionConfirm" },
+  ])(
+    "asks the right confirm copy for enterprise ($enterpriseConfirm) sessions",
+    async ({ enterpriseConfirm, expected }) => {
+      render(
+        <ChatTitleBar
+          session={session}
+          title="Weekly recap"
+          onRename={noop}
+          onPin={noop}
+          onFork={noop}
+          onDelete={noop}
+          enterpriseConfirm={enterpriseConfirm}
+        />,
+      );
+      fireEvent.click(screen.getByRole("button", { name: "更多" }));
+      const deleteItem = await screen.findAllByText("common.delete").then(
+        (nodes) => nodes[nodes.length - 1],
+      );
+      fireEvent.click(deleteItem);
+      await waitFor(() => expect(showConfirmModal).toHaveBeenCalled());
+      expect(vi.mocked(showConfirmModal).mock.calls.at(-1)?.[0].title).toBe(expected);
+    },
+  );
 });

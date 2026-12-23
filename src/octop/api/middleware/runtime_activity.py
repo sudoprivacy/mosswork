@@ -38,6 +38,17 @@ class RuntimeActivityMiddleware:
         ):
             await self.app(scope, receive, send)
             return
+        if getattr(shards.service, "lease_lost", False):
+            # The last database lease or a signed grant may still look valid
+            # after this process has already stopped renewing it.
+            if scope["type"] == "websocket":
+                await send({"type": "websocket.close", "code": 1013})
+            else:
+                response = await execution_error_response(
+                    Request(scope, receive), ExecutionConflict("executor_fenced")
+                )
+                await response(scope, receive, send)
+            return
         method = scope.get("method", "WEBSOCKET")
         distributed = getattr(shards.service, "node_channel", None) is not None
         if distributed and scope["type"] == "http":

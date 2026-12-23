@@ -7,6 +7,7 @@ import http.server
 import io
 import json
 import os
+import runpy
 import shutil
 import subprocess
 import tarfile
@@ -95,7 +96,8 @@ def test_package_contents_identity_and_failure_cleanup(tmp_path, fault):
         ref = f"moss-offline/{role}:example"
         image = cache / f"{role}.tar.gz"
         arch = "arm64" if fault == "arch" and role == "pg" else "amd64"
-        ident = docker_save(image, ref, arch, oci=role != "app")
+        saved_ref = "docker.io/" + ref if role == "pg" else ref
+        ident = docker_save(image, saved_ref, arch, oci=role != "app")
         if fault == "tag" and role == "im":
             ref += "-wrong"
         rows.append(f"{role} {ref} {ident}\n")
@@ -119,15 +121,48 @@ def test_package_contents_identity_and_failure_cleanup(tmp_path, fault):
     else:
         success(result)
         with tarfile.open(out / NAME) as archive:
-            for helper in ("initialize.py", "check_customer_pg.py", "restore_monolith.py"):
+            for helper in (
+                "initialize.py",
+                "check_customer_pg.py",
+                "restore_monolith.py",
+                "migrate_resources.py",
+                "migrate_resources.md",
+                "site_migration.py",
+                "site_backup.py",
+                "site_backup.md",
+                "upgrade_sync.py",
+                "upgrade_database.py",
+                "upgrade_host.py",
+            ):
                 assert (
                     archive.getmember(f"{NAME.removesuffix('.tar.gz')}/compose/{helper}").mode
                     & 0o004
                 )
             archive.extractall(out, filter="data")
         bundle = out / NAME.removesuffix(".tar.gz")
+        checker = bundle / "compose/image-check"
+        assert os.access(checker, os.X_OK)
+        with checker.open("rb") as binary:
+            header = binary.read(20)
+        assert header.startswith(b"\x7fELF\x02\x01") and header[18:20] == b"\x3e\x00"
+        sums = (bundle / "SHA256SUMS").read_text()
+        for required in (
+            "upgrade.sh",
+            "site_upgrade.sh",
+            "upgrade_files.sh",
+            "compose/upgrade_sync.py",
+            "compose/upgrade_database.py",
+            "compose/upgrade_host.py",
+            "compose/site_backup.py",
+            "compose/migrate_resources.py",
+            "compose/site_migration.py",
+            "compose/image-check",
+        ):
+            assert f"  ./{required}\n" in sums
         template = (bundle / "config/site.env.example").read_text()
         assert "RESOURCE_PROFILE=" not in template
+        assert "sandbox_cpus" not in template
+        assert "sandbox_pids_limit" not in template
         workers = next(line for line in template.splitlines() if line.startswith("WORKERS="))
         (worker,) = json.loads(workers.removeprefix("WORKERS=").strip("'"))
         assert set(worker) == {
@@ -161,6 +196,83 @@ def test_package_contents_identity_and_failure_cleanup(tmp_path, fault):
     success(run(["sha256sum", "-c", NAME + ".sha256"], out))
 
 
+def test_packager_requires_automatic_migration(tmp_path):
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    package = tools / "package_offline_compose.sh"
+    shutil.copy(ROOT / "tools" / package.name, package)
+    enterprise = tmp_path / "docker/enterprise"
+    (enterprise / "offline").mkdir(parents=True)
+    shutil.copytree(ROOT / "docker/enterprise/offline", enterprise / "offline", dirs_exist_ok=True)
+    shutil.copy(ROOT / "docker/enterprise/init-databases.sh", enterprise)
+    (tmp_path / "src").symlink_to(ROOT / "src", target_is_directory=True)
+    (enterprise / "offline/site_migration.py").unlink()
+    (tmp_path / "desktop-clients").mkdir()
+    result = run(["bash", package, TAG, "a" * 40, "b" * 64, tmp_path, tmp_path / "out"], tmp_path)
+    assert result.returncode != 0
+    assert "Missing or empty site upgrade tool: compose/site_migration.py" in result.stderr
+    assert not list((tmp_path / "out").iterdir())
+
+
+def test_worker_build_uses_a_separate_release_and_base_desktop_clients(tmp_path, monkeypatch):
+    cache = tmp_path / "cache"
+    clients = cache / "desktop-clients"
+    clients.mkdir(parents=True)
+    for name in (DMG, EXE):
+        payload = name.encode()
+        (clients / name).write_bytes(payload)
+        (clients / (name + ".brand.json")).write_text(
+            json.dumps(
+                {
+                    "installer": name,
+                    "brand": "mosswork",
+                    "version": TAG[1:],
+                    "sha256": hashlib.sha256(payload).hexdigest(),
+                }
+            )
+        )
+    images = []
+    for role in ("app", "im", "pg", "edge"):
+        ref = f"moss-offline/{role}:1.2.3-worker.abcdef012345"
+        ident = docker_save(cache / f"{role}.tar.gz", ref)
+        images.append(f"{role} {ref} {ident}\n")
+    (cache / "images.tsv").write_text("".join(images))
+    tag = TAG + "+worker.abcdef012345"
+    archive = NAME.replace(TAG, tag)
+    out = tmp_path / "delivery"
+    out.mkdir()
+    (out / NAME).write_bytes(b"prior release")
+    pack = ROOT / "tools/package_offline_compose.sh"
+    success(run(["bash", pack, tag, "a" * 40, "b" * 64, cache, out], tmp_path))
+    assert (out / NAME).read_bytes() == b"prior release"
+    success(run(["sha256sum", "-c", archive + ".sha256"], out))
+    fetched = tmp_path / "fetched"
+    success(run(["bash", FETCH, "--tag", tag, "--from-dir", out, "--output", fetched], tmp_path))
+    helpers = ROOT / "docker/enterprise/offline"
+    lifecycle = runpy.run_path(str(helpers / "lifecycle_package.py"))
+    name = lifecycle["unpack"](fetched / archive, tmp_path / "stage")
+    assert name == archive.removesuffix(".tar.gz")
+    bundle = tmp_path / "stage" / name
+    assert lifecycle["verify_bundle"](bundle, TAG) == tag
+    assert lifecycle["verify_bundle"](bundle, tag) == tag
+    with pytest.raises(ValueError, match="Downgrade"):
+        lifecycle["verify_bundle"](bundle, "v1.2.4")
+    monkeypatch.syspath_prepend(str(bundle / "compose"))
+    manage = runpy.run_path(str(bundle / "compose/manage.py"))
+    destination = tmp_path / "installed"
+    manage["install_clients"](bundle, bundle / "desktop-clients", destination)
+    manage["install_clients"](bundle, tmp_path / "no-source", destination)
+    for name in (DMG, EXE):
+        assert (destination / name).read_bytes() == name.encode()
+    for suffix in ("+worker.", "+worker.zzzzzzzz", "+worker.a/../b", "+worker.abcdef0+more"):
+        assert (
+            run(["bash", pack, TAG + suffix, "a" * 40, "b" * 64, cache, out], tmp_path).returncode
+            == 2
+        )
+        with pytest.raises(ValueError, match="Cannot compare"):
+            lifecycle["version_key"](TAG + suffix)
+
+
 @pytest.mark.parametrize("damaged", [False, True])
 def test_candidate_requires_official_version_matched_checksums(tmp_path, damaged):
     official = tmp_path / "official"
@@ -191,6 +303,37 @@ def test_candidate_requires_official_version_matched_checksums(tmp_path, damaged
         PATH=str(tmp_path) + os.pathsep + os.environ["PATH"],
     )
     assert (result.returncode == 0) == (not damaged), result.stderr
+
+
+@pytest.mark.parametrize("result", ["passed", "skipped", "missing"])
+def test_site_migration_release_gate_requires_real_results(tmp_path, result):
+    gate = step("source", "Require automatic site migration on PostgreSQL")
+    assert "github.ref_type == 'tag' && !inputs.qualify_clients_only" in gate["if"]
+    assert "|| inputs.offline_bundle_only" in gate["if"]
+    assert gate["working-directory"] == "${{ runner.temp }}/source"
+    assert not gate.get("continue-on-error")
+    assert "MOSSWORK_IM_TEST_DATABASE_URL" in gate["run"]
+    assert "test_site_upgrade.py" in gate["run"] and "test_site_migration.py" in gate["run"]
+    assert "test_site_deploy.py" in gate["run"]
+    assert 'export PATH="$bin:$PATH"' in gate["run"]
+    for suite in ("test_upgrade_sync.py", "test_upgrade_database.py", "test_upgrade_files.py"):
+        assert f"tests/unit/deployment/{suite}" in gate["run"]
+    report = tmp_path / "result.xml"
+    command = '<testcase name="test_site_migration_command"/>'
+    resume = (
+        '<testcase name="test_automatic_site_migration_and_resume"/>'
+        '<testcase name="test_simultaneous_hosts_and_resume"/>'
+        '<testcase name="test_upgrade_backup_and_restore"/>'
+        '<testcase name="test_stopped_files_recoverable_and_idempotent"/>'
+    )
+    if result == "skipped":
+        command = '<testcase name="test_site_migration_command"><skipped/></testcase>'
+    if result == "missing":
+        command = ""
+    report.write_text(f"<testsuite>{command}{resume}</testsuite>")
+    check = gate["run"].split("<<'PY'\n", 1)[1].split("\nPY", 1)[0]
+    execution = run(["python3", "-c", check, report], tmp_path)
+    assert (execution.returncode == 0) == (result == "passed"), execution.stderr
 
 
 def test_release_builds_images_in_parallel_and_downloads_only_installers_for_bundles():
@@ -326,7 +469,12 @@ async def test_web_serves_native_downloads_and_local_updates(tmp_path, monkeypat
         _started=True,
         paths=SimpleNamespace(root=tmp_path),
         config=config,
-        services=SimpleNamespace(config=config),
+        services=SimpleNamespace(config=config, settings_repo={}, secret_repo={}),
+    )
+    from octop.api import download_guard
+
+    monkeypatch.setattr(
+        download_guard, "image_challenge", lambda: ("QA123", "data:image/png;base64,...")
     )
 
     def unexpected_upstream(request):
@@ -342,7 +490,21 @@ async def test_web_serves_native_downloads_and_local_updates(tmp_path, monkeypat
             listing = await web.get("/api/auth/client-downloads")
             assert listing.status_code == 200
             for platform, name in (("macos", DMG), ("windows", EXE)):
-                download = await web.get(listing.json()[f"{platform}_url"])
+                assert (await web.get(listing.json()[f"{platform}_url"])).status_code == 403
+                challenge = await web.post(
+                    "/api/auth/client-downloads/challenge",
+                    json={"platform": platform, "version": TAG[1:]},
+                )
+                challenge.raise_for_status()
+                verify = await web.post(
+                    "/api/auth/client-downloads/verify",
+                    json={
+                        "challenge_id": challenge.json()["challenge_id"],
+                        "captcha_token": "QA123",
+                    },
+                )
+                verify.raise_for_status()
+                download = await web.get(verify.json()["url"])
                 assert download.status_code == 200
                 assert download.content == name.encode()
             assert (

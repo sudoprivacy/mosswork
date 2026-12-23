@@ -320,6 +320,77 @@ const memory = (bytes: number) => {
   return `${bytes} B`;
 };
 
+function ClusterSummary({
+  workers,
+  asOf,
+}: {
+  workers: ExecutionNode[];
+  asOf: number;
+}) {
+  const { t } = useTranslation();
+  const first = workers[0];
+  if (first?.cluster_running_limit == null) return null;
+  const online = workers.filter(
+    (node) => node.state === "ready" && node.lease_until > asOf,
+  );
+  const sum = (
+    field: keyof Pick<
+      ExecutionNode,
+      | "running_slots"
+      | "sandbox_memory_limit_bytes"
+      | "sandbox_memory_used_bytes"
+    >,
+  ) => workers.reduce((total, node) => total + node[field], 0);
+  const configured = first.configured_running_slots ?? sum("running_slots");
+  const budget =
+    first.configured_memory_bytes ?? sum("sandbox_memory_limit_bytes");
+  return (
+    <Space direction="vertical" style={{ display: "flex", marginBottom: 12 }}>
+      <Typography.Text strong>
+        {t("executionNodes.cluster", {
+          runs: slots(first.cluster_running_count, first.cluster_running_limit),
+          memory: `${memory(sum("sandbox_memory_used_bytes"))} / ${memory(
+            first.cluster_memory_limit_bytes,
+          )}`,
+          online: slots(online.length, workers.length),
+        })}
+      </Typography.Text>
+      {(configured !== first.cluster_running_limit ||
+        budget !== first.cluster_memory_limit_bytes) && (
+        <Alert
+          showIcon
+          type="warning"
+          message={t("executionNodes.mismatch", {
+            runs: configured,
+            memory: memory(budget),
+          })}
+        />
+      )}
+      {workers.map((node) => {
+        const offline =
+          node.state === "suspect" ||
+          node.state === "stopped" ||
+          (node.state === "ready" && node.lease_until <= asOf);
+        if (!offline && !node.saturated_agent_count) return null;
+        return (
+          <Alert
+            key={node.node_id}
+            showIcon
+            type={offline ? "error" : "warning"}
+            message={`${node.node_id} · ${
+              offline
+                ? t("executionNodes.offline")
+                : t("executionNodes.saturated", {
+                    total: node.saturated_agent_count,
+                  })
+            }`}
+          />
+        );
+      })}
+    </Space>
+  );
+}
+
 export default function ExecutionNodes() {
   const { t } = useTranslation();
   const [selected, setSelected] = useState<string | null>(null);
@@ -332,82 +403,140 @@ export default function ExecutionNodes() {
       />
       <Snapshot load={loadWorkers}>
         {(workers, asOf, timezone) => (
-          <Table<ExecutionNode>
-            size="small"
-            dataSource={workers}
-            rowKey="node_id"
-            pagination={page}
-            scroll={scroll}
-            locale={{ emptyText: t("executionNodes.noWorkers") }}
-            columns={[
-              { title: t("executionNodes.node"), dataIndex: "node_id" },
-              {
-                title: t("executionNodes.state"),
-                dataIndex: "state",
-                render: stateTag,
-              },
-              {
-                title: t("executionNodes.review"),
-                dataIndex: "node_id",
-                key: "review",
-                render: (node: string) => (
-                  <Button size="small" onClick={() => setSelected(node)}>
-                    {t("executionNodes.review")}
-                  </Button>
-                ),
-              },
-              {
-                title: t("executionNodes.updated"),
-                dataIndex: "updated_at",
-                render: (updated: number) =>
-                  formatServerDateTime(updated, timezone),
-              },
-              {
-                title: t("executionNodes.lease"),
-                dataIndex: "lease_until",
-                render: (lease: number) =>
-                  formatServerDateTime(lease, timezone),
-              },
-              {
-                title: t("executionNodes.runningSlots"),
-                render: (_, node) =>
-                  slots(node.running_count, node.running_slots),
-              },
-              {
-                title: t("executionNodes.sandboxSlots"),
-                render: (_, node) =>
-                  slots(node.sandbox_count, node.sandbox_slots),
-              },
-              {
-                title: t("executionNodes.tasksPerSandbox"),
-                dataIndex: "tasks_per_sandbox",
-              },
-              {
-                title: t("executionNodes.sandboxMemory"),
-                render: (_, node) =>
-                  `${memory(node.sandbox_memory_used_bytes)} / ${memory(node.sandbox_memory_limit_bytes)}`,
-              },
-              {
-                title: t("executionNodes.employees"),
-                dataIndex: "employee_count",
-              },
-              {
-                title: t("executionNodes.workspaces"),
-                dataIndex: "workspace_count",
-              },
-              { title: t("executionNodes.queued"), dataIndex: "queued_count" },
-              {
-                title: t("executionNodes.oldestWait"),
-                dataIndex: "oldest_queued_at",
-                render: (oldest: number | null) =>
-                  oldest === null ? "—" : formatDuration(asOf - oldest),
-              },
-              {
-                title: t("executionNodes.incarnation"),
-                dataIndex: "incarnation",
-              },
-            ]}
-          />
+          <>
+            <ClusterSummary workers={workers} asOf={asOf} />
+            <Table<ExecutionNode>
+              size="small"
+              dataSource={workers}
+              rowKey="node_id"
+              pagination={page}
+              scroll={scroll}
+              locale={{ emptyText: t("executionNodes.noWorkers") }}
+              columns={[
+                { title: t("executionNodes.node"), dataIndex: "node_id" },
+                {
+                  title: t("executionNodes.state"),
+                  dataIndex: "state",
+                  render: stateTag,
+                },
+                {
+                  title: t("executionNodes.review"),
+                  dataIndex: "node_id",
+                  key: "review",
+                  render: (node: string) => (
+                    <Button size="small" onClick={() => setSelected(node)}>
+                      {t("executionNodes.review")}
+                    </Button>
+                  ),
+                },
+                {
+                  title: t("executionNodes.runningSlots"),
+                  render: (_, node) => (
+                    <>
+                      <div>{slots(node.running_count, node.running_slots)}</div>
+                      {node.executing_count != null && (
+                        <Typography.Text type="secondary">
+                          {t("executionNodes.executionDetail", {
+                            active: node.executing_count,
+                            approval: node.awaiting_approval_count,
+                            cancelling: node.cancel_requested_count,
+                          })}
+                        </Typography.Text>
+                      )}
+                    </>
+                  ),
+                },
+                {
+                  title: t("executionNodes.queued"),
+                  dataIndex: "queued_count",
+                },
+                {
+                  title: t("executionNodes.pendingReview"),
+                  render: (_, node) =>
+                    node.unknown_held_count != null &&
+                    t("executionNodes.reviewSummary", {
+                      held: node.unknown_held_count,
+                      released: node.unknown_released_count,
+                    }),
+                },
+                {
+                  title: t("executionNodes.sandboxSlots"),
+                  render: (_, node) =>
+                    slots(node.sandbox_count, node.sandbox_slots),
+                },
+                {
+                  title: t("executionNodes.tasksPerSandbox"),
+                  dataIndex: "tasks_per_sandbox",
+                },
+                {
+                  title: t("executionNodes.sandboxMemory"),
+                  render: (_, node) =>
+                    `${memory(node.sandbox_memory_used_bytes)} / ${memory(
+                      node.sandbox_memory_limit_bytes,
+                    )}`,
+                },
+                {
+                  title: t("executionNodes.usage"),
+                  render: (_, node) =>
+                    node.sandbox_usage_bytes != null &&
+                    node.sandbox_sampled_at != null ? (
+                      <>
+                        <div>{memory(node.sandbox_usage_bytes)}</div>
+                        <Typography.Text type="secondary">
+                          {t("executionNodes.sample", {
+                            time: formatServerDateTime(
+                              node.sandbox_sampled_at,
+                              timezone,
+                            ),
+                          })}
+                        </Typography.Text>
+                      </>
+                    ) : (
+                      "—"
+                    ),
+                },
+                {
+                  title: t("executionNodes.limits"),
+                  render: (_, node) =>
+                    node.sandbox_nano_cpus && node.sandbox_pids_limit
+                      ? `${node.sandbox_nano_cpus / 1e9} / ${
+                          node.sandbox_pids_limit
+                        }`
+                      : "—",
+                },
+                {
+                  title: t("executionNodes.employees"),
+                  dataIndex: "employee_count",
+                },
+                {
+                  title: t("executionNodes.workspaces"),
+                  dataIndex: "workspace_count",
+                },
+                {
+                  title: t("executionNodes.updated"),
+                  dataIndex: "updated_at",
+                  render: (updated: number) =>
+                    formatServerDateTime(updated, timezone),
+                },
+                {
+                  title: t("executionNodes.lease"),
+                  dataIndex: "lease_until",
+                  render: (lease: number) =>
+                    formatServerDateTime(lease, timezone),
+                },
+                {
+                  title: t("executionNodes.oldestWait"),
+                  dataIndex: "oldest_queued_at",
+                  render: (oldest: number | null) =>
+                    oldest === null ? "—" : formatDuration(asOf - oldest),
+                },
+                {
+                  title: t("executionNodes.incarnation"),
+                  dataIndex: "incarnation",
+                },
+              ]}
+            />
+          </>
         )}
       </Snapshot>
       {selected !== null && (

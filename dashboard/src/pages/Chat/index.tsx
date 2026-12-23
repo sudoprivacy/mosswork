@@ -14,6 +14,7 @@ import {
   Terminal,
   Activity,
   MoreHorizontal,
+  Info,
 } from "lucide-react";
 import { Alert, Button, Popover, Tag, Tooltip } from "antd";
 import { message as antMessage } from "@/utils/antdMessage";
@@ -98,6 +99,10 @@ import {
 } from "./ChatToolDockContext";
 import ChatSidebarPanel from "./components/ChatSidebarPanel";
 import ChatTitleBar, { WorkspaceToggle } from "./components/ChatTitleBar";
+import ReviewNoticeModal, {
+  isReviewNoticeRead,
+  markReviewNoticeRead,
+} from "./components/ReviewNoticeModal";
 import TeamChatBadge from "./components/TeamChatBadge";
 import ComposerTodoProgress from "./components/ComposerTodoProgress";
 import ModelStatusBanner from "./components/ModelStatusBanner";
@@ -286,8 +291,22 @@ function ChatPageInner() {
     void refreshAgents({ silent: true });
   }, [refreshAgents]);
 
-  const { quickCards: expertQuickCards, welcomeSuffix } =
+  const { quickCards: expertQuickCards, welcomeSuffix, reviewNotice } =
     useExpertChatWelcome(activeAgent);
+  const [reviewNoticeOpen, setReviewNoticeOpen] = useState(false);
+  useEffect(() => {
+    if (
+      enterpriseChat &&
+      reviewNotice?.enabled &&
+      !isReviewNoticeRead(user?.id)
+    ) {
+      setReviewNoticeOpen(true);
+    }
+  }, [enterpriseChat, reviewNotice, user?.id]);
+  const closeReviewNotice = useCallback(() => {
+    markReviewNoticeRead(user?.id);
+    setReviewNoticeOpen(false);
+  }, [user?.id]);
   const { skills: chatSkills } = useSkills(
     chatSkillCatalogAgentId(resolvedAgentId, agentChatReady, agentsLoading),
   );
@@ -1804,12 +1823,38 @@ function ChatPageInner() {
                 onToggleWorkspace={
                   !sharedExpertViewer ? toggleWorkspacePanel : undefined
                 }
-                actions={chatWorkspaceActions}
+                enterpriseConfirm={enterpriseChat}
+                actions={
+                  enterpriseChat && reviewNotice?.enabled ? (
+                    <>
+                      <button
+                        type="button"
+                        className={styles.menuBtn}
+                        onClick={() => setReviewNoticeOpen(true)}
+                        aria-label={t("chat.reviewNoticeTitle", "企业对话查阅告知")}
+                        title={t("chat.reviewNoticeTitle", "企业对话查阅告知")}
+                      >
+                        <Info size={18} strokeWidth={1.8} aria-hidden />
+                      </button>
+                      {chatWorkspaceActions}
+                    </>
+                  ) : (
+                    chatWorkspaceActions
+                  )
+                }
               />
             )}
 
             {!isMobile && !activeSessionTitle && chatWorkspaceActions && (
               <div className={styles.chatTitleBar}>{chatWorkspaceActions}</div>
+            )}
+
+            {enterpriseChat && (
+              <ReviewNoticeModal
+                open={reviewNoticeOpen}
+                notice={reviewNotice}
+                onClose={closeReviewNotice}
+              />
             )}
 
             {memoryMaintVisible && memoryMaint && (

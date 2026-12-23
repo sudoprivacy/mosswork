@@ -106,7 +106,22 @@ async def test_public_client_downloads_match_running_server(client, monkeypatch,
     for platform, path in (("windows", windows), ("macos", macos)):
         url = links[f"{platform}_url"]
         assert url == f"/api/auth/client-downloads/{platform}?version={version}"
-        download = await c.get(url)
+        assert (await c.get(url)).status_code == 403
+        monkeypatch.setattr(
+            auth.dg, "image_challenge", lambda: ("AB234", "data:image/png;base64,test")
+        )
+        challenge = await c.post(
+            "/api/auth/client-downloads/challenge", json={"platform": platform, "version": version}
+        )
+        assert challenge.status_code == 200
+        assert challenge.json()["captcha"] == {"provider": "image"}
+        assert "HttpOnly" in challenge.headers["set-cookie"]
+        verify = await c.post(
+            "/api/auth/client-downloads/verify",
+            json={"challenge_id": challenge.json()["challenge_id"], "captcha_token": "ab234"},
+        )
+        assert verify.status_code == 200
+        download = await c.get(verify.json()["url"])
         assert download.status_code == 200
         from octop.infra.setup.desktop_release import installer_download_name
 
@@ -118,7 +133,7 @@ async def test_public_client_downloads_match_running_server(client, monkeypatch,
         assert (await c.get(url.replace(version, "0.0.12"))).status_code == 404
 
     macos.unlink()
-    assert (await c.get(links["macos_url"])).status_code == 404
+    assert (await c.get(links["macos_url"])).status_code == 403
     assert (await c.get("/api/auth/client-downloads")).status_code == 404
     monkeypatch.setattr(auth, "__version__", "0.0.12")
     assert (await c.get(links["windows_url"])).status_code == 404

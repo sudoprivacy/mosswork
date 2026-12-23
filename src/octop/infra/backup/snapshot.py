@@ -75,7 +75,7 @@ def restore_sqlite_into_pool(backup_file: Path, pool: SqlitePool) -> None:
 # User helpers for migration restores
 # ---------------------------------------------------------------------------
 
-# All columns in the users table (must match schema in 001_initial.sql).
+# Identity and authorization fields owned by the preserved instance.
 _USER_COLUMNS = (
     "id",
     "username",
@@ -88,6 +88,10 @@ _USER_COLUMNS = (
     "preferences_json",
     "login_failed_count",
     "login_locked_until",
+    "permissions",
+    "role_name",
+    "expert_access_mode",
+    "expert_assignment_revision",
 )
 _USER_COLS_SQL = ", ".join(_USER_COLUMNS)
 _USER_PLACEHOLDERS = ", ".join("?" for _ in _USER_COLUMNS)
@@ -95,9 +99,13 @@ _USER_PLACEHOLDERS = ", ".join("?" for _ in _USER_COLUMNS)
 
 def capture_users_from_pool(pool: DatabasePool) -> list[tuple[object, ...]]:
     """Return all rows from the live *users* table as plain tuples."""
+    columns = ", ".join(
+        f"{col}::text AS {col}" if col == "permissions" and pool.dialect == "postgresql" else col
+        for col in _USER_COLUMNS
+    )
     with pool.connect() as conn:
-        rows = conn.execute(f"SELECT {_USER_COLS_SQL} FROM users").fetchall()
-    return [tuple(r) for r in rows]
+        rows = conn.execute(f"SELECT {columns} FROM users ORDER BY id").fetchall()
+    return [tuple(row[col] for col in _USER_COLUMNS) for row in rows]
 
 
 def upsert_users_into_pool(pool: DatabasePool, users: list[tuple[object, ...]]) -> None:
@@ -123,6 +131,36 @@ def upsert_users_into_pool(pool: DatabasePool, users: list[tuple[object, ...]]) 
                     f"INSERT INTO users({_USER_COLS_SQL}) VALUES ({_USER_PLACEHOLDERS})",
                     row,
                 )
+
+
+def capture_expert_grants(pool: DatabasePool) -> list[tuple[int, str, int, int, int, bool]]:
+    with pool.connect() as conn:
+        rows = conn.execute(
+            "SELECT a.user_id, a.source_agent_id, g.user_id, g.id, g.created_at, "
+            "CASE WHEN s.source_user_id=g.user_id AND u.role='admin' AND u.disabled=0 "
+            "AND g.enabled=1 AND g.kind='expert' THEN 1 ELSE 0 END "
+            "FROM expert_assignments a JOIN agents g ON g.agent_id=a.source_agent_id "
+            "JOIN users u ON u.id=g.user_id CROSS JOIN expert_assignment_source s "
+            "WHERE s.id=1 ORDER BY a.user_id, a.source_agent_id"
+        ).fetchall()
+    return [(r[0], r[1], r[2], r[3], r[4], bool(r[5])) for r in rows]
+
+
+def restore_expert_grants(
+    pool: DatabasePool, grants: list[tuple[int, str, int, int, int, bool]]
+) -> None:
+    with pool.transaction() as conn:
+        conn.execute("DELETE FROM expert_assignments")
+        for user, expert, owner, row_id, created_at, _active in grants:
+            inserted = conn.execute(
+                "INSERT INTO expert_assignments(user_id, source_agent_id) "
+                "SELECT ?, agent_id FROM agents WHERE agent_id=? AND user_id=? AND id=? AND created_at=?",
+                (user, expert, owner, row_id, created_at),
+            )
+            if inserted.rowcount != 1:
+                raise ValueError("restored archive is missing a preserved user's expert")
+    if capture_expert_grants(pool) != grants:
+        raise ValueError("restored expert source would change preserved access")
 
 
 def prune_users_not_in(pool: DatabasePool, saved_ids: list[object]) -> None:

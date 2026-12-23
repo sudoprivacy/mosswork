@@ -61,8 +61,15 @@ def execution_skill_sources(
         path = Path(entry)
         # Configured installed packages have their own read root, outside the
         # agent workspace. Only use the administrator's package store here.
-        if packages_root and path.name == "skills" and path.parent.parent == packages_root:
-            if path.resolve() != path:
+        if (
+            packages_root
+            and path.name == "skills"
+            and (
+                path.parent.parent == packages_root
+                or path.parent.parent.parent == packages_root / ".versions"
+            )
+        ):
+            if path.resolve() != path or not path.is_dir():
                 raise ValueError("invalid_package_skill_root")
             package = BackendWorkspace(
                 FilesystemBackend(root_dir=path.parent, virtual_mode=True), path.parent
@@ -110,6 +117,7 @@ async def agent_skill_document(server: Any, agent_id: str, slug: str) -> dict[st
             packages = skill_package_ids_list(cfg)
             if packages:
                 store = SkillPackageStore(
+                    services=server.services,
                     repo=server.services.skill_package_repo,
                     market_repo=server.services.resource_market_repo,
                     root=server.paths.skill_packages_dir,

@@ -10,7 +10,7 @@ from octop.config import database_url_from_env, load_config
 from octop.infra.db.factory import open_database, require_business_binding
 from octop.infra.db.migrate import run_migrations
 from octop.infra.db.services import build_shared_services
-from octop.infra.execution.roles import initialize, require_initialized
+from octop.infra.execution.roles import initialize, require_initialized, sync_worker_resources
 from octop.infra.users.password import hash_password
 from octop.infra.utils.paths import PathLayout
 
@@ -35,6 +35,10 @@ with psycopg.connect(database_url_from_env(), autocommit=True) as guard:
         raise SystemExit("Wrong site database")
     if "--check-site" in sys.argv:
         sys.exit(0)
+    action = sys.argv[1] if len(sys.argv) > 1 else None
+    worker_action = action in ("--check-worker-stopped", "--add-worker", "--configure-worker")
+    if worker_action and (existing is None or len(sys.argv) != 3):
+        raise SystemExit("Specify a node on an initialized site")
     if existing is None:
         with guard.transaction():
             guard.execute(
@@ -43,6 +47,20 @@ with psycopg.connect(database_url_from_env(), autocommit=True) as guard:
             guard.execute("INSERT INTO offline_site VALUES (1,%s)", (site,))
     db = open_database(load_config(paths.config), paths)
     try:
+        if worker_action:
+            require_initialized(db)
+            services = build_shared_services(db=db, paths=paths, config=load_config(paths.config))
+            node = sys.argv[2]
+            if action == "--check-worker-stopped":
+                services.execution_repo.require_worker_stopped(node)
+            else:
+                changes = sync_worker_resources(
+                    services,
+                    add_worker=node if action == "--add-worker" else None,
+                    configure_worker=node if action == "--configure-worker" else None,
+                )
+                print("Worker capacity", changes)
+            sys.exit(0)
         run_migrations(db)
         if "--migrate-only" not in sys.argv:
             services = build_shared_services(db=db, paths=paths, config=load_config(paths.config))
@@ -57,6 +75,7 @@ with psycopg.connect(database_url_from_env(), autocommit=True) as guard:
                 and services.settings_repo.get("execution.placement_cutoff") is not None
             ):
                 require_initialized(services.db)
+                print("Worker capacity", sync_worker_resources(services))
             else:
                 initialize(Path(os.environ["MOSSWORK_HOME"]))
     finally:

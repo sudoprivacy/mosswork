@@ -33,6 +33,13 @@ def fingerprint_mcp_spec(spec: dict[str, Any]) -> str:
             payload[key] = [str(x) for x in value]
         else:
             payload[key] = value
+    if "allowed_tools" in spec:
+        payload["allowed_tools"] = sorted(set(spec["allowed_tools"]))
+    if aliases := spec.get("tool_arg_aliases"):
+        # The harness applies aliases in insertion order, so the first nonempty value wins.
+        payload["tool_arg_aliases"] = {
+            name: list(mapping.items()) for name, mapping in aliases.items()
+        }
     raw = json.dumps(payload, sort_keys=True, ensure_ascii=False, default=str)
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
 

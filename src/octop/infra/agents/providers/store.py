@@ -10,12 +10,11 @@ from moss_harness.config import ModelConfig, ProviderConfig
 
 from octop.infra.agents.providers.model_flags import is_chat_eligible_model, is_vision_model
 from octop.infra.agents.providers.opencode_session import session_header_for_provider
-from octop.infra.agents.providers.reasoning import reasoning_capability
 from octop.infra.agents.settings.profile import parse_config_json
 
 if TYPE_CHECKING:
     from octop.infra.db.repos.agents import AgentRow
-    from octop.infra.db.repos.providers import ProviderRepo
+    from octop.infra.db.repos.providers import ProviderRepo, ProviderRow
 
 KIND_TO_PROTOCOL: dict[str, str] = {
     "openai": "openai",
@@ -114,8 +113,11 @@ def _infer_model_input_modalities(
     return sorted(inputs)
 
 
-def _model_dict_supports_image(model: dict[str, Any]) -> bool:
-    return is_vision_model(model)
+def _model_dict_supports_image(provider: Any, model: dict[str, Any]) -> bool:
+    from octop.infra.agents.providers.resolved import cached_model_inputs
+
+    inputs = cached_model_inputs(provider, model)
+    return "image" in inputs if inputs is not None else is_vision_model(model)
 
 
 def enabled_model_refs(
@@ -214,13 +216,23 @@ class ProviderStore:
         """True when at least one enabled provider has credentials and a model."""
         return next(self.iter_usable_rows(), None) is not None
 
-    def build_harness_configs(self) -> list[ProviderConfig]:
+    async def load_harness_configs(self) -> list[ProviderConfig]:
+        from octop.infra.agents.providers.resolved import refresh_model_inputs
+        from octop.infra.utils.asyncio import offload
+
+        rows = await offload(lambda: list(self.iter_usable_rows()))
+        await refresh_model_inputs(rows)
+        return self.build_harness_configs(rows)
+
+    def build_harness_configs(self, rows: list[ProviderRow] | None = None) -> list[ProviderConfig]:
+        from octop.infra.agents.providers.resolved import cached_model_inputs
+
         out: list[ProviderConfig] = []
-        for row in self.iter_usable_rows():
+        for row in self.iter_usable_rows() if rows is None else rows:
             protocol = KIND_TO_PROTOCOL.get(row.kind, "openai")
             raw_models = json.loads(row.models_json) if getattr(row, "models_json", None) else []
             models = [
-                self._model_config_from_row(m)
+                self._model_config_from_row(m, inputs=cached_model_inputs(row, m))
                 for m in raw_models
                 if is_chat_eligible_model(m, provider_name=row.name, provider_api_key=row.api_key)
             ]
@@ -252,12 +264,12 @@ class ProviderStore:
         return out
 
     @staticmethod
-    def _model_config_from_row(raw: dict[str, object]) -> ModelConfig:
+    def _model_config_from_row(
+        raw: dict[str, object], *, inputs: list[str] | None = None
+    ) -> ModelConfig:
         data = dict(raw)
         model_id = str(data.get("id") or "")
-        explicit = data.get("input")
-        inputs = list(explicit) if isinstance(explicit, list) else ["text"]
-        data["input"] = _infer_model_input_modalities(model_id, inputs)
+        data["input"] = sorted(set(inputs)) if inputs else _infer_model_input_modalities(model_id)
         # ModelConfig keeps total context, prompt cap, and output cap distinct,
         # while still accepting legacy rows that only contain one context key.
         return ModelConfig.from_dict(data)
@@ -275,7 +287,7 @@ class ProviderStore:
             if model.get("id") == model_id and is_chat_eligible_model(
                 model, provider_name=provider_name, provider_api_key=row.api_key
             ):
-                return _model_dict_supports_image(model)
+                return _model_dict_supports_image(row, model)
         return False
 
     def resolve_multimodal_model_ref(self) -> str | None:
@@ -286,7 +298,7 @@ class ProviderStore:
                     model, provider_name=row.name, provider_api_key=row.api_key
                 ):
                     continue
-                if _model_dict_supports_image(model):
+                if _model_dict_supports_image(row, model):
                     return f"{row.name}/{model['id']}"
         return None
 
@@ -337,8 +349,15 @@ class ProviderStore:
             )
         return False
 
-    def get_model_reasoning_capability(self, ref: str) -> dict[str, Any] | None:
+    async def get_model_reasoning_capability(self, ref: str) -> dict[str, Any] | None:
         """Return normalized reasoning metadata for a usable model ref."""
+        from octop.infra.agents.providers.resolved import resolve_model_reasoning
+        from octop.infra.utils.asyncio import offload
+
+        entry = await offload(self._get_reasoning_model, ref)
+        return await resolve_model_reasoning(*entry) if entry is not None else None
+
+    def _get_reasoning_model(self, ref: str) -> tuple[ProviderRow, dict[str, Any]] | None:
         if not self.is_model_ref_usable(ref):
             return None
         provider_name, _, model_id = ref.partition("/")
@@ -347,7 +366,7 @@ class ProviderStore:
             return None
         for model in row.get_models():
             if model.get("id") == model_id and model.get("enabled", True):
-                return reasoning_capability(model, base_url=row.base_url)
+                return row, model
         return None
 
     def resolve_explicit_default_model(

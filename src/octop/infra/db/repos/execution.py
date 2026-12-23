@@ -21,9 +21,43 @@ TERMINAL = frozenset({"completed", "failed", "cancelled"})
 MAX_PAYLOAD = 1024 * 1024
 NODE_LEASE_SECONDS = 30
 
+# The receipt and session lock survive the executor. Only proof for the exact
+# generation rules out further use of an execution slot by an unknown run.
+_STOPPED_UNKNOWN = (
+    "(r.state='unknown' AND EXISTS (SELECT 1 FROM execution_stops s "
+    "WHERE s.node_id=r.node_id AND s.incarnation=r.incarnation))"
+)
+EXECUTION_SLOT_SQL = (
+    "r.operation<>'desktop' AND r.state IN ('running','awaiting_approval','cancel_requested','unknown') "
+    f"AND NOT {_STOPPED_UNKNOWN}"
+)
+# A cold start may not have reached reserve_sandbox yet. Account for one
+# future sandbox per claimed agent until its physical reservation is recorded.
+_ADMISSION_CTES = (
+    f"WITH held AS (SELECT r.agent_id,r.node_id FROM execution_runs r WHERE {EXECUTION_SLOT_SQL}), "
+    "allocated AS (SELECT agent_id,node_id FROM execution_sandboxes UNION ALL "
+    "SELECT DISTINCT h.agent_id,h.node_id FROM held h WHERE NOT EXISTS ("
+    "SELECT 1 FROM execution_sandboxes s WHERE s.node_id=h.node_id AND s.agent_id=h.agent_id)) "
+)
+_AGENT_SLOT_SQL = (
+    "COALESCE((SELECT c.tasks_per_sandbox FROM execution_node_capacity c WHERE c.node_id=?),1) > "
+    "(SELECT COUNT(*) FROM held h WHERE h.agent_id=r.agent_id AND h.node_id=?)"
+)
+_SANDBOX_AVAILABLE_SQL = (
+    "(EXISTS (SELECT 1 FROM allocated s WHERE s.agent_id=r.agent_id AND s.node_id=?) OR "
+    "COALESCE((SELECT c.sandbox_slots FROM execution_node_capacity c WHERE c.node_id=?),1) > "
+    "(SELECT COUNT(*) FROM allocated s WHERE s.node_id=?))"
+)
+
 
 class ExecutionConflict(ValueError):
     pass
+
+
+class _SandboxFull(ExecutionConflict):
+    def __init__(self, node: str) -> None:
+        super().__init__("execution_capacity_exceeded")
+        self.node = node
 
 
 def wire(value: Any, *, limit: int = MAX_PAYLOAD) -> str:
@@ -48,8 +82,20 @@ class ExecutionRepo:
         return int(conn.execute(sql).fetchone()[0])
 
     @contextmanager
+    def placement_transaction(self) -> Iterator[Any]:
+        try:
+            with self.db.transaction() as conn:
+                yield conn
+        except _SandboxFull as exc:
+            # A rejected placement must roll back (including a new agent), but
+            # its request for an idle sandbox must reach the affected worker.
+            with self.db.transaction() as conn:
+                self._request_reclaim(conn, self._now(conn), exc.node)
+            raise
+
+    @contextmanager
     def _transaction(self, *, notify: bool = True) -> Iterator[tuple[Any, int]]:
-        with self.db.transaction() as conn:
+        with self.placement_transaction() as conn:
             conn.execute("UPDATE execution_control SET id=id WHERE id=1")
             yield conn, self._now(conn)
             if notify and self.db.dialect == "postgresql":
@@ -137,16 +183,26 @@ class ExecutionRepo:
             ).fetchone()
             return int(row[0]) if row else 0
 
+    @staticmethod
+    def _request_reclaim(conn: Any, now: int, node: str) -> None:
+        conn.execute(
+            "INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET "
+            "value=excluded.value WHERE settings.value<?",
+            (f"execution.sandbox_pressure.{node}", f"{now + 30:020d}", f"{now + 5:020d}"),
+        )
+
     def sandbox_pressure(self, node: str | None = None) -> bool:
         with self.db.connect() as conn:
+            now = self._now(conn)
             row = conn.execute(
-                "SELECT 1 FROM execution_sandbox_budget WHERE id=1 AND pressure_until>=? "
-                "AND ((SELECT COALESCE(SUM(memory_bytes),0) FROM execution_sandboxes)+COALESCE("
-                "(SELECT sandbox_memory_bytes FROM execution_node_capacity WHERE node_id=?),sandbox_bytes)>limit_bytes "
-                "OR EXISTS (SELECT 1 FROM execution_node_capacity c WHERE c.node_id=? AND c.sandbox_slots <= "
-                "(SELECT COUNT(*) FROM execution_sandboxes s WHERE s.node_id=c.node_id) "
-                "AND EXISTS (SELECT 1 FROM settings WHERE key='execution.placement_cutoff')))",
-                (self._now(conn), node, node),
+                "SELECT 1 FROM execution_sandbox_budget WHERE id=1 AND ((pressure_until>=? "
+                "AND (SELECT COALESCE(SUM(memory_bytes),0) FROM execution_sandboxes)+COALESCE("
+                "(SELECT sandbox_memory_bytes FROM execution_node_capacity WHERE node_id=?),sandbox_bytes)>limit_bytes) "
+                "OR EXISTS (SELECT 1 FROM execution_node_capacity c JOIN settings p "
+                "ON p.key='execution.sandbox_pressure.' || c.node_id WHERE c.node_id=COALESCE(?,c.node_id) "
+                "AND p.value>=? AND c.sandbox_slots <= "
+                "(SELECT COUNT(*) FROM execution_sandboxes s WHERE s.node_id=c.node_id)))",
+                (now, node, node, f"{now:020d}"),
             ).fetchone()
             return bool(row)
 
@@ -233,13 +289,19 @@ class ExecutionRepo:
                 (node,),
             ).fetchone()
             memory_full = used + memory > budget["limit_bytes"]
-            if memory_full or local_full:
+            if local_full:
+                self._request_reclaim(conn, now, node)
+                if memory_full:
+                    conn.execute(
+                        "UPDATE execution_sandbox_budget SET pressure_until=? WHERE id=1",
+                        (now + 30,),
+                    )
+                return None, "both" if memory_full else "node_slots_full"
+            if memory_full:
                 conn.execute(
                     "UPDATE execution_sandbox_budget SET pressure_until=? WHERE id=1", (now + 30,)
                 )
-                if memory_full and local_full:
-                    return None, "both"
-                return None, "shared_memory_full" if memory_full else "node_slots_full"
+                return None, "shared_memory_full"
             token = new_ulid()
             conn.execute(
                 "INSERT INTO execution_sandboxes(container_name,node_id,incarnation,agent_id,memory_bytes,token) VALUES(?,?,?,?,?,?)",
@@ -250,10 +312,14 @@ class ExecutionRepo:
     def release_sandbox(self, node: str, incarnation: str, name: str, token: str) -> None:
         """Only a verified stop of both the private and init containers releases RAM."""
         with self._transaction() as (conn, _):
-            conn.execute(
+            released = conn.execute(
                 "DELETE FROM execution_sandboxes WHERE container_name=? AND node_id=? AND incarnation=? AND token=?",
                 (name, node, incarnation, token),
             )
+            if released.rowcount:
+                conn.execute(
+                    "DELETE FROM settings WHERE key=?", (f"execution.sandbox_pressure.{node}",)
+                )
 
     def sandboxes(self, node: str, incarnation: str) -> list[dict[str, Any]]:
         with self.db.connect() as conn:
@@ -402,19 +468,144 @@ class ExecutionRepo:
 
     def add_worker(self, node: str, origin: str) -> None:
         with self._transaction() as (conn, _):
-            if not conn.execute(
-                "SELECT 1 FROM settings WHERE key='execution.placement_cutoff'"
-            ).fetchone():
-                raise ExecutionConflict("workspace_migration_required")
-            topology = self._topology(conn)
-            if topology.get(node) == origin:
-                return
-            if not node or node in topology or origin in topology.values() or len(topology) >= 16:
-                raise ValueError("invalid_worker_topology")
-            topology[node] = origin
+            if self._resource_policy(conn) and self._topology(conn).get(node) != origin:
+                raise ExecutionConflict("signed_worker_resources_required")
+            self._add_worker(conn, node, origin)
+
+    def _add_worker(self, conn: Any, node: str, origin: str) -> None:
+        if not conn.execute(
+            "SELECT 1 FROM settings WHERE key='execution.placement_cutoff'"
+        ).fetchone():
+            raise ExecutionConflict("workspace_migration_required")
+        topology = self._topology(conn)
+        if topology.get(node) == origin:
+            return
+        if not node or node in topology or origin in topology.values() or len(topology) >= 16:
+            raise ValueError("invalid_worker_topology")
+        topology[node] = origin
+        conn.execute("UPDATE settings SET value=? WHERE key='execution.workers'", (wire(topology),))
+
+    @staticmethod
+    def _resource_policy(conn: Any) -> dict[str, dict[str, int]]:
+        row = conn.execute(
+            "SELECT value FROM settings WHERE key='execution.worker_resources'"
+        ).fetchone()
+        return json.loads(row[0]) if row else {}
+
+    @staticmethod
+    def _require_worker_stopped(conn: Any, node: str) -> None:
+        if not conn.execute(
+            "SELECT 1 FROM execution_nodes n JOIN execution_stops s "
+            "ON s.node_id=n.node_id AND s.incarnation=n.incarnation "
+            "WHERE n.role='worker' AND n.node_id=? AND n.state='stopped'",
+            (node,),
+        ).fetchone():
+            raise ExecutionConflict(f"executor_stop_unconfirmed: {node}")
+
+    def require_worker_stopped(self, node: str) -> None:
+        with self.db.connect() as conn:
+            self._require_worker_stopped(conn, node)
+
+    def sync_worker_resources(
+        self,
+        topology: dict[str, str],
+        resources: dict[str, dict[str, int]],
+        *,
+        revoked: frozenset[str] = frozenset(),
+        add_worker: str | None = None,
+        configure_worker: str | None = None,
+        memory_limit: int | None = None,
+    ) -> dict[str, int]:
+        """Apply one signed topology and its admission limits under the scheduler lock."""
+        if (
+            not resources
+            or resources.keys() & revoked
+            or resources.keys() | revoked != topology.keys()
+            or (add_worker and configure_worker)
+        ):
+            raise ValueError("invalid_worker_topology")
+        running = sum(r["sandbox_slots"] * r["tasks_per_sandbox"] for r in resources.values())
+        total = sum(r["sandbox_slots"] * r["sandbox_memory"] for r in resources.values())
+        sandbox = max(r["sandbox_memory"] for r in resources.values())
+        if memory_limit is not None:
+            total = memory_limit
+        if not 1 <= running <= 65536 or not 6 * 1024**2 <= sandbox <= total <= 1024**5:
+            raise ValueError("invalid_execution_limits")
+        with self._transaction() as (conn, _):
+            if add_worker:
+                if add_worker not in resources:
+                    raise ValueError("invalid_worker_topology")
+                self._add_worker(conn, add_worker, topology[add_worker])
+            if self._topology(conn) != topology:
+                raise ExecutionConflict("worker_topology_mismatch")
+            if configure_worker:
+                if configure_worker not in resources:
+                    raise ValueError("invalid_worker_topology")
+                self._require_worker_stopped(conn, configure_worker)
+            for node in revoked:
+                if conn.execute(
+                    "SELECT 1 FROM execution_nodes WHERE node_id=?", (node,)
+                ).fetchone():
+                    self._require_worker_stopped(conn, node)
+            old = self._resource_policy(conn)
+            for node, desired in resources.items():
+                if node in old:
+                    if old[node] != desired and node != configure_worker:
+                        raise ExecutionConflict(f"worker_reconfiguration_required: {node}")
+                    continue
+                # Upgrade from the three-field policy. A matching live node is safe.
+                row = conn.execute(
+                    "SELECT c.sandbox_slots,c.tasks_per_sandbox,c.sandbox_memory_bytes "
+                    "FROM execution_nodes n LEFT JOIN execution_node_capacity c "
+                    "ON n.node_id=c.node_id WHERE n.role='worker' AND n.node_id=?",
+                    (node,),
+                ).fetchone()
+                if row and desired != {
+                    "sandbox_slots": row[0],
+                    "tasks_per_sandbox": row[1],
+                    "sandbox_memory": row[2],
+                    "sandbox_nano_cpus": 1_000_000_000,
+                    "sandbox_pids_limit": 128,
+                }:
+                    self._require_worker_stopped(conn, node)
+            before = conn.execute(
+                "SELECT c.max_running,b.limit_bytes,b.sandbox_bytes "
+                "FROM execution_control c JOIN execution_sandbox_budget b ON c.id=b.id WHERE c.id=1"
+            ).fetchone()
+            if (
+                running < before[0]
+                and conn.execute(
+                    f"SELECT COUNT(*) FROM execution_runs r WHERE {EXECUTION_SLOT_SQL}"
+                ).fetchone()[0]
+                > running
+            ):
+                raise ExecutionConflict("execution_capacity_exceeded")
+            if (
+                total < before[1]
+                and conn.execute(
+                    "SELECT COALESCE(SUM(memory_bytes),0) FROM execution_sandboxes"
+                ).fetchone()[0]
+                > total
+            ):
+                raise ExecutionConflict("sandbox_memory_exhausted")
+            if running != before[0]:
+                conn.execute("UPDATE execution_control SET max_running=? WHERE id=1", (running,))
+            if (total, sandbox) != (before[1], before[2]):
+                conn.execute(
+                    "UPDATE execution_sandbox_budget SET limit_bytes=?,sandbox_bytes=?,pressure_until=0 WHERE id=1",
+                    (total, sandbox),
+                )
             conn.execute(
-                "UPDATE settings SET value=? WHERE key='execution.workers'", (wire(topology),)
+                "INSERT INTO settings(key,value) VALUES('execution.worker_resources',?) "
+                "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                (wire(resources),),
             )
+            return {
+                "previous_max_running": int(before[0]),
+                "max_running": running,
+                "previous_limit_bytes": int(before[1]),
+                "limit_bytes": total,
+            }
 
     def _placement(self, conn: Any, now: int, agent: str, user: int | None) -> Any:
         cutoff = conn.execute(
@@ -455,9 +646,10 @@ class ExecutionRepo:
         self, conn: Any, now: int, user: int | None, *, required: str | None = None
     ) -> str:
         rows = conn.execute(
-            "SELECT n.node_id, COALESCE(c.running_slots,1) - (SELECT COUNT(*) FROM execution_runs r "
-            "WHERE r.node_id=n.node_id AND r.state IN ('running','awaiting_approval','cancel_requested','unknown') AND r.operation<>'desktop') AS free_runs, "
-            "COALESCE(c.sandbox_slots,1) - (SELECT COUNT(*) FROM execution_sandboxes s WHERE s.node_id=n.node_id) AS free_sandboxes, "
+            f"{_ADMISSION_CTES}"
+            "SELECT n.node_id, COALESCE(c.running_slots,1) - (SELECT COUNT(*) FROM held h "
+            "WHERE h.node_id=n.node_id) AS free_runs, "
+            "COALESCE(c.sandbox_slots,1) - (SELECT COUNT(*) FROM allocated s WHERE s.node_id=n.node_id) AS free_sandboxes, "
             "(SELECT COUNT(*) FROM execution_placements p WHERE p.node_id=n.node_id AND p.user_id=?) AS affinity, "
             "(SELECT COUNT(*) FROM execution_placements p WHERE p.node_id=n.node_id) AS assigned "
             "FROM execution_nodes n LEFT JOIN execution_node_capacity c ON c.node_id=n.node_id "
@@ -465,17 +657,18 @@ class ExecutionRepo:
             (user, now),
         ).fetchall()
         topology = self._topology(conn)
-        eligible = [
+        available = [
             row
             for row in rows
             if row["node_id"] in topology
             and (required is None or row["node_id"] == required)
-            and min(row["free_runs"], row["free_sandboxes"]) > 0
+            and row["free_runs"] > 0
         ]
-        if not eligible:
+        if not available:
             raise ExecutionConflict("execution_capacity_exceeded" if rows else "executor_fenced")
+        eligible = [row for row in available if row["free_sandboxes"] > 0]
         chosen = min(
-            eligible,
+            eligible or available,
             key=lambda row: (
                 not row["affinity"],
                 -row["free_runs"],
@@ -484,6 +677,8 @@ class ExecutionRepo:
                 row["node_id"],
             ),
         )
+        if not eligible:
+            raise _SandboxFull(chosen["node_id"])
         return str(chosen["node_id"])
 
     def claim_invited_expert(self, node: str, incarnation: str) -> tuple[int, str] | None:
@@ -507,6 +702,9 @@ class ExecutionRepo:
             user = int(account)
             try:
                 self._placement_candidate(conn, now, user, required=node)
+            except _SandboxFull:
+                self._request_reclaim(conn, now, node)
+                return None
             except ExecutionConflict as exc:
                 if str(exc) == "execution_capacity_exceeded":
                     return None
@@ -824,8 +1022,7 @@ class ExecutionRepo:
                     conn.execute(
                         "SELECT 1 FROM execution_runs r WHERE r.agent_id=? AND r.run_id<>? "
                         "AND r.operation<>'desktop' AND r.state NOT IN ('completed','failed','cancelled') "
-                        "AND NOT (r.state='unknown' AND EXISTS (SELECT 1 FROM execution_stops s "
-                        "WHERE s.node_id=r.node_id AND s.incarnation=r.incarnation)) LIMIT 1",
+                        f"AND NOT {_STOPPED_UNKNOWN} LIMIT 1",
                         (agent, except_run),
                     ).fetchone()
                 )
@@ -845,7 +1042,7 @@ class ExecutionRepo:
                 "INSERT INTO settings(key, value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
                 (
                     "execution.plugin-report." + node,
-                    json.dumps({**report, "incarnation": incarnation}),
+                    json.dumps({**report, "incarnation": incarnation, "reported_at": now}),
                 ),
             )
 
@@ -902,10 +1099,22 @@ class ExecutionRepo:
             rows = conn.execute(
                 "WITH work AS (SELECT node_id,COUNT(*) AS spaces,COUNT(DISTINCT user_id) AS employees "
                 "FROM execution_placements GROUP BY node_id), "
+                f"held AS (SELECT r.node_id,r.agent_id,r.state FROM execution_runs r WHERE {EXECUTION_SLOT_SQL}), "
+                "active AS (SELECT node_id,COUNT(*) AS total, "
+                "COUNT(CASE WHEN state='running' THEN 1 END) AS executing, "
+                "COUNT(CASE WHEN state='awaiting_approval' THEN 1 END) AS approvals, "
+                "COUNT(CASE WHEN state='cancel_requested' THEN 1 END) AS cancelling, "
+                "COUNT(CASE WHEN state='unknown' THEN 1 END) AS unresolved FROM held GROUP BY node_id), "
+                "released AS (SELECT r.node_id,COUNT(*) AS total FROM execution_runs r "
+                f"WHERE r.operation<>'desktop' AND {_STOPPED_UNKNOWN} GROUP BY r.node_id), "
+                "agent_load AS (SELECT node_id,agent_id,COUNT(*) AS total FROM held GROUP BY node_id,agent_id), "
                 "pending AS (SELECT p.node_id,COUNT(*) AS total,MIN(r.created_at) AS oldest FROM execution_runs r "
                 "JOIN execution_placements p ON p.agent_id=r.agent_id WHERE r.state='queued' GROUP BY p.node_id), "
-                "active AS (SELECT node_id,COUNT(*) AS total FROM execution_runs WHERE state IN "
-                "('running','awaiting_approval','unknown','cancel_requested') AND operation<>'desktop' GROUP BY node_id), "
+                "blocked AS (SELECT a.node_id,COUNT(*) AS total FROM agent_load a "
+                "JOIN execution_node_capacity c ON c.node_id=a.node_id WHERE a.total>=c.tasks_per_sandbox "
+                "AND EXISTS (SELECT 1 FROM execution_runs r JOIN execution_placements p ON r.agent_id=p.agent_id "
+                "WHERE r.agent_id=a.agent_id AND p.node_id=a.node_id AND r.state='queued' AND r.operation<>'desktop') "
+                "GROUP BY a.node_id), "
                 "sandboxes AS (SELECT node_id,COUNT(*) AS total,COALESCE(SUM(memory_bytes),0) AS memory_used "
                 "FROM execution_sandboxes GROUP BY node_id) "
                 "SELECT n.node_id,n.incarnation,n.role,n.state,n.container_id,n.lease_until,n.updated_at, "
@@ -913,15 +1122,39 @@ class ExecutionRepo:
                 "COALESCE(c.tasks_per_sandbox,1) AS tasks_per_sandbox, "
                 "COALESCE(c.sandbox_memory_bytes,0) AS sandbox_memory_bytes, "
                 "COALESCE(active.total,0) AS running_count,COALESCE(sandboxes.total,0) AS sandbox_count, "
-                "COALESCE(sandboxes.memory_used,0) AS sandbox_memory_used_bytes, "
+                "COALESCE(active.executing,0) AS executing_count,COALESCE(active.approvals,0) AS awaiting_approval_count, "
+                "COALESCE(active.cancelling,0) AS cancel_requested_count,COALESCE(active.unresolved,0) AS unknown_held_count, "
+                "COALESCE(released.total,0) AS unknown_released_count,COALESCE(blocked.total,0) AS saturated_agent_count, "
+                "(SELECT max_running FROM execution_control WHERE id=1) AS cluster_running_limit, "
+                "(SELECT COUNT(*) FROM held) AS cluster_running_count, "
+                "(SELECT limit_bytes FROM execution_sandbox_budget WHERE id=1) AS cluster_memory_limit_bytes, "
+                "CAST(COALESCE(sandboxes.memory_used,0) AS BIGINT) AS sandbox_memory_used_bytes, "
                 "COALESCE(c.sandbox_slots,0)*COALESCE(c.sandbox_memory_bytes,0) AS sandbox_memory_limit_bytes, "
                 "COALESCE(work.employees,0) AS employee_count,COALESCE(work.spaces,0) AS workspace_count, "
                 "COALESCE(pending.total,0) AS queued_count,pending.oldest AS oldest_queued_at "
                 "FROM execution_nodes n LEFT JOIN execution_node_capacity c ON c.node_id=n.node_id "
                 "LEFT JOIN work ON work.node_id=n.node_id LEFT JOIN pending ON pending.node_id=n.node_id "
+                "LEFT JOIN released ON released.node_id=n.node_id LEFT JOIN blocked ON blocked.node_id=n.node_id "
                 "LEFT JOIN active ON active.node_id=n.node_id LEFT JOIN sandboxes ON sandboxes.node_id=n.node_id ORDER BY n.node_id"
             ).fetchall()
-            return [dict(row) for row in rows]
+            policy = self._resource_policy(conn)
+            result = [dict(row) for row in rows]
+            if policy:
+                slots = sum(
+                    item["sandbox_slots"] * item["tasks_per_sandbox"] for item in policy.values()
+                )
+                budget = sum(
+                    item["sandbox_slots"] * item["sandbox_memory"] for item in policy.values()
+                )
+                for entry in result:
+                    if entry["role"] == "worker":
+                        entry["configured_running_slots"] = slots
+                        entry["configured_memory_bytes"] = budget
+                        limits = policy.get(entry["node_id"])
+                        if limits:
+                            entry["sandbox_nano_cpus"] = limits["sandbox_nano_cpus"]
+                            entry["sandbox_pids_limit"] = limits["sandbox_pids_limit"]
+            return result
 
     def review_node(
         self, node: str, after: str = "", *, workspace_after: str = ""
@@ -1074,6 +1307,8 @@ class ExecutionRepo:
         sandbox_slots: int = 1,
         tasks_per_sandbox: int = 1,
         sandbox_memory_bytes: int = 256 * 1024**2,
+        sandbox_nano_cpus: int = 1_000_000_000,
+        sandbox_pids_limit: int = 128,
     ) -> None:
         if (
             not node
@@ -1083,13 +1318,29 @@ class ExecutionRepo:
             or min(capacity, sandbox_slots, tasks_per_sandbox) < 1
             or max(capacity, sandbox_slots, tasks_per_sandbox) > 65536
             or not 6 * 1024**2 <= sandbox_memory_bytes <= 1024**5
+            or not 10_000_000 <= sandbox_nano_cpus < 2**63
+            or not 1 <= sandbox_pids_limit < 2**63
+            or sandbox_slots * tasks_per_sandbox > 65536
         ):
             raise ValueError("invalid_execution_node")
         # The execution capacity is derived from the split Worker settings.
         # Keep accepting the legacy argument so older callers can register,
         # while preventing it from diverging from the durable resource model.
-        capacity = sandbox_slots * tasks_per_sandbox
         with self._transaction() as (conn, now):
+            if role == "worker" and (policy := self._resource_policy(conn)):
+                reported = {
+                    "sandbox_slots": sandbox_slots,
+                    "tasks_per_sandbox": tasks_per_sandbox,
+                    "sandbox_memory": sandbox_memory_bytes,
+                    "sandbox_nano_cpus": sandbox_nano_cpus,
+                    "sandbox_pids_limit": sandbox_pids_limit,
+                }
+                mismatches = [k for k, v in reported.items() if policy.get(node, {}).get(k) != v]
+                if capacity != sandbox_slots * tasks_per_sandbox:
+                    mismatches.append("capacity")
+                if mismatches:
+                    raise ExecutionConflict("worker_resource_mismatch_" + mismatches[0])
+            capacity = sandbox_slots * tasks_per_sandbox
             old = conn.execute("SELECT * FROM execution_nodes WHERE node_id=?", (node,)).fetchone()
             if (
                 role == "worker"
@@ -1350,6 +1601,9 @@ class ExecutionRepo:
                     "DELETE FROM execution_sandboxes WHERE node_id=? AND incarnation=?",
                     (node, incarnation),
                 )
+                conn.execute(
+                    "DELETE FROM settings WHERE key=?", (f"execution.sandbox_pressure.{node}",)
+                )
             conn.execute(
                 "UPDATE execution_nodes SET state='stopped',stop_evidence=?,updated_at=? WHERE node_id=?",
                 (wire(evidence), now, node),
@@ -1457,6 +1711,33 @@ class ExecutionRepo:
                 conn.execute("SELECT * FROM execution_runs WHERE run_id=?", (run,)).fetchone()
             )
 
+    @staticmethod
+    def _execution_slot_available(conn: Any, node: str) -> bool:
+        """New claims and restored checkpoints share cluster and node admission."""
+        row = conn.execute(
+            f"WITH held AS (SELECT r.node_id FROM execution_runs r WHERE {EXECUTION_SLOT_SQL}) "
+            "SELECT 1 FROM execution_control l LEFT JOIN execution_node_capacity c ON c.node_id=? "
+            "WHERE l.id=1 AND (SELECT COUNT(*) FROM held)<l.max_running AND ("
+            "NOT EXISTS (SELECT 1 FROM settings WHERE key='execution.placement_cutoff') OR "
+            "(SELECT COUNT(*) FROM held WHERE node_id=c.node_id)<c.running_slots)",
+            (node,),
+        ).fetchone()
+        return row is not None
+
+    def _resume_slot_available(self, conn: Any, now: int, node: str, run: str) -> bool:
+        if not self._execution_slot_available(conn, node):
+            return False
+        row = conn.execute(
+            f"{_ADMISSION_CTES}SELECT {_SANDBOX_AVAILABLE_SQL} FROM execution_runs r WHERE r.run_id=? AND {_AGENT_SLOT_SQL}",
+            (node, node, node, run, node, node),
+        ).fetchone()
+        if row is None:
+            return False
+        if not row[0]:
+            self._request_reclaim(conn, now, node)
+            return False
+        return True
+
     def claim(
         self,
         node: str,
@@ -1483,21 +1764,7 @@ class ExecutionRepo:
             process = self._node(conn, now, node, incarnation, ready=True)
             if process["role"] == "web":
                 raise ExecutionConflict("executor_role_invalid")
-            limit = conn.execute("SELECT max_running FROM execution_control WHERE id=1").fetchone()[
-                0
-            ]
-            active = conn.execute(
-                "SELECT COUNT(*) FROM execution_runs WHERE state IN ('running','awaiting_approval','cancel_requested','unknown') AND operation<>'desktop'"
-            ).fetchone()[0]
-            if active >= limit:
-                return None
-            if conn.execute(
-                "SELECT 1 FROM execution_node_capacity c WHERE c.node_id=? AND "
-                "(SELECT COUNT(*) FROM execution_runs r WHERE r.node_id=c.node_id AND r.operation<>'desktop' "
-                "AND r.state IN ('running','awaiting_approval','cancel_requested','unknown'))>=c.running_slots "
-                "AND EXISTS (SELECT 1 FROM settings WHERE key='execution.placement_cutoff')",
-                (node,),
-            ).fetchone():
+            if not self._execution_slot_available(conn, node):
                 return None
             topology = self._topology(conn)
             nodes = self._employee_topology(conn)
@@ -1505,7 +1772,11 @@ class ExecutionRepo:
                 return None
             index = nodes.index(node) if node in nodes else -1
             runs = conn.execute(
-                "SELECT r.* FROM execution_runs r JOIN execution_fairness f ON f.user_id=r.user_id "
+                f"{_ADMISSION_CTES}"
+                "SELECT r.*, (r.operation='desktop' OR NOT EXISTS "
+                "(SELECT 1 FROM settings WHERE key='execution.placement_cutoff') OR "
+                f"{_SANDBOX_AVAILABLE_SQL}) AS sandbox_ready "
+                "FROM execution_runs r JOIN execution_fairness f ON f.user_id=r.user_id "
                 "JOIN users u ON u.id=r.user_id "
                 "LEFT JOIN execution_owners o ON o.user_id=r.user_id "
                 "LEFT JOIN execution_nodes n ON n.node_id=o.node_id "
@@ -1516,17 +1787,14 @@ class ExecutionRepo:
                 "(b.run_id IS NULL AND (r.operation='desktop' OR NOT EXISTS (SELECT 1 FROM settings WHERE key='execution.placement_cutoff')) "
                 "AND (o.node_id IS NULL OR (o.node_id=? AND o.incarnation=?) OR (n.state='stopped' AND n.incarnation=o.incarnation)) "
                 "AND (?=0 OR (u.role='admin' AND ?=0) OR (u.role<>'admin' AND MOD(r.user_id-1,?)=?)))) "
-                "AND (r.operation='desktop' OR NOT EXISTS (SELECT 1 FROM settings WHERE key='execution.placement_cutoff') OR ("
-                "COALESCE((SELECT c.tasks_per_sandbox FROM execution_node_capacity c WHERE c.node_id=?),1) > "
-                "(SELECT COUNT(*) FROM execution_runs active WHERE active.agent_id=r.agent_id AND active.node_id=? "
-                "AND active.state IN ('running','awaiting_approval','cancel_requested','unknown') "
-                "AND active.operation<>'desktop') AND ("
-                "EXISTS (SELECT 1 FROM execution_sandboxes s WHERE s.agent_id=r.agent_id AND s.node_id=?) OR "
-                "COALESCE((SELECT c.sandbox_slots FROM execution_node_capacity c WHERE c.node_id=?),1) > "
-                "(SELECT COUNT(*) FROM execution_sandboxes s WHERE s.node_id=?)))) "
+                "AND (r.operation='desktop' OR NOT EXISTS (SELECT 1 FROM settings WHERE key='execution.placement_cutoff') "
+                f"OR {_AGENT_SLOT_SQL}) "
                 + admission_filter
-                + "ORDER BY f.last_dispatch,r.created_at,r.run_id LIMIT 32",
+                + "ORDER BY sandbox_ready DESC,f.last_dispatch,r.created_at,r.run_id LIMIT 32",
                 (
+                    node,
+                    node,
+                    node,
                     run_id,
                     run_id,
                     node,
@@ -1538,14 +1806,15 @@ class ExecutionRepo:
                     index,
                     node,
                     node,
-                    node,
-                    node,
-                    node,
                     *admission_parameters,
                 ),
             ).fetchall()
             run = None
+            if runs and not runs[-1]["sandbox_ready"]:
+                self._request_reclaim(conn, now, node)
             for candidate in runs:
+                if not candidate["sandbox_ready"]:
+                    break
                 try:
                     self._thread(
                         conn, candidate["user_id"], candidate["agent_id"], candidate["thread_id"]
@@ -1868,14 +2137,7 @@ class ExecutionRepo:
             if command["kind"] == "approval":
                 if row["state"] != "awaiting_approval":
                     raise ExecutionConflict("approval_not_pending")
-                limit = conn.execute(
-                    "SELECT max_running FROM execution_control WHERE id=1"
-                ).fetchone()[0]
-                active = conn.execute(
-                    "SELECT COUNT(*) FROM execution_runs WHERE state IN ('running','awaiting_approval','cancel_requested','unknown') AND operation<>'desktop'"
-                ).fetchone()[0]
-                if active >= limit:
-                    raise ExecutionConflict("execution_capacity_exceeded")
+                # Pausing for approval never released this run's slot.
                 conn.execute(
                     "UPDATE execution_runs SET state='running',updated_at=? WHERE run_id=?",
                     (now, run),

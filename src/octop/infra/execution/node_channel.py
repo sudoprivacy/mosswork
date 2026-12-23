@@ -10,6 +10,7 @@ import json
 import os
 import re
 import ssl
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -79,6 +80,9 @@ class NodeChannel:
         self._lock = asyncio.Lock()
         self._client: httpx.AsyncClient | None = None
         self._renew_before = 0.0
+        # Other async workspace operations can saturate asyncio's default
+        # executor. Never queue a lease read behind Docker or a model call.
+        self._lease_io = ThreadPoolExecutor(max_workers=1, thread_name_prefix="lease-io")
 
     async def request(self, action: str, **data: Any) -> Any:
         if action not in {"register", "heartbeat"}:
@@ -112,7 +116,10 @@ class NodeChannel:
                     verify=context, trust_env=False, follow_redirects=False, timeout=5
                 )
             client = self._client
-        token = (await asyncio.to_thread(self.secret.read_text)).strip()
+        pool = self._lease_io if action in {"register", "heartbeat"} else None
+        token = (
+            await asyncio.get_running_loop().run_in_executor(pool, self.secret.read_text)
+        ).strip()
         request = client.build_request(
             "POST",
             self.url + "/" + action,
@@ -140,5 +147,6 @@ class NodeChannel:
         return response.json()
 
     async def close(self) -> None:
+        self._lease_io.shutdown(wait=False, cancel_futures=True)
         if self._client is not None:
             await self._client.aclose()

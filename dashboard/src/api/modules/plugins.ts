@@ -89,10 +89,13 @@ export interface MarketPlugin {
 
 export interface PluginDeployment {
   managed: boolean;
+  differences: Record<string, string[]>;
+  set_mismatch: boolean;
   nodes: {
     node: string;
     online: boolean;
     reported: boolean;
+    reported_at: number | null;
     set: string | null;
     plugins: {
       id: string;

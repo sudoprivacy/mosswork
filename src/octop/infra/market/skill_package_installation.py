@@ -62,9 +62,8 @@ class PackageSkillInstaller:
         self.store.assert_can_mutate(row, user)
         return row
 
-    def receipts(self, package_id: str) -> dict[str, Any]:
+    def receipts(self, package_id: str, directory: Path) -> dict[str, Any]:
         """Adapt old package-level receipts without changing published objects."""
-        directory = self.store.root / package_id
         try:
             value = read_json_object(directory / RECEIPT)
             if value is not None:
@@ -75,7 +74,7 @@ class PackageSkillInstaller:
                 ):
                     raise ValueError("receipt schema")
                 return value
-            legacy = self.store.market_source(package_id)
+            legacy = self.store.market_source(package_id, directory=directory)
             value = {"schema": 1, "resources": {}, "roots": {}}
             if not legacy:
                 return value
@@ -107,8 +106,8 @@ class PackageSkillInstaller:
         self.target(user, package_id)
         with package_lock(self.store.root, package_id):
             row = self.target(user, package_id)
-            receipt = self.receipts(package_id)
             skills = self.store.package_skills_dir(package_id)
+            receipt = self.receipts(package_id, skills.parent)
             return {
                 "package_id": row.id,
                 "name": row.name,
@@ -120,14 +119,14 @@ class PackageSkillInstaller:
             }
 
     def _plan(
-        self, user: User, version_id: str, package_id: str
+        self, user: User, version_id: str, package_id: str, directory: Path
     ) -> tuple[dict[str, Any], dict[str, Any], dict[str, list[tuple[str, bytes]]]]:
         row = self.target(user, package_id)
         lock, files = self.releases.installation_content(version_id, kind="skill")
         root = self.releases._version(version_id, "skill")
         source = {**self.releases.card(root, kind="skill"), "lock": lock}
-        receipt = self.receipts(package_id)
-        skills = self.store.package_skills_dir(package_id)
+        receipt = self.receipts(package_id, directory)
+        skills = directory / "skills"
         resources = receipt["resources"]
         installed = resources.get(root["resource_id"])
         if installed and not (skills / installed["slug"] / "SKILL.md").is_file():
@@ -200,7 +199,7 @@ class PackageSkillInstaller:
             )
         state = {
             "package_id": package_id,
-            "files": hashes(self.store.root / package_id),
+            "files": hashes(directory),
             "version_id": version_id,
             "lock": lock,
         }
@@ -220,23 +219,24 @@ class PackageSkillInstaller:
     def preview(self, user: User, version_id: str, package_id: str) -> dict[str, Any]:
         self.target(user, package_id)
         with package_lock(self.store.root, package_id):
-            return self._plan(user, version_id, package_id)[0]
+            directory = self.store.snapshots.read(package_id)[1]
+            return self._plan(user, version_id, package_id, directory)[0]
 
     def install(self, user: User, version_id: str, package_id: str, token: str) -> dict[str, Any]:
         self.target(user, package_id)
         with package_lock(self.store.root, package_id):
-            plan, receipt, grouped = self._plan(user, version_id, package_id)
+            version, root = self.store.snapshots.read(package_id)
+            plan, receipt, grouped = self._plan(user, version_id, package_id, root)
             if plan["token"] != token:
                 raise MossworkError.localized(ErrorCode.MARKET_INSTALL_CHANGED)
             source = plan["source"]
-            root = self.store.root / package_id
             with (
                 guard_declarations(self.store.root, self.store.repo, grouped.values()),
                 tempfile.TemporaryDirectory(
                     prefix=".market-install-", dir=self.store.root
                 ) as temporary,
             ):
-                staging = Path(temporary) / "new"
+                staging = Path(temporary) / package_id
                 backup = Path(temporary) / "old"
                 shutil.copytree(root, staging)
                 for slug, content in grouped.items():
@@ -260,15 +260,18 @@ class PackageSkillInstaller:
                         }
                 receipt["roots"][source["resource_id"]] = source["lock"]
                 write_json_atomic(staging / RECEIPT, receipt)
-                root.rename(backup)
-                try:
-                    staging.rename(root)
-                    self.store._update_skill_count(package_id)
-                except BaseException:
-                    if root.exists():
-                        shutil.rmtree(root)
-                    backup.rename(root)
-                    raise
+                if version:
+                    self.store.publish_edit(package_id, staging, version)
+                else:
+                    root.rename(backup)
+                    try:
+                        staging.rename(root)
+                        self.store._update_skill_count(package_id)
+                    except BaseException:
+                        if root.exists():
+                            shutil.rmtree(root)
+                        backup.rename(root)
+                        raise
             row = self.store.repo.get(package_id)
             assert row is not None
             package = asdict(row)

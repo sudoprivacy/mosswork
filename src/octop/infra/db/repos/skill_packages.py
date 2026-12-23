@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 from dataclasses import dataclass
+from typing import Any
 
 from octop.infra.db.pool import DatabasePool
 from octop.infra.db.repos._base import DbRow, map_rows, now_ts, partial_updates
@@ -45,6 +47,10 @@ class SkillPackageRepo:
     def __init__(self, db: DatabasePool) -> None:
         self._db = db
 
+    @property
+    def db(self) -> DatabasePool:
+        return self._db
+
     def template_status(self, key: str) -> str | None:
         with self._db.connect() as conn:
             row = conn.execute(
@@ -86,20 +92,18 @@ class SkillPackageRepo:
         icon_name: str = "",
         icon_url: str = "",
         skill_count: int = 0,
+        connection: Any | None = None,
     ) -> SkillPackageRow:
         ts = str(now_ts())
-        with self._db.transaction() as conn:
-            conn.execute(
+        with nullcontext(connection) if connection is not None else self._db.transaction() as conn:
+            row = conn.execute(
                 "INSERT INTO skill_packages("
                 "skill_package_id, name, description, created_by, skill_count, "
                 "icon_name, icon_url, created_at, updated_at"
-                ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *",
                 (id, name, description, created_by, skill_count, icon_name, icon_url, ts, ts),
-            )
-        row = self.get(id)
-        if row is None:
-            raise RuntimeError(f"skill package insert failed: {id}")
-        return row
+            ).fetchone()
+        return SkillPackageRow.from_row(row)
 
     def update(
         self,
@@ -131,15 +135,17 @@ class SkillPackageRepo:
                 params,
             )
 
-    def delete(self, package_id: str) -> None:
-        with self._db.transaction() as conn:
+    def delete(self, package_id: str, *, connection: Any | None = None) -> None:
+        with nullcontext(connection) if connection is not None else self._db.transaction() as conn:
             conn.execute(
                 "DELETE FROM skill_packages WHERE skill_package_id = ?",
                 (package_id,),
             )
 
-    def update_skill_count(self, package_id: str, count: int) -> None:
-        with self._db.transaction() as conn:
+    def update_skill_count(
+        self, package_id: str, count: int, *, connection: Any | None = None
+    ) -> None:
+        with nullcontext(connection) if connection is not None else self._db.transaction() as conn:
             conn.execute(
                 "UPDATE skill_packages SET skill_count = ?, updated_at = ? "
                 "WHERE skill_package_id = ?",

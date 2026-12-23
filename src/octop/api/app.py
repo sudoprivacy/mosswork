@@ -114,14 +114,25 @@ def _mount_routers(app: FastAPI, mounts: Sequence[_RouterMount]) -> None:
 
 
 def _install_exception_handlers(app: FastAPI) -> None:
+    from fastapi.exception_handlers import request_validation_exception_handler
+    from fastapi.exceptions import RequestValidationError
+
     from octop.api.common.execution import execution_error_response
+    from octop.api.deps import PermissionDependencyDenied
     from octop.infra.db.retention import RetainedResourceError
     from octop.infra.execution.service import ExecutionConflict
 
     app.add_exception_handler(ExecutionConflict, execution_error_response)
 
+    @app.exception_handler(RequestValidationError)
+    async def _invalid_request(request: Request, exc: RequestValidationError) -> Any:
+        request.state.source_save_rejected_before_handler = True
+        return await request_validation_exception_handler(request, exc)
+
     @app.exception_handler(MossworkError)
     async def _mosswork(request: Request, exc: MossworkError) -> JSONResponse:
+        if isinstance(exc, PermissionDependencyDenied):
+            request.state.source_save_rejected_before_handler = True
         if exc.status >= 500 or exc.__cause__ is not None or exc.__context__ is not None:
             log_exception(logger, f"{exc.code.value} in {request.url.path}", exc)
         locale = resolve_request_locale(request)

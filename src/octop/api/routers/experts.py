@@ -52,6 +52,7 @@ from octop.infra.agents.experts.market_creation import (
 )
 from octop.infra.agents.experts.published_creation import (
     PublishedExpertInstallOptions,
+    published_snapshot_dir,
     require_published_expert,
     snapshot_welcome_payload,
 )
@@ -428,10 +429,6 @@ def _map_skillhub_error(exc: SkillHubMarketError) -> MossworkError:
     )
 
 
-def _published_snapshot_dir(server: Any, expert_id: str) -> Any:
-    return server.services.paths.published_experts_dir / expert_id
-
-
 def _published_creator_username(server: Any, created_by: str) -> str | None:
     try:
         user_id = int(created_by)
@@ -456,8 +453,8 @@ def _published_manifest_icon_url(snapshot_dir: Any) -> str | None:
     )
 
 
-def _published_summary_dict(row: Any, server: Any) -> dict[str, Any]:
-    snapshot_dir = _published_snapshot_dir(server, row.id)
+def _published_summary_dict(row: Any, server: Any, snapshot_dir: Any = None) -> dict[str, Any]:
+    snapshot_dir = snapshot_dir or published_snapshot_dir(server.services, row.id)
     return {
         "id": row.id,
         "slug": row.slug,
@@ -490,10 +487,12 @@ async def list_published_experts(
     server: Any = Depends(get_server),
 ) -> list[dict[str, Any]]:
     """List expert snapshots published by users and available for private installation."""
-    return [
-        _published_summary_dict(row, server)
-        for row in server.services.published_expert_repo.list_all()
-    ]
+    return await offload(
+        lambda: [
+            _published_summary_dict(row, server)
+            for row in server.services.published_expert_repo.list_all()
+        ]
+    )
 
 
 @router.get(
@@ -507,7 +506,8 @@ async def get_published_expert_avatar(
 ) -> Response:
     """Return the avatar bytes baked into the published snapshot, if any."""
     row = _require_published_expert(server, expert_id)
-    found = read_snapshot_avatar(_published_snapshot_dir(server, row.id))
+    snapshot_dir = await offload(published_snapshot_dir, server.services, row.id)
+    found = await offload(read_snapshot_avatar, snapshot_dir)
     if found is None:
         raise MossworkError(ErrorCode.NOT_FOUND, "avatar not uploaded")
     data, media_type = found
@@ -522,14 +522,14 @@ async def get_published_expert(
 ) -> dict[str, Any]:
     """Return published-expert metadata and a previewable snapshot file inventory."""
     row = _require_published_expert(server, expert_id)
-    snapshot_dir = _published_snapshot_dir(server, row.id)
+    snapshot_dir = await offload(published_snapshot_dir, server.services, row.id)
     preview_paths = await asyncio.to_thread(preview_paths_from_expert_dir, snapshot_dir)
     files = await asyncio.to_thread(discover_seed_paths, snapshot_dir)
     if (snapshot_dir / MANIFEST_FILENAME).is_file():
         files.insert(0, MANIFEST_FILENAME)
     welcome_payload = await asyncio.to_thread(snapshot_welcome_payload, snapshot_dir)
     return {
-        **_published_summary_dict(row, server),
+        **_published_summary_dict(row, server, snapshot_dir),
         "welcome_message": welcome_payload["welcome_message"],
         "quick_prompts": welcome_payload["quick_prompts"],
         "files": files,
@@ -575,7 +575,7 @@ async def publish_agent_expert(
         welcome_message_en=welcome_en,
         quick_prompts=tuple(_quick_prompt_body_dict(p) for p in (body.quick_prompts or [])),
     )
-    return _published_summary_dict(row, server)
+    return await offload(_published_summary_dict, row, server)
 
 
 @router.post(
@@ -619,7 +619,7 @@ async def refresh_published_expert(
         welcome_message_en=welcome_en,
         quick_prompts=quick_prompts,
     )
-    return _published_summary_dict(updated, server)
+    return await offload(_published_summary_dict, updated, server)
 
 
 @router.delete(

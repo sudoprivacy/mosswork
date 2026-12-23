@@ -57,7 +57,9 @@ from octop.infra.knowledge.service import (
     KnowledgeService,
 )
 from octop.infra.server import MossworkServer
+from octop.infra.shared_resources import enabled as shared_enabled
 from octop.infra.users.identity import User
+from octop.infra.utils.asyncio import offload
 from octop.infra.utils.locale import resolve_request_locale
 from octop.infra.utils.runtime_packages import PackageInstallError
 
@@ -151,10 +153,7 @@ def _row_payload(row: Any, *, has_original: bool | None = None) -> dict[str, Any
     payload = asdict(row)
     payload["document_id"] = row.id
     if has_original is None:
-        if getattr(row, "is_dir", False):
-            has_original = False
-        else:
-            has_original = document_path(row.kb_id, row.id, row.filename).is_file()
+        has_original = not row.is_dir and document_path(row.kb_id, row.id, row.filename).is_file()
     payload["has_original"] = bool(has_original)
     return payload
 
@@ -658,12 +657,14 @@ async def list_documents(
     user: User = Depends(current_user),
 ) -> list[dict[str, Any]]:
     try:
-        return [
-            _row_payload(document)
-            for document in _knowledge_service(server).list_documents(
-                kb_id, actor_user_id=user.id, is_admin=_is_admin(user), prefix=prefix
-            )
-        ]
+        rows = await offload(
+            _knowledge_service(server).list_originals,
+            kb_id,
+            actor_user_id=user.id,
+            is_admin=_is_admin(user),
+            prefix=prefix,
+        )
+        return [_row_payload(document, has_original=exists) for document, exists in rows]
     except Exception as exc:
         raise _map_knowledge_error(
             exc, locale=resolve_request_locale(request), server=server
@@ -686,7 +687,7 @@ async def create_folder(
         folder = _knowledge_service(server).create_folder(
             kb_id, actor_user_id=user.id, path=body.path, is_admin=_is_admin(user)
         )
-        return _row_payload(folder)
+        return _row_payload(folder, has_original=False)
     except Exception as exc:
         raise _map_knowledge_error(
             exc, locale=resolve_request_locale(request), server=server
@@ -708,7 +709,8 @@ async def create_text_document(
     locale = resolve_request_locale(request)
     try:
         _require_usable(server, request)
-        document = _knowledge_service(server).create_text_document(
+        document = await offload(
+            _knowledge_service(server).create_text_document,
             kb_id,
             actor_user_id=user.id,
             name=body.name,
@@ -719,7 +721,7 @@ async def create_text_document(
         )
         assert server.services is not None
         enqueue_index_document(server.services, kb_id, document.id)
-        return _row_payload(document)
+        return _row_payload(document, has_original=True)
     except Exception as exc:
         raise _map_knowledge_error(exc, locale=locale, server=server) from exc
 
@@ -746,7 +748,8 @@ async def upload_document(
             max_bytes=_max_upload_bytes(server),
             code=ErrorCode.KNOWLEDGE_DOC_TOO_LARGE,
         )
-        document = _knowledge_service(server).upload_document(
+        document = await offload(
+            _knowledge_service(server).upload_document,
             kb_id,
             actor_user_id=user.id,
             filename=upload.filename or "",
@@ -757,7 +760,7 @@ async def upload_document(
         )
         assert server.services is not None
         enqueue_index_document(server.services, kb_id, document.id)
-        return _row_payload(document)
+        return _row_payload(document, has_original=True)
     except Exception as exc:
         raise _map_knowledge_error(exc, locale=locale, server=server) from exc
 
@@ -774,8 +777,12 @@ async def preview_document(
     user: User = Depends(current_user),
 ) -> dict[str, Any]:
     try:
-        return _knowledge_service(server).preview_document(
-            kb_id, doc_id, actor_user_id=user.id, is_admin=_is_admin(user)
+        return await offload(
+            _knowledge_service(server).preview_document,
+            kb_id,
+            doc_id,
+            actor_user_id=user.id,
+            is_admin=_is_admin(user),
         )
     except Exception as exc:
         raise _map_knowledge_error(
@@ -801,8 +808,12 @@ async def download_document_file(
     user: User = Depends(current_user),
 ) -> FileResponse:
     try:
-        path, filename, content_type = _knowledge_service(server).resolve_document_file(
-            kb_id, doc_id, actor_user_id=user.id, is_admin=_is_admin(user)
+        path, filename, content_type = await offload(
+            _knowledge_service(server).resolve_document_file,
+            kb_id,
+            doc_id,
+            actor_user_id=user.id,
+            is_admin=_is_admin(user),
         )
     except Exception as exc:
         raise _map_knowledge_error(
@@ -827,8 +838,12 @@ async def get_text_document(
     user: User = Depends(require_permission("knowledge_bases")),
 ) -> dict[str, Any]:
     try:
-        return _knowledge_service(server).read_text_document(
-            kb_id, doc_id, actor_user_id=user.id, is_admin=_is_admin(user)
+        return await offload(
+            _knowledge_service(server).read_text_document,
+            kb_id,
+            doc_id,
+            actor_user_id=user.id,
+            is_admin=_is_admin(user),
         )
     except Exception as exc:
         raise _map_knowledge_error(
@@ -851,7 +866,8 @@ async def update_text_document(
     locale = resolve_request_locale(request)
     try:
         _require_usable(server, request)
-        document = _knowledge_service(server).update_text_document(
+        document = await offload(
+            _knowledge_service(server).update_text_document,
             kb_id,
             doc_id,
             actor_user_id=user.id,
@@ -860,7 +876,7 @@ async def update_text_document(
         )
         assert server.services is not None
         enqueue_index_document(server.services, kb_id, doc_id)
-        return _row_payload(document)
+        return _row_payload(document, has_original=True)
     except Exception as exc:
         raise _map_knowledge_error(exc, locale=locale, server=server) from exc
 
@@ -885,7 +901,11 @@ async def rename_document(
             new_name=body.new_name.strip(),
             is_admin=_is_admin(user),
         )
-        return _row_payload(document)
+        return _row_payload(
+            document,
+            has_original=not document.is_dir
+            and await offload(_knowledge_service(server).document_has_original, document),
+        )
     except Exception as exc:
         raise _map_knowledge_error(
             exc, locale=resolve_request_locale(request), server=server
@@ -932,7 +952,9 @@ async def reindex_document(
         )
         assert server.services is not None
         enqueue_index_document(server.services, kb_id, doc_id)
-        return _row_payload(document)
+        return _row_payload(
+            document, has_original=True if await offload(shared_enabled, server.services) else None
+        )
     except Exception as exc:
         raise _map_knowledge_error(
             exc, locale=resolve_request_locale(request), server=server
@@ -949,7 +971,11 @@ async def reindex_base(
     try:
         _require_usable(server, request)
         service = _knowledge_service(server)
-        service.get_writable_base(kb_id, actor_user_id=user.id, is_admin=_is_admin(user))
+        count = await offload(
+            service.reindex_shared_base, kb_id, actor_user_id=user.id, is_admin=_is_admin(user)
+        )
+        if count is not None:
+            return {"enqueued": count}
         documents = [
             document
             for document in service.list_documents(

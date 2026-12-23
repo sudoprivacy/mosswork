@@ -6,13 +6,14 @@ import asyncio
 import logging
 import os
 import time
-from typing import Any, Literal
+from typing import Any
 
 from fastapi import APIRouter, Depends, File, HTTPException, Request, Response, UploadFile
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
 from octop import __version__
+from octop.api import download_guard as dg
 from octop.api.common.client_ip import resolve_client_ip
 from octop.api.deps import _decode, current_user, extract_raw_token, get_server, sign_token
 from octop.infra.auth.captcha import current_env, ensure_captcha, load_effective, public_config
@@ -131,6 +132,82 @@ def client_downloads(
     return downloads
 
 
+class DownloadChallengeBody(BaseModel):
+    platform: dg.Platform
+    version: str = Field(min_length=1, max_length=64)
+
+
+class DownloadVerifyBody(BaseModel):
+    challenge_id: str = Field(min_length=1, max_length=64)
+    captcha_token: str = Field(min_length=1, max_length=4096)
+
+
+@client_download_router.post("/client-downloads/challenge")
+def download_challenge(
+    body: DownloadChallengeBody,
+    request: Request,
+    response: Response,
+    guard: dg.DownloadGuard = Depends(dg.get_guard),
+    server: Any = Depends(get_server),
+) -> dict[str, Any]:
+    session = guard.throttle("challenge", request)
+    if body.version != __version__:
+        raise MossworkError.localized(ErrorCode.NOT_FOUND)
+    effective = load_effective(
+        server.services.settings_repo, server.services.secret_repo, current_env()
+    )
+    captcha = public_config(effective)
+    result: dict[str, Any] = {}
+    answer = None
+    if captcha["provider"] == "slider":
+        answer, result["image"] = dg.image_challenge()
+        captcha = {"provider": "image"}
+    result["captcha"] = captcha
+    result["challenge_id"] = guard.issue(
+        guard.challenges,
+        dg.Grant(session, body.platform, body.version, captcha["provider"], answer),
+    )
+    response.set_cookie(
+        dg.COOKIE,
+        session,
+        path=dg.BASE,
+        httponly=True,
+        secure=request.url.scheme == "https",
+        samesite="strict",
+    )
+    response.headers["Cache-Control"] = "no-store"
+    return result
+
+
+@client_download_router.post("/client-downloads/verify")
+async def verify_download(
+    body: DownloadVerifyBody,
+    request: Request,
+    response: Response,
+    guard: dg.DownloadGuard = Depends(dg.get_guard),
+    server: Any = Depends(get_server),
+) -> dict[str, str]:
+    session = guard.throttle("verify", request)
+    grant = guard.consume(guard.challenges, body.challenge_id, session)
+    if grant.version != __version__:
+        raise dg.denied()
+    if grant.provider == "image":
+        if not body.captcha_token.isascii() or body.captcha_token.strip().upper() != grant.answer:
+            raise dg.denied()
+    else:
+        effective = load_effective(
+            server.services.settings_repo, server.services.secret_repo, current_env()
+        )
+        if grant.provider != public_config(effective)["provider"]:
+            raise dg.denied()
+        await ensure_captcha(effective, body.captcha_token, _client_ip(request))
+    ticket = guard.issue(
+        guard.tickets, dg.Grant(session, grant.platform, grant.version, grant.provider)
+    )
+    response.headers["Cache-Control"] = "no-store"
+    return {"url": f"{dg.BASE}/{grant.platform}?version={grant.version}&ticket={ticket}"}
+
+
 @client_download_router.get(
     "/client-downloads/{platform}",
     summary="Download a matching desktop installer",
@@ -146,25 +223,32 @@ def client_downloads(
     },
 )
 def client_download(
-    platform: Literal["windows", "macos"],
+    platform: dg.Platform,
+    request: Request,
     version: str | None = None,
+    ticket: str = "",
+    guard: dg.DownloadGuard = Depends(dg.get_guard),
     server: Any = Depends(get_server),
 ) -> Response:
+    session = guard.throttle("download", request)
     if version is not None and version != __version__:
         raise MossworkError.localized(ErrorCode.NOT_FOUND)
+    guard.consume(guard.tickets, ticket, session, target=(platform, version or ""))
     path = installer_path(server.services.config, server.paths.root, __version__, platform)
     try:
         name = installer_download_name(server.services.config.company_url or "", path.suffix)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
-    return FileResponse(
+    result = dg.InstallerResponse(
         path,
         filename=name,
         media_type="application/x-apple-diskimage"
         if platform == "macos"
         else "application/octet-stream",
-        headers={"Cache-Control": "no-store"},
+        headers={"Cache-Control": "private, no-store", "Referrer-Policy": "no-referrer"},
     )
+    result.guard = guard
+    return result
 
 
 router.include_router(client_download_router)

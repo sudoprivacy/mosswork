@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
 import secrets
 import time
 import uuid
 from contextlib import suppress
+from dataclasses import asdict
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -23,11 +25,43 @@ from octop.infra.db.migrate import (
     run_migrations,
 )
 from octop.infra.db.pool import PostgresPool
-from octop.infra.db.services import build_shared_services
+from octop.infra.db.services import SharedServices, build_shared_services
 from octop.infra.execution.service import ExecutionService
 from octop.infra.users.manager import UserManager
 from octop.infra.utils.bounded_io import BoundedIO
 from octop.infra.utils.paths import PathLayout
+
+
+def require_resources_migrated(db: Any) -> None:
+    """Fence distributed services even when started outside the upgrade driver."""
+    if db.dialect != "postgresql":
+        return
+    with db.connect() as conn:
+        has_batch = conn.execute(
+            "SELECT to_regclass('public.offline_resource_migration')"
+        ).fetchone()[0]
+        if (
+            has_batch
+            and conn.execute(
+                "SELECT 1 FROM offline_resource_migration WHERE state <> 'complete' LIMIT 1"
+            ).fetchone()
+        ):
+            raise ValueError("Incomplete resource migration. Resume upgrade.sh --site")
+        missing = conn.execute(
+            """SELECT 'skill_package', skill_package_id FROM skill_packages p
+               WHERE NOT EXISTS (SELECT 1 FROM shared_resource_heads h
+                   WHERE h.kind='skill_package' AND h.resource_id=p.skill_package_id)
+               UNION ALL
+               SELECT 'published_expert', published_expert_id FROM published_experts e
+               WHERE NOT EXISTS (SELECT 1 FROM shared_resource_heads h
+                   WHERE h.kind='published_expert' AND h.resource_id=e.published_expert_id)
+               UNION ALL
+               SELECT 'knowledge', document_id FROM knowledge_documents d
+               WHERE d.is_dir=0 AND NOT EXISTS (SELECT 1 FROM knowledge_document_sources s
+                   WHERE s.document_id=d.document_id) LIMIT 1"""
+        ).fetchone()
+        if missing:
+            raise ValueError(f"Unmigrated {missing[0]} {missing[1]}. Run upgrade.sh --site")
 
 
 def require_initialized(db: Any) -> None:
@@ -44,6 +78,32 @@ def require_initialized(db: Any) -> None:
         or repos.settings_repo.get("execution.sandbox_budget_initialized") != "1"
     ):
         raise ValueError("distributed execution has not been initialized")
+
+
+def _revoked_workers() -> frozenset[str]:
+    revoked = json.loads(os.environ.get("MOSSWORK_REVOKED_WORKERS", "[]"))
+    if not isinstance(revoked, list) or not all(isinstance(node, str) for node in revoked):
+        raise ValueError("MOSSWORK_REVOKED_WORKERS must list revoked worker IDs")
+    return frozenset(revoked)
+
+
+def sync_worker_resources(
+    services: SharedServices, *, add_worker: str | None = None, configure_worker: str | None = None
+) -> dict[str, int]:
+    """Read this invocation's verified install material, never the running Control's env."""
+    from octop.infra.execution.profiles import memory_bytes, worker_resources
+    from octop.infra.execution.shards import worker_topology
+
+    resources = worker_resources(os.environ["MOSSWORK_WORKER_RESOURCES"])
+    total = os.environ.get("MOSSWORK_SANDBOX_TOTAL_MEMORY")
+    return services.execution_repo.sync_worker_resources(
+        worker_topology(),
+        {node: asdict(item) for node, item in resources.items()},
+        revoked=_revoked_workers(),
+        add_worker=add_worker,
+        configure_worker=configure_worker,
+        memory_limit=memory_bytes(total) if total else None,
+    )
 
 
 def initialize(home: Path) -> None:
@@ -90,30 +150,34 @@ def initialize(home: Path) -> None:
         from octop.infra.execution.shards import worker_topology
 
         topology = worker_topology()
-        if resources and set(resources) != set(topology):
+        revoked = _revoked_workers()
+        if resources and (
+            resources.keys() & revoked or resources.keys() | revoked != topology.keys()
+        ):
             raise ValueError("worker resource definitions must match worker topology")
         services.execution_repo.configure_topology(topology)
         if os.environ.get("MOSSWORK_CONTROL_URL"):
             services.execution_repo.enable_placements()
-        services.execution_repo.configure(
-            running=limits.running, models=model_concurrency(), queued=limits.queued, user_queued=8
-        )
-        sandbox_memory = (
-            max(item.sandbox_memory for item in resources.values())
-            if resources
-            else limits.sandbox_memory
-        )
-        sandbox_value = (
-            str(sandbox_memory)
-            if resources
-            else os.environ.get("MOSSWORK_SANDBOX_MEMORY", str(sandbox_memory))
-        )
-        services.execution_repo.configure_sandbox_budget(
-            total=memory_bytes(
-                os.environ.get("MOSSWORK_SANDBOX_TOTAL_MEMORY", str(limits.sandbox_total_memory))
-            ),
-            sandbox=memory_bytes(sandbox_value),
-        )
+        if not resources or services.execution_repo.mode() != "distributed-v1":
+            services.execution_repo.configure(
+                running=limits.running,
+                models=model_concurrency(),
+                queued=limits.queued,
+                user_queued=8,
+            )
+        if resources:
+            sync_worker_resources(services)
+        else:
+            services.execution_repo.configure_sandbox_budget(
+                total=memory_bytes(
+                    os.environ.get(
+                        "MOSSWORK_SANDBOX_TOTAL_MEMORY", str(limits.sandbox_total_memory)
+                    )
+                ),
+                sandbox=memory_bytes(
+                    os.environ.get("MOSSWORK_SANDBOX_MEMORY", str(limits.sandbox_memory))
+                ),
+            )
         services.settings_repo.set("execution.mode", "distributed-v1")
         services.settings_repo.set("execution.checkpoints_initialized", "1")
         services.settings_repo.set("execution.sandbox_budget_initialized", "1")
@@ -130,6 +194,7 @@ class ManagementProcess:
         )
         try:
             require_initialized(self.services.db)
+            require_resources_migrated(self.services.db)
             if self.services.secret_repo.get("jwt") is None:
                 raise ValueError("JWT secret missing; run the one-time init role")
         except BaseException:

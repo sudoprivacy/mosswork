@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 from dataclasses import dataclass
+from typing import Any
 
 from octop.infra.db.pool import DatabasePool
 from octop.infra.db.repos._base import DbRow, map_rows, now_ts
@@ -84,14 +86,15 @@ class PublishedExpertRepo:
         source_agent_id: str | None = None,
         icon_name: str = "",
         color: str = "",
+        connection: Any | None = None,
     ) -> PublishedExpertRow:
         ts = now_ts()
-        with self._db.transaction() as conn:
-            conn.execute(
+        with nullcontext(connection) if connection is not None else self._db.transaction() as conn:
+            row = conn.execute(
                 "INSERT INTO published_experts("
                 "published_expert_id, slug, name, description, created_by, "
                 "source_agent_id, icon_name, color, created_at, updated_at"
-                ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *",
                 (
                     id,
                     slug,
@@ -104,11 +107,8 @@ class PublishedExpertRepo:
                     ts,
                     ts,
                 ),
-            )
-        row = self.get(id)
-        if row is None:
-            raise RuntimeError(f"published expert insert failed: {id}")
-        return row
+            ).fetchone()
+        return PublishedExpertRow.from_row(row)
 
     def update_snapshot_meta(
         self,
@@ -118,6 +118,7 @@ class PublishedExpertRepo:
         color: str | None = None,
         description: str | None = None,
         name: str | None = None,
+        connection: Any | None = None,
     ) -> PublishedExpertRow:
         """Refresh listing metadata and bump ``updated_at`` after a snapshot rewrite."""
         fields: list[str] = ["updated_at = ?"]
@@ -135,18 +136,17 @@ class PublishedExpertRepo:
             fields.append("name = ?")
             values.append(name)
         values.append(expert_id)
-        with self._db.transaction() as conn:
-            conn.execute(
-                f"UPDATE published_experts SET {', '.join(fields)} WHERE published_expert_id = ?",
+        with nullcontext(connection) if connection is not None else self._db.transaction() as conn:
+            row = conn.execute(
+                f"UPDATE published_experts SET {', '.join(fields)} WHERE published_expert_id = ? RETURNING *",
                 tuple(values),
-            )
-        row = self.get(expert_id)
+            ).fetchone()
         if row is None:
             raise RuntimeError(f"published expert update failed: {expert_id}")
-        return row
+        return PublishedExpertRow.from_row(row)
 
-    def delete(self, expert_id: str) -> None:
-        with self._db.transaction() as conn:
+    def delete(self, expert_id: str, *, connection: Any | None = None) -> None:
+        with nullcontext(connection) if connection is not None else self._db.transaction() as conn:
             conn.execute(
                 "DELETE FROM published_experts WHERE published_expert_id = ?",
                 (expert_id,),

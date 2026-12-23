@@ -36,6 +36,9 @@ class BackupManifest:
     includes_company_runtime_skills: bool = False
     includes_resource_market: bool = False
     external_components: list[str] = field(default_factory=list)
+    includes_published_experts: bool = False
+    source_object_backend: str = ""
+    includes_checksums: bool = False
 
     def to_json(self) -> str:
         payload: dict[str, Any] = {
@@ -55,6 +58,10 @@ class BackupManifest:
             "includes_chats": self.includes_chats,
             "includes_company_runtime_skills": self.includes_company_runtime_skills,
             "includes_resource_market": self.includes_resource_market,
+            "scope": "application",
+            "includes_published_experts": self.includes_published_experts,
+            "source_object_backend": self.source_object_backend,
+            "includes_checksums": self.includes_checksums,
             "external_components": self.external_components,
             "agents": [asdict(a) for a in self.agents],
         }
@@ -86,6 +93,9 @@ class BackupManifest:
                 data.get("includes_company_runtime_skills", False)
             ),
             includes_resource_market=bool(data.get("includes_resource_market", False)),
+            includes_published_experts=bool(data.get("includes_published_experts", False)),
+            source_object_backend=str(data.get("source_object_backend", "")),
+            includes_checksums=bool(data.get("includes_checksums", False)),
             external_components=[str(item) for item in data.get("external_components", [])],
             includes_config=bool(data.get("includes_config", True)),
             includes_env=bool(data.get("includes_env", False)),
