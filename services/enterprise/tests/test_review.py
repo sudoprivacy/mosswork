@@ -741,6 +741,35 @@ class TestErrorPageCatalog(ReviewFlow):
         self.assertNotContains(page, self.agent.name, status_code=403)
 
 
+class TestAuditRunBounds(ReviewFlow):
+    @patch("enterprise.review.PAGE_SIZE", 2)
+    def test_page_bounds_recorded_as_full_uuids(self):
+        session = self.make_turns(3)
+        self.grant_admin()
+        payload = {
+            "employee": EMPLOYEE.id,
+            "agent": self.agent.pk,
+            "session": session,
+            "reason": "troubleshoot",
+            **self.date_params(),
+        }
+        first = self.client.post("/review/conversations/read", payload)
+        self.assertEqual(first.status_code, 200)
+        cursor = re.search(rb'name="cursor" value="([^"]+)"', first.content)
+        self.assertTrue(cursor)
+        second = self.client.post(
+            "/review/conversations/read", {**payload, "cursor": cursor.group(1).decode()}
+        )
+        self.assertEqual(second.status_code, 200)
+        ordered = list(Run.objects.order_by("created_at", "id").values_list("id", flat=True))
+        events = list(ReviewAudit.objects.filter(kind="read").order_by("id"))
+        self.assertEqual(len(events), 2)
+        self.assertEqual(events[0].first_run_id, ordered[0])
+        self.assertEqual(events[0].last_run_id, ordered[1])
+        self.assertEqual(events[1].first_run_id, ordered[2])
+        self.assertEqual(events[1].last_run_id, ordered[2])
+
+
 class TestEmptyState(ReviewFlow):
     def test_no_turns_shows_policy_empty_copy(self):
         self.grant_admin()
@@ -1003,7 +1032,7 @@ class MigrationDedupSelectionTest(TransactionTestCase):
         now = timezone.now()
         self.insert_policy(now, now - timedelta(days=1), False)
         self.insert_policy(now, now - timedelta(days=365), True)
-        call_command("migrate", "enterprise", "0009", verbosity=0)
+        call_command("migrate", "enterprise", "0010", verbosity=0)
         kept = list(ReviewPolicy.objects.values_list("earliest_from", "include_hidden"))
         self.assertEqual(len(kept), 1)
         self.assertEqual(kept[0][0], now - timedelta(days=1))
@@ -1017,7 +1046,7 @@ class MigrationDedupSelectionTest(TransactionTestCase):
         now = timezone.now()
         self.insert_policy(now, now - timedelta(days=30), False)
         self.insert_policy(now, now - timedelta(days=30), False)
-        call_command("migrate", "enterprise", "0009", verbosity=0)
+        call_command("migrate", "enterprise", "0010", verbosity=0)
         self.assertEqual(ReviewPolicy.objects.count(), 1)
         self.assertFalse(ReviewAudit.objects.filter(kind="policy").exists())
 
@@ -1025,7 +1054,7 @@ class MigrationDedupSelectionTest(TransactionTestCase):
         now = timezone.now()
         self.insert_policy(now, now - timedelta(days=30), False, version=1)
         self.insert_policy(now, now - timedelta(days=30), False, version=3)
-        call_command("migrate", "enterprise", "0009", verbosity=0)
+        call_command("migrate", "enterprise", "0010", verbosity=0)
         kept = list(
             ReviewPolicy.objects.order_by("pk").values_list("policy_version", flat=True)
         )

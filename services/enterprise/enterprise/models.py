@@ -206,6 +206,8 @@ class ReviewAudit(models.Model):
     date_from = models.DateTimeField(null=True, blank=True)
     date_to = models.DateTimeField(null=True, blank=True)
     page_desc = models.CharField(max_length=100, blank=True)
+    first_run_id = models.UUIDField(null=True, blank=True)
+    last_run_id = models.UUIDField(null=True, blank=True)
     reason = models.CharField(max_length=20, choices=REASONS, blank=True)
     result = models.CharField(max_length=20)
     policy_version = models.PositiveIntegerField(null=True)

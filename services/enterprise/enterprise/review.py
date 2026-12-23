@@ -496,6 +496,8 @@ def review_read(request):
                 date_from=lo,
                 date_to=hi,
                 page_desc=page_desc,
+                first_run_id=page[0].id if page else None,
+                last_run_id=page[-1].id if page else None,
                 reason=reason,
             )
         except Exception:
