@@ -21,6 +21,7 @@ Usage: install-moss-server.sh [--version vX.Y.Z] [options]
 Requires Linux, Bash, tar, sha256sum and Docker Engine + Compose v2.
 Online installation also requires curl.
 No Python, Node or package manager is needed on the deployment host.
+Current single-host packages enable resource monitoring by default.
   --install-dir PATH   Persistent installation root (default: /opt/moss-server)
   --bind ADDRESS       Listen address (new installation: 0.0.0.0)
   --port PORT          Published port (new installation: 8088)

@@ -28,6 +28,39 @@ const runtimeEventPrefix = "desktop:runtime:"
 
 var errRuntimeLaunch = errors.New("runtime_launch_failed")
 
+type developmentRuntime struct {
+	root   string
+	python string
+	launch string
+}
+
+func currentDevelopmentRuntime() (developmentRuntime, bool, error) {
+	root := strings.TrimSpace(os.Getenv("MOSSWORK_DESKTOP_DEV_SOURCE_ROOT"))
+	if root == "" {
+		return developmentRuntime{}, false, nil
+	}
+	python := strings.TrimSpace(os.Getenv("MOSSWORK_DESKTOP_DEV_PYTHON"))
+	if python == "" {
+		return developmentRuntime{}, false, errors.New("MOSSWORK_DESKTOP_DEV_PYTHON is required")
+	}
+	root, err := filepath.Abs(root)
+	if err != nil {
+		return developmentRuntime{}, false, errors.WithStack(err)
+	}
+	python, err = filepath.Abs(python)
+	if err != nil {
+		return developmentRuntime{}, false, errors.WithStack(err)
+	}
+	launch := filepath.Join(root, "src", "octop", "company_runtime.py")
+	if info, err := os.Stat(python); err != nil || info.IsDir() {
+		return developmentRuntime{}, false, errors.New("development Python executable is unavailable")
+	}
+	if info, err := os.Stat(launch); err != nil || info.IsDir() {
+		return developmentRuntime{}, false, errors.New("development company runtime source is unavailable")
+	}
+	return developmentRuntime{root: root, python: python, launch: launch}, true, nil
+}
+
 // runtimePreparationError proves the task start RPC has not been written to the
 // local process, so the dashboard may safely retry the same task identity.
 type runtimePreparationError struct{ cause error }
@@ -276,13 +309,17 @@ func (a *App) performRuntimeAction(nonce, base, method string, params json.RawMe
 			// directory. Revalidating here can try to replace that directory on
 			// Windows, where the worker executable keeps it locked.
 			if !runtimeRunning {
-				root, err := ensureCompanyPortable()
-				if err != nil {
+				if _, enabled, err := currentDevelopmentRuntime(); err != nil {
 					return nil, errors.WithStack(err)
-				}
-				if err := validateCompanyRuntime(root); err != nil {
-					readyCompanyPortable.invalidate(root)
-					return nil, errors.WithStack(err)
+				} else if !enabled {
+					root, err := ensureCompanyPortable()
+					if err != nil {
+						return nil, errors.WithStack(err)
+					}
+					if err := validateCompanyRuntime(root); err != nil {
+						readyCompanyPortable.invalidate(root)
+						return nil, errors.WithStack(err)
+					}
 				}
 			}
 		}
@@ -492,9 +529,18 @@ func (a *App) startRuntimeProcess(nonce, base, workspace string, epoch uint64, i
 		return nil, errors.New("账号或工作目录已切换，本地运行时启动已取消")
 	}
 	a.emitRuntimeProgress(nonce, base, epoch, "tools")
-	root, err := prepare()
+	dev, devEnabled, err := currentDevelopmentRuntime()
 	if err != nil {
 		return nil, errors.WithStack(&runtimePreparationError{cause: err})
+	}
+	root := ""
+	if devEnabled {
+		root = dev.root
+	} else {
+		root, err = prepare()
+		if err != nil {
+			return nil, errors.WithStack(&runtimePreparationError{cause: err})
+		}
 	}
 	stateDir := companyStateDir(base, identity.OwnerUserID)
 	if err = os.MkdirAll(stateDir, 0700); err != nil {
@@ -504,7 +550,14 @@ func (a *App) startRuntimeProcess(nonce, base, workspace string, epoch uint64, i
 	if os.MkdirAll(cacheDir, 0700) != nil {
 		cacheDir = ""
 	}
-	env := companyruntime.Environment(stateDir, root, filepath.Dir(pythonExe(root))+string(os.PathListSeparator)+filepath.Join(root, "tools")+string(os.PathListSeparator)+os.Getenv("PATH"), cacheDir)
+	python, launch := pythonExe(root), filepath.Join(root, "launch.py")
+	path := filepath.Dir(python) + string(os.PathListSeparator) + filepath.Join(root, "tools") + string(os.PathListSeparator) + os.Getenv("PATH")
+	env := companyruntime.Environment(stateDir, root, path, cacheDir)
+	if devEnabled {
+		python, launch = dev.python, dev.launch
+		path = filepath.Dir(python) + string(os.PathListSeparator) + os.Getenv("PATH")
+		env = companyruntime.EnvironmentForSource(stateDir, dev.root, path, cacheDir)
+	}
 	a.companyMu.Lock()
 	if !a.runtimePreviewScopeCurrent(nonce, base, workspace, epoch) {
 		a.companyMu.Unlock()
@@ -530,7 +583,7 @@ func (a *App) startRuntimeProcess(nonce, base, workspace string, epoch uint64, i
 			}
 		}
 	}()
-	process, err := companyruntime.Start(pythonExe(root), filepath.Join(root, "launch.py"), workspace, env, func(m companyruntime.Message) {
+	process, err := companyruntime.Start(python, launch, workspace, env, func(m companyruntime.Message) {
 		events <- m
 		if m.Event == "runtime_exit" {
 			close(events)

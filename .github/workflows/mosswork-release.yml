@@ -505,9 +505,16 @@ jobs:
           source_sha=$(sha256sum < "$RUNNER_TEMP/assets/mosswork-source-${RELEASE_TAG}.tar.gz" | cut -d' ' -f1)
           printf 'MOSSWORK_SOURCE_SHA256=%s\nMOSSWORK_APP_IMAGE=%s\nMOSSWORK_IM_IMAGE=%s\n' \
             "$source_sha" "$app" "$im" > "$RUNNER_TEMP/images/moss-server-multihost-images-${RELEASE_TAG}.env"
-          docker image inspect "$app" "$enterprise" "$im" "$database" > "$RUNNER_TEMP/images/moss-server-linux-${IMAGE_ARCH}-images.json"
+          monitoring_refs=$(docker compose -f docker/enterprise/compose.monitoring.yml config --images)
+          mapfile -t monitoring_images <<< "$monitoring_refs"
+          test "${#monitoring_images[@]}" -eq 3
+          for image in "${monitoring_images[@]}"; do
+            docker pull --platform "linux/$IMAGE_ARCH" "$image"
+            test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image")" = "linux/$IMAGE_ARCH"
+          done
+          docker image inspect "$app" "$enterprise" "$im" "$database" "${monitoring_images[@]}" > "$RUNNER_TEMP/images/moss-server-linux-${IMAGE_ARCH}-images.json"
           docker image save "$database" | gzip -1 > "$RUNNER_TEMP/images/moss-server-postgres-${RELEASE_TAG}-linux-${IMAGE_ARCH}.tar.gz"
-          docker image save "$app" "$enterprise" "$im" | gzip -6 > "$RUNNER_TEMP/images/moss-server-images-${RELEASE_TAG}-linux-${IMAGE_ARCH}.tar.gz"
+          docker image save "$app" "$enterprise" "$im" "${monitoring_images[@]}" | gzip -6 > "$RUNNER_TEMP/images/moss-server-images-${RELEASE_TAG}-linux-${IMAGE_ARCH}.tar.gz"
           archive="$RUNNER_TEMP/images/moss-server-images-${RELEASE_TAG}-linux-${IMAGE_ARCH}.tar.gz"
           if (( $(stat -c %s "$archive") >= 2147483648 )); then
             bytes=$(stat -c %s "$archive")
@@ -523,8 +530,10 @@ jobs:
         if: ${{ !inputs.offline_bundle_only }}
         run: |
           set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/deploy/moss-server/desktop-clients"
+          mkdir -p "$RUNNER_TEMP/deploy/moss-server/"{desktop-clients,monitoring}
           cp "$RUNNER_TEMP/source/docker/enterprise/"{compose.release.yml,init-databases.sh,prepare.sh,deploy.sh,start.sh,stop.sh} "$RUNNER_TEMP/deploy/moss-server/"
+          cp "$RUNNER_TEMP/source/docker/enterprise/"{compose.monitoring.yml,compose.monitoring-release.yml} "$RUNNER_TEMP/deploy/moss-server/"
+          cp "$RUNNER_TEMP/source/docker/enterprise/monitoring/"{prometheus.yml,start-prometheus.sh} "$RUNNER_TEMP/deploy/moss-server/monitoring/"
           cp "$RUNNER_TEMP/deploy/moss-server/compose.release.yml" "$RUNNER_TEMP/deploy/moss-server/docker-compose.yml"
           sed "s/@@MOSSWORK_RELEASE_TAG@@/${RELEASE_TAG}/g" "$RUNNER_TEMP/source/docker/enterprise/.env.example" > "$RUNNER_TEMP/deploy/moss-server/.env"
           if [[ "${MOSSWORK_BUILD_BRAND:-mosswork}" != mosswork ]]; then

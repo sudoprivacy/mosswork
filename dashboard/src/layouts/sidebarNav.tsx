@@ -80,6 +80,7 @@ export const SIDEBAR_NAV_KEYS = [
   "admin-promos",
   "admin-security",
   "admin-advanced",
+  "resource-monitoring",
   "agent-eval",
 ] as const;
 
@@ -138,6 +139,7 @@ export const SIDEBAR_GROUPED_NAV_KEYS = [
   "admin-promos",
   "admin-security",
   "admin-advanced",
+  "resource-monitoring",
   "agent-eval",
   "agent-config",
 ] as const;
@@ -373,6 +375,14 @@ export function buildNavSections(
       path: "/admin/advanced",
       icon: <SlidersHorizontal size={iconSize} strokeWidth={iconStroke} />,
       labelKey: "nav.adminAdvanced",
+    });
+  }
+  if (navAllowed(user, "resource-monitoring")) {
+    adminItems.push({
+      key: "resource-monitoring",
+      path: "/admin/resource-monitoring",
+      icon: <Activity size={iconSize} strokeWidth={iconStroke} />,
+      labelKey: "resourceMonitoring.title",
     });
   }
   if (navAllowed(user, "agent-eval")) {

@@ -1,0 +1,19 @@
+services:
+  moss-server:
+    environment:
+      MOSSWORK_RESOURCE_PROMETHEUS_URL: http://prometheus:9090
+      MOSSWORK_MONITORING_TOKEN_FILE: /run/mosswork-monitoring/monitoring_token
+      MOSSWORK_MONITORING_MOUNTPOINT: ${MOSSWORK_MONITORING_MOUNTPOINT:-}
+    volumes:
+      - monitoring_credentials:/run/mosswork-monitoring:ro
+    networks:
+      default: {}
+      internal: {}
+      monitoring:
+        aliases: [mosswork-runtime]
+  prometheus:
+    pull_policy: never
+  node-exporter:
+    pull_policy: never
+  cadvisor:
+    pull_policy: never

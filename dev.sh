@@ -18,6 +18,11 @@ if ! command -v wails3 >/dev/null 2>&1; then
     exit 1
 fi
 
+if ! command -v uv >/dev/null 2>&1; then
+    echo '未找到 uv。请先安装 uv，再运行 dev.sh。' >&2
+    exit 1
+fi
+
 if [[ -z "${WAILS_VITE_PORT:-}" ]]; then
     WAILS_VITE_PORT="$(python3 - <<'PY'
 import socket
@@ -37,25 +42,15 @@ export MOSSWORK_HOME
 export MOSSWORK_COMPANY_URL="${MOSSWORK_COMPANY_URL:-$local_url}"
 export MOSSWORK_DESKTOP_URL="${MOSSWORK_DESKTOP_URL:-$local_url}"
 
+# Development local tasks execute the current checkout directly. Do not select
+# a checked-in company runtime ZIP, which can contain a different source tree.
+export MOSSWORK_DESKTOP_DEV_SOURCE_ROOT="$repo_dir"
+MOSSWORK_DESKTOP_DEV_PYTHON="$(cd "$repo_dir" && uv run --locked python -c 'import sys; print(sys.executable)')"
+export MOSSWORK_DESKTOP_DEV_PYTHON
+unset MOSSWORK_DESKTOP_PORTABLE_ZIP
+
 # Keep relative paths relative to the directory that launched the script.
 [[ "$MOSSWORK_HOME" == /* ]] || MOSSWORK_HOME="$PWD/$MOSSWORK_HOME"
-if [[ -z "${MOSSWORK_DESKTOP_PORTABLE_ZIP:-}" ]]; then
-    runtime_target="$(go env GOHOSTOS)-$(go env GOHOSTARCH)"
-    archive_name="mosswork-$runtime_target.zip"
-    for archive in "$repo_dir/build-company/payloads/$archive_name" \
-        "$repo_dir/desktop/src/bin/local-runtime/$archive_name"; do
-        if [[ -f "$archive" && -r "$archive" ]]; then
-            MOSSWORK_DESKTOP_PORTABLE_ZIP="$archive"
-            break
-        fi
-    done
-fi
-if [[ -n "${MOSSWORK_DESKTOP_PORTABLE_ZIP:-}" ]]; then
-    if [[ "$MOSSWORK_DESKTOP_PORTABLE_ZIP" != /* ]]; then
-        MOSSWORK_DESKTOP_PORTABLE_ZIP="$PWD/$MOSSWORK_DESKTOP_PORTABLE_ZIP"
-    fi
-    export MOSSWORK_DESKTOP_PORTABLE_ZIP
-fi
 
 cd "$repo_dir/desktop/src"
 exec wails3 dev "$@"

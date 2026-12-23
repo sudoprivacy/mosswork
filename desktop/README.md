@@ -344,6 +344,11 @@ cd desktop/src
 MOSSWORK_DESKTOP_URL=http://127.0.0.1:8088 wails3 dev
 ```
 
+For a native server started with `./server-dev.sh`, **Administration → Resource
+monitoring** samples the server machine's CPU, available memory and data volume
+directly when no Prometheus URL is configured. Samples are collected while the
+page is open and kept in memory until the server process restarts.
+
 The following portable-runtime behavior applies only to a base-mode shell
 explicitly using independent local mode. Enterprise clients default to company
 sign-in and do not start this server. In independent local mode, launch uses `~/.mosswork/portable/` if valid,

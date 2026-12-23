@@ -8,6 +8,11 @@ HOST="${MOSSWORK_BIND_HOST:-127.0.0.1}"
 PORT="${MOSSWORK_PORT:-8088}"
 URL="http://${HOST}:${PORT}"
 HEALTH="${URL}/api/health"
+export MOSSWORK_HOME="${MOSSWORK_HOME:-${HOME}/.mosswork-local-server}"
+export MOSSWORK_DATABASE_DRIVER="${MOSSWORK_DATABASE_DRIVER:-sqlite}"
+export MOSSWORK_DATABASE_SQLITE_PATH="${MOSSWORK_DATABASE_SQLITE_PATH:-mosswork.db}"
+export MOSSWORK_ADMIN_USERNAME="${MOSSWORK_ADMIN_USERNAME:-admin}"
+export MOSSWORK_ADMIN_PASSWORD="${MOSSWORK_ADMIN_PASSWORD:-MossworkDev2026!}"
 
 missing=0
 for dependency in uv python3 curl; do
@@ -27,6 +32,11 @@ fi
 
 # Install the locked workspace before starting the source server.
 (cd "$REPO" && uv sync --locked)
+
+if [[ ! -f "$MOSSWORK_HOME/mosswork.db" ]]; then
+  echo "initializing local SQLite server at ${MOSSWORK_HOME}"
+  (cd "$REPO" && uv run --locked mosswork init --yes)
+fi
 
 mosswork_pid=""
 cleaned=0

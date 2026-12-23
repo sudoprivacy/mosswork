@@ -39,6 +39,8 @@ if args[-2:] == ['config', '--images']:
     print(os.environ['MOSSWORK_IM_IMAGE'])
     print(os.environ['MOSSWORK_ENTERPRISE_IMAGE'])
     print('postgres:17.11-bookworm')
+    if any(path.endswith('/compose.monitoring-release.yml') for path in args):
+        print('prom/prometheus:fixture')
 elif 'psql' in args:
     if 'to_regclass' in args[-1]:
         print('t' if users.exists() else 'f')
@@ -72,6 +74,7 @@ elif 'init' in args:
         script=None,
         source=bundle,
         bind=None,
+        monitoring=False,
     ):
         if script:
             command = ["bash", str(directory / script)]
@@ -86,6 +89,8 @@ elif 'init' in args:
             ]
             if upgrade:
                 command.append("--upgrade")
+            if monitoring:
+                command.append("--with-monitoring")
             if bind is not None:
                 command.extend(["--bind", bind])
         return subprocess.run(
@@ -135,6 +140,10 @@ def test_first_install_and_restart_keep_secrets_private(shell_deployment, tmp_pa
         str(install / ".env"),
         "--file",
         compose_file,
+        "--file",
+        str((install / "current/compose.monitoring.yml").resolve()),
+        "--file",
+        str((install / "current/compose.monitoring-release.yml").resolve()),
     ]
     assert run(script="stop.sh").returncode == 0
     result = run(script="start.sh")
@@ -219,6 +228,55 @@ def test_upgrade_checks_database_and_only_commits_after_health(shell_deployment)
     assert "moss-server:0.0.4" in (install / ".env").read_text()
     assert (install / "current").resolve().name == "v0.0.4"
     assert sum("init" in call for call in calls()) == 1
+    assert (install / "current/.monitoring-enabled").is_file()
+    assert any(arg.endswith("/compose.monitoring.yml") for call in calls() for arg in call)
+
+
+def test_monitoring_starts_by_default_and_survives_upgrade_and_daily_lifecycle(shell_deployment):
+    install, run, calls = shell_deployment
+    assert run().returncode == 0
+    current = install / "current"
+    assert (current / ".monitoring-enabled").is_file()
+    assert (current / "monitoring/start-prometheus.sh").is_file()
+    env_before = (install / ".env").read_bytes()
+    assert b"MONITORING" not in env_before
+    # A site installed before monitoring has no monitoring files or state.
+    (current / ".monitoring-enabled").unlink()
+    (current / "compose.monitoring.yml").unlink()
+    (current / "compose.monitoring-release.yml").unlink()
+    shutil.rmtree(current / "monitoring")
+    before = len(calls())
+    result = run("v0.0.4", upgrade=True, failure="prom/prometheus:fixture")
+    assert result.returncode != 0
+    assert "Docker image is not loaded" in result.stderr
+    assert not any("stop" in call for call in calls()[before:])
+    assert current.resolve().name == "v0.0.3"
+    assert (install / ".env").read_bytes() == env_before
+
+    assert run("v0.0.4", upgrade=True, failure="1200").returncode != 0
+    assert not (install / "releases/v0.0.4/.monitoring-enabled").exists()
+    assert current.resolve().name == "v0.0.3"
+
+    result = run("v0.0.4", upgrade=True)
+    assert result.returncode == 0, result.stderr
+    assert (current / ".monitoring-enabled").is_file()
+    assert (current / "monitoring/prometheus.yml").is_file()
+    assert (install / "releases/v0.0.4/.monitoring-enabled").is_file()
+    assert b"MONITORING" not in (install / ".env").read_bytes()
+    for script, operation in (("stop.sh", "down"), ("start.sh", "up")):
+        result = run(script=script)
+        assert result.returncode == 0, result.stderr
+        assert operation in calls()[-1]
+        assert str((current / "compose.monitoring.yml").resolve()) in calls()[-1]
+        assert str((current / "compose.monitoring-release.yml").resolve()) in calls()[-1]
+    assert sum("init" in call for call in calls()) == 1
+
+
+def test_deployment_accepts_the_legacy_monitoring_flag(shell_deployment):
+    install, run, _ = shell_deployment
+    result = run(monitoring=True)
+    assert result.returncode == 0, result.stderr
+    assert (install / "current/.monitoring-enabled").is_file()
 
 
 def test_upgrade_from_published_client_directory(shell_deployment, tmp_path):
@@ -318,9 +376,12 @@ def test_release_template_is_deployed_in_place_before_start(shell_deployment, tm
         "start.sh",
         "stop.sh",
         "compose.release.yml",
+        "compose.monitoring.yml",
+        "compose.monitoring-release.yml",
         "init-databases.sh",
     ):
         shutil.copy2(SCRIPTS / name, bundle / name)
+    shutil.copytree(SCRIPTS / "monitoring", bundle / "monitoring")
     shutil.copytree(tmp_path / "deployment/desktop-clients", bundle / "desktop-clients")
     (bundle / ".env").write_text(
         (SCRIPTS / ".env.example")

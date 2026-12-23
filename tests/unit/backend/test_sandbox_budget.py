@@ -14,6 +14,8 @@ from octop.infra.backend import isolation
 from octop.infra.db.migrate import run_migrations
 from octop.infra.db.pool import SqlitePool
 from octop.infra.db.repos.execution import ExecutionConflict, ExecutionRepo
+from octop.infra.db.repos.settings import SettingsRepo
+from octop.infra.execution.capacity import capacity_snapshot
 from octop.infra.execution.profiles import memory_bytes
 from octop.infra.execution.stop_verifier import confirm_container_stopped
 
@@ -53,6 +55,34 @@ def test_atomic_global_limit_duplicate_reservations_and_generation_fence(budget)
     assert replacement and replacement != token
     repo.release_sandbox("worker", "boot1", name, token)
     assert repo.sandbox_budget()["used_bytes"] == 2 * MEMORY
+
+
+def test_capacity_uses_each_worker_limit_and_committed_rejection_reason(budget):
+    pool, repo, _ = budget
+    SettingsRepo(pool).set("execution.mode", "distributed-v1")
+    repo.enable_placements()
+    repo.register("worker", "boot1", "worker", sandbox_slots=1)
+    repo.register("worker2", "boot2", "worker", sandbox_slots=4, sandbox_memory_bytes=2 * MEMORY)
+    snapshot = capacity_snapshot(repo)
+    assert snapshot.shared_budget.remaining_bytes == 2 * MEMORY
+    assert [node.new_sandbox_estimate for node in snapshot.nodes] == [1, 1]
+
+    token = repo.reserve_sandbox("worker", "boot1", "", "first", MEMORY)
+    assert token
+    assert repo.reserve_sandbox_with_reason("worker", "boot1", "", "second", MEMORY) == (
+        None,
+        "node_slots_full",
+    )
+    assert repo.reserve_sandbox_with_reason("worker2", "boot2", "", "second", 2 * MEMORY) == (
+        None,
+        "shared_memory_full",
+    )
+    assert repo.reserve_sandbox("worker", "boot1", "", "first", MEMORY) == token
+    snapshot = capacity_snapshot(repo)
+    assert snapshot.shared_budget.reserved_bytes == MEMORY
+    assert [node.new_sandbox_estimate for node in snapshot.nodes] == [0, 0]
+    repo.release_sandbox("worker", "boot1", "first", token)
+    assert repo.reserve_sandbox("worker2", "boot2", "", "second", 2 * MEMORY)
 
 
 def test_expiry_never_releases_memory_and_cold_configuration_requires_stop(budget):

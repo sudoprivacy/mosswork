@@ -35,6 +35,9 @@ const AdvancedSettingsPage = lazy(
 const AdminStoragePage = lazy(() => import("../pages/Admin/Storage"));
 const AdminPluginsPage = lazy(() => import("../pages/Admin/Plugins"));
 const AdminPromosPage = lazy(() => import("../pages/Admin/Promos"));
+const ResourceMonitoringPage = lazy(
+  () => import("../pages/Admin/ResourceMonitoring"),
+);
 const AgentEvalPage = lazy(() => import("../pages/Admin/AgentEval"));
 const AgentConfigPage = lazy(() => import("../pages/Agent/Config"));
 
@@ -106,6 +109,7 @@ export const pathToKey: Record<string, string> = {
   "/admin/plugins": "admin-plugins",
   "/admin/promos": "admin-promos",
   "/admin/advanced": "admin-advanced",
+  "/admin/resource-monitoring": "resource-monitoring",
   "/admin/agent-eval": "agent-eval",
   "/admin/security": "admin-security",
 };
@@ -267,6 +271,7 @@ export const routeConfigs: RouteConfig[] = [
   { path: "/admin/plugins", element: <AdminPluginsPage /> },
   { path: "/admin/promos", element: <AdminPromosPage /> },
   { path: "/admin/advanced", element: <AdvancedSettingsPage /> },
+  { path: "/admin/resource-monitoring", element: <ResourceMonitoringPage /> },
   { path: "/admin/agent-eval", element: <AgentEvalPage /> },
   { path: "/admin/security", element: <AdminSecurityPage /> },
   {

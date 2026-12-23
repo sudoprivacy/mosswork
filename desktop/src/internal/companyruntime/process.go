@@ -183,6 +183,33 @@ func (p *Process) Close()                { p.closeOnce.Do(func() { kill(p.cmd); 
 
 // Environment discards ambient Python configuration and uses only packaged tools.
 func Environment(stateDir, root, path, cacheDir string) []string {
+	return environment(
+		stateDir,
+		path,
+		cacheDir,
+		"",
+		filepath.Join(root, "packages"),
+		filepath.Join(root, "tools"),
+	)
+}
+
+// EnvironmentForSource runs the worker from the current checkout during
+// development. It keeps the worker's private state isolated while allowing
+// Python imports and subprocess helpers to resolve from the source tree.
+func EnvironmentForSource(stateDir, sourceRoot, path, cacheDir string) []string {
+	return environment(
+		stateDir,
+		path,
+		cacheDir,
+		filepath.Join(sourceRoot, "src"),
+		filepath.Join(sourceRoot, "src"),
+		"",
+	)
+}
+
+func environment(
+	stateDir, path, cacheDir, pythonPath, packages, toolBin string,
+) []string {
 	env := []string{}
 	for _, e := range os.Environ() {
 		key := e
@@ -203,5 +230,15 @@ func Environment(stateDir, root, path, cacheDir string) []string {
 	} else {
 		env = append(env, "PYTHONPYCACHEPREFIX="+cacheDir)
 	}
-	return append(env, "MOSSWORK_HOME="+stateDir, "PYTHONNOUSERSITE=1", "PYTHONUTF8=1", "PYTHONIOENCODING=utf-8", "PYTHONPATH=", "PATH="+path, "MOSSWORK_COMPANY_PACKAGES="+filepath.Join(root, "packages"), "MOSSWORK_COMPANY_TOOL_BIN="+filepath.Join(root, "tools"))
+	return append(
+		env,
+		"MOSSWORK_HOME="+stateDir,
+		"PYTHONNOUSERSITE=1",
+		"PYTHONUTF8=1",
+		"PYTHONIOENCODING=utf-8",
+		"PYTHONPATH="+pythonPath,
+		"PATH="+path,
+		"MOSSWORK_COMPANY_PACKAGES="+packages,
+		"MOSSWORK_COMPANY_TOOL_BIN="+toolBin,
+	)
 }

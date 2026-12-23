@@ -132,6 +132,10 @@ OPENAPI_TAGS: list[dict[str, str]] = [
         "description": "LLM observability integrations (Langfuse tracing).",
     },
     {
+        "name": "resource-monitoring",
+        "description": "Sandbox capacity and enterprise runtime resource trends.",
+    },
+    {
         "name": "tls",
         "description": "Let's Encrypt HTTPS certificate issuance and status.",
     },

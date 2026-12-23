@@ -20,6 +20,9 @@ set -a
 # shellcheck disable=SC1090
 . "$env_file"
 set +a
-exec docker compose --project-name "${MOSSWORK_PROJECT_NAME:-moss-server}" \
-  --env-file "$env_file" --file "$compose_dir/compose.release.yml" \
-  up -d --no-build --wait --wait-timeout 300 "$@"
+compose=(docker compose --project-name "${MOSSWORK_PROJECT_NAME:-moss-server}"
+  --env-file "$env_file" --file "$compose_dir/compose.release.yml")
+if [ -f "$compose_dir/.monitoring-enabled" ]; then
+  compose+=(--file "$compose_dir/compose.monitoring.yml" --file "$compose_dir/compose.monitoring-release.yml")
+fi
+exec "${compose[@]}" up -d --no-build --wait --wait-timeout 300 "$@"

@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from octop.config import load_config, parse_database_config
+from octop.config import MonitoringConfig, load_config, parse_database_config
 
 
 def test_defaults_when_missing(tmp_path: Path):
@@ -51,6 +51,30 @@ def test_company_runtime_snapshot_profiles(tmp_path: Path):
     path.write_text(json.dumps({"company_runtime_snapshot_profiles": {"device": "unknown"}}))
     with pytest.raises(ValueError, match="company_runtime_snapshot_profiles"):
         load_config(path)
+
+
+def test_monitoring_settings_support_old_config_and_optional_env(tmp_path, monkeypatch):
+    path = tmp_path / "config.json"
+    previous_config = '{"port": 8088}'
+    path.write_text(previous_config)
+    env = {
+        "MOSSWORK_RESOURCE_PROMETHEUS_URL": "http://prometheus:9090",
+        "MOSSWORK_MONITORING_MOUNTPOINT": "/old-mount",
+        "MOSSWORK_MONITORING_TOKEN_FILE": "deployment-token-file",
+    }
+    for key in env:
+        monkeypatch.delenv(key, raising=False)
+    assert load_config(path).monitoring == MonitoringConfig()
+    assert path.read_text() == previous_config
+
+    for key, value in env.items():
+        monkeypatch.setenv(key, value)
+    assert load_config(path).monitoring == MonitoringConfig(*env.values())
+
+    path.write_text(json.dumps({"monitoring": {"mountpoint": "/data", "prometheus_url": ""}}))
+    assert load_config(path).monitoring == MonitoringConfig(
+        mountpoint="/data", scrape_token_file="deployment-token-file"
+    )
 
 
 @pytest.mark.parametrize("protocol", [1, 2, True])

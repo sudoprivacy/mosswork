@@ -1,0 +1,115 @@
+.overview {
+  display: grid;
+  gap: 24px;
+  padding: clamp(16px, 3vw, 32px);
+  border: 1px solid var(--fn-border-primary);
+  border-radius: 20px;
+  background: linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--fn-text-brand) 8%, var(--fn-bg-primary)),
+    var(--fn-bg-primary) 65%
+  );
+  scroll-margin-top: 16px;
+}
+
+.overviewHeader {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px 16px;
+
+  .overviewTitle {
+    margin: 0;
+    font-size: 21px;
+    font-weight: 650;
+  }
+}
+
+.summary {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr));
+  gap: 12px;
+}
+
+.stat {
+  display: grid;
+  align-content: start;
+  gap: 7px;
+  padding: clamp(14px, 2vw, 20px);
+  border: 1px solid var(--fn-border-primary);
+  border-radius: 14px;
+  background: var(--fn-bg-primary);
+}
+
+.statValue {
+  color: var(--fn-text-primary);
+  font-size: clamp(24px, 2.4vw, 34px);
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.035em;
+  line-height: 1.15;
+
+  span {
+    color: var(--fn-text-secondary);
+    font-size: 0.58em;
+    font-weight: 500;
+    letter-spacing: normal;
+  }
+}
+
+.workerLinks {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 205px), 1fr));
+  gap: 12px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.workerLink {
+  display: grid;
+  gap: 10px;
+  height: 100%;
+  padding: 14px 16px;
+  border: 1px solid var(--fn-border-primary);
+  border-radius: 12px;
+  background: var(--fn-bg-primary);
+  color: var(--fn-text-primary);
+  text-decoration: none;
+
+  &:hover,
+  &:focus-visible {
+    border-color: var(--fn-text-brand);
+    color: var(--fn-text-brand);
+  }
+}
+
+.workerLinkHeading,
+.workerLinkDetails {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.workerLinkHeading {
+  justify-content: space-between;
+  overflow-wrap: anywhere;
+
+  svg {
+    flex-shrink: 0;
+  }
+}
+
+.workerLinkDetails {
+  flex-wrap: wrap;
+  color: var(--fn-text-secondary);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.workerSection {
+  isolation: isolate;
+  overflow: clip;
+  scroll-margin-top: 16px;
+}
