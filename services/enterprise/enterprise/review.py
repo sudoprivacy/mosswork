@@ -503,8 +503,6 @@ def review_read(request):
         page = list(rows[:PAGE_SIZE])
         total = base.count()
         page_desc = f"本页 {len(page)} 轮 / 区间内共 {total} 轮"
-        if page:
-            page_desc += f" / 轮次 #{page[0].id}–{page[-1].id}"
         try:
             log_review(
                 request.actor.id,
