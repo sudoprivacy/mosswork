@@ -34,6 +34,8 @@ site_task() {
   local -a mounts=()
   joined=$(IFS=,; echo "${roles[*]}")
   if [[ $1 == dump ]]; then mounts+=(-v "$backup_dir:/backup"); fi
+  if [[ $1 == convert ]]; then mounts+=(-v "$conversion:/conversion"); fi
+  if [[ -n ${conversion:-} ]]; then mounts+=(-e MOSS_CONVERT_SITE=1); fi
   docker run --rm --network host --pull never --read-only --user 0 \
     --cap-drop ALL --cap-add CHOWN --cap-add DAC_OVERRIDE --security-opt no-new-privileges \
     --tmpfs /tmp --tmpfs /run/secrets:mode=0700 \
@@ -66,6 +68,7 @@ migration_task() {
 stage_site() {
   local worker
   if has_role control; then
+    if [[ -n ${conversion:-} ]]; then site_task adopt-workers; fi
     "${installer[@]}" --role control --migrate-only
   fi
   for worker in "${workers[@]}"; do
@@ -124,7 +127,7 @@ local_snapshot() {
 
 # Keep the public Web stopped until the private Control route and Workers are ready.
 site_stage() {
-  local worker
+  local worker revoked=''
   case $1 in
     joined) ;;
     drained)
@@ -135,6 +138,7 @@ site_stage() {
     backup) if has_role control; then site_task dump; fi;;
     database)
       write_record "$journal" "restore $record"
+      if [[ -n ${conversion:-} ]]; then write_record "$site/.dynamic-workers" "$digest"; fi
       if has_role pg; then "${installer[@]}" --role pg; fi;;
     migrated) migrate_site;;
     control)
@@ -142,7 +146,12 @@ site_stage() {
       if has_role control; then "${installer[@]}" --role control; fi
       if has_role edge; then MOSS_SITE_INTERNAL_EDGE=1 "${installer[@]}" --role edge; fi;;
     online)
+      if ((${#workers[@]})); then revoked=$(site_task revoked-workers); fi
       for worker in "${workers[@]}"; do
+        if [[ " $revoked " == *" $worker "* ]]; then
+          echo "Worker $worker 已撤销授权，保留工作区并继续停用。"
+          continue
+        fi
         "${installer[@]}" --role worker --node "$worker"
       done;;
     healthy) if has_role control; then wait_site_health; fi;;
@@ -163,6 +172,7 @@ coordinate_site() {
   if [[ ${roles[*]} == edge ]]; then
     local_snapshot
     write_record "$journal" "restore $record"
+    if [[ -n ${conversion:-} ]]; then write_record "$site/.dynamic-workers" "$digest"; fi
     MOSS_SITE_INTERNAL_EDGE=1 "${installer[@]}" --role edge
     finish_upgrade
     return
@@ -184,10 +194,28 @@ coordinate_site() {
   finish_upgrade
 }
 
+cleanup_site() {
+  if [[ $cleanup == abort ]]; then
+    [[ $phase == stop && ! -e $backup_dir/progress ]] ||
+      die '升级已离开 joined 等待阶段，请继续原批次或按整站备份恢复'
+  fi
+  if [[ -n ${conversion:-} && -e $site/.dynamic-workers ]]; then
+    [[ ! -L $site/.dynamic-workers && $(cat "$site/.dynamic-workers") == "$digest" ]] ||
+      die '本机动态节点标记与升级包不匹配，拒绝自动删除'
+  fi
+  site_task "$cleanup"
+  if [[ -n ${conversion:-} ]]; then
+    rm -f -- "$site/.dynamic-workers" "$conversion/site.env"
+    if [[ -d $conversion ]]; then rmdir "$conversion"; fi
+  fi
+  rm -f -- "$site/.upgrade-abort" "$journal" "$site/.upgrade-backup"
+  echo "已清理本机批次 $backup_id。保留原备份和日志，重新升级时请指定新的 --backup-id。"
+}
+
 run_site_upgrade() {
   local pid code=0 log=$site/.upgrade.log backup_dir upgrade_image
   select_backup
-  preflight_site
+  if [[ -z ${cleanup:-} ]]; then preflight_site; fi
   if ! upgrade_image=$(verified_image "$source" app --optional --fast); then
     die 'Cannot verify target app image'
   fi
@@ -196,6 +224,10 @@ run_site_upgrade() {
     gzip -dc -- "$source/images/app.tar.gz" |
       "$source/compose/image-check" --cache "$site/.image-checks" --verify-archive - "$source/images.tsv" app >/dev/null
     upgrade_image=$(verified_image "$source" app --fast)
+  fi
+  if [[ -n ${cleanup:-} ]]; then
+    cleanup_site
+    return
   fi
   site_task validate
   if has_role control && [[ $phase == stop ]]; then site_task preflight; fi
@@ -206,6 +238,10 @@ run_site_upgrade() {
   if [[ ! -f $journal ]]; then write_record "$journal" "$phase $record"; fi
   write_record "$site/.upgrade-backup" "$digest $backup_id"
   install -d -m 0700 "$backup_dir"
+  if [[ -n ${conversion:-} && ! -f $conversion/site.env ]]; then
+    install -d -m 0700 "$conversion"
+    site_task convert
+  fi
   # The child keeps fd 9 (the deployment lock) until activation, even on SSH hangup.
   echo "Site upgrade in progress. Run the same command on each host. Backup: $backup_dir. Log: $log"
   : > "$log"

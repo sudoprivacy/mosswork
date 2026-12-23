@@ -7,6 +7,11 @@ install_dir='' role=''
 action=deploy node='' generation='' defer=false migrate=false
 usage() { echo "Usage: deploy.sh [deploy|init|check|status|add-worker|configure-worker|recover-worker] [--install-dir PATH] [--role ROLE] [--node ID] [--incarnation GEN] [--defer-init] [--migrate-only]"; }
 if [[ ${1:-} != -* && -n ${1:-} ]]; then action=$1; shift; fi
+for arg in "$@"; do
+  if [[ $arg == --help || $arg == -h ]]; then
+    source "$base/usage.sh"; offline_help "$action"; exit
+  fi
+done
 while (($#)); do
   case $1 in
     --install-dir) install_dir=${2:?}; shift 2;;
@@ -17,22 +22,26 @@ while (($#)); do
     *) usage >&2; die "Unknown argument $1";;
   esac
 done
-case $action in deploy|init|prepare|check|status|add-worker|configure-worker|recover-worker) ;; *) die "Unknown action $action";; esac
+case $action in deploy|init|prepare|check|status|add-worker|configure-worker|recover-worker|join-code|revoke-join-code|remove-worker|local-start) ;; *) die "Unknown action $action";; esac
 [[ $EUID == 0 && $(uname -s) == Linux ]] || die 'Run with sudo on Linux amd64'
 [[ -z $node || $node =~ ^[a-z][a-z0-9-]{0,47}$ ]] || die 'Invalid node ID'
 if [[ $action == recover-worker ]]; then
   role=worker
   [[ -n $node && -n $generation && $defer == false && $migrate == false ]] || die 'Use recover-worker --node ID --incarnation FULL_REGISTERED_GENERATION'
 fi
+requested_role=$role
 role=${role:-control-host}
 [[ $role != *, && $role != ,* && $role != *,,* ]] || die 'Empty role'
 IFS=, read -ra requested <<< "$role"
 if [[ -z $install_dir && $base == */releases/* && -f $base/VERSION && ${base##*/} == "$(cat "$base/VERSION")" ]]; then
   install_dir=${base%/releases/*}
 fi
+if [[ -z $install_dir && ( -f $base/installed.json || -f $base/.site-dir ) && ! -L $base/current ]]; then install_dir=$base; fi
 prefix=${install_dir:-${MOSS_RELEASE_DIR:-/data/moss-server}}
 site=${MOSS_SITE_DIR:-$prefix}
-if [[ -z ${MOSS_SITE_DIR:-} && -L $prefix/deploy.lock ]]; then
+if [[ -z ${MOSS_SITE_DIR:-} && -f $prefix/.site-dir ]]; then
+  site=$(cat "$prefix/.site-dir")
+elif [[ -z ${MOSS_SITE_DIR:-} && -L $prefix/deploy.lock ]]; then
   site=$(dirname -- "$(realpath -e -- "$prefix/deploy.lock")")
 elif [[ -z ${MOSS_SITE_DIR:-} && -f /etc/mosswork/site.env &&
         ( $prefix == /opt/moss-server || ( -z $install_dir && ! -e $prefix/.env ) ) ]]; then
@@ -41,12 +50,14 @@ elif [[ -z ${MOSS_SITE_DIR:-} && -f /etc/mosswork/site.env &&
 elif [[ -n ${MOSS_SITE_DIR:-} && -z $install_dir && -z ${MOSS_RELEASE_DIR:-} ]]; then
   prefix=/opt/moss-server
 fi
-valid_path() { [[ $1 =~ ^/([a-zA-Z0-9_-]+/)*[a-zA-Z0-9_-]+$ && $(realpath -m -- "$1") == "$1" ]]; }
-valid_path "$prefix" && valid_path "$site" || die 'Use a dedicated absolute installation directory'
+valid_path() { [[ $1 =~ ^/([a-zA-Z0-9_+.-]+/)*[a-zA-Z0-9_+.-]+$ && $(realpath -m -- "$1") == "$1" ]]; }
+valid_path "$prefix" && valid_path "$site" || die '请使用独立的绝对安装目录，路径不能含空格、软链接或相对路径段。'
 unset DOCKER_CONTEXT DOCKER_TLS_VERIFY DOCKER_CERT_PATH COMPOSE_PROFILES COMPOSE_FILE
 export DOCKER_HOST=unix:///var/run/docker.sock
 docker compose version >/dev/null
-install -d -m 0700 "$site" "$prefix"
+for directory in "$site" "$prefix"; do
+  [[ -d $directory ]] || install -d -m 0700 "$directory"
+done
 if [[ ${MOSS_DEPLOY_LOCK_HELD:-} == 1 ]]; then
   [[ /proc/self/fd/9 -ef $site/deploy.lock ]] || die 'Incorrect inherited deploy.lock'
 else
@@ -54,7 +65,98 @@ else
 fi
 flock -x 9
 
+stage_release() {
+  version=$(cat "$base/VERSION"); [[ $version =~ ^v[0-9A-Za-z._-]+([+]worker[.][0-9a-f]{7,64})?$ ]] || die 'Invalid package version'
+  release=$prefix/releases/$version
+  if [[ $base != "$release" ]]; then
+    local hash
+    hash=$(sha256sum "$base/SHA256SUMS")
+    if [[ ${MOSS_DEPLOY_LOCK_HELD:-} != 1 || ${MOSS_UPGRADE_OUTER_COMMIT:-} != 1 ||
+          ${MOSS_VERIFIED_BUNDLE:-} != "${hash%% *}" ]]; then
+      (cd "$base" && sha256sum -c --quiet SHA256SUMS)
+    fi
+    if [[ -e $release ]]; then cmp "$base/SHA256SUMS" "$release/SHA256SUMS" || die 'Version already installed with different content'; else
+      install -d "$prefix/releases"; stage=$(mktemp -d "$prefix/releases/.install.XXXXXX")
+      cp -a "$base"/{compose,manifest.json,images.tsv,VERSION,clients.sha256,SHA256SUMS,README-运维.md,架构说明.md} "$base/"*.sh "$stage/"
+      if [[ -f $base/旧版签发运维.md ]]; then cp "$base/旧版签发运维.md" "$stage/"; fi
+      # Private extraction directories may mask read bits on standalone container mounts.
+      chmod 755 "$stage/compose"
+      chmod 644 "$stage/compose/"*.py
+      chmod 755 "$stage/compose/init-databases.sh"
+      if [[ -d $base/plugin-catalog ]]; then cp -a "$base/plugin-catalog" "$stage/"; fi
+      if [[ -d $base/scripts ]]; then cp -a "$base/scripts" "$stage/"; fi
+      mkdir "$stage/config"; cp "$base/config/"{site.env.example,customer-pg.json.example} "$stage/config/"
+      if [[ -f $base/config/site.env.template ]]; then cp "$base/config/site.env.template" "$stage/config/"; fi
+      mv -T "$stage" "$release"
+    fi
+  fi
+}
+
+free_kib() { df -Pk -- "$1" | awk 'END { print $4 }'; }
+need_space() {
+  local available
+  available=$(free_kib "$1")
+  [[ $available =~ ^[0-9]+$ ]] && (( available >= $2 )) ||
+    die "Insufficient disk space at $1: need $2 KiB, available $available KiB"
+}
+prepare_images() {
+  mkdir -p -m 0700 "$data"
+  reserve_kib=1048576
+  need_space "$data" "$reserve_kib"
+  docker_root=$(docker info -f '{{.DockerRootDir}}')
+  local archives=$base
+  if [[ $base == "$release" && ! -d $base/images && -d $prefix/images ]] &&
+     cmp -s "$base/images.tsv" "$prefix/images.tsv"; then archives=$prefix; fi
+  image_kib=0
+  declare -a missing=()
+  while read -r kind _; do
+    if [[ ${1:-} == management && $kind != app ]]; then continue; fi
+    case $kind in
+      app) ;;
+      im) selected control || selected communication || continue;;
+      pg|edge) selected "$kind" || continue;;
+      *) continue;;
+    esac
+    # Exit 0 with an ID: verified. Exit 0 with no output: the tag is truly
+    # missing (--optional). Non-zero: the tag may exist but has no receipt yet
+    # or inspect failed, so verify once via the slow path instead of reloading.
+    if current=$(verified_image "$base" "$kind" --optional --fast 2>/dev/null); then
+      [[ -n $current ]] && continue
+    else
+      current=$(verified_image "$base" "$kind" --optional) || die "Cannot verify $kind image"
+      [[ -n $current ]] && continue
+    fi
+    archive=$archives/images/$kind.tar.gz
+    [[ -f $archive ]] || die "Missing $archive; use the original offline bundle"
+    bytes=$(bundle_image_bytes "$archives" "$kind")
+    image_kib=$((image_kib + (bytes + 1023) / 1024))
+    missing+=("$kind")
+  done < "$base/images.tsv"
+  need_space "$docker_root" "$((image_kib + reserve_kib))"
+  for kind in "${missing[@]}"; do
+    docker load -i "$archives/images/$kind.tar.gz"
+    # The loaded archive is the image itself: verify its config digest and
+    # record the receipt without a second full `docker image save`.
+    gzip -dc -- "$archives/images/$kind.tar.gz" |
+      "$base/compose/image-check" --cache "$site/.image-checks" --verify-archive - "$base/images.tsv" "$kind" >/dev/null
+  done
+  app=$(verified_or_record "$base" app)
+}
+
 envfile=$site/.env
+source "$base/lifecycle.sh"
+if [[ ! -e $site/.upgrade-state || ${MOSS_DEPLOY_LOCK_HELD:-} != 1 ]]; then
+  source "$base/local_start.sh"
+  require_installed_version
+  if [[ $base == "$prefix" && ! -L $prefix/current && -s $site/installed.json ]]; then
+    base=$(active_release "$prefix") || die '找不到已安装版本，请恢复原版本目录。'
+  fi
+fi
+if [[ $action == join-code || $action == revoke-join-code || $action == remove-worker || $action == local-start ]]; then
+  source "$base/local_start.sh"
+  if [[ $action == local-start ]]; then start_from_config; else manage_enrollment; fi
+  exit
+fi
 if [[ -f $site/site.env && ! -e $envfile ]]; then ln -s site.env "$envfile"; fi
 if [[ ! -e $envfile ]]; then
   source_env=$base/config/site.env
@@ -63,6 +165,10 @@ if [[ ! -e $envfile ]]; then
   install -m 0600 "$source_env" "$envfile"
 fi
 setting() { sed -n "s/^$1=//p" "$envfile"; }
+if [[ $action == add-worker || $action == configure-worker ]] &&
+   [[ -e $site/.dynamic-workers || $(setting DYNAMIC_WORKERS) == 1 ]]; then
+  die '动态站点请使用 sudo ./deploy.sh join-code 加入，调整资源前先在执行机停止 Worker。'
+fi
 project=$(setting SITE_ID); data=$(setting DATA_ROOT)
 pg_mode=$(setting PG_MODE)
 pg_mode=${pg_mode#\'}; pg_mode=${pg_mode%\'}
@@ -79,6 +185,7 @@ for entry in "${requested[@]}"; do
     pg)
       [[ $pg_mode != customer ]] || die 'PG_MODE=customer uses customer-owned databases; remove --role pg'
       roles+='pg,';;
+    app) roles+='communication,control,web,edge,';;
     communication|control|web|edge|worker) roles+="$entry,";;
     *) die "Unknown role $entry";;
   esac
@@ -108,24 +215,7 @@ fi
 if selected worker; then
   [[ -n $node && $(docker info -f '{{.MemoryLimit}} {{.SwapLimit}}') == 'true true' ]] || die 'Worker needs --node, Docker MemoryLimit and SwapLimit'
 fi
-version=$(cat "$base/VERSION"); [[ $version =~ ^v[0-9A-Za-z._-]+([+]worker[.][0-9a-f]{7,64})?$ ]] || die 'Invalid package version'
-release=$prefix/releases/$version
-if [[ $base != "$release" ]]; then
-  (cd "$base" && sha256sum -c --quiet SHA256SUMS)
-  if [[ -e $release ]]; then cmp "$base/SHA256SUMS" "$release/SHA256SUMS" || die 'Version already installed with different content'; else
-    install -d "$prefix/releases"; stage=$(mktemp -d "$prefix/releases/.install.XXXXXX")
-    cp -a "$base"/{compose,manifest.json,images.tsv,VERSION,clients.sha256,SHA256SUMS,README-运维.md,架构说明.md} "$base/"*.sh "$stage/"
-    # Private extraction directories may mask read bits on standalone container mounts.
-    chmod 755 "$stage/compose"
-    chmod 644 "$stage/compose/"*.py
-    chmod 755 "$stage/compose/init-databases.sh"
-    if [[ -d $base/plugin-catalog ]]; then cp -a "$base/plugin-catalog" "$stage/"; fi
-    if [[ -d $base/scripts ]]; then cp -a "$base/scripts" "$stage/"; fi
-    mkdir "$stage/config"; cp "$base/config/"{site.env.example,customer-pg.json.example} "$stage/config/"
-    mv -T "$stage" "$release"
-  fi
-fi
-source "$base/lifecycle.sh"
+stage_release
 case $action in deploy|init|prepare|recover-worker) verify_script_link "$prefix" check;; esac
 activate() { activate_release "$prefix" "$site" "$release"; }
 journal=$site/.upgrade-state
@@ -150,69 +240,13 @@ upgrade_step() {
   local temp
   temp=$(mktemp "$journal.XXXXXX")
   awk '$1 != "active" && $1 != "target" && $1 != "source"' "$journal" > "$temp"
-  printf 'source %s\ntarget %s\nactive %s\n' "$(basename "$(realpath "$prefix/current")")" "$version" "$1" >> "$temp"
+  printf 'source %s\ntarget %s\nactive %s\n' "$(basename "$(active_release "$prefix")")" "$version" "$1" >> "$temp"
   if [[ ${2:-} == done ]] && ! grep -qxF "ready $1" "$temp"; then printf 'ready %s\n' "$1" >> "$temp"; fi
   mv -fT "$temp" "$journal"
 }
 # The port, image and storage preflights can fail before any container starts.
 upgrade_step "${node:-preflight-$role}"
-free_kib() { df -Pk -- "$1" | awk 'END { print $4 }'; }
-need_space() {
-  local available
-  available=$(free_kib "$1")
-  [[ $available =~ ^[0-9]+$ ]] && (( available >= $2 )) ||
-    die "Insufficient disk space at $1: need $2 KiB, available $available KiB"
-}
-mkdir -p -m 0700 "$data"
-reserve_kib=1048576
-# Accurate uncompressed archive size: new bundles record it in images/sizes.tsv
-# at packaging time; older bundles fall back to decompressing the archive once.
-bundle_image_bytes() {
-  local bytes=''
-  if [[ -f $base/images/sizes.tsv ]]; then
-    bytes=$(awk -v k="$1" '$1 == k && $2 ~ /^[0-9]+$/ && $2 + 0 > 0 { print $2; exit }' "$base/images/sizes.tsv")
-  fi
-  if [[ -z $bytes ]]; then
-    bytes=$(gzip -dc -- "$base/images/$1.tar.gz" | wc -c | tr -d '[:space:]')
-  fi
-  [[ $bytes =~ ^[0-9]+$ && $bytes -gt 0 ]] || die "Cannot measure $base/images/$1.tar.gz"
-  printf '%s\n' "$bytes"
-}
-need_space "$data" "$reserve_kib"
-docker_root=$(docker info -f '{{.DockerRootDir}}')
-image_kib=0
-declare -a missing=()
-while read -r kind _; do
-  case $kind in
-    app) ;;
-    im) selected control || selected communication || continue;;
-    pg|edge) selected "$kind" || continue;;
-    *) continue;;
-  esac
-  # Exit 0 with an ID: verified. Exit 0 with no output: the tag is truly
-  # missing (--optional). Non-zero: the tag may exist but has no receipt yet
-  # or inspect failed, so verify once via the slow path instead of reloading.
-  if current=$(verified_image "$base" "$kind" --optional --fast 2>/dev/null); then
-    [[ -n $current ]] && continue
-  else
-    current=$(verified_image "$base" "$kind" --optional) || die "Cannot verify $kind image"
-    [[ -n $current ]] && continue
-  fi
-  archive=$base/images/$kind.tar.gz
-  [[ -f $archive ]] || die "Missing $archive; use the original offline bundle"
-  bytes=$(bundle_image_bytes "$kind")
-  image_kib=$((image_kib + (bytes + 1023) / 1024))
-  missing+=("$kind")
-done < "$base/images.tsv"
-need_space "$docker_root" "$((image_kib + reserve_kib))"
-for kind in "${missing[@]}"; do
-  docker load -i "$base/images/$kind.tar.gz"
-  # The loaded archive is the image itself: verify its config digest and
-  # record the receipt without a second full `docker image save`.
-  gzip -dc -- "$base/images/$kind.tar.gz" |
-    "$base/compose/image-check" --cache "$site/.image-checks" --verify-archive - "$base/images.tsv" "$kind" >/dev/null
-done
-app=$(verified_or_record "$base" app)
+prepare_images
 
 service_ids() {
   docker ps "$1" --no-trunc --filter "label=com.docker.compose.project=moss-$project" \
@@ -231,7 +265,8 @@ manage() {
   local -a extra=()
   if [[ $op == ports ]]; then network=host; extra+=(--cap-add NET_BIND_SERVICE); fi
   if [[ -n $scratch ]]; then extra+=(-v "$scratch:$scratch"); fi
-  if [[ $op == clients && -d $base/desktop-clients ]]; then extra+=(-v "$base/desktop-clients:/client-source:ro"); fi
+  if [[ $op == clients && -d $base/desktop-clients ]]; then extra+=(-v "$base/desktop-clients:/client-source:ro")
+  elif [[ $op == clients && -d $prefix/desktop-clients ]]; then extra+=(-v "$prefix/desktop-clients:/client-source:ro"); fi
   docker run --rm -i --pull never --network "$network" --user 0 --cap-drop ALL --cap-add CHOWN --cap-add DAC_OVERRIDE \
     -e HOST_SITE="$site" -e HOST_DATA="$data" -e PG_SEEN="$pg_seen" -e PYTHONDONTWRITEBYTECODE=1 \
     -v "$site:/site" -v "$data:$data" -v "$release:/bundle:ro" "${extra[@]}" \
@@ -256,7 +291,8 @@ port_inventory() {
     done
   done
 }
-if [[ $action == prepare ]]; then manage prepare; [[ -e $prefix/current ]] || activate; exit; fi
+local_config=$(setting LOCAL_CONFIG)
+if [[ $action == prepare ]]; then manage prepare; active_release "$prefix" >/dev/null || activate; exit; fi
 trap 'echo "Deployment check failed on $(hostname) for $role $node. Inspect: sudo docker compose -p moss-$project -f $model logs --tail 100 ${node:-$role}" >&2' ERR
 port_inventory | manage ports
 if [[ $action == recover-worker ]]; then
@@ -276,9 +312,12 @@ role_probe() {
   fi
 }
 worker_state() {
-  local old
+  local old phase=''
   old=$(service_ids -aq "$node") || return 1
-  role_probe "$node" worker-state "moss-$project" "$model" "$old"
+  if [[ $local_config == 1 && -s $site/pending-render.json && ! -e $site/.installed ]]; then
+    phase=first
+  fi
+  role_probe "$node" worker-state "moss-$project" "$model" "$old" "$phase"
 }
 pg_preflight() {
   local -a args=(python /check_customer_pg.py "$1")
@@ -308,7 +347,7 @@ if [[ $action == add-worker || $action == configure-worker ]]; then
     "${compose[@]}" --profile bootstrap run --rm --no-deps -T initialize python /initialize.py --check-worker-stopped "$node"
   fi
   manage "$action"
-elif $issue_site; then manage issue; fi
+elif $issue_site && [[ $local_config != 1 ]]; then manage issue; fi
 manage render
 model=$site/docker-compose.yml
 compose=(docker compose --env-file "$envfile" -p "moss-$project" -f "$model")
@@ -342,7 +381,7 @@ if [[ $action == add-worker || $action == configure-worker ]]; then
 fi
 if selected pg; then upgrade_step pg; up pg; manage pg-ready; upgrade_step pg done; fi
 if selected control; then upgrade_step migrations; fi
-if [[ $pg_mode == customer ]] && selected control; then
+if [[ $pg_mode == customer || $local_config == 1 ]] && selected control; then
   probe_compose=("${compose[@]}")
   pg_preflight --bind
   touch "$site/customer-pg.bound"
@@ -350,14 +389,18 @@ elif selected control && ! $defer; then
   probe_compose=("${compose[@]}")
   pg_preflight --check
 fi
-if $defer; then [[ -e $prefix/current ]] || activate; echo waiting_init; exit; fi
+if $defer; then
+  if [[ $local_config == 1 ]]; then manage complete; fi
+  active_release "$prefix" >/dev/null || activate
+  echo waiting_init; exit
+fi
 check_resources() {
   local mode=check release_hash
   local -a extra=()
   release_hash=$(sha256sum "$release/SHA256SUMS")
   if [[ ${MOSS_SITE_MIGRATED:-} == 1 ]]; then
     mode=ready
-    extra=(--source "$(cat "$prefix/current/VERSION")" --backup-id "$MOSS_SITE_UPGRADE_BACKUP_ID")
+    extra=(--source "$(basename "$(active_release "$prefix")")" --backup-id "$MOSS_SITE_UPGRADE_BACKUP_ID")
   fi
   if ! "${compose[@]}" --profile bootstrap run --rm --no-deps -T \
     -v "$release/compose:/migration:ro" --entrypoint python "$1" \
@@ -366,23 +409,30 @@ check_resources() {
     exit 75
   fi
 }
-if selected control; then
+if selected control && [[ $local_config == 1 && -f $site/.initialized-$version && $upgrading == false ]]; then
+  echo '数据库已初始化，复用现有站点。'
+elif selected control; then
   "${compose[@]}" --profile bootstrap run --rm --no-deps -T initialize python /initialize.py --check-site
   if $migrate && $upgrading && [[ -n ${MOSS_SITE_UPGRADE_BACKUP_ID:-} ]]; then
     "${compose[@]}" --profile bootstrap run --rm --no-deps -T \
       -v "$release/compose:/migration:ro" --entrypoint python initialize \
       /migration/site_migration.py prepare --site "$project" --bundle "$saved_hash" \
-      --source "$(cat "$prefix/current/VERSION")" --backup-id "$MOSS_SITE_UPGRADE_BACKUP_ID"
+      --source "$(basename "$(active_release "$prefix")")" --backup-id "$MOSS_SITE_UPGRADE_BACKUP_ID"
   fi
   "${compose[@]}" --profile bootstrap run --rm --no-deps -T im-migrate
   args=(python /initialize.py); if $migrate; then args+=(--migrate-only); fi
   "${compose[@]}" --profile bootstrap run --rm --no-deps -T initialize "${args[@]}"
-  if $migrate; then [[ -e $prefix/current ]] || activate; exit; fi
+  if $migrate; then active_release "$prefix" >/dev/null || activate; exit; fi
   check_resources initialize
+  if [[ $local_config == 1 ]]; then touch "$site/.initialized-$version"; fi
 elif selected worker; then
   check_resources "migration_$node"
 elif selected web; then
   check_resources web
+fi
+if [[ $local_config == 1 && ,$(setting ROLES), != *,control,* ]] && selected communication; then
+  echo '等待 Control 完成通信库迁移。'
+  "${compose[@]}" --profile bootstrap run --rm --no-deps -T im-ready
 fi
 for target in communication control web edge; do
   if selected "$target"; then upgrade_step "$target"; up "$target"; upgrade_step "$target" done; fi
@@ -418,6 +468,7 @@ if selected worker; then
   [[ $(worker_state) == running ]] || die "Worker $node is not ready in Control"
   upgrade_step "$node" done
 fi
+if [[ $local_config == 1 ]]; then manage complete; fi
 if $upgrading; then
   # Older upgrade drivers invoke this new installer once per batch and link
   # only the six original scripts when they activate. Link verify.sh here so

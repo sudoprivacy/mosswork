@@ -230,10 +230,17 @@ def recovery(message, node, generation, compose):
     )
 
 
-def worker_plan(node, boot, row, local, compose):
+def worker_plan(node, boot, row, local, compose, *, first_boot=False):
     """Return the sole safe deployment action given a DB generation and its Docker identity."""
     if not row:
         if local:
+            if (
+                first_boot
+                and local["State"]["Running"] is False
+                and local["State"].get("Status") in {"exited", "created"}
+                and local["Config"]["Labels"].get("org.mosswork.incarnation") == boot
+            ):
+                return "create"
             raise ValueError(
                 "recovery_required: local worker exists without a registered generation; inspect the original database and container"
             )
@@ -295,7 +302,7 @@ def worker_plan(node, boot, row, local, compose):
     return "replace " + next_boot
 
 
-def worker_state(project, compose_file, expected_id):
+def worker_state(project, compose_file, expected_id, phase=""):
     import docker
     from psycopg.rows import dict_row
 
@@ -308,6 +315,17 @@ def worker_state(project, compose_file, expected_id):
                WHERE n.node_id=%s""",
             (node,),
         ).fetchone()
+        first_boot = False
+        if not row and expected_id and phase == "first":
+            admission = cur.execute(
+                """SELECT EXISTS (SELECT 1 FROM settings WHERE key='execution.enrollment.' || %s)
+                   AND NOT EXISTS (SELECT 1 FROM execution_placements WHERE node_id=%s)
+                   AND NOT EXISTS (SELECT 1 FROM execution_stops WHERE node_id=%s)
+                   AND NOT EXISTS (SELECT 1 FROM settings WHERE key='execution.quarantine.' || %s)
+                   AS first_boot""",
+                (node, node, node, node),
+            ).fetchone()
+            first_boot = admission["first_boot"]
         volumes = cur.execute(
             """SELECT p.agent_id,p.volume_name FROM execution_placements p WHERE p.node_id=%s
                AND p.volume_name IS NOT NULL AND (EXISTS (SELECT 1 FROM settings s WHERE s.key IN
@@ -345,7 +363,12 @@ def worker_state(project, compose_file, expected_id):
             raise ValueError(f"Missing original named worker container for {node}")
         print(
             worker_plan(
-                node, os.environ["MOSSWORK_NODE_INCARNATION"], row, local, (project, compose_file)
+                node,
+                os.environ["MOSSWORK_NODE_INCARNATION"],
+                row,
+                local,
+                (project, compose_file),
+                first_boot=first_boot,
             )
         )
     finally:

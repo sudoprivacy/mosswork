@@ -164,6 +164,18 @@ def main():
     prior = json.loads(record.read_bytes()) if record.exists() else []
     pending = json.loads(journal.read_bytes()) if journal.exists() else []
     targets = list(dict.fromkeys([*prior, *selected]))
+    local = settings.get("LOCAL_CONFIG") == "1"
+    # A full retry restores already installed services before resuming a local
+    # Worker's first boot. Keep its pending volume and Compose entry intact.
+    resume_fixed = (
+        local
+        and prior
+        and targets == prior
+        and set(pending) - set(targets) == {settings["WORKER_ID"]}
+        and set(prior) <= set(pending)
+    )
+    if resume_fixed:
+        targets = pending
     if action == "ports":
         host_ports(settings, selected, targets)
         return
@@ -188,6 +200,15 @@ def main():
         "Restore original installed.json",
     )
     saved = storage(root, prior, targets, pending, identity, bool(os.environ.get("PG_SEEN")))
+    if action == "complete":
+        require(
+            local and pending == targets and identity,
+            "请先使用原本机配置完成角色渲染和启动",
+        )
+        if not resume_fixed:
+            atomic(record, encode(targets))
+            journal.unlink()
+        return
     if action in ("issue", "prepare", "add-worker", "configure-worker"):
         require(
             (STATE / "authority.json").is_file() or not (prior or pending or identity),
@@ -198,7 +219,8 @@ def main():
     require(identity, "Verify the site fingerprint before installing this role")
     if action == "clients":
         require(
-            "web" in prior and "web" in selected, "Render the Web role before installing clients"
+            "web" in [*prior, *pending] and "web" in selected,
+            "Render the Web role before installing clients",
         )
         install_clients(BUNDLE, Path("/client-source"), root / "desktop-clients")
         return
@@ -210,7 +232,9 @@ def main():
         return
     if action == "rotate":
         require(
-            node in prior and node in workers and re.fullmatch("[a-f0-9]{32}", args[0]),
+            node in [*prior, *pending]
+            and node in workers
+            and re.fullmatch("[a-f0-9]{32}", args[0]),
             "Invalid recovery generation",
         )
         atomic(root / node / "incarnation", args[0].encode())
@@ -252,8 +276,9 @@ def main():
     write_model(STATE / "docker-compose.yml", settings["SITE_ID"], result)
     if (STATE / "compose.json").exists():
         atomic(STATE / "compose.json", encode(result))
-    atomic(record, encode(targets))
-    journal.unlink()
+    if not local:
+        atomic(record, encode(targets))
+        journal.unlink()
 
 
 if __name__ == "__main__":

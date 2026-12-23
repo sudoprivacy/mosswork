@@ -60,6 +60,8 @@ def run(tmp_path):
     write(root / "docker-compose.yml", "services: {}")
     write(root / "enrollment/outbox/a.tar", "secret")
     write(root / ".stopped-a", "proof")
+    for entry in (".active-version", ".installed", ".initialized-v0.0.19"):
+        write(root / entry, "v0.0.19")
     write(data / ".moss-site", marker)
     write(data / "pg/data/PG_VERSION", "16")
     for role, part in (("a", "app"), ("control", "app"), ("communication", "media")):
@@ -92,6 +94,7 @@ def test_stopped_files_recoverable_and_idempotent(run, tmp_path):
     assert files.stat().st_mode & 0o777 == 0o700
     with tarfile.open(files / "site.tar.gz") as site:
         assert site.getmember("enrollment/outbox/a.tar").mode == 0o600
+        assert {".active-version", ".installed", ".initialized-v0.0.19"} <= set(site.getnames())
         assert {"installed.json", ".env", "docker-compose.yml", ".stopped-a"} <= set(
             site.getnames()
         )

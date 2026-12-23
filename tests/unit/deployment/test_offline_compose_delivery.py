@@ -122,6 +122,8 @@ def test_package_contents_identity_and_failure_cleanup(tmp_path, fault):
     else:
         success(result)
         with tarfile.open(out / NAME) as archive:
+            assert all(member.uid == member.gid == 0 for member in archive.getmembers())
+            assert f"{NAME.removesuffix('.tar.gz')}/config/site.env" not in archive.getnames()
             for helper in (
                 "initialize.py",
                 "check_customer_pg.py",
@@ -148,6 +150,9 @@ def test_package_contents_identity_and_failure_cleanup(tmp_path, fault):
         assert header.startswith(b"\x7fELF\x02\x01") and header[18:20] == b"\x3e\x00"
         sums = (bundle / "SHA256SUMS").read_text()
         for required in (
+            "compose/local_config.py",
+            "compose/worker_join.py",
+            "config/site.env.template",
             "upgrade.sh",
             "site_upgrade.sh",
             "upgrade_files.sh",
@@ -176,19 +181,29 @@ def test_package_contents_identity_and_failure_cleanup(tmp_path, fault):
             "sandbox_memory",
         }
         success(run(["sha256sum", "-c", "SHA256SUMS"], bundle))
-        for handbook in ("README-运维.md", "架构说明.md"):
+        for handbook in ("README-运维.md", "架构说明.md", "旧版签发运维.md"):
             source = ROOT / "docker/enterprise/offline" / handbook
             assert (bundle / handbook).read_bytes() == source.read_bytes()
+        guide = (bundle / "README-运维.md").read_text()
+        assert "sudo ./start.sh" in guide and "sudo ./deploy.sh join-code" in guide
+        assert "](旧版签发运维.md)" in guide
+        for obsolete in ("--prepare-site", "enrollment/outbox", "./deploy.sh --role"):
+            assert obsolete not in guide
         manifest = json.loads((bundle / "manifest.json").read_bytes())
         assert (manifest["revision"], manifest["source_sha256"]) == ("a" * 40, "b" * 64)
         assert set(manifest["images"]) == {"app", "im", "pg", "edge"}
-        sizes = dict(line.split() for line in (bundle / "images/sizes.tsv").read_text().splitlines())
+        sizes = dict(
+            line.split() for line in (bundle / "images/sizes.tsv").read_text().splitlines()
+        )
         for role in ("app", "im", "pg", "edge"):
             raw = (cache / f"{role}.tar.gz").read_bytes()
             assert int(sizes[role]) == len(gzip.decompress(raw))
         assert (bundle / "images/app.tar.gz").read_bytes() == (cache / "app.tar.gz").read_bytes()
         for script in (ROOT / "docker/enterprise/offline").glob("*.sh"):
             packaged = bundle / script.name
+            if script.name == "init-databases.sh":
+                assert not packaged.exists()
+                packaged = bundle / "compose" / script.name
             assert packaged.stat().st_mode & 0o111
             assert packaged.read_bytes() == script.read_bytes()
         packaged_clients = bundle / "desktop-clients"
@@ -202,7 +217,8 @@ def test_package_contents_identity_and_failure_cleanup(tmp_path, fault):
     success(run(["sha256sum", "-c", NAME + ".sha256"], out))
 
 
-def test_packager_requires_automatic_migration(tmp_path):
+@pytest.mark.parametrize("helper", ["site_migration.py", "local_config.py", "worker_join.py"])
+def test_packager_requires_runtime_helpers(tmp_path, helper):
     tools = tmp_path / "tools"
     tools.mkdir()
     package = tools / "package_offline_compose.sh"
@@ -212,11 +228,11 @@ def test_packager_requires_automatic_migration(tmp_path):
     shutil.copytree(ROOT / "docker/enterprise/offline", enterprise / "offline", dirs_exist_ok=True)
     shutil.copy(ROOT / "docker/enterprise/init-databases.sh", enterprise)
     (tmp_path / "src").symlink_to(ROOT / "src", target_is_directory=True)
-    (enterprise / "offline/site_migration.py").unlink()
+    (enterprise / "offline" / helper).unlink()
     (tmp_path / "desktop-clients").mkdir()
     result = run(["bash", package, TAG, "a" * 40, "b" * 64, tmp_path, tmp_path / "out"], tmp_path)
     assert result.returncode != 0
-    assert "Missing or empty site upgrade tool: compose/site_migration.py" in result.stderr
+    assert f"Missing or empty site upgrade tool: compose/{helper}" in result.stderr
     assert not list((tmp_path / "out").iterdir())
 
 

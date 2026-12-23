@@ -86,17 +86,78 @@ container_roles() {
   printf '%s\n' "${ordered[@]}"
 }
 
+active_release() {
+  local root=$1 version
+  if [[ -L $root/current ]]; then
+    realpath -e -- "$root/current"
+    return
+  fi
+  local marker=$root/VERSION
+  if [[ -e $root/.active-version || -L $root/.active-version ]]; then marker=$root/.active-version; fi
+  [[ -f $marker && ! -L $marker ]] || return 1
+  version=$(cat "$marker")
+  [[ $version =~ ^v[0-9A-Za-z._-]+([+]worker[.][0-9a-f]{7,64})?$ &&
+     -d $root/releases/$version && ! -L $root/releases/$version ]] || return 1
+  printf '%s\n' "$root/releases/$version"
+}
+
+# Only replace an entry shipped with this release or the active one. An
+# interrupted switch may already have installed some of the new scripts.
+check_entry() {
+  local prefix=$1 target=$2 item=$3 entry=$1/$3 active
+  if [[ -L $entry ]]; then
+    [[ $(readlink "$entry") == "current/$item" ]] && return 0
+  elif [[ ! -e $entry ]]; then
+    return 0
+  elif [[ -f $entry ]]; then
+    if [[ -n $target && $target != "$prefix" ]] && cmp -s "$entry" "$target/$item"; then return 0; fi
+    if active=$(active_release "$prefix") && cmp -s "$entry" "$active/$item"; then return 0; fi
+  fi
+  die "Refusing to replace $entry. Move it aside and retry."
+}
+
+check_entries() {
+  local prefix=$1 target=$2 file
+  for file in "$target"/*.sh "$target/VERSION"; do
+    check_entry "$prefix" "$target" "${file##*/}"
+  done
+}
+
 # Older installations may already have a local script under this new name.
 verify_script_link() {
   local entry=$1/verify.sh
-  if [[ -L $entry && $(readlink "$entry") == current/verify.sh ]]; then return 0; fi
-  [[ ! -e $entry && ! -L $entry ]] || die "Refusing to replace $entry. Move it aside and retry."
-  if [[ $2 == install ]]; then ln -sT current/verify.sh "$entry"; fi
+  check_entry "$1" "${release:-}" verify.sh
+  if [[ $2 == install && ! -e $entry && ! -L $entry ]]; then ln -sT current/verify.sh "$entry"; fi
 }
 
 activate_release() {
   local prefix=$1 site=$2 release=$3 item
   [[ -x $release/verify.sh ]] || die 'Missing management script verify.sh'
+  if [[ -f $release/compose/local_config.py ]]; then
+    local file temp
+    check_entries "$prefix" "$release"
+    if [[ $site != "$prefix" ]]; then
+      write_record "$prefix/.site-dir" "$site"
+      for item in .env docker-compose.yml installed.json deploy.lock; do
+        if [[ -L $prefix/$item && $(readlink "$prefix/$item") == "$site/$item" ]]; then
+          rm -- "$prefix/$item"
+        fi
+      done
+    fi
+    for file in "$release"/*.sh "$release/VERSION"; do
+      item=${file##*/}
+      temp=$(mktemp "$prefix/.$item.XXXXXX")
+      if [[ $item == VERSION ]]; then
+        install -m 644 "$file" "$temp"
+      else
+        install -m 755 "$file" "$temp"
+      fi
+      mv -Tf -- "$temp" "$prefix/$item"
+    done
+    if [[ -L $prefix/current ]]; then rm -- "$prefix/current"; fi
+    write_record "$prefix/.active-version" "$(cat "$release/VERSION")"
+    return
+  fi
   verify_script_link "$prefix" install
   if [[ $prefix != "$site" ]]; then
     for item in .env docker-compose.yml installed.json deploy.lock; do
@@ -112,10 +173,15 @@ activate_release() {
 }
 
 usage() {
+  if [[ -f $base/usage.sh ]]; then
+    source "$base/usage.sh"
+    offline_help "$action"
+    return
+  fi
   local extra=''
   case $action in
     stop) extra=' [--drain-timeout SECONDS]';;
-    upgrade) extra=' (--bundle EXTRACTED_DIR_OR_TAR_GZ | --site [--preflight | --backup-id ID]) [--drain-timeout SECONDS]';;
+    upgrade) extra=' --site [--preflight | --backup-id ID [--abort | --finish-rollback]] [--drain-timeout SECONDS]';;
   esac
   echo "Usage: $action.sh [--install-dir PATH]$extra"
 }
@@ -208,22 +274,16 @@ restore_local() {
 }
 
 upgrade_local() {
-  local source name sidehash digest version phase=stop record target
-  verify_script_link "$prefix" check
+  local source digest version phase=stop record target conversion=''
+  $site_upgrade || die '请从独立的新包目录执行 sudo ./upgrade.sh --site'
   source=$(realpath -e -- "$bundle")
-  if [[ -f $source ]]; then
-    if [[ -f $source.sha256 ]]; then
-      read -r sidehash name < "$source.sha256"
-      [[ $sidehash =~ ^[a-f0-9]{64}$ && ${name#\*} == "$(basename -- "$source")" ]] || die 'Invalid archive SHA-256 sidecar'
-      printf '%s  %s\n' "$sidehash" "$source" | sha256sum -c --quiet -
-    fi
-    scratch=$(mktemp -d "$prefix/.upgrade.XXXXXX")
-    trap 'rm -rf -- "$scratch"' EXIT
-    name=$(package_tool -v "$source:/archive:ro" -v "$scratch:/stage" unpack /archive /stage)
-    source=$scratch/$name
+  [[ -d $source ]] || die '请从独立的新包目录执行升级'
+  if [[ -f $source/compose/local_config.py ]]; then
+    check_entries "$prefix" "$source"
+  else
+    verify_script_link "$prefix" check
   fi
-  [[ -d $source ]] || die 'Provide an extracted offline release directory or release tar.gz'
-  version=$(package_tool -v "$source:/bundle:ro" verify /bundle "$current_version")
+  version=$(package_tool -v "$source:/bundle:ro" verify-index /bundle "$current_version")
   target="$prefix/releases/$version"
   if [[ -d $target ]]; then
     cmp -s "$source/SHA256SUMS" "$target/SHA256SUMS" || die "Different content already installed for $version"
@@ -231,9 +291,24 @@ upgrade_local() {
   # A tag collision would make the deployment fail even with a valid offline archive.
   check_bundle_images "$source"
   digest=$(sha256sum "$source/SHA256SUMS"); digest=${digest%% *}
+  export MOSS_VERIFIED_BUNDLE="$digest"
+  if $site_upgrade && [[ -f $source/compose/local_config.py && -L $prefix/current ]]; then
+    conversion=$site/.upgrade-config-$digest
+    [[ ! -L $conversion && ! -L $prefix/config && ! -L $prefix/config/site.env ]] ||
+      die "请检查 $prefix/config 和升级暂存目录，不能使用软链接"
+    if [[ -e $prefix/config/site.env ]] && ! cmp -s "$conversion/site.env" "$prefix/config/site.env"; then
+      die "配置文件已存在，请先核对并移走 $prefix/config/site.env"
+    fi
+  fi
   record="$digest ${roles[*]}"
+  if [[ -n ${cleanup:-} ]]; then
+    [[ -s $journal && ! -L $journal && -s $site/.upgrade-backup && ! -L $site/.upgrade-backup &&
+       $(cat "$site/.upgrade-backup") == "$digest $backup_id" && $version != "$current_version" ]] ||
+      die "请使用升级时的原安装目录、新包和 --backup-id，对照 .upgrade-backup 核实批次"
+  fi
   if [[ -f $journal ]]; then
     read -r phase saved < "$journal"
+    [[ -z ${cleanup:-} || $phase != activate ]] || die '已进入激活阶段，请按整站备份恢复'
     if $site_upgrade && [[ $saved == "$record" && $phase == activate && -d $target ]]; then
       if $preflight; then
         echo "Activation pending: $project ($version)"
@@ -252,55 +327,67 @@ upgrade_local() {
     # A completed release can be retried without draining a ready worker again.
     phase=restore
   fi
-  if $site_upgrade; then
-    source "$base/site_upgrade.sh"
-    source "$base/upgrade_files.sh"
-    run_site_upgrade
-    return
-  fi
-  if [[ ! -f $journal ]]; then write_record "$journal" "$phase $record"; fi
-  if [[ $phase == stop ]]; then
-    stop_local
-    write_record "$journal" "restore $record"
-  fi
-  export MOSS_UPGRADE_OUTER_COMMIT=1
-  restore_local "$source/deploy.sh"
-  finish_upgrade
+  source "$base/site_upgrade.sh"
+  source "$base/upgrade_files.sh"
+  run_site_upgrade
 }
 
 finish_upgrade() {
   # The symlink change and removal of the journal are separate filesystem operations.
   if $site_upgrade; then write_record "$journal" "activate $record"; fi
+  if [[ -n ${conversion:-} ]]; then
+    [[ -s $conversion/site.env ]] || die '缺少本次升级的配置转换记录，请恢复原批次'
+    install -d -m 0700 "$prefix/config"
+    if [[ -e $prefix/config/site.env || -L $prefix/config/site.env ]]; then
+      [[ ! -L $prefix/config/site.env ]] && cmp -s "$conversion/site.env" "$prefix/config/site.env" ||
+        die "拒绝覆盖 $prefix/config/site.env，请先核对文件归属"
+    else
+      install -m 0600 "$conversion/site.env" "$prefix/config/site.env"
+    fi
+  fi
   activate_release "$prefix" "$site" "$target"
-  [[ $(realpath -- "$prefix/current") == "$target" ]] || die "Installer did not activate $version"
+  [[ $(active_release "$prefix") == "$target" ]] || die "Installer did not activate $version"
   rm -- "$journal"
+  if [[ -n ${conversion:-} ]]; then rm -- "$conversion/site.env"; rmdir "$conversion"; fi
   echo "Ready: $project ($version)"
 }
 
 lifecycle_main() {
   local action=$1 invoked base helpers prefix site model settings record release project current_version app
   local bundle='' timeout=300 journal text role id explicit='' declared='' missing='' extra='' declared_set=''
-  local site_upgrade=false preflight=false backup_id=''
+  local selected_role='' arg
+  local site_upgrade=false preflight=false backup_id='' cleanup=''
   local -a compose roles=() workers=() services=()
   shift
   umask 077
-  unset MOSS_SITE_UPGRADE_BACKUP_ID MOSS_SITE_MIGRATED MOSS_SITE_INTERNAL_EDGE
+  unset MOSS_SITE_UPGRADE_BACKUP_ID MOSS_SITE_MIGRATED MOSS_SITE_INTERNAL_EDGE MOSS_VERIFIED_BUNDLE
   invoked=$(cd -- "$(dirname -- "$0")" && pwd -P)
   base=$(dirname -- "$(realpath -- "$0")")
+  for arg in "$@"; do
+    case $arg in -h|--help) usage; return;; esac
+  done
   helpers=$base/compose
   while (($#)); do
     case $1 in
       --install-dir) explicit=${2:?Missing install directory}; shift 2;;
+      --role) [[ $action == start || $action == stop ]] || die '仅启停支持 --role'
+        selected_role=${2:?--role 需要角色名称}; shift 2;;
       --site) [[ $action == upgrade ]] || die 'Unexpected --site'; site_upgrade=true; shift;;
       --preflight) preflight=true; shift;;
       --backup-id) backup_id=${2:?Missing backup ID}; shift 2;;
-      --bundle) [[ $action == upgrade ]] || die 'Unexpected --bundle'; bundle=${2:?Missing bundle}; shift 2;;
+      --bundle) die '已停用 --bundle，请从独立的新包目录执行 sudo ./upgrade.sh --site';;
+      --abort|--finish-rollback)
+        [[ -z $cleanup ]] || die '请选择一种清理方式'
+        cleanup=${1#--}; shift;;
       --drain-timeout) [[ $action == stop || $action == upgrade ]] || die 'Unexpected --drain-timeout'
         timeout=${2:?Missing timeout}; shift 2;;
-      -h|--help) usage; return;;
-      *) die "Unknown argument $1";;
+      *) usage >&2; die "未知参数 $1";;
     esac
   done
+  if [[ -n $cleanup ]]; then
+    [[ $site_upgrade == true && $preflight == false && $backup_id =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$ ]] ||
+      die '请使用 --site 和 --backup-id 指定原批次，清理不能与 --preflight 同时执行'
+  fi
   if $site_upgrade; then
     [[ -z $bundle ]] || die 'Run --site from the extracted target bundle without --bundle'
     bundle=$base
@@ -314,16 +401,23 @@ lifecycle_main() {
   [[ $timeout =~ ^[0-9]+$ ]] || die 'Use a non-negative drain timeout in seconds'
   [[ $EUID == 0 && $(uname -s) == Linux ]] || die 'Run with sudo on the Linux Docker host'
   prefix=${explicit:-/data/moss-server}
-  if [[ -z $explicit && -L $invoked/current && -f $invoked/installed.json ]]; then prefix=$invoked; fi
+  if [[ -z $explicit && ( -f $invoked/installed.json || -f $invoked/.site-dir ) ]]; then prefix=$invoked; fi
   prefix=$(realpath -e -- "$prefix")
   site=$prefix
-  if [[ -f $prefix/installed.json ]]; then
+  if [[ -f $prefix/.site-dir && ! -L $prefix/.site-dir ]]; then
+    site=$(realpath -e -- "$(cat "$prefix/.site-dir")")
+  elif [[ -f $prefix/installed.json ]]; then
     site=$(dirname -- "$(realpath -e -- "$prefix/installed.json")")
   elif [[ $prefix == "${MOSS_RELEASE_DIR:-/opt/moss-server}" ]]; then
     site=$(realpath -e -- "${MOSS_SITE_DIR:-/etc/mosswork}")
   fi
   record=$site/installed.json
-  [[ -f $record && -L $prefix/current ]] || die "No offline installation record under $prefix"
+  [[ -f $record && ( -L $prefix/current || -f $prefix/VERSION ) ]] ||
+    die "未识别到多角色离线安装记录 $prefix。独立安装器站点请沿用原升级入口。"
+  if $site_upgrade; then
+    [[ -s $site/site.fingerprint && ! -L $site/site.fingerprint && $base != "$prefix" ]] ||
+      die "请从独立的新包目录升级，并核对旧站身份及存储记录。独立安装器站点请沿用原升级入口。"
+  fi
   unset DOCKER_CONTEXT DOCKER_TLS_VERIFY DOCKER_CERT_PATH COMPOSE_PROJECT_NAME COMPOSE_FILE COMPOSE_PROFILES COMPOSE_ENV_FILES
   export DOCKER_HOST=unix:///var/run/docker.sock COMPOSE_IGNORE_ORPHANS=true
   exec 9>>"$site/deploy.lock"
@@ -331,37 +425,58 @@ lifecycle_main() {
     local lock_mode=-x
     if [[ $action == status ]]; then lock_mode=-s; fi
     if ! flock -n "$lock_mode" 9; then
-      echo "Local operation in progress: $site" >&2
-      if [[ -s $site/.upgrade.log ]]; then tail -n 12 "$site/.upgrade.log"; fi
-      exit 75
+      if [[ $cleanup == abort && -f $site/.upgrade-backup && -f $site/.upgrade-state &&
+            ! -e $site/upgrade-backups/$backup_id/progress ]]; then
+        local request
+        request=$(sha256sum "$base/SHA256SUMS")
+        request="${request%% *} $backup_id"
+        [[ $(cat "$site/.upgrade-backup") == "$request" ]] || die '中止请求与运行中的升级包或批次不符'
+        write_record "$site/.upgrade-abort" "$request"
+        flock -w 30 -x 9 || die '本机仍在执行操作，请查看 .upgrade.log 后重试中止命令'
+      else
+        echo "Local operation in progress: $site" >&2
+        if [[ -s $site/.upgrade.log ]]; then tail -n 12 "$site/.upgrade.log"; fi
+        exit 75
+      fi
     fi
   else
     flock -x 9
   fi
 
-  settings=$prefix/.env
-  model=$prefix/docker-compose.yml
+  settings=$site/.env
+  model=$site/docker-compose.yml
   if [[ ! -f $settings ]]; then settings=$site/site.env; fi
   if [[ ! -f $model ]]; then model=$site/compose.json; fi
   model=$(realpath -e -- "$model")
-  release=$(realpath -e -- "$prefix/current")
+  release=$(active_release "$prefix") || die "无法定位安装版本，请检查 $prefix/VERSION 与 releases 目录"
   current_version=$(cat "$release/VERSION")
   [[ $current_version =~ ^v[0-9A-Za-z._-]+([+]worker[.][0-9a-f]{7,64})?$ && $release == "$prefix/releases/$current_version" ]] ||
     die "Unexpected active release directory $release"
+  if [[ $base == "$prefix" && ! -L $prefix/current ]]; then
+    base=$release
+    helpers=$base/compose
+  fi
   project=$(sed -n 's/^SITE_ID=//p' "$settings")
   [[ $project =~ ^[a-z][a-z0-9-]{0,47}$ ]] || die 'Invalid SITE_ID'
   project=moss-$project
   compose=(docker compose --env-file "$settings" -p "$project" -f "$model")
-  if $site_upgrade; then (cd "$base" && sha256sum -c --quiet SHA256SUMS); fi
+  if $site_upgrade; then
+    local data_root
+    data_root=$(sed -n 's/^DATA_ROOT=//p' "$settings")
+    [[ $data_root == /* && ! -L $data_root && ! -L $data_root/.moss-site ]] &&
+      cmp -s "$site/site.fingerprint" "$data_root/.moss-site" ||
+      die "数据卷与站点身份不符，请检查 DATA_ROOT 和原备份"
+    (cd "$base" && sha256sum -c --quiet SHA256SUMS)
+  fi
   journal=$site/.upgrade-state
   if [[ $action == status ]]; then
     # status never verifies or exports images: it reports the containers on
     # this host and compares them with the recorded installation.
     docker info >/dev/null 2>&1 || die 'Docker daemon is unavailable on this host'
     text=$(container_roles) || die "Cannot read Compose containers for $project"
+  elif [[ $action == stop ]]; then
+    text=$(installed_roles "$record" "$settings") || die "请检查 $record 和站点角色配置"
   else
-    # start, stop, upgrade and verify all repair missing receipts here so
-    # fast-only checks in deploy.sh and site_upgrade.sh never fail afterwards.
     app=$(verified_or_record "$release" app)
     text=$(package_tool -v "$record:/installed.json:ro" -v "$settings:/site.env:ro" roles /installed.json /site.env)
   fi
@@ -389,6 +504,18 @@ lifecycle_main() {
     fi
   fi
   owned_containers
+  if [[ -n $selected_role ]]; then
+    if [[ $selected_role == worker ]]; then
+      ((${#workers[@]})) || die '本机未安装 Worker，请检查 ROLES'
+      services=()
+      roles=("${workers[@]}")
+    else
+      [[ " ${services[*]} " == *" $selected_role "* ]] || die "本机未安装角色 $selected_role，请检查 ROLES"
+      workers=()
+      services=("$selected_role")
+      roles=("$selected_role")
+    fi
+  fi
   case $action in
     status)
       declared_set=" ${declared//$'\n'/ } "

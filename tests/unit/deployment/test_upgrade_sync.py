@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import os
 import uuid
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing, nullcontext
 from pathlib import Path
 from typing import Any
 
@@ -86,8 +89,258 @@ def args(stage: str, roles: str, **settings: str) -> list[str]:
 
 def test_edge_and_invalid_roles(sync: Any) -> None:
     assert sync.main(args("joined", "edge")) == 0
+    assert sync.main(args("joined", "edge", workers="")) == 0
     with pytest.raises(ValueError, match="unexpected role"):
         sync.main(args("joined", "pg", **{"pg-mode": "customer"}))
+
+
+def test_stop_waiting_before_drain(sync, pair, monkeypatch):
+    monkeypatch.setenv("MOSSWORK_DYNAMIC_WORKERS", "1")
+    with psycopg.connect(pair[0]) as conn:
+        conn.execute("CREATE TABLE execution_control(id INTEGER PRIMARY KEY)")
+        conn.execute("INSERT INTO execution_control VALUES(1)")
+        conn.execute("CREATE UNIQUE INDEX setting_key ON settings(key)")
+    assert sync.main(args("joined", "control")) == 75
+    with pytest.raises(ValueError, match="Control"):
+        sync.main(args("abort", "worker-a"))
+    with pytest.raises(ValueError, match="另一个"):
+        sync.main(args("abort", "control", batch="wrong"))
+    assert sync.main(args("abort", "control")) == 0
+    assert sync.main(args("abort", "worker-a")) == 0
+    with pytest.raises(ValueError, match="已中止"):
+        sync.main(args("joined", "worker-a"))
+    with psycopg.connect(pair[0]) as conn:
+        assert not conn.execute(
+            "SELECT 1 FROM settings WHERE key='execution.upgrade_batch'"
+        ).fetchone()
+    roles = "control,communication,web,pg,worker-a,worker-b"
+    for stage in sync.STAGES[:6]:
+        assert sync.main(args(stage, roles, batch="night-2")) == 0
+    for action in ("abort", "finish-rollback"):
+        with pytest.raises(ValueError, match="安全中止点"):
+            sync.main(args(action, roles, batch="night-2"))
+    # The restored backup excludes the upgrade coordination tables.
+    for url in pair:
+        with psycopg.connect(url) as conn:
+            conn.execute("DROP TABLE moss_offline_upgrade_sync")
+    with monkeypatch.context() as legacy:
+        legacy.setenv("MOSS_CONVERT_SITE", "1")
+        with psycopg.connect(pair[0]) as conn:
+            conn.execute("INSERT INTO settings VALUES('execution.dynamic_site','office')")
+        with pytest.raises(ValueError, match="转换后的 Worker"):
+            sync.main(args("finish-rollback", "control", batch="night-2"))
+        with psycopg.connect(pair[0]) as conn:
+            conn.execute("DELETE FROM settings WHERE key='execution.dynamic_site'")
+    assert sync.main(args("finish-rollback", "control", batch="night-2")) == 0
+    assert sync.main(args("joined", roles, batch="night-3")) == 0
+
+
+def test_retry_pg_recreation(sync, monkeypatch):
+    import upgrade_host
+
+    attempts = iter((False, True))
+
+    def read():
+        if not next(attempts):
+            raise psycopg.OperationalError()
+        return "ready"
+
+    monkeypatch.setattr(upgrade_host.time, "sleep", lambda *_: None)
+    assert upgrade_host.retry_postgres(read) == "ready"
+    with pytest.raises(ValueError, match="unexpected"):
+        upgrade_host.retry_postgres(lambda: int("unexpected"))
+
+
+def test_postgres_legacy_enrollment_retry(sync, pair, monkeypatch):
+    from upgrade_host import adopt_workers
+
+    from octop.infra.db.migrate import run_migrations
+    from octop.infra.db.pool import PostgresPool
+    from octop.infra.db.repos.execution import ExecutionRepo
+    from octop.infra.execution.enrollment import authorized_worker
+
+    monkeypatch.setenv("MOSSWORK_DYNAMIC_WORKERS", "1")
+    settings = {
+        "SITE_ID": "office",
+        "PG_MODE": "issued",
+        "REVOKED_WORKERS": [],
+        "WORKERS": {
+            "legacy": {
+                "ip": "10.2.3.4",
+                "port": 9001,
+                "sandbox_slots": 3,
+                "tasks_per_sandbox": 1,
+                "sandbox_memory": "256m",
+            }
+        },
+    }
+    token = "a" * 40
+    registry = {"legacy": hashlib.sha256(token.encode()).hexdigest()}
+    with psycopg.connect(pair[0]) as conn:
+        conn.execute("DROP TABLE settings")
+    with closing(PostgresPool(pair[0])) as pool:
+        run_migrations(pool)
+        repo = ExecutionRepo(pool)
+        repo.configure_topology({"legacy": "http://10.2.3.4:9001"})
+        with psycopg.connect(pair[0]) as conn:
+            conn.read_only = True
+            adopt_workers(conn, settings, registry, "retry", check_only=True)
+            with pytest.raises(ValueError, match="授权清单"):
+                adopt_workers(conn, settings, {}, "retry", check_only=True)
+        with psycopg.connect(pair[0]) as conn:
+            conn.execute(
+                "INSERT INTO settings(key,value) VALUES('execution.upgrade_batch','retry')"
+            )
+            with pytest.raises(ValueError, match="批次"):
+                adopt_workers(conn, settings, registry, "wrong")
+            adopt_workers(conn, settings, registry, "retry")
+            adopt_workers(conn, settings, registry, "retry")
+        repo.initialize_dynamic_workers("office")
+        assert authorized_worker(repo, "legacy", "Bearer " + token)
+        assert not authorized_worker(repo, "legacy", "Bearer " + "b" * 40)
+        repo.register(
+            "legacy",
+            "new-generation",
+            "worker",
+            container_id="new-container",
+            capacity=3,
+            sandbox_slots=3,
+            dynamic=True,
+        )
+        assert any(
+            row["node_id"] == "legacy" and row["state"] == "draining" for row in repo.nodes()
+        )
+        repo.heartbeat("legacy", "new-generation")
+        assert any(row["node_id"] == "legacy" and row["state"] == "ready" for row in repo.nodes())
+
+
+@pytest.mark.parametrize("binding", [None, "original-site-fingerprint"])
+def test_legacy_control_adopts_workers_once(sync, tmp_path, binding, monkeypatch):
+    from upgrade_host import (
+        adopt_workers,
+        check_worker_generations,
+        local_topology,
+        revoked_workers,
+    )
+
+    from octop.infra.db.migrate import run_migrations
+    from octop.infra.db.pool import SqlitePool
+    from octop.infra.db.repos.execution import ExecutionConflict, ExecutionRepo
+
+    settings = {
+        "SITE_ID": "office",
+        "PG_MODE": "customer" if binding else "issued",
+        "REVOKED_WORKERS": ["old-b"],
+        "WORKERS": {
+            key: {
+                "ip": "10.2.3.4",
+                "port": port,
+                "sandbox_slots": 3,
+                "tasks_per_sandbox": 1,
+                "sandbox_memory": "256m",
+            }
+            for key, port in (("old-a", 9001), ("old-b", 9002))
+        },
+    }
+    topology = {"old-a": "http://10.2.3.4:9001", "old-b": "http://10.2.3.4:9002"}
+    db = SqlitePool(tmp_path / "site.db")
+    try:
+        run_migrations(db)
+        repo = ExecutionRepo(db)
+        repo.configure_topology(topology)
+        with db.transaction() as conn:
+            # Only adapt the PostgreSQL table lookup and placeholder syntax.
+            class Connection:
+                def execute(self, sql, params=()):
+                    if "to_regclass" in sql:
+                        return conn.execute("SELECT ?", (binding,))
+                    if "FROM public.offline_site" in sql:
+                        return self
+                    if "execution.dynamic_site" in sql and sql.startswith("SELECT value "):
+                        return self
+                    return conn.execute(sql.replace("%s", "?").replace("public.", ""), params)
+
+                def fetchone(self):
+                    return ("office",)
+
+                def fetchall(self):
+                    return [("office",)]
+
+            if binding:
+                conn.execute("CREATE TABLE mosswork_offline_binding(fingerprint TEXT,purpose TEXT)")
+                conn.execute(
+                    "INSERT INTO mosswork_offline_binding VALUES(?,'business')", (binding,)
+                )
+            with pytest.raises(ValueError, match="授权摘要"):
+                adopt_workers(Connection(), settings, {"old-a": ""}, "batch1")
+            with pytest.raises(ValueError, match="授权清单"):
+                adopt_workers(Connection(), settings, {"old-b": "b" * 64}, "batch1")
+            for _ in range(2):
+                adopt_workers(Connection(), settings, {"old-a": "a" * 64}, "batch1")
+            assert revoked_workers(Connection(), topology) == ["old-b"]
+            with pytest.raises(ValueError, match="缺少登记信息"):
+                revoked_workers(Connection(), ["missing"])
+            check_worker_generations(Connection(), {})
+            with pytest.raises(ValueError, match="old-a, old-b"):
+                check_worker_generations(Connection(), topology)
+            with pytest.raises(ValueError, match="转换批次"):
+                adopt_workers(Connection(), settings, {"old-a": "a" * 64}, "batch2")
+            owner = conn.execute(
+                "SELECT value FROM settings WHERE key='execution.legacy_upgrade'"
+            ).fetchone()
+            assert json.loads(owner[0]) == {"site": "office", "business_binding": binding}
+        repo.initialize_dynamic_workers("office")
+        assert repo.topology() == topology
+        assert repo.accepts_worker("old-a", "a" * 64)
+        assert not repo.accepts_worker("old-b", "b" * 64)
+        with pytest.raises(ExecutionConflict, match="worker_upgrade_in_progress"):
+            repo.issue_join_code("office", "c" * 64)
+        with db.transaction() as conn:
+            conn.execute("DELETE FROM settings WHERE key='execution.upgrade_batch'")
+        assert repo.issue_join_code("office", "c" * 64) > 0
+        with db.transaction() as conn:
+            topology["new-c"] = "http://10.2.3.5:9003"
+            conn.execute(
+                "UPDATE settings SET value=? WHERE key='execution.workers'",
+                (json.dumps(topology),),
+            )
+            monkeypatch.setattr(psycopg, "connect", lambda *a, **kw: nullcontext(Connection()))
+            monkeypatch.setenv("MOSSWORK_DATABASE_URL", "business")
+            monkeypatch.setenv("MOSSWORK_OFFLINE_PG_FINGERPRINT", "new-local-fingerprint")
+            monkeypatch.setenv("MOSSWORK_DYNAMIC_WORKERS", "")
+            monkeypatch.setenv("MOSSWORK_LOCAL_SITE", "")
+            local = {"SITE_ID": "office", "LOCAL_CONFIG": "1"}
+            assert local_topology(local, ["new-c"]) == (topology, settings["PG_MODE"])
+            assert os.getenv("MOSSWORK_OFFLINE_PG_FINGERPRINT") == binding
+            conn.execute("UPDATE settings SET value='{}' WHERE key='execution.legacy_upgrade'")
+            with pytest.raises(ValueError, match="绑定"):
+                local_topology(local, ["new-c"])
+    finally:
+        db.close()
+
+
+def test_dynamic_empty_membership_and_communication_peer(
+    sync: Any, pair: tuple[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("MOSSWORK_LOCAL_SITE", "office")
+    monkeypatch.setenv("MOSSWORK_DYNAMIC_WORKERS", "1")
+    with psycopg.connect(pair[0]) as conn:
+        conn.execute("CREATE TABLE execution_control(id INTEGER PRIMARY KEY)")
+        conn.execute("INSERT INTO execution_control VALUES(1)")
+        conn.execute("CREATE UNIQUE INDEX setting_key ON settings(key)")
+        conn.execute("UPDATE settings SET value='{}' WHERE key='execution.workers'")
+    for stage in sync.STAGES:
+        control = args(stage, "control,web", workers="", **{"pg-mode": "customer"})
+        communication = args(stage, "communication", workers="", **{"pg-mode": "coordinated"})
+        assert sync.main(control) == 75
+        assert sync.main(communication) == 75
+        assert sync.main(control) == 0
+        assert sync.main(communication) == 0
+        with psycopg.connect(pair[0]) as conn:
+            row = conn.execute(
+                "SELECT value FROM settings WHERE key='execution.upgrade_batch'"
+            ).fetchone()
+            assert row == (None if stage == "published" else ("night-1",))
 
 
 def test_simultaneous_hosts_and_resume(sync: Any, pair: tuple[str, str]) -> None:

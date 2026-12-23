@@ -26,6 +26,9 @@ def health(url):
 
 def proxy(settings, role_root):
     blocks = ["map $http_upgrade $connection_upgrade { default upgrade; '' close; }"]
+    dynamic = settings.get("DYNAMIC_WORKERS") == "1"
+    if dynamic:
+        blocks.append("limit_req_zone $binary_remote_addr zone=worker_enrollment:1m rate=10r/m;")
     proxy_directives = [
         "proxy_set_header Host $http_host;",
         "proxy_http_version 1.1;",
@@ -67,16 +70,30 @@ def proxy(settings, role_root):
             ]
             lines += proxy_directives + ["}"]
         else:
-            allowed_workers = [
-                f"allow {host};"
-                for host in sorted({item["ip"] for item in settings["WORKERS"].values()})
-            ]
+            allowed_workers = []
+            if not dynamic:
+                allowed_workers = [
+                    f"allow {host};"
+                    for host in sorted({item["ip"] for item in settings["WORKERS"].values()})
+                ] + ["deny all;"]
             lines.append("location / { return 404; }")
+            if dynamic:
+                for action in ("join", "configure"):
+                    lines += [
+                        f"location = /_cluster/worker/{action} {{",
+                        "limit_req zone=worker_enrollment burst=5 nodelay;",
+                        "limit_req_status 429;",
+                        "client_max_body_size 16k;",
+                        "proxy_set_header X-Forwarded-For $remote_addr;",
+                        f"proxy_pass http://{settings['CONTROL_ENDPOINT']};",
+                        *proxy_directives,
+                        "}",
+                    ]
             for location in ("^~ /_cluster/worker/", "= /_cluster/market/object"):
                 lines.append(f"location {location} {{")
                 lines += allowed_workers
                 lines += [
-                    "deny all;",
+                    "proxy_set_header X-Forwarded-For $remote_addr;",
                     "client_max_body_size 2m;",
                     f"proxy_pass http://{settings['CONTROL_ENDPOINT']};",
                 ]
@@ -89,7 +106,7 @@ def proxy(settings, role_root):
 def pg_connection(settings, value, files, purpose):
     business = purpose == "business"
     variable = "MOSSWORK_DATABASE_URL" if business else "MOSSWORK_IM_DATABASE_URL"
-    if settings["PG_MODE"] == "issued":
+    if settings["PG_MODE"] == "issued" and settings.get("LOCAL_CONFIG") != "1":
         user, secret, db = (
             ("mosswork_app", "db", "mosswork") if business else ("im_app", "im_db", "mosswork_im")
         )
@@ -104,12 +121,14 @@ def pg_connection(settings, value, files, purpose):
         volumes.append(f"{files / ca}:/run/secrets/{ca}:ro")
     return {
         variable + "_FILE": "/run/secrets/" + name,
-        "MOSSWORK_OFFLINE_PG_FINGERPRINT": fingerprint(value["issuer"]),
+        "MOSSWORK_OFFLINE_PG_FINGERPRINT": value.get("binding") or fingerprint(value["issuer"]),
     }, volumes
 
 
 def render(settings, targets, root, bundle, images, gid, *, check_only=False):
     services = {}
+    dynamic = settings.get("DYNAMIC_WORKERS") == "1"
+    local = settings.get("LOCAL_CONFIG") == "1"
     for target in targets:
         value = material(settings, target)
         worker = target in settings["WORKERS"]
@@ -151,10 +170,13 @@ def render(settings, targets, root, bundle, images, gid, *, check_only=False):
                 MOSSWORK_HOME="/data/.mosswork",
                 MOSSWORK_DATABASE_POOL_MIN="1",
                 MOSSWORK_DATABASE_POOL_MAX="4",
-                MOSSWORK_IM_URL="http://" + settings["IM_ENDPOINT"],
+                MOSSWORK_IM_URL="http://"
+                + (value["im_endpoint"] if worker else settings["IM_ENDPOINT"]),
                 MOSSWORK_COMPANY_RUNTIME_ENABLED="true",
-                MOSSWORK_COMPANY_URL=settings["PUBLIC_URL"],
+                MOSSWORK_COMPANY_URL=value.get("public_url") or settings["PUBLIC_URL"],
             )
+            if dynamic:
+                env.update(MOSSWORK_DYNAMIC_WORKERS="1", MOSSWORK_OFFLINE_SITE=settings["SITE_ID"])
             if settings.get("RESOURCE_PROFILE"):
                 env["MOSSWORK_RESOURCE_PROFILE"] = settings["RESOURCE_PROFILE"]
             port = "8088"
@@ -238,7 +260,6 @@ def render(settings, targets, root, bundle, images, gid, *, check_only=False):
                 published = settings[role.upper() + "_ENDPOINT"].rsplit(":", 1)[1]
                 service["ports"] = [published + ":8088"]
                 if role == "web":
-                    first = next(iter(settings["WORKERS"].values()))
                     clients = "/data/.mosswork/desktop-clients"
                     # root is DATA_ROOT for deployment and a scratch directory for check-model.
                     (app / "desktop-clients").mkdir(exist_ok=True)
@@ -247,15 +268,20 @@ def render(settings, targets, root, bundle, images, gid, *, check_only=False):
                         MOSSWORK_ENTERPRISE_RELEASE_SOURCE=clients,
                         MOSSWORK_DESKTOP_UPDATE_SOURCE="local",
                         MOSSWORK_CONTROL_URL="http://" + settings["CONTROL_ENDPOINT"],
-                        MOSSWORK_WORKER_URL=f"http://{first['ip']}:{first['port']}",
                     )
+                    if not dynamic:
+                        first = next(iter(settings["WORKERS"].values()))
+                        env["MOSSWORK_WORKER_URL"] = f"http://{first['ip']}:{first['port']}"
                 else:
                     mount("key", "grant.pem", "MOSSWORK_RUNTIME_GRANT_PRIVATE_KEY_FILE")
-                    registry = folder / "registry"
-                    atomic(registry / "nodes.json", encode(value["registry"]), 0o400, 1000)
-                    registry.chmod(0o711)
-                    volumes.append(f"{registry}:/run/registry:ro")
-                    env["MOSSWORK_NODE_REGISTRY_FILE"] = "/run/registry/nodes.json"
+                    if dynamic:
+                        env["MOSSWORK_WORKER_JOIN_URL"] = settings["CONTROL_URL"]
+                    if not local:
+                        registry = folder / "registry"
+                        atomic(registry / "nodes.json", encode(value["registry"]), 0o400, 1000)
+                        registry.chmod(0o711)
+                        volumes.append(f"{registry}:/run/registry:ro")
+                        env["MOSSWORK_NODE_REGISTRY_FILE"] = "/run/registry/nodes.json"
             service["command"] = [
                 "mosswork",
                 "run",
@@ -270,7 +296,6 @@ def render(settings, targets, root, bundle, images, gid, *, check_only=False):
             if role == "control":
                 init_env = {
                     **env,
-                    "MOSSWORK_ADMIN_PASSWORD": value["admin"],
                     "MOSSWORK_CONTROL_URL": "http://" + settings["CONTROL_ENDPOINT"],
                     "MOSSWORK_WORKER_URLS": json.dumps(
                         {
@@ -316,12 +341,22 @@ def render(settings, targets, root, bundle, images, gid, *, check_only=False):
                     "command": ["python", "/initialize.py"],
                     "profiles": ["bootstrap"],
                 }
+                if local:
+                    atomic(files / "admin", value["admin"].encode(), 0o400, 1000)
+                    services["initialize"]["volumes"].append(f"{files}/admin:/run/secrets/admin:ro")
+                    init_env["MOSSWORK_ADMIN_PASSWORD_FILE"] = "/run/secrets/admin"
+                else:
+                    init_env["MOSSWORK_ADMIN_PASSWORD"] = value["admin"]
                 im_env, im_volumes = pg_connection(settings, value, files, "communication")
                 services["pg-preflight"] = {
                     "image": service["image"],
                     "pull_policy": "never",
                     "user": "1000:1000",
-                    "environment": {**business_env, **im_env},
+                    "environment": {
+                        **business_env,
+                        **im_env,
+                        **({"MOSSWORK_OFFLINE_SITE": settings["SITE_ID"]} if local else {}),
+                    },
                     "volumes": [
                         *business_volumes,
                         *im_volumes,
@@ -360,12 +395,33 @@ def render(settings, targets, root, bundle, images, gid, *, check_only=False):
                     "retries": 40,
                 },
             )
-            env.update(
-                POSTGRES_USER="mosswork_bootstrap",
-                POSTGRES_PASSWORD=value["pg"],
-                MOSSWORK_APP_PASSWORD=value["db"],
-                IM_APP_PASSWORD=value["im_db"],
-            )
+            env["POSTGRES_USER"] = "mosswork_bootstrap"
+            if local:
+                env.update(MOSSWORK_OFFLINE_SITE=settings["SITE_ID"], PGSSLMODE="disable")
+                for field, prefix in (("business_init", "DB"), ("communication_init", "IM_DB")):
+                    item = value[field]
+                    env[prefix + "_USER"] = item["user"]
+                    env[prefix + "_NAME"] = item["database"]
+                    name = prefix.lower() + "-password"
+                    atomic(files / name, item["password"].encode(), 0o400, 999)
+                    volumes.append(f"{files / name}:/run/secrets/{name}:ro")
+                    env[prefix + "_PASSWORD_FILE"] = "/run/secrets/" + name
+                atomic(files / "bootstrap", value["pg"].encode(), 0o400, 999)
+                volumes.append(f"{files}/bootstrap:/run/secrets/bootstrap:ro")
+                env["POSTGRES_PASSWORD_FILE"] = "/run/secrets/bootstrap"
+                service["healthcheck"]["test"] = [
+                    "CMD-SHELL",
+                    " && ".join(
+                        f'PGPASSWORD="$$(cat "$${prefix}_PASSWORD_FILE")" psql -X -w -h pg -U "$${prefix}_USER" -d "$${prefix}_NAME" -Atqc \'SELECT 1\' >/dev/null'
+                        for prefix in ("DB", "IM_DB")
+                    ),
+                ]
+            else:
+                env.update(
+                    POSTGRES_PASSWORD=value["pg"],
+                    MOSSWORK_APP_PASSWORD=value["db"],
+                    IM_APP_PASSWORD=value["im_db"],
+                )
             volumes += [
                 f"{pgdata}:/var/lib/postgresql/data",
                 f"{bundle}/compose/init-databases.sh:/docker-entrypoint-initdb.d/10-databases.sh:ro",
@@ -379,6 +435,19 @@ def render(settings, targets, root, bundle, images, gid, *, check_only=False):
             mount("cursor", "cursor", "MOSSWORK_IM_CURSOR_KEY_FILE")
             im_env, im_volumes = pg_connection(settings, value, files, "communication")
             volumes.extend(im_volumes)
+            if local and "control" not in settings["ROLES"].split(","):
+                services["im-ready"] = {
+                    "image": images["app"]["ref"],
+                    "pull_policy": "never",
+                    "profiles": ["bootstrap"],
+                    "user": "1000:1000",
+                    "environment": im_env,
+                    "volumes": [
+                        *im_volumes,
+                        f"{bundle}/compose/initialize.py:/initialize.py:ro",
+                    ],
+                    "command": ["python", "/initialize.py", "--wait-im"],
+                }
             env.update(
                 **im_env,
                 MOSSWORK_IM_MEDIA_ROOT="/data/media",

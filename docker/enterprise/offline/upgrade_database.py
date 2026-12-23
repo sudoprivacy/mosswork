@@ -64,7 +64,11 @@ def site_volumes(site: str, *, stopped: bool = False) -> list[str]:
         row = conn.execute("SELECT value FROM settings WHERE key='execution.workers'").fetchone()
         topology = json.loads(row[0]) if row else {}
         configured = os.getenv("MOSSWORK_WORKER_URLS")
-        if not topology or (configured and json.loads(configured) != topology):
+        if (
+            not row
+            or (not topology and os.getenv("MOSSWORK_DYNAMIC_WORKERS") != "1")
+            or (configured and json.loads(configured) != topology)
+        ):
             raise ValueError("missing or changed Worker topology")
         rows = conn.execute(
             "SELECT node_id, volume_name, agent_id FROM execution_placements ORDER BY node_id,agent_id"
@@ -84,6 +88,17 @@ def site_volumes(site: str, *, stopped: bool = False) -> list[str]:
 
 
 def external_pg() -> bool:
+    if site := os.getenv("MOSSWORK_LOCAL_SITE"):
+        from check_customer_pg import managed_instance
+
+        with (
+            psycopg.connect(backup.database_url("app"), connect_timeout=5) as app,
+            psycopg.connect(backup.database_url("im"), connect_timeout=5) as im,
+        ):
+            instance = managed_instance(app, site, "business")
+            if managed_instance(im, site, "communication") != instance:
+                raise ValueError("两库归属或内置 PostgreSQL 实例不一致")
+            return instance is None
     if os.getenv("MOSSWORK_OFFLINE_PG_FINGERPRINT"):
         return True
     with (

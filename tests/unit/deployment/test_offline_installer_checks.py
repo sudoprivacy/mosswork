@@ -49,6 +49,17 @@ def container(running):
     }
 
 
+def test_first_boot_retry_requires_stopped_matching_container(helpers):
+    checks, _ = helpers
+    local = container(False)
+    local["State"]["Status"] = "exited"
+    assert checks.worker_plan(NODE, BOOT, None, local, COMPOSE, first_boot=True) == "create"
+    for boot, running, first in [(BOOT, False, False), (BOOT, True, True), ("b" * 32, False, True)]:
+        local["State"]["Running"] = running
+        with pytest.raises(ValueError, match="recovery_required"):
+            checks.worker_plan(NODE, boot, None, local, COMPOSE, first_boot=first)
+
+
 def test_first_install_live_rerun_and_proven_recovery(helpers):
     checks, _ = helpers
     plan = checks.worker_plan

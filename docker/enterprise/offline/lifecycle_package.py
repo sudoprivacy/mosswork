@@ -74,7 +74,7 @@ def unpack(archive, stage):
     return root
 
 
-def verify_bundle(root, installed):
+def verify_bundle(root, installed, *, hashes_checked=False):
     version = (root / "VERSION").read_text().strip()
     require(
         version_key(version) >= version_key(installed),
@@ -113,6 +113,13 @@ def verify_bundle(root, installed):
         "images.tsv",
         "compose/manage.py",
         "config/site.env.example",
+        "compose/local_config.py",
+        "compose/worker_join.py",
+        "config/site.env.template",
+        "usage.sh",
+        "verify.sh",
+        "local_start.sh",
+        "start.sh",
     }
     required.update(f"images/{kind}.tar.gz" for kind in images)
     require(required <= checksums.keys(), "Incomplete release checksum manifest")
@@ -129,12 +136,13 @@ def verify_bundle(root, installed):
     if "config/site.env" in checksums:
         files.add("config/site.env")
     require(files == checksums.keys(), "Release file set differs from SHA256SUMS")
-    for name in sorted(files):
-        with (root / name).open("rb") as source:
-            require(
-                hashlib.file_digest(source, "sha256").hexdigest() == checksums[name],
-                f"Release checksum mismatch: {name}",
-            )
+    if not hashes_checked:
+        for name in sorted(files):
+            with (root / name).open("rb") as source:
+                require(
+                    hashlib.file_digest(source, "sha256").hexdigest() == checksums[name],
+                    f"Release checksum mismatch: {name}",
+                )
     return version
 
 
@@ -144,7 +152,7 @@ if __name__ == "__main__":
         print(*ordered_roles(Path(args[0]), Path(args[1])), sep="\n")
     elif operation == "unpack":
         print(unpack(Path(args[0]), Path(args[1])))
-    elif operation == "verify":
-        print(verify_bundle(Path(args[0]), args[1]))
+    elif operation in ("verify", "verify-index"):
+        print(verify_bundle(Path(args[0]), args[1], hashes_checked=operation == "verify-index"))
     else:
         raise SystemExit("Unknown lifecycle operation")

@@ -94,6 +94,11 @@ def sync_worker_resources(
     from octop.infra.execution.profiles import memory_bytes, worker_resources
     from octop.infra.execution.shards import worker_topology
 
+    if os.environ.get("MOSSWORK_DYNAMIC_WORKERS") == "1":
+        if add_worker or configure_worker:
+            raise ValueError("dynamic_worker_enrollment_required")
+        services.execution_repo.initialize_dynamic_workers(os.environ["MOSSWORK_OFFLINE_SITE"])
+        return {}
     resources = worker_resources(os.environ["MOSSWORK_WORKER_RESOURCES"])
     total = os.environ.get("MOSSWORK_SANDBOX_TOTAL_MEMORY")
     return services.execution_repo.sync_worker_resources(
@@ -144,7 +149,8 @@ def initialize(home: Path) -> None:
             worker_resources,
         )
 
-        raw_resources = os.environ.get("MOSSWORK_WORKER_RESOURCES", "").strip()
+        dynamic = os.environ.get("MOSSWORK_DYNAMIC_WORKERS") == "1"
+        raw_resources = "" if dynamic else os.environ.get("MOSSWORK_WORKER_RESOURCES", "").strip()
         resources = worker_resources(raw_resources) if raw_resources else {}
         limits = resource_profile(resources) if resources else profile()
         from octop.infra.execution.shards import worker_topology
@@ -155,10 +161,13 @@ def initialize(home: Path) -> None:
             resources.keys() & revoked or resources.keys() | revoked != topology.keys()
         ):
             raise ValueError("worker resource definitions must match worker topology")
-        services.execution_repo.configure_topology(topology)
-        if os.environ.get("MOSSWORK_CONTROL_URL"):
+        if dynamic:
+            services.execution_repo.initialize_dynamic_workers(os.environ["MOSSWORK_OFFLINE_SITE"])
+        else:
+            services.execution_repo.configure_topology(topology)
+        if dynamic or os.environ.get("MOSSWORK_CONTROL_URL"):
             services.execution_repo.enable_placements()
-        if not resources or services.execution_repo.mode() != "distributed-v1":
+        if (not resources and not dynamic) or services.execution_repo.mode() != "distributed-v1":
             services.execution_repo.configure(
                 running=limits.running,
                 models=model_concurrency(),
@@ -167,7 +176,7 @@ def initialize(home: Path) -> None:
             )
         if resources:
             sync_worker_resources(services)
-        else:
+        elif not dynamic:
             services.execution_repo.configure_sandbox_budget(
                 total=memory_bytes(
                     os.environ.get(

@@ -16,6 +16,7 @@ Desktop.ini
 
 # Environment / secrets
 .env
+/docker/enterprise/offline/config/site.env
 .env.*
 !.env.example
 !docker/deploy/

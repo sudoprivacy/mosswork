@@ -42,6 +42,7 @@ done
 site_upgrade=true
 preflight=$PREFLIGHT
 backup_id=$BACKUP
+cleanup=$CLEANUP
 package_tool() { echo v0.0.20; }
 df() { echo a b c "${DF_AVAIL:-1048577}"; }
 stop_services() {
@@ -74,6 +75,7 @@ docker() {
             return 15
         fi
         if [[ $2 == volumes ]]; then echo inventory; fi
+        if [[ $2 == revoked-workers && $FAIL == revoked ]]; then echo b; fi
         return 0
     fi
     [[ $* == *" --entrypoint python "* && $* == *" --site office "* &&
@@ -117,7 +119,14 @@ backup_site_files() {
 
 
 def run_upgrade(
-    root: Path, *, roles="control web a b", fail="", backup="", preflight=False, df_avail=""
+    root: Path,
+    *,
+    roles="control web a b",
+    fail="",
+    backup="",
+    preflight=False,
+    df_avail="",
+    cleanup="",
 ):
     delivery = root / "delivery"
     if not delivery.exists():
@@ -144,6 +153,7 @@ def run_upgrade(
             "FAIL": fail,
             "PREFLIGHT": str(preflight).lower(),
             "BACKUP": backup,
+            "CLEANUP": cleanup,
             "DF_AVAIL": df_avail,
         },
         stdin=subprocess.DEVNULL,
@@ -151,6 +161,37 @@ def run_upgrade(
         text=True,
         timeout=12,
     )
+
+
+def test_cleanup_checks_batch_before_removing_progress(tmp_path):
+    run_upgrade(tmp_path, preflight=True)
+    journal = tmp_path / ".upgrade-state"
+    marker = tmp_path / ".upgrade-backup"
+    stage = tmp_path / "upgrade-backups" / BATCH
+    stage.mkdir(parents=True)
+    journal.write_text(f"stop {DIGEST} control web a b\n")
+    marker.write_text(f"{DIGEST} {BATCH}\n")
+    assert run_upgrade(tmp_path, cleanup="abort", backup="wrong").returncode
+    assert journal.exists() and marker.exists()
+    (stage / "progress").write_text("joined\n")
+    assert run_upgrade(tmp_path, cleanup="abort", backup=BATCH).returncode
+    assert journal.exists() and marker.exists()
+    (stage / "progress").unlink()
+    result = run_upgrade(tmp_path, cleanup="abort", backup=BATCH)
+    assert result.returncode == 0, result.stderr
+    assert not journal.exists() and not marker.exists()
+    assert "host abort" in (tmp_path / "events").read_text()
+    assert stage.exists()
+
+
+def test_upgrade_keeps_revoked_worker_offline_after_migration(tmp_path):
+    result = run_upgrade(tmp_path, fail="revoked")
+    assert result.returncode == 0, result.stderr
+    events = (tmp_path / "events").read_text()
+    assert "migration_b worker" in events
+    assert "--node b --defer-init" in events
+    assert "--node b migrated=1" not in events
+    assert "--node a migrated=1" in events
 
 
 @pytest.mark.parametrize("preflight,fail", [(True, ""), (True, "unknown"), (False, "unknown")])

@@ -32,7 +32,8 @@ backup_site_files() (
   # contain releases, DATA_ROOT, and the destination upgrade-backups directory.
   [[ -f $site/docker-compose.yml || -f $site/compose.json ]] || die "Missing Compose model"
   for entry in .env site.env docker-compose.yml compose.json storage.json pending-render.json \
-      authority.json initial-admin customer-pg.json customer-pg.bound pg-ca enrollment tls; do
+      authority.json initial-admin customer-pg.json customer-pg.bound pg-ca enrollment tls \
+      config/site.env secrets VERSION .dynamic-workers .active-version .installed; do
     if [[ -L $site/$entry ]]; then
       [[ $entry == .env && $(readlink "$site/.env") == site.env && -f $site/site.env ]] ||
         die "Unexpected configuration link: $entry"
@@ -40,6 +41,11 @@ backup_site_files() (
       continue
     fi
     files+=("$entry")
+  done
+  for entry in "$site"/.initialized-*; do
+    [[ -e $entry || -L $entry ]] || continue
+    regular "$entry"
+    files+=("${entry##*/}")
   done
   # Don't let GNU tar's unanchored exclusions remove similarly named user files.
   if [[ $(tar --version) == *'GNU tar'* ]]; then exclusions+=(--anchored); fi

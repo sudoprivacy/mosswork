@@ -2,6 +2,7 @@
 
 import os
 import sys
+import time
 from pathlib import Path
 
 import psycopg
@@ -13,6 +14,48 @@ from octop.infra.db.services import build_shared_services
 from octop.infra.execution.roles import initialize, require_initialized, sync_worker_resources
 from octop.infra.users.password import hash_password
 from octop.infra.utils.paths import PathLayout
+
+
+def wait_for_im():
+    """A split Communication host can come up before Control has migrated its DB."""
+    url = Path(os.environ["MOSSWORK_IM_DATABASE_URL_FILE"]).read_text().strip()
+    expected = os.environ["MOSSWORK_OFFLINE_PG_FINGERPRINT"]
+    deadline = time.monotonic() + 180
+    print("正在检查通信库，请确保 Control 机已执行 sudo ./start.sh。", flush=True)
+    try:
+        with psycopg.connect(
+            url,
+            autocommit=True,
+            connect_timeout=5,
+            options="-c default_transaction_read_only=on -c statement_timeout=5000",
+        ) as conn:
+            while time.monotonic() < deadline:
+                binding, migrations = conn.execute(
+                    "SELECT to_regclass('public.mosswork_offline_binding'), "
+                    "to_regclass('public.schema_migrations')"
+                ).fetchone()
+                if binding:
+                    rows = conn.execute(
+                        "SELECT fingerprint, purpose FROM public.mosswork_offline_binding"
+                    ).fetchall()
+                    if rows != [(expected, "communication")]:
+                        raise SystemExit("通信库归属不匹配，请核对 SITE_ID 和 IM_DB_NAME。")
+                    # Keep this in sync with the communication server's CheckShape.
+                    if migrations and conn.execute(
+                        "SELECT max(version), count(*) FROM public.schema_migrations"
+                    ).fetchone() == (16, 16):
+                        return
+                time.sleep(3)
+    except psycopg.Error:
+        raise SystemExit("通信库检查失败，请核对 IM_DB_* 配置和数据库连接。") from None
+    raise SystemExit(
+        "等待通信库迁移超时，请先在 Control 机完成迁移，再在本机重试 sudo ./start.sh。"
+    )
+
+
+if sys.argv[1:] == ["--wait-im"]:
+    wait_for_im()
+    sys.exit(0)
 
 paths = PathLayout.from_env()
 with psycopg.connect(database_url_from_env(), autocommit=True) as guard:
@@ -65,9 +108,14 @@ with psycopg.connect(database_url_from_env(), autocommit=True) as guard:
         if "--migrate-only" not in sys.argv:
             services = build_shared_services(db=db, paths=paths, config=load_config(paths.config))
             if not services.user_repo.get_by_username("admin"):
+                password_file = os.environ.get("MOSSWORK_ADMIN_PASSWORD_FILE")
                 services.user_repo.create(
                     username="admin",
-                    password_hash=hash_password(os.environ["MOSSWORK_ADMIN_PASSWORD"]),
+                    password_hash=hash_password(
+                        Path(password_file).read_text().strip()
+                        if password_file
+                        else os.environ["MOSSWORK_ADMIN_PASSWORD"]
+                    ),
                     role="admin",
                 )
             if (

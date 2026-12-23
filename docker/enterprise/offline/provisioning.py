@@ -151,6 +151,14 @@ def site_origin(value, key, edge):
     return f"{scheme}://{host}" + (f":{int(port)}" if port is not None else "")
 
 
+def validate_data_root(value):
+    require(
+        re.fullmatch(r"/(?:[a-zA-Z0-9_.+-]+/)+[a-zA-Z0-9_.+-]+", value)
+        and not {".", ".."}.intersection(value.split("/")),
+        "Use a dedicated absolute DATA_ROOT",
+    )
+
+
 def config(path):
     settings = {}
     for raw in path.read_text().splitlines():
@@ -161,11 +169,12 @@ def config(path):
         require(key not in settings, f"Duplicate setting {key}")
         settings[key] = value.strip().removeprefix("'").removesuffix("'")
     require(NODE.fullmatch(settings["SITE_ID"]), "Invalid SITE_ID")
-    require(
-        re.fullmatch(r"/(?:[a-zA-Z0-9_-]+/)+[a-zA-Z0-9_-]+", settings["DATA_ROOT"]),
-        "Use a dedicated absolute DATA_ROOT",
-    )
-    settings["EDGE_IP"] = private_ip(settings["EDGE_IP"])
+    validate_data_root(settings["DATA_ROOT"])
+    local = settings.get("LOCAL_CONFIG") == "1"
+    if not local:
+        if (STATE / ".dynamic-workers").is_file():
+            settings["DYNAMIC_WORKERS"] = "1"
+        settings["EDGE_IP"] = private_ip(settings["EDGE_IP"])
     ports = set()
     pg_mode = settings.setdefault("PG_MODE", "issued")
     require(pg_mode in ("issued", "customer"), "PG_MODE must be issued or customer")
@@ -175,11 +184,17 @@ def config(path):
     else:
         require(not settings.get("PG_ENDPOINT"), "Remove PG_ENDPOINT when PG_MODE=customer")
     for key in endpoints:
+        if local and not settings.get(key):
+            continue
+        if local and key == "PG_ENDPOINT" and settings[key].startswith("pg:"):
+            continue
         addr = endpoint(settings[key])
         ports.add(addr)
         settings[key] = addr
-    require(len(ports) == len(endpoints), "Conflicting backend ports")
+    require(local or len(ports) == len(endpoints), "Conflicting backend ports")
     for key in ("PUBLIC_URL", "CONTROL_URL"):
+        if local:
+            continue  # Validated against the host's own roles in local_config.py.
         value = site_origin(settings[key], key, settings["EDGE_IP"])
         parsed = urlsplit(value)
         addr = endpoint(
@@ -193,7 +208,9 @@ def config(path):
         not resource_profile or resource_profile in ("4g", "8g", "16g"), "Invalid RESOURCE_PROFILE"
     )
     nodes = json.loads(settings["WORKERS"])
-    require(isinstance(nodes, list) and 1 <= len(nodes) <= 16, "Expected 1–16 workers")
+    require(
+        isinstance(nodes, list) and (local or nodes) and len(nodes) <= 16, "Expected 1–16 workers"
+    )
     workers = {}
     for item in nodes:
         item = normalize_worker(item, resource_profile or "4g")
@@ -527,6 +544,10 @@ def issue(settings, action, selected):
 
 def material(settings, target):
     require(target in ROLES or target in settings["WORKERS"], "Unknown enrollment recipient")
+    if settings.get("LOCAL_CONFIG") == "1":
+        from local_config import local_material
+
+        return local_material(STATE, settings, target)
     location = "outbox" if (STATE / "authority.json").exists() else "inbox"
     with tarfile.open(STATE / "enrollment" / location / f"{target}.tar", "r:") as archive:
         members = archive.getmembers()

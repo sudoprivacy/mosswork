@@ -16,14 +16,65 @@ def execution() -> None:
     """检查共享执行、确认容器停止及核对未知结果。"""
 
 
+@execution.command("join-code")
+@click.option("--display", is_flag=True, help="显示可直接交给节点运维人员的加入信息。")
+def join_code(display: bool) -> None:
+    """在动态站点 Control 本机签发一次性加入码。"""
+    from octop.infra.execution.enrollment import issue_code
+
+    with open_cli_services(migrate=False) as services:
+        try:
+            result = issue_code(services.execution_repo)
+        except ValueError as exc:
+            raise click.ClickException(str(exc)) from exc
+    if display:
+        click.echo(f"站点  {result['site']}")
+        click.echo(f"WORKER_JOIN_URL={result['url']}")
+        click.echo(f"加入码  {result['code']}")
+    else:
+        click.echo(json.dumps(result))
+
+
+@execution.command("revoke-join-code")
+def revoke_join_code() -> None:
+    """撤销未使用的加入码。"""
+    from octop.infra.execution.enrollment import revoke_code
+
+    stream = click.get_text_stream("stdin")
+    code = click.prompt("加入码", hide_input=True) if stream.isatty() else stream.readline().strip()
+    with open_cli_services(migrate=False) as services:
+        try:
+            revoke_code(services.execution_repo, code)
+        except ValueError as exc:
+            raise click.ClickException(str(exc)) from exc
+    click.echo(json.dumps({"revoked": True}))
+
+
+@execution.command("remove-worker")
+@click.option("--node", required=True)
+def remove_worker(node: str) -> None:
+    """移除已停止且无任务和归属的节点，保留历史。"""
+    from octop.infra.execution.enrollment import remove_worker as retire
+
+    with open_cli_services(migrate=False) as services:
+        try:
+            retire(services.execution_repo, node)
+        except ValueError as exc:
+            raise click.ClickException(str(exc)) from exc
+    click.echo(json.dumps({"removed": node}))
+
+
 @execution.command("nodes")
 @click.option("--json", "as_json", is_flag=True, help="输出原始 JSON。")
 @click.pass_context
 def nodes(ctx: click.Context, as_json: bool) -> None:
     """列出节点、地址、启动代次及停止状态。"""
+    from octop.infra.execution.enrollment import dynamic_workers
+
     as_json = as_json or bool((ctx.obj or {}).get("json_out"))
     with open_cli_services(migrate=False) as services:
-        rows = services.execution_repo.nodes()
+        repo = services.execution_repo
+        rows = repo.nodes(include_pending=True) if dynamic_workers() else repo.nodes()
     if as_json:
         click.echo(json.dumps(rows, ensure_ascii=False, indent=2))
         return
@@ -40,9 +91,11 @@ def nodes(ctx: click.Context, as_json: bool) -> None:
                 "-" if lease is None else str(lease),
             )
         )
-    widths = [max(len(cell) for cell in column) for column in zip(*table)]
+    widths = [max(len(cell) for cell in column) for column in zip(*table, strict=True)]
     for line in table:
-        click.echo("  ".join(cell.ljust(width) for cell, width in zip(line, widths)).rstrip())
+        click.echo(
+            "  ".join(cell.ljust(width) for cell, width in zip(line, widths, strict=True)).rstrip()
+        )
 
 
 @execution.command("add-worker")
@@ -50,8 +103,11 @@ def nodes(ctx: click.Context, as_json: bool) -> None:
 @click.option("--origin", required=True)
 def add_worker(node: str, origin: str) -> None:
     """登记新执行节点的可信地址，保留已有员工、设备与工作区归属。"""
+    from octop.infra.execution.enrollment import dynamic_workers
     from octop.infra.execution.shards import validate_topology
 
+    if dynamic_workers():
+        raise click.ClickException("动态站点请使用 join-code。")
     selected = validate_topology({node: origin})
     with open_cli_services(migrate=False) as services:
         services.execution_repo.add_worker(node, selected[node])

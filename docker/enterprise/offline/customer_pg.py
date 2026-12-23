@@ -23,7 +23,7 @@ def host_name(value):
         return ".".join(labels)
 
 
-def connection(entry, purpose, root):
+def connection(entry, purpose, root, *, local=False):
     if not isinstance(entry, dict):
         raise ValueError("expected connection object")
     if set(entry) == {"url"}:
@@ -86,7 +86,7 @@ def connection(entry, purpose, root):
         raise ValueError("invalid sslmode")
     material = {"url": url}
     ca = root / "pg-ca" / f"{purpose}.pem"
-    if ca.is_file():
+    if not local and ca.is_file():
         chain = x509.load_pem_x509_certificates(ca.read_bytes())
         if not chain:
             raise ValueError("empty PostgreSQL CA")

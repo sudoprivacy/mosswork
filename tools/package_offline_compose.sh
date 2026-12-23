@@ -16,14 +16,18 @@ scratch=$(mktemp -d "$output/.pack.XXXXXX")
 trap 'rm -rf -- "$scratch"' EXIT
 dest=$scratch/$name
 mkdir -p "$dest"/{images,compose,config,desktop-clients}
-cp "$source_dir/offline/"*.sh "$source_dir/offline/"{README-运维.md,架构说明.md} "$dest/"
+for script in "$source_dir/offline/"*.sh; do
+  [[ ${script##*/} == init-databases.sh ]] || cp "$script" "$dest/"
+done
+cp "$source_dir/offline/"{README-运维.md,架构说明.md,旧版签发运维.md} "$dest/"
 cp "$source_dir/offline/config/"{site.env.example,customer-pg.json.example} "$dest/config/"
+cp "$source_dir/offline/config/site.env.template" "$dest/config/"
 mkdir -p "$dest/plugin-catalog/plugins"
 for manifest in "$source_dir"/../../src/octop/infra/agents/plugins/bundled/*/plugin.yaml; do
   cp -R "$(dirname -- "$manifest")" "$dest/plugin-catalog/plugins/"
 done
 find "$dest/plugin-catalog" -type d -name __pycache__ -prune -exec rm -rf -- {} +
-cp "$source_dir/offline/"*.py "$source_dir/init-databases.sh" "$dest/compose/"
+cp "$source_dir/offline/"*.py "$source_dir/offline/init-databases.sh" "$dest/compose/"
 cp "$source_dir/offline/"{migrate_resources.md,site_backup.md} "$dest/compose/"
 CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags='-s -w' \
   -o "$dest/compose/image-check" "$source_dir/offline/image_check.go"
@@ -31,8 +35,8 @@ chmod 755 "$dest/compose/image-check"
 # These public helpers are bind-mounted into containers running as an unprivileged UID.
 chmod 644 "$dest/compose/"*.py "$dest/compose/"*.md
 chmod 755 "$dest/"*.sh "$dest/compose/init-databases.sh"
-for helper in upgrade.sh lifecycle.sh site_upgrade.sh upgrade_files.sh verify.sh \
-    compose/{image-check,site_migration.py,migrate_resources.py,site_backup.py,upgrade_database.py,upgrade_sync.py,upgrade_host.py}; do
+for helper in start.sh local_start.sh usage.sh upgrade.sh lifecycle.sh site_upgrade.sh upgrade_files.sh verify.sh \
+    compose/{local_config.py,worker_join.py,image-check,site_migration.py,migrate_resources.py,site_backup.py,upgrade_database.py,upgrade_sync.py,upgrade_host.py}; do
   [[ -s "$dest/$helper" ]] || { echo "Missing or empty site upgrade tool: $helper" >&2; exit 1; }
   if [[ $helper == *.sh ]]; then bash -n "$dest/$helper"; fi
 done
@@ -169,8 +173,11 @@ manifest = dict(brand=os.environ.get("MOSSWORK_BUILD_BRAND", "mosswork"), versio
 PY
 (cd "$dest" && find -L . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum) > "$scratch/SHA256SUMS"
 mv "$scratch/SHA256SUMS" "$dest/"
+# Never ship the live config path. Extracting an archive must not replace it.
 archive=$name.tar.gz
-COPYFILE_DISABLE=1 tar -C "$scratch" -chf - "$name" | gzip -1 > "$scratch/$archive"
+owner=(--owner=0 --group=0 --numeric-owner)
+if [[ $(tar --version) == *bsdtar* ]]; then owner=(--uid 0 --gid 0 --numeric-owner); fi
+COPYFILE_DISABLE=1 tar "${owner[@]}" -C "$scratch" -chf - "$name" | gzip -1 > "$scratch/$archive"
 (cd "$scratch" && sha256sum "$archive" > "$archive.sha256")
 mv -f "$scratch/$archive" "$output/$archive"
 mv -f "$scratch/$archive.sha256" "$output/$archive.sha256"

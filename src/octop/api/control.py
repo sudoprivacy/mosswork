@@ -1,9 +1,7 @@
 """Management HTTP surface shared by independent runtime hosts."""
 
-import os
 import re
 from functools import cache
-from pathlib import Path
 from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, FastAPI, Header, HTTPException, Response
@@ -42,7 +40,7 @@ from octop.infra.execution.control_tasks import (
     transition_receipt,
     worker_claim,
 )
-from octop.infra.execution.node_channel import authenticate_node
+from octop.infra.execution.enrollment import authorized_worker, dynamic_workers, enroll
 from octop.infra.execution.runtime_grants import issue_runtime_grant
 from octop.infra.execution.sandbox_usage import attach_samples
 from octop.infra.execution.service import ExecutionConflict
@@ -116,6 +114,29 @@ class RuntimeGrantResponse(BaseModel):
     token: str
     origin: str
     expires_at: int
+
+
+class WorkerConfiguration(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    site: str = Field(min_length=1, max_length=48)
+    version: str = Field(min_length=1, max_length=128)
+    node: str = Field(min_length=1, max_length=48)
+    origin: str = Field(min_length=1, max_length=128)
+    resources: dict[str, Any]
+
+
+class WorkerJoin(WorkerConfiguration):
+    request_id: str = Field(min_length=16, max_length=128)
+    token: str = Field(min_length=32, max_length=256, repr=False)
+
+
+class WorkerMaterial(BaseModel):
+    site: str
+    node: str
+    public: str
+    identity: str
+    im_endpoint: str
+    public_url: str
 
 
 class WorkerRequest(BaseModel):
@@ -331,9 +352,8 @@ def build_control_app(server: Any) -> FastAPI:
     async def market_object(
         body: MarketObjectRequest, authorization: str = Header(default="")
     ) -> Response:
-        registry = os.environ.get("MOSSWORK_NODE_REGISTRY_FILE")
-        if not registry or not await management_read(
-            server, authenticate_node, body.node, authorization, Path(registry)
+        if not await management_read(
+            server, authorized_worker, server.services.execution_repo, body.node, authorization
         ):
             raise HTTPException(403)
         if body.node not in await management_read(server, server.services.execution_repo.topology):
@@ -466,6 +486,32 @@ def build_control_app(server: Any) -> FastAPI:
 
     install_jwt_auth(app, server)
 
+    async def apply_worker(
+        body: WorkerConfiguration, response: Response, authorization: str
+    ) -> WorkerMaterial:
+        response.headers["Cache-Control"] = "no-store"
+        try:
+            result = await management_read(
+                server, enroll, server.services.execution_repo, authorization, **body.model_dump()
+            )
+        except ExecutionConflict as exc:
+            raise HTTPException(403, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(422, detail="invalid_worker_configuration") from exc
+        return WorkerMaterial(**result)
+
+    @app.post("/_cluster/worker/join", include_in_schema=False)
+    async def join_worker(
+        body: WorkerJoin, response: Response, authorization: str = Header(default="")
+    ) -> WorkerMaterial:
+        return await apply_worker(body, response, authorization)
+
+    @app.post("/_cluster/worker/configure", include_in_schema=False)
+    async def configure_worker(
+        body: WorkerConfiguration, response: Response, authorization: str = Header(default="")
+    ) -> WorkerMaterial:
+        return await apply_worker(body, response, authorization)
+
     @app.post("/_cluster/worker/{action}", include_in_schema=False)
     async def worker(
         action: Literal[
@@ -485,9 +531,8 @@ def build_control_app(server: Any) -> FastAPI:
         body: WorkerRequest,
         authorization: str = Header(default=""),
     ) -> Any:
-        registry = os.environ.get("MOSSWORK_NODE_REGISTRY_FILE")
-        if not registry or not await management_read(
-            server, authenticate_node, body.node, authorization, Path(registry)
+        if not await management_read(
+            server, authorized_worker, server.services.execution_repo, body.node, authorization
         ):
             raise HTTPException(403)
         repo = server.services.execution_repo
@@ -509,6 +554,7 @@ def build_control_app(server: Any) -> FastAPI:
                 sandbox_memory_bytes=body.sandbox_memory_bytes or 256 * 1024**2,
                 sandbox_nano_cpus=body.sandbox_nano_cpus,
                 sandbox_pids_limit=body.sandbox_pids_limit,
+                dynamic=dynamic_workers(),
             )
         elif action == "heartbeat":
             await management_read(server, repo.heartbeat, body.node, body.incarnation)
