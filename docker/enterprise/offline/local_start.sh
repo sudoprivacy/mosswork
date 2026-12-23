@@ -31,8 +31,10 @@ control_execution() {
 }
 
 manage_enrollment() {
-  local code
+  local code declared
   [[ -s $envfile && ! -e $site/.upgrade-state ]] || die '请在已完成安装的 Control 主机操作。'
+  declared=$(installed_roles "$site/installed.json" "$envfile") || die '无法读取已安装角色，请检查安装记录。'
+  [[ " ${declared//$'\n'/ } " == *' control '* ]] || die '本机未部署 Control，请在 Control 主机执行该命令。'
   project=$(sed -n 's/^SITE_ID=//p' "$envfile")
   case "$action" in
     join-code)

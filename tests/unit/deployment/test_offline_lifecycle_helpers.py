@@ -88,6 +88,121 @@ def test_upgrade_rejects_legacy_bundle_before_docker(tmp_path):
     assert result.returncode and "已停用 --bundle" in result.stderr and "--site" in result.stderr
 
 
+@pytest.mark.parametrize(
+    "installed,journal,signal",
+    [
+        ("worker-a", "worker-a", False),
+        ("worker-a", "control worker-a", False),
+        ("control", "worker-a", False),
+        ("web\ncontrol", "web control", True),
+    ],
+)
+def test_busy_abort_requires_local_control(tmp_path, installed, journal, signal):
+    root = tmp_path / "installed"
+    root.mkdir()
+    for name in ("installed.json", "VERSION", "site.fingerprint", ".env"):
+        (root / name).write_text("installed")
+    digest = "d" * 64
+    (root / ".upgrade-state").write_text(f"stop {digest} {journal}\n")
+    (root / ".upgrade-backup").write_text(f"{digest} batch\n")
+    bundle = tmp_path / "bundle"
+    (bundle / "compose").mkdir(parents=True)
+    for name in (
+        "site_upgrade.sh",
+        "upgrade_files.sh",
+        "compose/image-check",
+        "compose/upgrade_host.py",
+        "compose/upgrade_sync.py",
+        "compose/upgrade_database.py",
+        "compose/site_backup.py",
+        "compose/site_migration.py",
+        "compose/migrate_resources.py",
+    ):
+        (bundle / name).write_text("tool")
+    script = (
+        (OFFLINE / "lifecycle.sh")
+        .read_text()
+        .replace("$EUID == 0 && $(uname -s) == Linux", "1 == 1")
+    )
+    driver = r"""
+realpath() { echo "${!#}"; }
+installed_roles() { printf "%s\n" "$INSTALLED"; }
+sha256sum() { echo "$DIGEST SHA256SUMS"; }
+flock() {
+    if [[ $1 == -w ]]; then
+        cp "$site/.upgrade-abort" "$site/observed-request"
+    fi
+    return 1
+}
+lifecycle_main upgrade --site --install-dir "$PWD/installed" --backup-id batch --abort
+"""
+    result = subprocess.run(
+        ["bash", "-ec", script + driver, bundle / "upgrade.sh"],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        timeout=10,
+        env={**os.environ, "INSTALLED": installed, "DIGEST": digest},
+    )
+    assert result.returncode
+    observed = root / "observed-request"
+    if signal:
+        assert "仍在执行" in result.stderr
+        assert observed.read_text() == f"{digest} batch\n"
+    else:
+        assert "Control" in result.stderr
+        assert not observed.exists()
+    assert not (root / ".upgrade-abort").exists()
+    assert (root / ".upgrade-state").exists()
+
+
+def test_postgres_auth_error_never_waits_or_echoes_credentials(monkeypatch):
+    from types import SimpleNamespace
+
+    import psycopg
+
+    monkeypatch.syspath_prepend(str(OFFLINE))
+    import upgrade_host
+
+    monkeypatch.setattr(upgrade_host.time, "sleep", lambda *_: pytest.fail("unexpected retry"))
+    for error in (
+        psycopg.errors.InvalidPassword("secret"),
+        psycopg.OperationalError("password authentication failed for user secret"),
+        psycopg.OperationalError("no pg_hba.conf entry for host secret"),
+        psycopg.OperationalError("誤り secret", pgconn=SimpleNamespace(needs_password=True)),
+        psycopg.OperationalError("SQLSTATE[28P01] Échec secret"),
+        psycopg.OperationalError("指定されたホストの pg_hba.conf エントリがありません secret"),
+    ):
+
+        def reject(error=error):
+            raise error
+
+        with pytest.raises(SystemExit, match="认证失败") as raised:
+            upgrade_host.retry_postgres(reject)
+        assert "secret" not in str(raised.value)
+
+
+def test_unclassified_postgres_error_reports_safe_timeout(monkeypatch):
+    from types import SimpleNamespace
+
+    import psycopg
+
+    monkeypatch.syspath_prepend(str(OFFLINE))
+    import upgrade_host
+
+    assert not upgrade_host.is_auth_error(psycopg.errors.CannotConnectNow("pg_hba.conf"))
+    assert not upgrade_host.is_auth_error(psycopg.OperationalError("port 28000 refused"))
+
+    def unknown():
+        raise psycopg.OperationalError(
+            "Échec secret", pgconn=SimpleNamespace(needs_password=False, used_password=True)
+        )
+
+    with pytest.raises(SystemExit, match="超时.*网络.*账号密码.*访问策略") as raised:
+        upgrade_host.retry_postgres(unknown, timeout=0)
+    assert "secret" not in str(raised.value)
+
+
 def test_stop_worker_only_does_not_stop_control_or_export(tmp_path):
     release = tmp_path / "releases/v0.0.20"
     release.mkdir(parents=True)

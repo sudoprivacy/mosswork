@@ -1,5 +1,7 @@
 """First enrollment and resource changes for the local Worker."""
 
+import hashlib
+import hmac
 import http.client
 import ipaddress
 import json
@@ -121,9 +123,23 @@ def enroll(site: Path, action, stream):
     db = local.get("worker_pg") or local["business_pg"]
     with psycopg.connect(db["url"], connect_timeout=8) as conn:
         check_database(conn, body["site"], local)
+        if action == "resume":
+            prior = json.loads(saved.read_bytes())
+            require(
+                prior["node"] == node and prior["site"] == body["site"], "本机 Worker 身份不匹配"
+            )
+            row = conn.execute(
+                "SELECT value FROM public.settings WHERE key=%s", ("execution.enrollment." + node,)
+            ).fetchone()
+            expected = json.loads(row[0]).get("digest") if row else None
+            require(
+                isinstance(expected, str)
+                and hmac.compare_digest(
+                    expected, hashlib.sha256(prior["token"].encode()).hexdigest()
+                ),
+                "本机 Worker 身份已失效，请在 Control 核对节点登记状态。",
+            )
     if action == "resume":
-        prior = json.loads(saved.read_bytes())
-        require(prior["node"] == node and prior["site"] == body["site"], "本机 Worker 身份不匹配")
         if prior.get("origin") == body["origin"] and prior.get("resources") == resources:
             return
         result = exchange(site, url, prior["token"], body, "configure")

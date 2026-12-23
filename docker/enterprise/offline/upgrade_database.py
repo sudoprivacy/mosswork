@@ -8,6 +8,7 @@ import os
 import re
 import subprocess
 import tempfile
+import time
 from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
@@ -20,7 +21,8 @@ from upgrade_sync import legacy_external_pg
 
 from octop.infra.db.migrate import _max_discovered_version
 
-EXCLUDE = "--exclude-table=public.moss_offline_upgrade_*"
+# The sync table is the batch-specific restore point for --finish-rollback.
+EXCLUDE = "--exclude-table=public.moss_offline_upgrade_reports"
 
 
 def tool_version(tool: str) -> int:
@@ -108,9 +110,10 @@ def external_pg() -> bool:
         return legacy_external_pg(app, im)
 
 
-def preflight() -> None:
+def preflight() -> int:
     fingerprint = os.getenv("MOSSWORK_OFFLINE_PG_FINGERPRINT")
     external = external_pg()
+    database_bytes = 0
     dump = None if external else tool_version("pg_dump")
     if dump is not None and tool_version("pg_restore") < dump:
         raise ValueError("pg_restore must be at least as new as pg_dump")
@@ -133,6 +136,9 @@ def preflight() -> None:
                 raise ValueError("wrong or uninitialized communication database")
             if external:
                 continue
+            database_bytes += conn.execute(
+                "SELECT pg_database_size(current_database())"
+            ).fetchone()[0]
             if conn.execute(
                 """SELECT EXISTS (SELECT FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
                    WHERE n.nspname NOT LIKE 'pg_%' AND n.nspname <> 'information_schema'
@@ -146,6 +152,7 @@ def preflight() -> None:
         )
     if not external and any(db["stats"] != "on" for db in backup.checkpoint(upgrade=True).values()):
         raise ValueError("PostgreSQL track_counts must be enabled")
+    return (database_bytes + 1023) // 1024
 
 
 def export_source_objects(stage: Path, plan: dict[str, Any]) -> None:
@@ -225,9 +232,25 @@ def external_objects(site: str, batch: str, output: Path) -> None:
         stage.rename(destination)
 
 
-def snapshot(site: str, batch: str, output: Path) -> None:
+def wait_for_dba(batch: str, output: Path) -> None:
+    confirmation = output / "dba-confirmed"
+    print(
+        f"所有主机已停写。请 DBA 现在备份两个库（含 public.moss_offline_upgrade_sync）。"
+        f"备份核验后，在 Control 站点目录执行 sudo touch upgrade-backups/{batch}/dba-confirmed",
+        flush=True,
+    )
+    deadline = time.monotonic() + 3600
+    while not confirmation.is_file() or confirmation.is_symlink():
+        if time.monotonic() >= deadline:
+            raise ValueError("等待 DBA 确认超时，请核实备份后使用原批次续跑")
+        time.sleep(2)
+
+
+def snapshot(site: str, batch: str, output: Path, *, coordinated: bool = False) -> None:
     if external_pg():
         external_objects(site, batch, output)
+        if coordinated:
+            wait_for_dba(batch, output)
         return
     destination = output / "databases"
     identity = {"format": 1, "scope": "upgrade-databases", "site": site, "batch": batch}
@@ -279,6 +302,7 @@ def main() -> None:
     parser.add_argument("--site", required=True)
     parser.add_argument("--batch", required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--coordinated", action="store_true")
     args = parser.parse_args()
     if not args.site or not args.batch:
         parser.error("missing upgrade site or batch")
@@ -287,9 +311,12 @@ def main() -> None:
         for line in volumes:
             print(line)
         return
-    preflight()
+    database_kib = preflight()
+    if args.command == "preflight":
+        print(database_kib)
+        return
     if args.command == "backup":
-        snapshot(args.site, args.batch, args.output)
+        snapshot(args.site, args.batch, args.output, coordinated=args.coordinated)
 
 
 if __name__ == "__main__":

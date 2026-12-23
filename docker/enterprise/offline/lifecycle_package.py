@@ -112,6 +112,8 @@ def verify_bundle(root, installed, *, hashes_checked=False):
         "manifest.json",
         "images.tsv",
         "compose/manage.py",
+        "compose/initialize.py",
+        "compose/render.py",
         "config/site.env.example",
         "compose/local_config.py",
         "compose/worker_join.py",
@@ -136,6 +138,18 @@ def verify_bundle(root, installed, *, hashes_checked=False):
     if "config/site.env" in checksums:
         files.add("config/site.env")
     require(files == checksums.keys(), "Release file set differs from SHA256SUMS")
+    # Older im-ready helpers did not mount or read a migration index.
+    index = "compose/im-migrations.json"
+    if (
+        "im_migrations" in manifest
+        or index in files
+        or any(
+            b"im-migrations.json" in (root / helper).read_bytes()
+            for helper in ("compose/initialize.py", "compose/render.py")
+        )
+    ):
+        require(manifest.get("im_migrations") == index, "Missing or invalid im_migrations entry")
+        require(index in files, f"Incomplete release checksum manifest: {index}")
     if not hashes_checked:
         for name in sorted(files):
             with (root / name).open("rb") as source:

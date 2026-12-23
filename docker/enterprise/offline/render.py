@@ -445,6 +445,7 @@ def render(settings, targets, root, bundle, images, gid, *, check_only=False):
                     "volumes": [
                         *im_volumes,
                         f"{bundle}/compose/initialize.py:/initialize.py:ro",
+                        f"{bundle}/compose/im-migrations.json:/im-migrations.json:ro",
                     ],
                     "command": ["python", "/initialize.py", "--wait-im"],
                 }

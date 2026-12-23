@@ -85,9 +85,13 @@ def read_fields(path):
             value = match[2]
         else:
             value = re.split(r"\s+#", value, maxsplit=1)[0].strip()
+        placeholder = (
+            value.strip().lower() in {"<业务库密码>", "<通信库密码>", "<密码>", "<password>"}
+            if key in {"DB_PASSWORD", "IM_DB_PASSWORD"}
+            else value.startswith("<")
+        )
         require(
-            not value.startswith("<") and "\0" not in value,
-            f"config/site.env 第 {number} 行请替换 {key}",
+            not placeholder and "\0" not in value, f"config/site.env 第 {number} 行请替换 {key}"
         )
         fields[key] = value
     return {k: v for k, v in fields.items() if v}

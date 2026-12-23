@@ -71,6 +71,24 @@ def test_extracting_over_installed_site_cannot_run_migrations(tmp_path, marker):
     assert (tmp_path / ".env").read_text() == "LOCAL_CONFIG=1\n"
 
 
+def test_join_code_checks_control_role_before_compose(tmp_path):
+    (tmp_path / ".env").write_text("SITE_ID=office\n")
+    driver = """
+set -euo pipefail
+source "$1/local_start.sh"
+site=$PWD envfile=$PWD/.env action=join-code
+die() { echo "$*" >&2; exit 1; }
+installed_roles() { echo worker-a; }
+docker() { exit 42; }
+manage_enrollment
+"""
+    result = subprocess.run(
+        ["bash", "-c", driver, "driver", OFFLINE], cwd=tmp_path, capture_output=True, text=True
+    )
+    assert result.returncode == 1
+    assert "本机未部署 Control" in result.stderr
+
+
 def test_partial_install_rejects_new_version(tmp_path):
     (tmp_path / ".install-version").write_text("v0.0.19\n")
     (tmp_path / "pending-render.json").write_text('["pg"]')

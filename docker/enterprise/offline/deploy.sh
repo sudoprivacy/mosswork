@@ -5,11 +5,11 @@ die() { echo "$*" >&2; exit 1; }
 base=$(dirname -- "$(realpath -- "$0")")
 install_dir='' role=''
 action=deploy node='' generation='' defer=false migrate=false
-usage() { echo "Usage: deploy.sh [deploy|init|check|status|add-worker|configure-worker|recover-worker] [--install-dir PATH] [--role ROLE] [--node ID] [--incarnation GEN] [--defer-init] [--migrate-only]"; }
+usage() { source "$base/usage.sh"; offline_help "$action"; }
 if [[ ${1:-} != -* && -n ${1:-} ]]; then action=$1; shift; fi
 for arg in "$@"; do
   if [[ $arg == --help || $arg == -h ]]; then
-    source "$base/usage.sh"; offline_help "$action"; exit
+    usage; exit
   fi
 done
 while (($#)); do
@@ -22,7 +22,7 @@ while (($#)); do
     *) usage >&2; die "Unknown argument $1";;
   esac
 done
-case $action in deploy|init|prepare|check|status|add-worker|configure-worker|recover-worker|join-code|revoke-join-code|remove-worker|local-start) ;; *) die "Unknown action $action";; esac
+case $action in deploy|init|prepare|check|status|add-worker|configure-worker|recover-worker|join-code|revoke-join-code|remove-worker|local-start) ;; *) usage >&2; die "Unknown action $action";; esac
 [[ $EUID == 0 && $(uname -s) == Linux ]] || die 'Run with sudo on Linux amd64'
 [[ -z $node || $node =~ ^[a-z][a-z0-9-]{0,47}$ ]] || die 'Invalid node ID'
 if [[ $action == recover-worker ]]; then
@@ -82,6 +82,7 @@ stage_release() {
       # Private extraction directories may mask read bits on standalone container mounts.
       chmod 755 "$stage/compose"
       chmod 644 "$stage/compose/"*.py
+      if [[ -f $stage/compose/im-migrations.json ]]; then chmod 644 "$stage/compose/im-migrations.json"; fi
       chmod 755 "$stage/compose/init-databases.sh"
       if [[ -d $base/plugin-catalog ]]; then cp -a "$base/plugin-catalog" "$stage/"; fi
       if [[ -d $base/scripts ]]; then cp -a "$base/scripts" "$stage/"; fi

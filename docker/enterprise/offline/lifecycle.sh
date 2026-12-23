@@ -225,6 +225,13 @@ write_record() {
   mv -f -- "$temp" "$1"
 }
 
+clear_abort_request() {
+  local marker=$site/.upgrade-abort
+  if [[ -f $marker && ! -L $marker && $(cat "$marker") == "$1" ]]; then
+    rm -f -- "$marker"
+  fi
+}
+
 stop_workers() {
   local role id receipt file
   for role in "${workers[@]}"; do
@@ -347,6 +354,11 @@ finish_upgrade() {
   fi
   activate_release "$prefix" "$site" "$target"
   [[ $(active_release "$prefix") == "$target" ]] || die "Installer did not activate $version"
+  if [[ -s $site/.upgrade-backup ]]; then
+    local prior saved_id
+    read -r prior saved_id < "$site/.upgrade-backup"
+    if [[ $prior == "$digest" ]]; then clear_abort_request "$digest $saved_id"; fi
+  fi
   rm -- "$journal"
   if [[ -n ${conversion:-} ]]; then rm -- "$conversion/site.env"; rmdir "$conversion"; fi
   echo "Ready: $project ($version)"
@@ -420,6 +432,8 @@ lifecycle_main() {
   fi
   unset DOCKER_CONTEXT DOCKER_TLS_VERIFY DOCKER_CERT_PATH COMPOSE_PROJECT_NAME COMPOSE_FILE COMPOSE_PROFILES COMPOSE_ENV_FILES
   export DOCKER_HOST=unix:///var/run/docker.sock COMPOSE_IGNORE_ORPHANS=true
+  settings=$site/.env
+  if [[ ! -f $settings ]]; then settings=$site/site.env; fi
   exec 9>>"$site/deploy.lock"
   if $site_upgrade || [[ $action == status ]]; then
     local lock_mode=-x
@@ -427,12 +441,25 @@ lifecycle_main() {
     if ! flock -n "$lock_mode" 9; then
       if [[ $cleanup == abort && -f $site/.upgrade-backup && -f $site/.upgrade-state &&
             ! -e $site/upgrade-backups/$backup_id/progress ]]; then
-        local request
+        local request phase running_digest running_roles
+        read -r phase running_digest running_roles < "$site/.upgrade-state"
+        declared=$(installed_roles "$record" "$settings") || die '无法核实本机角色，拒绝中止运行中的升级'
+        [[ " ${declared//$'\n'/ } " == *' control '* && " $running_roles " == *' control '* ]] ||
+          die '请先在 Control 主机中止该批次，等本机升级进程退出后再清理。若 Control 尚未加入，请核对各机 .upgrade-backup，等待进程最多保留一小时。'
         request=$(sha256sum "$base/SHA256SUMS")
         request="${request%% *} $backup_id"
-        [[ $(cat "$site/.upgrade-backup") == "$request" ]] || die '中止请求与运行中的升级包或批次不符'
+        [[ $phase == stop && "$running_digest $backup_id" == "$request" &&
+           $(cat "$site/.upgrade-backup") == "$request" ]] || die '中止请求与运行中的升级包、进度或批次不符'
+        if [[ -e $site/.upgrade-abort || -L $site/.upgrade-abort ]]; then
+          [[ -f $site/.upgrade-abort && ! -L $site/.upgrade-abort &&
+             $(cat "$site/.upgrade-abort") == "$request" ]] || die '已有其他中止请求，请核对批次'
+        fi
         write_record "$site/.upgrade-abort" "$request"
-        flock -w 30 -x 9 || die '本机仍在执行操作，请查看 .upgrade.log 后重试中止命令'
+        if ! flock -w 30 -x 9; then
+          clear_abort_request "$request"
+          die '本机仍在执行操作，请查看 .upgrade.log 后重试中止命令'
+        fi
+        clear_abort_request "$request"
       else
         echo "Local operation in progress: $site" >&2
         if [[ -s $site/.upgrade.log ]]; then tail -n 12 "$site/.upgrade.log"; fi
@@ -443,9 +470,7 @@ lifecycle_main() {
     flock -x 9
   fi
 
-  settings=$site/.env
   model=$site/docker-compose.yml
-  if [[ ! -f $settings ]]; then settings=$site/site.env; fi
   if [[ ! -f $model ]]; then model=$site/compose.json; fi
   model=$(realpath -e -- "$model")
   release=$(active_release "$prefix") || die "无法定位安装版本，请检查 $prefix/VERSION 与 releases 目录"

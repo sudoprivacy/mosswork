@@ -1,5 +1,6 @@
 """Exercise Worker enrollment against local substitutes for PG and Edge."""
 
+import hashlib
 import io
 import json
 import ssl
@@ -54,7 +55,12 @@ def worker(tmp_path, monkeypatch):
         "execution.dynamic_site": "demo",
     }
 
-    def execute(query):
+    def execute(query, params=()):
+        if params:
+            assert params == ("execution.enrollment.worker-a",)
+            return SimpleNamespace(
+                fetchone=lambda: (rows[params[0]],) if params[0] in rows else None
+            )
         if "to_regclass" in query:
             table = "mosswork_offline_binding"
             return SimpleNamespace(fetchone=lambda: (table if table in rows else None,))
@@ -103,6 +109,9 @@ def test_join_normalizes_legacy_slots_and_resumes_without_new_code(worker, capsy
     assert all(saved[key] == value for key, value in RESULT.items())
     assert saved["token"] == request.token and CODE not in worker.saved.read_text()
     assert b"test-business-url" not in body and not worker.pending.exists()
+    worker.rows["execution.enrollment.worker-a"] = json.dumps(
+        {"digest": hashlib.sha256(request.token.encode()).hexdigest()}
+    )
     worker.join.enroll(worker.site, "resume", io.StringIO())
     assert worker.edge.request.call_count == 1
     worker.entry["port"] = 19187
@@ -114,6 +123,16 @@ def test_join_normalizes_legacy_slots_and_resumes_without_new_code(worker, capsy
     assert json.loads(worker.saved.read_bytes())["token"] == request.token
     logs = "".join(capsys.readouterr())
     assert all(secret not in logs for secret in (CODE, request.token, RESULT["identity"]))
+
+
+@pytest.mark.parametrize("digest", [None, "", "c" * 64])
+def test_resume_refuses_removed_or_rotated_identity_even_without_changes(worker, digest):
+    worker.join.enroll(worker.site, "remote", io.StringIO(CODE))
+    if digest is not None:
+        worker.rows["execution.enrollment.worker-a"] = json.dumps({"digest": digest})
+    with pytest.raises(ValueError, match="身份已失效"):
+        worker.join.enroll(worker.site, "resume", io.StringIO())
+    assert worker.edge.request.call_count == 1
 
 
 @pytest.mark.parametrize(

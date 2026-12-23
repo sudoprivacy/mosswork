@@ -27,8 +27,9 @@ offline_help() {
     upgrade)
       echo '用法  sudo ./upgrade.sh --site [--preflight] [--install-dir 原安装目录]'
       echo '从同一批新包的解压目录在各主机分别执行，默认 /data/moss-server。'
-      echo '先用 --preflight 预检。确认停写与备份后在所有角色主机发起升级。'
-      echo '等待加入且尚未停服时可用 --site --abort --backup-id 原批次。'
+      echo '先用 --preflight 预检备份空间，关闭外部写入后在所有角色主机发起升级。'
+      echo '外部库仅在 Control 提示所有主机已停写后备份两库，核验后按提示确认。'
+      echo '等待加入且尚未停服时可用 --site --abort --backup-id 原批次，先在 Control 操作。'
       echo '恢复原程序、配置、卷和双库后用 --site --finish-rollback --backup-id 原批次清理。';;
     stop)
       echo '用法  sudo ./stop.sh [--role worker] [--drain-timeout 秒] [--install-dir 目录]'

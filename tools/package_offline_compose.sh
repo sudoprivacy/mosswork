@@ -36,7 +36,7 @@ chmod 755 "$dest/compose/image-check"
 chmod 644 "$dest/compose/"*.py "$dest/compose/"*.md
 chmod 755 "$dest/"*.sh "$dest/compose/init-databases.sh"
 for helper in start.sh local_start.sh usage.sh upgrade.sh lifecycle.sh site_upgrade.sh upgrade_files.sh verify.sh \
-    compose/{local_config.py,worker_join.py,image-check,site_migration.py,migrate_resources.py,site_backup.py,upgrade_database.py,upgrade_sync.py,upgrade_host.py}; do
+    compose/{initialize.py,render.py,local_config.py,worker_join.py,image-check,site_migration.py,migrate_resources.py,site_backup.py,upgrade_database.py,upgrade_sync.py,upgrade_host.py}; do
   [[ -s "$dest/$helper" ]] || { echo "Missing or empty site upgrade tool: $helper" >&2; exit 1; }
   if [[ $helper == *.sh ]]; then bash -n "$dest/$helper"; fi
 done
@@ -62,7 +62,7 @@ for role in app im pg edge; do
   ln -s "$cache/$role.tar.gz" "$dest/images/$role.tar.gz"
 done
 
-python3 - "$dest" "$version" "$revision" "$digest" <<'PY'
+python3 - "$dest" "$version" "$revision" "$digest" "$source_dir/../../services/communication/migrations" <<'PY'
 import gzip
 import hashlib
 import json
@@ -74,7 +74,18 @@ import sys
 import tarfile
 
 root = Path(sys.argv[1])
-version, revision, digest = sys.argv[2:]
+version, revision, digest, migration_dir = sys.argv[2:]
+versions = []
+for migration in sorted(Path(migration_dir).glob("*.sql")):
+    match = re.fullmatch(r"([0-9]{4})_.+\.sql", migration.name)
+    if not match or not migration.is_file() or not migration.stat().st_size:
+        sys.exit(f"Invalid communication migration: {migration.name}")
+    versions.append(int(match[1]))
+if not versions or len(set(versions)) != len(versions):
+    sys.exit("Missing or duplicate communication migration versions")
+im_index = root / "compose/im-migrations.json"
+im_index.write_text(json.dumps(versions) + "\n")
+im_index.chmod(0o644)
 roles = {"app", "im", "pg", "edge"}
 catalog = root / "plugin-catalog"
 with (catalog / "CATALOG.md").open("w", encoding="utf-8") as index:
@@ -164,7 +175,7 @@ for role, image in images.items():
         sys.exit(f"Invalid docker save archive for {role} ({archive.name}): {exc}")
 
 manifest = dict(brand=os.environ.get("MOSSWORK_BUILD_BRAND", "mosswork"), version=version, revision=revision, source_sha256=digest,
-                platform="linux/amd64", images=images)
+                platform="linux/amd64", images=images, im_migrations="compose/im-migrations.json")
 (root / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
 # Uncompressed archive sizes measured while validating each stream; the
 # installers read them instead of trusting `gzip -l` (wrong above 4 GiB before

@@ -68,10 +68,10 @@ def resolve_cli_user_id(
     return None
 
 
-def resolve_cli_locale() -> str:
+def resolve_cli_locale(*, migrate: bool = True) -> str:
     """Best-effort locale for terminal rendering (zh/en)."""
     try:
-        with open_cli_services() as svc:
+        with open_cli_services(migrate=migrate) as svc:
             uid = resolve_cli_user_id(None, services=svc)
             if uid is not None:
                 row = svc.user_repo.get(uid)

@@ -31,6 +31,11 @@ STAGES = (
 WAITING = 75
 POLL = 2.0
 CLEANUP = ("abort", "finish-rollback")
+BATCH_CONFLICT = (
+    "另一个升级批次正在执行，请核对 Control 的 .upgrade-backup。"
+    "若本机批次号填错且尚未停服，先在 Control 中止正在等待的批次，"
+    "再按各机本地批次号清理，并用同一新编号重试"
+)
 
 
 def database_url(key: str) -> str:
@@ -187,31 +192,46 @@ class Upgrade:
                     conn.execute("UPDATE execution_control SET id=id WHERE id=1")
                 inspect_database(conn, business, self.spec)
                 conn.execute("SELECT pg_advisory_xact_lock(1719071022)")
+                row = latest = None
                 if conn.execute(
                     "SELECT to_regclass('public.moss_offline_upgrade_sync')"
                 ).fetchone()[0]:
-                    row = conn.execute(
-                        "SELECT batch,spec,released FROM public.moss_offline_upgrade_sync "
+                    latest = conn.execute(
+                        "SELECT batch,released FROM public.moss_offline_upgrade_sync "
                         "ORDER BY seq DESC LIMIT 1"
                     ).fetchone()
-                    if row and row[0] == self.batch:
-                        if self.communication_only:
-                            self.spec.update(workers=row[1]["workers"], mode=row[1]["mode"])
-                        if row[1] != self.spec:
-                            raise ValueError("升级包、站点或拓扑与原批次不匹配")
-                        if row[2] > (0 if action == "abort" else STAGES.index("backup") + 1):
-                            raise ValueError(
-                                "升级已越过安全中止点，请先恢复同一批次的两个数据库及文件"
-                            )
-                        if row[2] >= 0:
-                            if not self.control:
-                                raise ValueError("请先在 Control 主机清理该批次")
-                            conn.execute(
-                                "UPDATE public.moss_offline_upgrade_sync SET released=-1 WHERE batch=%s",
-                                (self.batch,),
-                            )
-                    elif row and 0 <= row[2] < len(STAGES):
-                        raise ValueError("另一个升级批次正在执行，拒绝清理")
+                    row = conn.execute(
+                        "SELECT spec,released FROM public.moss_offline_upgrade_sync WHERE batch=%s",
+                        (self.batch,),
+                    ).fetchone()
+                if row:
+                    spec, released = row
+                    if self.communication_only:
+                        self.spec.update(workers=spec["workers"], mode=spec["mode"])
+                    if spec != self.spec:
+                        raise ValueError("升级包、站点或拓扑与原批次不匹配")
+                    # A late peer can discard its own journal after Control cancelled
+                    # this batch, even if a newer batch has already frozen membership.
+                    if released == -1 and not self.control:
+                        continue
+                if latest and latest[0] != self.batch and (row or 0 <= latest[1] < len(STAGES)):
+                    raise ValueError(BATCH_CONFLICT)
+                if not row and action == "finish-rollback":
+                    raise ValueError("缺少原批次同步记录，请完整恢复同一批次的两个数据库")
+                if row and released != -1:
+                    # The dump runs after files is released and before backup is
+                    # released. A live migrated DB or a missing table is never proof.
+                    expected = 0 if action == "abort" else STAGES.index("files") + 1
+                    if released != expected:
+                        raise ValueError(
+                            "未处于安全中止点，请续跑原批次或先恢复同一批次的两个数据库及文件"
+                        )
+                    if not self.control:
+                        raise ValueError("请先在 Control 主机清理该批次")
+                    conn.execute(
+                        "UPDATE public.moss_offline_upgrade_sync SET released=-1 WHERE batch=%s",
+                        (self.batch,),
+                    )
                 if business:
                     if (
                         os.getenv("MOSS_CONVERT_SITE")
@@ -264,7 +284,7 @@ class Upgrade:
             raise ValueError("database belongs to another site")
         if not row or row[0] != self.batch:
             if self.phase != 1 or (row and 0 <= row[2] < len(STAGES)):
-                raise ValueError("another upgrade batch is active, resume the original backup ID")
+                raise ValueError(BATCH_CONFLICT)
             if not self.control:
                 return None
             conn.execute(
@@ -369,7 +389,7 @@ def main(argv: list[str] | None = None) -> int:
     previous = ""
     while True:
         try:
-            if args.stage == "joined":
+            if upgrade.control and args.stage == "joined":
                 marker = Path("/site/.upgrade-abort")
                 if marker.is_file() and marker.read_text().strip() == f"{args.bundle} {args.batch}":
                     raise ValueError("正在中止本机等待，请使用 --site --abort 核实批次并完成清理")
@@ -379,12 +399,21 @@ def main(argv: list[str] | None = None) -> int:
                 return 0
             message = f"{args.stage}: waiting for {', '.join(waiting)}"
         except psycopg.OperationalError as exc:
+            from upgrade_host import is_auth_error
+
+            if is_auth_error(exc):
+                raise ValueError("PostgreSQL 认证失败，请核对数据库账号、密码及访问策略") from None
             message = f"{args.stage}: waiting for PostgreSQL ({type(exc).__name__})"
         if message != previous:
             print(message, flush=True)
             previous = message
         remaining = deadline - time.monotonic()
         if remaining <= 0:
+            if not upgrade.control and args.stage == "joined":
+                print(
+                    "等待超时，请核实 Control 是否已启动同一批次，核对各机 .upgrade-backup 后续跑或清理。",
+                    flush=True,
+                )
             return WAITING
         time.sleep(min(POLL, remaining))
 

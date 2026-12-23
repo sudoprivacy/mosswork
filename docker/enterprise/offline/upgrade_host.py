@@ -224,7 +224,8 @@ def check_worker_generations(conn, workers):
     missing = sorted(set(workers) - {row[0] for row in registered})
     require(
         not missing,
-        f"以下节点缺少已登记的容器代次，无法核实停止证明，请先核对旧站节点和工作区：{', '.join(missing)}",
+        f"以下节点缺少已登记的容器代次，无法核实停止证明：{', '.join(missing)}。"
+        "已撤销授权的节点也须核对工作区归属和停止证明，请先核对旧站。",
     )
 
 
@@ -243,6 +244,29 @@ def revoked_workers(conn, workers):
     return revoked
 
 
+def is_auth_error(exc):
+    if exc.sqlstate:
+        return exc.sqlstate.startswith("28")
+    # libpq may expose only the password prompt and translated server text.
+    # used_password alone does not imply a rejected credential.
+    if exc.pgconn is not None and exc.pgconn.needs_password:
+        return True
+    message = str(exc).lower()
+    if re.search(r"\bsqlstate[\s:=\[]*28[a-z0-9]{3}\b", message):
+        return True
+    return any(
+        hint in message
+        for hint in (
+            "authentication failed",
+            "no password supplied",
+            "pg_hba.conf",
+            "password authentication",
+            "密码认证失败",
+            "口令认证失败",
+        )
+    )
+
+
 def retry_postgres(operation, *, timeout=180):
     """Other hosts may reach the database barrier while PG is being recreated."""
     import psycopg
@@ -251,9 +275,14 @@ def retry_postgres(operation, *, timeout=180):
     while True:
         try:
             return operation()
-        except psycopg.OperationalError:
+        except psycopg.OperationalError as exc:
+            if is_auth_error(exc):
+                raise SystemExit("PostgreSQL 认证失败，请核对数据库账号、密码及访问策略") from None
             if time.monotonic() >= deadline:
-                raise SystemExit("等待 PostgreSQL 恢复超时，请检查数据库后使用原批次继续") from None
+                raise SystemExit(
+                    "等待 PostgreSQL 恢复超时。请检查数据库服务、网络、账号密码及访问策略，"
+                    "确认可连接后使用原批次继续。"
+                ) from None
             time.sleep(2)
 
 
@@ -331,6 +360,7 @@ def main():
         script = "upgrade_database.py"
         if action == "dump":
             args[0] = "backup"
+            args.append("--coordinated")
         args.extend(["--output", "/backup"])
     else:
         script = "upgrade_sync.py"

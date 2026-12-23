@@ -253,6 +253,13 @@ async def test_dynamic_code_revocation_and_node_retirement(dynamic_site):
     api, _, _, repo = dynamic_site
     with pytest.raises(ExecutionConflict, match="dynamic_worker_enrollment_required"):
         repo.add_worker("orphan", "http://10.0.1.20:8088")
+    with pytest.raises(ExecutionConflict, match="dynamic_worker_enrollment_required"):
+        repo.sync_worker_resources(
+            {"orphan": "http://10.0.1.20:8088"},
+            {"orphan": {"sandbox_slots": 1, "tasks_per_sandbox": 1, "sandbox_memory": 2**26}},
+            add_worker="orphan",
+        )
+    assert not repo.topology()
     revoked = issue_code(repo)["code"]
     revoke_code(repo, revoked)
     request = worker_join()
@@ -298,6 +305,124 @@ async def test_dynamic_code_revocation_and_node_retirement(dynamic_site):
     fresh = {"Authorization": "Bearer " + issue_code(repo)["code"]}
     assert (await api.post(path, headers=fresh, json=worker_join())).status_code == 403
     assert (await api.post(path, headers=fresh, json=worker_join("worker-b"))).status_code == 200
+
+
+async def test_remove_keeps_legacy_multi_worker_employee_routing(dynamic_site):
+    api, _, _, repo = dynamic_site
+    for suffix, ip in [("a", "10.0.1.29"), ("b", "10.0.1.30")]:
+        node = "worker-" + suffix
+        auth = {"Authorization": "Bearer " + issue_code(repo)["code"]}
+        result = await api.post("/_cluster/worker/join", headers=auth, json=worker_join(node, ip))
+        assert result.status_code == 200
+        repo.register(
+            node, "boot", "worker", capacity=2, sandbox_slots=2, container_id=suffix, dynamic=True
+        )
+        repo.heartbeat(node, "boot")
+    repo.record_stop(
+        "worker-a", "boot", {"container_id": "a", "running": False, "finished_at": "verified"}
+    )
+    with repo.db.transaction() as conn:
+        conn.execute(
+            "UPDATE settings SET value=? WHERE key='execution.employee_nodes'",
+            (json.dumps(["worker-a", "worker-b"]),),
+        )
+    before = repo.topology()
+    with pytest.raises(ExecutionConflict, match="worker_shard_migration_required"):
+        remove_worker(repo, "worker-a")
+    assert repo.topology() == before
+    assert repo.worker_for(None) == "worker-a"
+
+
+async def test_enrollment_rejection_diagnostics_are_private(dynamic_site, monkeypatch, caplog):
+    api, server, _, repo = dynamic_site
+    path = "/_cluster/worker/join"
+    issued = issue_code(repo)
+    auth = {"Authorization": "Bearer " + issued["code"]}
+    body = worker_join("private-node")
+    assert (await api.post(path, json=body, headers=auth)).status_code == 200
+    second = issue_code(repo)
+    other_auth = {"Authorization": "Bearer " + second["code"]}
+    caplog.clear()
+    conflict = await api.post(path, json=body, headers=other_auth)
+    monkeypatch.setattr(type(repo), "_now", lambda self, conn: second["expires_at"])
+    expired = await api.post(path, json=worker_join("unregistered"), headers=other_auth)
+    server.services.settings_repo.set("execution.upgrade_batch", "private-batch")
+    upgrade = await api.post(path, json=body, headers=auth)
+    for response in (conflict, expired, upgrade):
+        assert response.status_code == 403
+        assert response.json() == {"detail": "worker_enrollment_denied"}
+    messages = [r.getMessage() for r in caplog.records if r.name == "octop.api.control"]
+    assert messages == [
+        f"Worker enrollment denied action=join reason={reason}"
+        for reason in (
+            "worker_identity_conflict",
+            "worker_join_code_expired",
+            "worker_upgrade_in_progress",
+        )
+    ]
+    for secret in (
+        issued["code"],
+        second["code"],
+        body["token"],
+        body["request_id"],
+        body["origin"],
+        body["node"],
+        "private-batch",
+    ):
+        assert secret not in caplog.text
+
+
+@pytest.mark.parametrize(("error", "status"), [(ExecutionConflict, 403), (ValueError, 422)])
+async def test_enrollment_diagnostics_never_echo_raw_exceptions(
+    dynamic_site, monkeypatch, caplog, error, status
+):
+    api, _, _, _ = dynamic_site
+
+    def reject(*args, **kwargs):
+        raise error("unexpected-private-input: do-not-log")
+
+    monkeypatch.setattr("octop.api.control.enroll", reject)
+    body = worker_join()
+    del body["token"], body["request_id"]
+    result = await api.post("/_cluster/worker/configure", json=body)
+    assert result.status_code == status
+    if status == 403:
+        assert "action=configure reason=other" in caplog.text
+    assert "unexpected-private-input" not in result.text and "do-not-log" not in result.text
+    assert "unexpected-private-input" not in caplog.text and "do-not-log" not in caplog.text
+
+
+async def test_unknown_caller_cannot_distinguish_existing_and_new_worker(dynamic_site):
+    api, _, _, repo = dynamic_site
+    url = "/_cluster/worker/join"
+    code = issue_code(repo)["code"]
+    valid = {"Authorization": "Bearer " + code}
+    assert (await api.post(url, json=worker_join(), headers=valid)).status_code == 200
+    invalid = {"Authorization": "Bearer " + secrets.token_urlsafe(32)}
+    known = await api.post(url, headers=invalid, json=worker_join())
+    unknown = await api.post(url, headers=invalid, json=worker_join("other", "10.0.1.30"))
+    assert known.status_code == unknown.status_code == 403
+    assert known.json() == unknown.json()
+
+
+async def test_prune_expired_codes_preserves_completed_join_retries(dynamic_site, monkeypatch):
+    api, _, _, repo = dynamic_site
+    request = worker_join()
+    code = issue_code(repo)
+    auth = {"Authorization": "Bearer " + code["code"]}
+    path = "/_cluster/worker/join"
+    assert (await api.post(path, headers=auth, json=request)).status_code == 200
+    expired = issue_code(repo)
+    monkeypatch.setattr(type(repo), "_now", lambda self, conn: expired["expires_at"])
+    fresh = issue_code(repo)
+    with repo.db.connect() as conn:
+        codes = conn.execute(
+            "SELECT key FROM settings WHERE key LIKE 'execution.join_code.%'"
+        ).fetchall()
+    assert [row[0] for row in codes] == [
+        "execution.join_code." + hashlib.sha256(fresh["code"].encode()).hexdigest()
+    ]
+    assert (await api.post(path, headers=auth, json=request)).status_code == 200
 
 
 async def test_dynamic_site_invalid_configuration_does_not_consume_code(dynamic_site):

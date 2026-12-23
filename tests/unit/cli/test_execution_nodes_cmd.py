@@ -107,3 +107,57 @@ def test_join_code_requires_dynamic_control_and_persists_only_digest(monkeypatch
     assert display.exit_code == 0
     assert "WORKER_JOIN_URL=https://edge.example" in display.output
     assert "加入码  " in display.output
+
+
+def test_worker_cli_localizes_refusals_without_internal_codes(monkeypatch):
+    monkeypatch.setattr("octop.cli.commands.execution.open_cli_services", fake_open)
+    monkeypatch.setenv("MOSSWORK_DYNAMIC_WORKERS", "1")
+    monkeypatch.setenv("MOSSWORK_OFFLINE_SITE", "test-site")
+    monkeypatch.setenv("MOSSWORK_WORKER_JOIN_URL", "https://edge.example")
+    monkeypatch.setenv("MOSSWORK_RUNTIME_GRANT_PRIVATE_KEY_FILE", "grant.pem")
+
+    def refuse(site, node):
+        raise ValueError("worker_shard_migration_required")
+
+    monkeypatch.setattr(FakeServices.execution_repo, "remove_worker", refuse, raising=False)
+    for locale, expected in [("zh", "员工分片"), ("en", "routing for other employees")]:
+        monkeypatch.setattr(
+            "octop.cli.commands.execution.resolve_cli_locale", lambda *, migrate, lang=locale: lang
+        )
+        result = CliRunner().invoke(cli, ["execution", "remove-worker", "--node", "worker-a"])
+        assert result.exit_code == 1
+        assert expected in result.output
+        assert "worker_shard_migration_required" not in result.output
+
+
+def test_worker_errors_have_actionable_localized_messages(monkeypatch):
+    from octop.cli.commands.execution import _worker_error
+
+    reasons = (
+        "worker_site_or_version_mismatch",
+        "signed_worker_resources_required",
+        "workspace_migration_required",
+        "worker_identity_conflict",
+        "invalid_worker_name",
+        "invalid_worker_address",
+        "invalid_worker_topology",
+        "worker_topology_mismatch",
+        "worker_reconfiguration_required",
+        "invalid_worker_resources",
+        "invalid_execution_limits",
+        "sandbox_memory_exhausted",
+        "execution_capacity_exceeded",
+        "execution_payload_too_large",
+        "worker_join_code_expired",
+        "MOSSWORK_WORKER_URLS must map node IDs to fixed HTTP origins",
+        "workers must have distinct origins",
+    )
+    for locale in ("zh", "en"):
+        monkeypatch.setattr(
+            "octop.cli.commands.execution.resolve_cli_locale", lambda *, migrate, lang=locale: lang
+        )
+        fallback = str(_worker_error(ValueError("unknown-private-input")))
+        assert "unknown-private-input" not in fallback
+        for reason in reasons:
+            message = str(_worker_error(ValueError(f"{reason}: do-not-print")))
+            assert message != fallback and "do-not-print" not in message and reason not in message

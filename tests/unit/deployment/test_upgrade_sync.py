@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import subprocess
 import uuid
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
@@ -94,7 +95,9 @@ def test_edge_and_invalid_roles(sync: Any) -> None:
         sync.main(args("joined", "pg", **{"pg-mode": "customer"}))
 
 
-def test_stop_waiting_before_drain(sync, pair, monkeypatch):
+def test_stop_waiting_before_drain(sync, pair, monkeypatch, tmp_path):
+    from upgrade_database import EXCLUDE
+
     monkeypatch.setenv("MOSSWORK_DYNAMIC_WORKERS", "1")
     with psycopg.connect(pair[0]) as conn:
         conn.execute("CREATE TABLE execution_control(id INTEGER PRIMARY KEY)")
@@ -114,15 +117,57 @@ def test_stop_waiting_before_drain(sync, pair, monkeypatch):
             "SELECT 1 FROM settings WHERE key='execution.upgrade_batch'"
         ).fetchone()
     roles = "control,communication,web,pg,worker-a,worker-b"
+    assert sync.main(args("joined", "control", batch="night-2")) == 75
+    assert sync.main(args("abort", "worker-a")) == 0
+    assert sync.main(args("abort", "communication", workers="", **{"pg-mode": "coordinated"})) == 0
+    with pytest.raises(ValueError, match="不匹配"):
+        sync.main(args("abort", "worker-a", bundle="b" * 64))
+    with pytest.raises(ValueError, match="另一个"):
+        sync.main(args("abort", "control"))
+    with psycopg.connect(pair[0]) as conn:
+        assert conn.execute(
+            "SELECT value FROM settings WHERE key='execution.upgrade_batch'"
+        ).fetchone() == ("night-2",)
     for stage in sync.STAGES[:6]:
         assert sync.main(args(stage, roles, batch="night-2")) == 0
+        if stage in ("joined", "drained", "stopped"):
+            for action in ("abort", "finish-rollback"):
+                with pytest.raises(ValueError, match="安全中止点"):
+                    sync.main(args(action, roles, batch="night-2"))
+            with psycopg.connect(pair[0]) as conn:
+                assert conn.execute(
+                    "SELECT value FROM settings WHERE key='execution.upgrade_batch'"
+                ).fetchone() == ("night-2",)
+        if stage == "files":
+            for index, url in enumerate(pair):
+                subprocess.run(
+                    ["pg_dump", "-w", EXCLUDE, "-Fc", "-f", tmp_path / str(index), "-d", url],
+                    check=True,
+                )
     for action in ("abort", "finish-rollback"):
         with pytest.raises(ValueError, match="安全中止点"):
             sync.main(args(action, roles, batch="night-2"))
-    # The restored backup excludes the upgrade coordination tables.
-    for url in pair:
-        with psycopg.connect(url) as conn:
-            conn.execute("DROP TABLE moss_offline_upgrade_sync")
+    for index, url in enumerate(pair):
+        subprocess.run(
+            [
+                "pg_restore",
+                "-w",
+                "--clean",
+                "--if-exists",
+                "--exit-on-error",
+                "-d",
+                url,
+                tmp_path / str(index),
+            ],
+            check=True,
+        )
+        if index == 0:
+            with pytest.raises(ValueError, match="安全中止点"):
+                sync.main(args("finish-rollback", "control", batch="night-2"))
+            with psycopg.connect(url) as conn:
+                assert conn.execute(
+                    "SELECT value FROM settings WHERE key='execution.upgrade_batch'"
+                ).fetchone() == ("night-2",)
     with monkeypatch.context() as legacy:
         legacy.setenv("MOSS_CONVERT_SITE", "1")
         with psycopg.connect(pair[0]) as conn:
@@ -132,7 +177,26 @@ def test_stop_waiting_before_drain(sync, pair, monkeypatch):
         with psycopg.connect(pair[0]) as conn:
             conn.execute("DELETE FROM settings WHERE key='execution.dynamic_site'")
     assert sync.main(args("finish-rollback", "control", batch="night-2")) == 0
+    assert sync.main(args("finish-rollback", "control", batch="night-2")) == 0
     assert sync.main(args("joined", roles, batch="night-3")) == 0
+    assert sync.main(args("finish-rollback", "worker-a", batch="night-2")) == 0
+
+
+def test_rollback_needs_both_batch_records(sync, pair):
+    with psycopg.connect(pair[0]) as conn:
+        conn.execute("CREATE TABLE execution_control(id INTEGER PRIMARY KEY)")
+    with pytest.raises(ValueError, match="缺少原批次"):
+        sync.main(args("finish-rollback", "control"))
+
+
+def test_authentication_failure_does_not_poll(sync, monkeypatch):
+    def reject(*args, **kwargs):
+        raise psycopg.OperationalError("password authentication failed for user")
+
+    monkeypatch.setattr(psycopg, "connect", reject)
+    monkeypatch.setenv("MOSSWORK_DATABASE_URL", "ignored")
+    with pytest.raises(ValueError, match="认证失败"):
+        sync.main(args("joined", "control"))
 
 
 def test_retry_pg_recreation(sync, monkeypatch):
@@ -356,10 +420,10 @@ def test_simultaneous_hosts_and_resume(sync: Any, pair: tuple[str, str]) -> None
             assert [future.result() for future in futures] == [0, 0, 0]
             assert sync.main(args(stage, "control")) == 0
             if stage == "healthy":
-                with pytest.raises(ValueError, match="another upgrade"):
+                with pytest.raises(ValueError, match="另一个升级批次"):
                     sync.main(args("joined", "control", batch="night-2"))
     assert sync.main(args("joined", "control", batch="night-2", source="v0.0.20")) == 75
-    with pytest.raises(ValueError, match="another upgrade"):
+    with pytest.raises(ValueError, match="另一个升级批次"):
         sync.main(args("published", "worker-a"))
 
 
@@ -396,7 +460,7 @@ def test_mixed_batch_and_permissions(
         sync.main(args("joined", "worker-a", source="v0.0.18"))
     with pytest.raises(ValueError, match="mismatch"):
         sync.main(args("joined", "communication", bundle="b" * 64))
-    with pytest.raises(ValueError, match="another upgrade"):
+    with pytest.raises(ValueError, match="先在 Control 中止"):
         sync.main(args("joined", "communication", batch="other"))
     with monkeypatch.context() as im:
         im.delenv("MOSSWORK_DATABASE_URL")

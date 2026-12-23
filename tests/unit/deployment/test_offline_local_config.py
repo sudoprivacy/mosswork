@@ -167,9 +167,12 @@ def test_split_communication_waits_for_control_with_only_im_credentials(host, tm
         "MOSSWORK_OFFLINE_PG_FINGERPRINT",
     }
     assert all("business" not in path for path in ready["volumes"])
+    assert f"{tmp_path}/compose/im-migrations.json:/im-migrations.json:ro" in ready["volumes"]
 
 
-@pytest.mark.parametrize("case", ["ready", "wrong-binding", "timeout"])
+@pytest.mark.parametrize(
+    "case", ["ready", "wrong-binding", "timeout", "invalid", "no-binding", "no-migrations"]
+)
 def test_wait_im_only_reads_the_migration_state(tmp_path, monkeypatch, case):
     import time
 
@@ -188,11 +191,15 @@ def test_wait_im_only_reads_the_migration_state(tmp_path, monkeypatch, case):
             return self
 
         def fetchone(self):
-            if "to_regclass" in self.sql:
-                return ("binding", "migrations")
-            return (15, 15) if case == "timeout" else (16, 16)
+            assert "to_regclass" in self.sql
+            return (
+                None if case == "no-binding" else "binding",
+                None if case == "no-migrations" else "migrations",
+            )
 
         def fetchall(self):
+            if "schema_migrations" in self.sql:
+                return [(1,), (3 if case == "timeout" else 2,), (7,)]
             return [("other" if case == "wrong-binding" else "site", "communication")]
 
     probe = Probe()
@@ -205,12 +212,26 @@ def test_wait_im_only_reads_the_migration_state(tmp_path, monkeypatch, case):
     url = tmp_path / "im.url"
     url.write_text("postgresql://fixture")
     monkeypatch.setenv("MOSSWORK_IM_DATABASE_URL_FILE", str(url))
+    script = tmp_path / "initialize.py"
+    script.write_bytes((OFFLINE / "initialize.py").read_bytes())
+    (tmp_path / "im-migrations.json").write_text("[1, 2, 2]" if case == "invalid" else "[1, 2, 7]")
     with pytest.raises(SystemExit) as result:
-        runpy.run_path(str(OFFLINE / "initialize.py"), run_name="__main__")
+        runpy.run_path(str(script), run_name="__main__")
     if case == "ready":
         assert result.value.code == 0
+    elif case == "invalid":
+        assert "清单无效" in str(result.value)
+    elif case == "wrong-binding":
+        assert "归属不匹配" in str(result.value)
     else:
-        assert ("超时" if case == "timeout" else "归属不匹配") in str(result.value)
+        message = str(result.value)
+        assert "超时" in message and "期望迁移编号 [1, 2, 7]" in message
+        assert {
+            "timeout": "实际为 [1, 3, 7]",
+            "no-binding": "尚未创建通信库绑定表",
+            "no-migrations": "尚未创建 schema_migrations 表",
+        }[case] in message
+        assert "postgresql://" not in message
 
 
 @pytest.mark.parametrize("mark", [".env", "authority.json", "site.env", ".site-dir"])
@@ -229,6 +250,8 @@ def test_existing_legacy_installation_is_not_overwritten(host, tmp_path, mark):
         ("other", "", "ROLES"),
         ("pg", "DB_PASSWORD=sensitive\nDB_PASSWORD=hidden", "重复设置"),
         ("pg", "DB_PASSWORD=<password>", "请替换"),
+        ("pg", "DB_PASSWORD='<业务库密码>'", "请替换 DB_PASSWORD"),
+        ("pg", "IM_DB_PASSWORD=<通信库密码>", "请替换 IM_DB_PASSWORD"),
         ("pg", "PG_MODE=customer", "新站"),
         (
             "app",
@@ -396,6 +419,17 @@ def test_draft_can_be_corrected_before_render(host, tmp_path):
     assert data["targets"]["business"] == ["10.0.1.159", 19182, "business"]
     assert "pg" not in data and "business_init" not in data and data["admin"]
     assert "SITE_ID=office" in (tmp_path / ".env").read_text()
+
+
+def test_real_password_starting_with_angle_bracket_survives_render(host, tmp_path):
+    text = BUSINESS.replace("testing!/#$@", "<key #$@>") + COMMUNICATION.replace(
+        "im-secret", "<unquoted"
+    )
+    _, services = host("pg", text)
+    data = json.loads((tmp_path / "secrets/local.json").read_bytes())
+    assert data["business_init"]["password"] == "<key #$@>"
+    assert unquote(urlsplit(data["communication_pg"]["url"]).password) == "<unquoted"
+    assert "<key" not in json.dumps(services)
 
 
 @pytest.mark.parametrize("state", ["draft", "custom", "installed"])

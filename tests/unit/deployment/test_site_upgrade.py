@@ -29,7 +29,7 @@ project=moss-office
 compose=(docker compose -p "$project")
 journal=$site/.upgrade-state
 current_version=v0.0.19
-if [[ -L current ]]; then current_version=v0.0.20; fi
+if [[ -L current && $(readlink current) == */v0.0.20 ]]; then current_version=v0.0.20; fi
 roles=($ROLES)
 workers=()
 services=()
@@ -44,7 +44,13 @@ preflight=$PREFLIGHT
 backup_id=$BACKUP
 cleanup=$CLEANUP
 package_tool() { echo v0.0.20; }
-df() { echo a b c "${DF_AVAIL:-1048577}"; }
+df() {
+    if [[ $FAIL == small-disk && $3 == */upgrade-backups ]]; then
+        echo backup b c 1048577
+    else
+        echo a b c "${DF_AVAIL:-1048577}"
+    fi
+}
 stop_services() {
     for role in "$@"; do
         if has_role "$role"; then echo "stop $role" >> events; fi
@@ -63,9 +69,21 @@ docker() {
         [[ $# == 7 && $3 == office && $4 == "$digest" && $5 == v0.0.19 &&
            $6 == "$backup_id" && $7 == "${ROLES// /,}" ]] || return 8
         echo "host $2" >> events
+        if [[ $2 == finish-rollback || $2 == abort ]]; then
+            [[ $FAIL != reject-cleanup ]] || return 41
+        fi
+        if [[ $2 == joined && -e .upgrade-abort && $(cat .upgrade-abort) == "$digest $backup_id" ]]; then
+            return 42
+        fi
+        if [[ $2 == published && $FAIL == late-marker ]]; then
+            echo "$digest $backup_id" > .upgrade-abort
+        fi
         if [[ $2 == preflight && $FAIL == unknown ]]; then
             echo "resolve unknown runs before upgrade" >&2
             return 1
+        fi
+        if [[ $2 == preflight ]]; then
+            if [[ $FAIL == large-db ]]; then echo 65536; else echo 0; fi
         fi
         if [[ $2 == dump ]]; then
             [[ $args == *" -v $backup_dir:/backup "* ]] || return 14
@@ -110,6 +128,10 @@ cp delivery/SHA256SUMS releases/v0.0.20/
 
 FILES = r"""
 backup_site_files() {
+    if [[ ${1:-} == --estimate ]]; then
+        if [[ $FAIL == small-disk ]]; then echo 4096; else echo 0; fi
+        return
+    fi
     echo "local snapshot" >> events
     [[ -f $backup_dir/volumes.tsv ]] || return 11
     if ((${#workers[@]})); then grep -qx inventory "$backup_dir/volumes.tsv" || return 13; fi
@@ -163,6 +185,27 @@ def run_upgrade(
     )
 
 
+@pytest.mark.parametrize("preflight", [True, False])
+@pytest.mark.parametrize("failure", ["small-disk", "large-db"])
+def test_not_enough_space_stops_before_join_or_drain(tmp_path, failure, preflight):
+    (tmp_path / "upgrade-backups").mkdir()
+    result = run_upgrade(tmp_path, fail=failure, preflight=preflight, df_avail="1050000")
+    assert result.returncode and "备份分区" in result.stderr
+    assert "upgrade-backups" in result.stderr
+    assert not (tmp_path / ".upgrade-state").exists()
+    assert (tmp_path / "events").read_text().splitlines() == ["host validate", "host preflight"]
+
+
+def test_resume_does_not_reserve_existing_backup_twice(tmp_path):
+    batch = tmp_path / "upgrade-backups" / BATCH
+    (batch / "files").mkdir(parents=True)
+    (batch / "databases").mkdir()
+    (tmp_path / ".upgrade-state").write_text(f"stop {DIGEST} control web a b\n")
+    for failure in ("small-disk", "large-db"):
+        result = run_upgrade(tmp_path, fail=failure, preflight=True)
+        assert result.returncode == 0, result.stderr
+
+
 def test_cleanup_checks_batch_before_removing_progress(tmp_path):
     run_upgrade(tmp_path, preflight=True)
     journal = tmp_path / ".upgrade-state"
@@ -182,6 +225,51 @@ def test_cleanup_checks_batch_before_removing_progress(tmp_path):
     assert not journal.exists() and not marker.exists()
     assert "host abort" in (tmp_path / "events").read_text()
     assert stage.exists()
+
+
+def test_finish_rollback_cleans_only_verified_legacy_conversion(tmp_path):
+    assert run_upgrade(tmp_path, preflight=True).returncode == 0
+    (tmp_path / "delivery/compose/local_config.py").touch()
+    old = tmp_path / "releases/v0.0.19"
+    old.mkdir(parents=True)
+    (tmp_path / "current").symlink_to(old)
+    conversion = tmp_path / f".upgrade-config-{DIGEST}"
+    conversion.mkdir()
+    (conversion / "site.env").write_text("converted")
+    dynamic = tmp_path / ".dynamic-workers"
+    dynamic.write_text(DIGEST)
+    journal = tmp_path / ".upgrade-state"
+    journal.write_text(f"restore {DIGEST} control web a b\n")
+    batch = tmp_path / ".upgrade-backup"
+    batch.write_text(f"{DIGEST} {BATCH}\n")
+    cancel = tmp_path / ".upgrade-abort"
+    cancel.write_text(f"{DIGEST} {BATCH}\n")
+    result = run_upgrade(tmp_path, cleanup="finish-rollback", backup=BATCH, fail="reject-cleanup")
+    assert result.returncode == 41, result.stderr
+    assert not cancel.exists()
+    assert all(item.exists() for item in (dynamic, conversion, journal, batch))
+    result = run_upgrade(tmp_path, cleanup="finish-rollback", backup=BATCH)
+    assert result.returncode == 0, result.stderr
+    assert not any(item.exists() for item in (dynamic, conversion, journal, batch))
+    assert (tmp_path / "current").resolve() == old.resolve()
+    assert (tmp_path / "events").read_text().count("host finish-rollback") == 2
+
+
+@pytest.mark.parametrize("other", [False, True])
+def test_resume_clears_matching_abort_before_join_and_after_publish(tmp_path, other):
+    journal = tmp_path / ".upgrade-state"
+    journal.write_text(f"stop {DIGEST} control web a b\n")
+    (tmp_path / ".upgrade-backup").write_text(f"{DIGEST} {BATCH}\n")
+    marker = tmp_path / ".upgrade-abort"
+    contents = f"{DIGEST} {'another' if other else BATCH}\n"
+    marker.write_text(contents)
+    result = run_upgrade(tmp_path, fail="" if other else "late-marker")
+    assert result.returncode == 0, result.stderr
+    assert not journal.exists()
+    if other:
+        assert marker.read_text() == contents
+    else:
+        assert not marker.exists()
 
 
 def test_upgrade_keeps_revoked_worker_offline_after_migration(tmp_path):

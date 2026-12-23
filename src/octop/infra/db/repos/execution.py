@@ -419,6 +419,12 @@ class ExecutionRepo:
     def issue_join_code(self, site: str, digest: str) -> int:
         with self._transaction(notify=False) as (conn, now):
             self._require_dynamic_site(conn, site)
+            # A completed enrollment keeps its own retry proof, independent of code expiry.
+            for row in conn.execute(
+                "SELECT key,value FROM settings WHERE key LIKE 'execution.join!_code.%' ESCAPE '!'"
+            ).fetchall():
+                if json.loads(row[1])["expires"] <= now:
+                    conn.execute("DELETE FROM settings WHERE key=?", (row[0],))
             expires = now + 1800
             conn.execute(
                 "INSERT INTO settings(key,value) VALUES(?,?)",
@@ -473,7 +479,7 @@ class ExecutionRepo:
             if node in employees:
                 if len(employees) > 1:
                     # Removing an item from a modulo-based legacy shard list reassigns other users.
-                    raise ExecutionConflict("worker_still_in_use")
+                    raise ExecutionConflict("worker_shard_migration_required")
                 ready = conn.execute(
                     "SELECT node_id FROM execution_nodes WHERE role='worker' AND state='ready' "
                     "AND lease_until>? ORDER BY node_id LIMIT 1",
@@ -570,9 +576,10 @@ class ExecutionRepo:
                     or issued.get("site") != site
                     or issued.get("used")
                     or issued.get("revoked")
-                    or issued["expires"] <= now
                 ):
                     raise ExecutionConflict("invalid_worker_join_code")
+                if issued["expires"] <= now:
+                    raise ExecutionConflict("worker_join_code_expired")
                 if (
                     node in self._topology(conn)
                     or conn.execute(
@@ -800,6 +807,8 @@ class ExecutionRepo:
         if not 1 <= running <= 65536 or not 6 * 1024**2 <= sandbox <= total <= 1024**5:
             raise ValueError("invalid_execution_limits")
         with self._transaction() as (conn, _):
+            if conn.execute("SELECT 1 FROM settings WHERE key='execution.dynamic_site'").fetchone():
+                raise ExecutionConflict("dynamic_worker_enrollment_required")
             if add_worker:
                 if add_worker not in resources:
                     raise ValueError("invalid_worker_topology")

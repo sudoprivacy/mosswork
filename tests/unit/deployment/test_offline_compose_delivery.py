@@ -126,6 +126,7 @@ def test_package_contents_identity_and_failure_cleanup(tmp_path, fault):
             assert f"{NAME.removesuffix('.tar.gz')}/config/site.env" not in archive.getnames()
             for helper in (
                 "initialize.py",
+                "im-migrations.json",
                 "check_customer_pg.py",
                 "restore_monolith.py",
                 "migrate_resources.py",
@@ -150,6 +151,7 @@ def test_package_contents_identity_and_failure_cleanup(tmp_path, fault):
         assert header.startswith(b"\x7fELF\x02\x01") and header[18:20] == b"\x3e\x00"
         sums = (bundle / "SHA256SUMS").read_text()
         for required in (
+            "compose/im-migrations.json",
             "compose/local_config.py",
             "compose/worker_join.py",
             "config/site.env.template",
@@ -192,6 +194,9 @@ def test_package_contents_identity_and_failure_cleanup(tmp_path, fault):
         manifest = json.loads((bundle / "manifest.json").read_bytes())
         assert (manifest["revision"], manifest["source_sha256"]) == ("a" * 40, "b" * 64)
         assert set(manifest["images"]) == {"app", "im", "pg", "edge"}
+        sql = (ROOT / "services/communication/migrations").glob("*.sql")
+        expected = sorted(int(item.name.split("_", 1)[0]) for item in sql)
+        assert json.loads((bundle / manifest["im_migrations"]).read_bytes()) == expected
         sizes = dict(
             line.split() for line in (bundle / "images/sizes.tsv").read_text().splitlines()
         )
@@ -217,7 +222,10 @@ def test_package_contents_identity_and_failure_cleanup(tmp_path, fault):
     success(run(["sha256sum", "-c", NAME + ".sha256"], out))
 
 
-@pytest.mark.parametrize("helper", ["site_migration.py", "local_config.py", "worker_join.py"])
+@pytest.mark.parametrize(
+    "helper",
+    ["site_migration.py", "local_config.py", "worker_join.py", "initialize.py", "render.py"],
+)
 def test_packager_requires_runtime_helpers(tmp_path, helper):
     tools = tmp_path / "tools"
     tools.mkdir()
@@ -279,6 +287,43 @@ def test_worker_build_uses_a_separate_release_and_base_desktop_clients(tmp_path,
     assert lifecycle["verify_bundle"](bundle, tag) == tag
     with pytest.raises(ValueError, match="Downgrade"):
         lifecycle["verify_bundle"](bundle, "v1.2.4")
+    sums = bundle / "SHA256SUMS"
+    lines = sums.read_text().splitlines(keepends=True)
+    (bundle / "compose/im-migrations.json").unlink()
+    sums.write_text(
+        "".join(line for line in lines if not line.endswith("./compose/im-migrations.json\n"))
+    )
+    with pytest.raises(ValueError, match="Incomplete release checksum manifest"):
+        lifecycle["verify_bundle"](bundle, tag)
+    manifest = bundle / "manifest.json"
+    metadata = json.loads(manifest.read_bytes())
+    del metadata["im_migrations"]
+    manifest.write_text(json.dumps(metadata))
+
+    def refresh_checksum(path):
+        suffix = f"  ./{path.relative_to(bundle).as_posix()}\n"
+        digest = hashlib.sha256(path.read_bytes()).hexdigest()
+        sums.write_text(
+            "".join(
+                digest + suffix if line.endswith(suffix) else line
+                for line in sums.read_text().splitlines(keepends=True)
+            )
+        )
+
+    refresh_checksum(manifest)
+    # Dropping both index and declaration must fail even with recomputed checksums.
+    with pytest.raises(ValueError, match="im_migrations"):
+        lifecycle["verify_bundle"](bundle, tag)
+    # Old im-ready only read the DB and did not mount a JSON file.
+    initialize = bundle / "compose/initialize.py"
+    initialize.write_text('query = "SELECT version FROM public.schema_migrations"\n')
+    refresh_checksum(initialize)
+    with pytest.raises(ValueError, match="im_migrations"):
+        lifecycle["verify_bundle"](bundle, tag, hashes_checked=True)
+    render = bundle / "compose/render.py"
+    render.write_text('command = ["python", "/initialize.py", "--wait-im"]\n')
+    refresh_checksum(render)
+    assert lifecycle["verify_bundle"](bundle, tag) == tag
     monkeypatch.syspath_prepend(str(bundle / "compose"))
     manage = runpy.run_path(str(bundle / "compose/manage.py"))
     destination = tmp_path / "installed"

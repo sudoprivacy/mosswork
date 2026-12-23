@@ -1,5 +1,6 @@
 """Management HTTP surface shared by independent runtime hosts."""
 
+import logging
 import re
 from functools import cache
 from typing import Any, Literal
@@ -46,6 +47,21 @@ from octop.infra.execution.sandbox_usage import attach_samples
 from octop.infra.execution.service import ExecutionConflict
 from octop.infra.market.packages import MAX_BYTES
 from octop.infra.utils.immutable_files import read_object
+
+logger = logging.getLogger(__name__)
+_ENROLLMENT_REASONS = {
+    "invalid_worker_join_code",
+    "worker_join_code_expired",
+    "worker_site_or_version_mismatch",
+    "worker_site_mismatch",
+    "worker_upgrade_in_progress",
+    "worker_identity_conflict",
+    "executor_stop_unconfirmed",
+    "sandbox_memory_exhausted",
+    "execution_capacity_exceeded",
+    "workspace_migration_required",
+    "execution_payload_too_large",
+}
 
 
 class TaskSubmission(BaseModel):
@@ -495,10 +511,20 @@ def build_control_app(server: Any) -> FastAPI:
                 server, enroll, server.services.execution_repo, authorization, **body.model_dump()
             )
         except ExecutionConflict as exc:
-            raise HTTPException(403, detail=str(exc)) from exc
-        except ValueError as exc:
-            raise HTTPException(422, detail="invalid_worker_configuration") from exc
-        return WorkerMaterial(**result)
+            # Never log raw exceptions, node names, credentials or request bodies.
+            reason = str(exc).partition(":")[0]
+            logger.warning(
+                "Worker enrollment denied action=%s reason=%s",
+                "join" if isinstance(body, WorkerJoin) else "configure",
+                reason if reason in _ENROLLMENT_REASONS else "other",
+            )
+            denied = HTTPException(403, detail="worker_enrollment_denied")
+        except ValueError:
+            denied = HTTPException(422, detail="invalid_worker_configuration")
+        else:
+            return WorkerMaterial(**result)
+        # The shared HTTP handler logs chained exceptions, including their raw arguments.
+        raise denied
 
     @app.post("/_cluster/worker/join", include_in_schema=False)
     async def join_worker(

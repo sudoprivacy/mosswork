@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Sourced by lifecycle.sh in the verified target bundle, under the host deploy lock.
 preflight_site() {
-  local data docker_root kind bytes current available needed=1048576
+  local data kind bytes current available needed=1048576
   data=$(sed -n 's/^DATA_ROOT=//p' "$settings")
   docker_root=$(docker info -f '{{.DockerRootDir}}')
   [[ -d $data && -d $docker_root ]] || die "Missing DATA_ROOT or Docker storage"
@@ -17,12 +17,37 @@ preflight_site() {
     if [[ -z $current ]]; then
       bytes=$(bundle_image_bytes "$source" "$kind")
       needed=$((needed + (bytes + 1023) / 1024))
+      # The app is already loaded when we measure free backup space below.
+      if [[ $kind != app ]]; then pending_images=$((pending_images + (bytes + 1023) / 1024)); fi
     fi
   done
   available=$(df -Pk -- "$docker_root" | awk 'END { print $4 }')
   ((available >= needed)) || die "Docker storage needs $needed KiB, available $available KiB"
   available=$(df -Pk -- "$data" | awk 'END { print $4 }')
   ((available >= 1048576)) || die "Less than 1 GiB available in $data"
+}
+
+preflight_backup_space() {
+  local destination=$site db=0 files=0 available needed
+  if [[ -d $site/upgrade-backups ]]; then destination=$site/upgrade-backups; fi
+  if [[ -d $backup_dir ]]; then destination=$backup_dir; fi
+  if has_role control; then
+    db=$(site_task preflight)
+    [[ $db =~ ^[0-9]+$ ]] || die '无法估算数据库备份空间，请检查预检输出'
+    if [[ -d $backup_dir/databases ]]; then db=0; fi
+  fi
+  if [[ ! -d $backup_dir/files ]]; then
+    files=$(backup_site_files --estimate)
+    [[ $files =~ ^[0-9]+$ ]] || die '无法估算文件和工作区备份空间'
+  fi
+  needed=$((1048576 + files + db))
+  if [[ $(df -Pk -- "$destination" | awk 'END {print $1}') == "$(df -Pk -- "$docker_root" | awk 'END {print $1}')" ]]; then
+    needed=$((needed + pending_images))
+  fi
+  available=$(df -Pk -- "$destination" | awk 'END {print $4}')
+  [[ $available =~ ^[0-9]+$ && $available -ge $needed ]] ||
+    die "备份分区 $destination 预计需要 $needed KiB，可用 $available KiB。请先扩容或释放空间。"
+  echo "备份分区 $destination 预计需要 $needed KiB（含 1 GiB 预留），可用 $available KiB。"
 }
 
 has_role() { [[ " ${roles[*]} " == *" $1 "* ]]; }
@@ -208,13 +233,14 @@ cleanup_site() {
     rm -f -- "$site/.dynamic-workers" "$conversion/site.env"
     if [[ -d $conversion ]]; then rmdir "$conversion"; fi
   fi
-  rm -f -- "$site/.upgrade-abort" "$journal" "$site/.upgrade-backup"
+  rm -f -- "$journal" "$site/.upgrade-backup"
   echo "已清理本机批次 $backup_id。保留原备份和日志，重新升级时请指定新的 --backup-id。"
 }
 
 run_site_upgrade() {
-  local pid code=0 log=$site/.upgrade.log backup_dir upgrade_image
+  local pid code=0 log=$site/.upgrade.log backup_dir upgrade_image docker_root pending_images=0
   select_backup
+  if ! $preflight; then clear_abort_request "$digest $backup_id"; fi
   if [[ -z ${cleanup:-} ]]; then preflight_site; fi
   if ! upgrade_image=$(verified_image "$source" app --optional --fast); then
     die 'Cannot verify target app image'
@@ -230,7 +256,7 @@ run_site_upgrade() {
     return
   fi
   site_task validate
-  if has_role control && [[ $phase == stop ]]; then site_task preflight; fi
+  if [[ $phase == stop ]]; then preflight_backup_space; fi
   if $preflight; then
     echo "Preflight passed: $project ($current_version -> $version), roles: ${roles[*]}"
     return

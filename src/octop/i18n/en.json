@@ -1022,6 +1022,31 @@
     }
   },
   "execution": {
+    "worker": {
+      "control": "Run this command on the Control host of a ready dynamic site.",
+      "code": "Check the join code. It may be invalid, expired, used or revoked.",
+      "site": "The site identity does not match. Check the Control configuration and application database.",
+      "upgrade": "Worker changes are paused during upgrades. Try again after the upgrade.",
+      "unknown": "Worker not found. Check the node name and site.",
+      "busy": "The Worker still owns workspaces, tasks or resources. Review and migrate them first.",
+      "shards": "Removing this Worker would change routing for other employees. Migrate their shards first.",
+      "stop": "The Worker has no confirmed stop. Stop it and verify the stop evidence first.",
+      "dynamic": "Use join-code to enroll a Worker on a dynamic site.",
+      "version": "Check that Control and the Worker have matching site names and versions.",
+      "signed": "This site requires signed resource settings. Run deploy.sh add-worker on the issuing host.",
+      "migration": "Complete the site upgrade to migrate the workspaces first.",
+      "identity": "The node name is invalid or conflicts with an existing identity. Check the name and local enrollment.",
+      "address": "The Worker address is invalid or duplicated. Check the scheme, host and port.",
+      "topology": "The Worker configuration does not match. Check the node names, addresses and count.",
+      "reconfigure": "Resource limits changed. Stop the affected Worker before updating its configuration.",
+      "resources": "Invalid Worker limits. Check sandbox slots, concurrency and resource limits.",
+      "memory": "Existing sandboxes exceed the new memory limit. Free memory or raise the limit.",
+      "capacity": "Total site capacity is outside the allowed range. Check each Worker's resource limits.",
+      "payload": "The Worker configuration is too large. Review the enrollment data.",
+      "error": "Could not complete the Worker operation. Check the site and node configuration.",
+      "site_label": "Site",
+      "code_label": "Join code"
+    },
     "result_unknown": "Execution was interrupted and its result needs reconciliation. Do not resubmit the same action."
   }
 }
