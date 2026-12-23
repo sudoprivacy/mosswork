@@ -563,6 +563,7 @@ jobs:
           cp "$RUNNER_TEMP/source/docker/enterprise/"{compose.release.yml,init-databases.sh,prepare.sh,deploy.sh,start.sh,stop.sh} "$RUNNER_TEMP/deploy/moss-server/"
           cp "$RUNNER_TEMP/source/docker/enterprise/"{compose.monitoring.yml,compose.monitoring-release.yml} "$RUNNER_TEMP/deploy/moss-server/"
           cp "$RUNNER_TEMP/source/docker/enterprise/monitoring/"{prometheus.yml,start-prometheus.sh} "$RUNNER_TEMP/deploy/moss-server/monitoring/"
+          chmod 755 "$RUNNER_TEMP/deploy/moss-server/"*.sh "$RUNNER_TEMP/deploy/moss-server/monitoring/"*.sh
           cp "$RUNNER_TEMP/deploy/moss-server/compose.release.yml" "$RUNNER_TEMP/deploy/moss-server/docker-compose.yml"
           sed "s/@@MOSSWORK_RELEASE_TAG@@/${RELEASE_TAG}/g" "$RUNNER_TEMP/source/docker/enterprise/.env.example" > "$RUNNER_TEMP/deploy/moss-server/.env"
           if [[ "${MOSSWORK_BUILD_BRAND:-mosswork}" != mosswork ]]; then

@@ -213,7 +213,7 @@ if [[ -n "$image_suffix" ]]; then
 else
   rm -f "$release_dir/BUILD_BRAND"
 fi
-chmod 755 "$release_dir"/*.sh
+chmod 755 "$release_dir"/*.sh "$release_dir"/monitoring/*.sh
 compose=(docker compose --project-name "${MOSSWORK_PROJECT_NAME:-moss-server}" --env-file "$runtime_config"
   -f "$release_dir/compose.release.yml" -f "$release_dir/compose.monitoring.yml"
   -f "$release_dir/compose.monitoring-release.yml")
@@ -277,7 +277,7 @@ if [[ -n "$image_suffix" ]]; then
 else
   rm -f "$install_dir/BUILD_BRAND"
 fi
-chmod 755 "$install_dir"/*.sh
+chmod 755 "$install_dir"/*.sh "$install_dir"/monitoring/*.sh
 ln -sfn compose.release.yml "$install_dir/docker-compose.yml"
 # Existing operational commands can continue using deployment.env.
 if [ ! -L "$install_dir/deployment.env" ] && [ -f "$install_dir/deployment.env" ]; then

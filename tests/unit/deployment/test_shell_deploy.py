@@ -238,6 +238,8 @@ def test_monitoring_starts_by_default_and_survives_upgrade_and_daily_lifecycle(s
     current = install / "current"
     assert (current / ".monitoring-enabled").is_file()
     assert (current / "monitoring/start-prometheus.sh").is_file()
+    assert (current / "monitoring/start-prometheus.sh").stat().st_mode & 0o777 == 0o755
+    assert (install / "monitoring/start-prometheus.sh").stat().st_mode & 0o777 == 0o755
     env_before = (install / ".env").read_bytes()
     assert b"MONITORING" not in env_before
     # A site installed before monitoring has no monitoring files or state.
