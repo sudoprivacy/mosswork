@@ -724,6 +724,23 @@ class TestReadDenialAudit(ReviewFlow):
         )
 
 
+class TestErrorPageCatalog(ReviewFlow):
+    def test_authorized_filter_error_keeps_agent_options(self):
+        self.grant_admin()
+        pk = self.agent.pk
+        page = self.client.get("/review/conversations", {"agent": pk, "from": "2026-01-01"})
+        self.assertEqual(page.status_code, 400)
+        self.assertIn(f'<option value="{pk}"'.encode(), page.content)
+        self.assertIn(f'value="{pk}" selected'.encode(), page.content)
+
+    def test_unauthorized_error_page_has_no_catalog(self):
+        self.make_turns(1)
+        page = self.client.get("/review/conversations", {"agent": self.agent.pk})
+        self.assertEqual(page.status_code, 403)
+        self.assertNotIn(b'<option value="1"', page.content)
+        self.assertNotContains(page, self.agent.name, status_code=403)
+
+
 class TestEmptyState(ReviewFlow):
     def test_no_turns_shows_policy_empty_copy(self):
         self.grant_admin()

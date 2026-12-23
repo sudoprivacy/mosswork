@@ -281,7 +281,7 @@ def decode_list_cursor(request_get, employee_id, agent_id):
     return after
 
 
-def list_error_response(request, params, exc):
+def list_error_response(request, params, exc, authorized=False):
     """Re-render the conversation list with an inline error banner and preserved filters."""
     return render(
         request,
@@ -292,7 +292,7 @@ def list_error_response(request, params, exc):
             "actor": request.actor,
             "error": str(exc),
             "rows": [],
-            "agents": [],
+            "agents": Agent.objects.order_by("name") if authorized else [],
             "filters": {
                 k: (params.get(k) or "").strip() for k in ("employee", "agent", "from", "to")
             },
@@ -307,15 +307,19 @@ def list_error_response(request, params, exc):
 @never_cache
 @require_GET
 def review_list(request):
+    grant = None
     try:
-        _, policy = require_grant(request)
+        grant = require_grant(request)
+        _, policy = grant
         lo, hi = parse_window(request.GET, allow_default=True)
         lo, hi = policy_window(policy, lo, hi)
         employee_id = resolve_user_ref(request.GET.get("employee"), "员工")
         agent_id = parse_id(request.GET.get("agent"), "Agent ID 无效。")
         after = decode_list_cursor(request.GET, employee_id, agent_id)
     except ServiceError as exc:
-        return list_error_response(request, request.GET, exc)
+        return list_error_response(
+            request, request.GET, exc, authorized=grant is not None
+        )
     rows, has_more = session_rows(policy, employee_id, agent_id, lo, hi, after)
     names = resolve_names({row["actor"] for row in rows})
     status_labels = dict(Run._meta.get_field("status").choices)
@@ -364,8 +368,10 @@ def review_list(request):
 @never_cache
 @require_GET
 def review_confirm(request):
+    grant = None
     try:
-        _, policy = require_grant(request)
+        grant = require_grant(request)
+        _, policy = grant
         key = parse_key(request.GET)
         lo, hi = parse_window(request.GET, allow_default=True)
         lo, hi = policy_window(policy, lo, hi)
@@ -384,7 +390,9 @@ def review_confirm(request):
             )
             raise ServiceError("该记录不可查阅。", 404)
     except ServiceError as exc:
-        return list_error_response(request, request.GET, exc)
+        return list_error_response(
+            request, request.GET, exc, authorized=grant is not None
+        )
     agent = Agent.objects.filter(pk=key["agent_id"]).values("name", "archived").first() or {
         "name": f"Agent #{key['agent_id']}",
         "archived": True,
@@ -439,9 +447,11 @@ def decode_turn_cursor(request_post, key, reason):
 @protected
 @require_POST
 def review_read(request):
+    grant = None
     key = None
     try:
-        _, policy = require_grant(request)
+        grant = require_grant(request)
+        _, policy = grant
         key = parse_key(request.POST)
         reason = request.POST.get("reason", "")
         if reason not in dict(ReviewAudit.REASONS):
@@ -511,7 +521,9 @@ def review_read(request):
                     else {}
                 ),
             )
-        return list_error_response(request, request.POST, exc)
+        return list_error_response(
+            request, request.POST, exc, authorized=grant is not None
+        )
     label_from, label_to = range_labels(lo, hi)
     next_cursor = ""
     if len(page) == PAGE_SIZE and rows.count() > PAGE_SIZE:
