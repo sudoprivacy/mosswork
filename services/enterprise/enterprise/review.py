@@ -93,6 +93,14 @@ def resolve_user_ref(raw, label):
     return ids[0]
 
 
+def validate_span(lo, hi):
+    """Reject windows spanning more than MAX_SPAN_DAYS calendar days in the enterprise timezone."""
+    days = (timezone.localdate(hi - timedelta(microseconds=1))
+            - timezone.localdate(lo)).days + 1
+    if days > MAX_SPAN_DAYS:
+        raise ServiceError("单次查询跨度不能超过 90 天，请分段查询。", 400)
+
+
 def parse_range(params):
     """Parse from/to dates into a UTC [lo, hi) window in the enterprise timezone."""
     raw_from = (params.get("from") or "").strip()
@@ -109,11 +117,10 @@ def parse_range(params):
         raise ServiceError("日期格式无效，应为 YYYY-MM-DD。", 400) from None
     if d_to < d_from:
         raise ServiceError("结束日期不能早于开始日期。", 400)
-    if (d_to - d_from).days >= MAX_SPAN_DAYS:
-        raise ServiceError("单次查询跨度不能超过 90 天，请分段查询。", 400)
     tz = timezone.get_current_timezone()
     lo = timezone.make_aware(datetime.combine(d_from, time.min), tz)
     hi = timezone.make_aware(datetime.combine(d_to + timedelta(days=1), time.min), tz)
+    validate_span(lo, hi)
     return lo, hi
 
 
@@ -136,8 +143,7 @@ def parse_window(params):
         raise ServiceError("查阅时间范围格式无效。", 400)
     if hi <= lo:
         raise ServiceError("结束时间不能早于开始时间。", 400)
-    if hi - lo > timedelta(days=MAX_SPAN_DAYS):
-        raise ServiceError("单次查询跨度不能超过 90 天，请分段查询。", 400)
+    validate_span(lo, hi)
     return lo, hi
 
 
@@ -478,6 +484,7 @@ def review_read(request):
             raise ServiceError("暂时无法登记本次查阅，请稍后重试。", 503) from None
     except ServiceError as exc:
         return list_error_response(request, request.POST, exc)
+    label_from, label_to = range_labels(lo, hi)
     next_cursor = ""
     if len(page) == PAGE_SIZE and rows.count() > PAGE_SIZE:
         last = page[-1]
@@ -487,8 +494,8 @@ def review_read(request):
                 "e": key["actor"],
                 "a": key["agent_id"],
                 "s": str(key["session_id"]),
-                "f": (request.POST.get("from") or "").strip(),
-                "t": (request.POST.get("to") or "").strip(),
+                "f": label_from,
+                "t": label_to,
                 "fts": (request.POST.get("from_ts") or "").strip(),
                 "tts": (request.POST.get("to_ts") or "").strip(),
                 "r": reason,
@@ -510,8 +517,8 @@ def review_read(request):
             "total": total,
             "page_desc": page_desc,
             "next_cursor": next_cursor,
-            "date_from": (request.POST.get("from") or "").strip(),
-            "date_to": (request.POST.get("to") or "").strip(),
+            "date_from": label_from,
+            "date_to": label_to,
             "ts_from": (request.POST.get("from_ts") or "").strip(),
             "ts_to": (request.POST.get("to_ts") or "").strip(),
             "reason_code": reason,

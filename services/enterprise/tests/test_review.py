@@ -1,12 +1,12 @@
 import re
 import uuid
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone as dt_timezone
 from io import StringIO
 from unittest.mock import patch
 
 from django.core.management import call_command
 from django.db import IntegrityError, connection, transaction
-from django.test import TestCase, TransactionTestCase
+from django.test import TestCase, TransactionTestCase, override_settings
 from django.utils import timezone
 
 from enterprise.identity import Actor, ServiceError
@@ -503,12 +503,16 @@ class TestT08PaginationAndRendering(ReviewFlow):
         )
         m_ts_from = re.search(rb'name="from_ts" value="([^"]+)"', confirm.content)
         m_ts_to = re.search(rb'name="to_ts" value="([^"]+)"', confirm.content)
-        self.assertTrue(m_ts_from and m_ts_to)
+        m_from = re.search(rb'name="from" value="([^"]*)"', confirm.content)
+        m_to = re.search(rb'name="to" value="([^"]*)"', confirm.content)
+        self.assertTrue(m_ts_from and m_ts_to and m_from and m_to)
         payload = {
             "employee": EMPLOYEE.id,
             "agent": self.agent.pk,
             "session": session,
             "reason": "troubleshoot",
+            "from": m_from.group(1).decode(),
+            "to": m_to.group(1).decode(),
             "from_ts": m_ts_from.group(1).decode(),
             "to_ts": m_ts_to.group(1).decode(),
         }
@@ -551,6 +555,89 @@ class TestT08PaginationAndRendering(ReviewFlow):
         page = self.client.get("/review/conversations")
         self.assertEqual(page.status_code, 200)
         self.assertContains(page, str(session)[:8])
+
+
+class TestSpanUnification(ReviewFlow):
+    def test_timestamp_path_rejects_91_calendar_days(self):
+        session = self.make_turns(1)
+        self.grant_admin()
+        mid = datetime(2026, 3, 15, 12, 0, tzinfo=dt_timezone.utc)
+        Run.objects.update(created_at=mid, updated_at=mid)
+        response = self.client.post(
+            "/review/conversations/read",
+            {
+                "employee": EMPLOYEE.id,
+                "agent": self.agent.pk,
+                "session": session,
+                "reason": "troubleshoot",
+                "from": "2026-04-01",
+                "to": "2026-04-01",
+                "from_ts": "2026-01-01T12:00:00+08:00",
+                "to_ts": "2026-04-01T12:00:00+08:00",
+            },
+        )
+        self.assertContains(response, "单次查询跨度不能超过 90 天", status_code=400)
+
+    @override_settings(TIME_ZONE="America/New_York")
+    def test_dst_confirm_form_round_trips_within_90_calendar_days(self):
+        session = self.make_turns(1)
+        self.grant_admin()
+        mid = datetime(2026, 9, 15, 12, 0, tzinfo=dt_timezone.utc)
+        Run.objects.update(created_at=mid, updated_at=mid)
+        confirm = self.client.get(
+            "/review/conversations/confirm",
+            {
+                "employee": EMPLOYEE.id,
+                "agent": self.agent.pk,
+                "session": session,
+                "from": "2026-09-01",
+                "to": "2026-11-29",
+            },
+        )
+        self.assertEqual(confirm.status_code, 200)
+        fields = {
+            name: re.search(
+                rb'name="%s" value="([^"]*)"' % name.encode(), confirm.content
+            )
+            for name in ("from", "to", "from_ts", "to_ts")
+        }
+        self.assertTrue(all(fields.values()))
+        body = self.client.post(
+            "/review/conversations/read",
+            {
+                "employee": EMPLOYEE.id,
+                "agent": self.agent.pk,
+                "session": session,
+                "reason": "troubleshoot",
+                **{k: m.group(1).decode() for k, m in fields.items()},
+            },
+        )
+        self.assertEqual(body.status_code, 200)
+
+    def test_mismatched_dates_render_and_audit_the_real_window(self):
+        session = self.make_turns(1)
+        self.grant_admin()
+        mid = datetime(2026, 3, 25, 12, 0, tzinfo=dt_timezone.utc)
+        Run.objects.update(created_at=mid, updated_at=mid)
+        body = self.client.post(
+            "/review/conversations/read",
+            {
+                "employee": EMPLOYEE.id,
+                "agent": self.agent.pk,
+                "session": session,
+                "reason": "troubleshoot",
+                "from": "2026-03-01",
+                "to": "2026-03-02",
+                "from_ts": "2026-03-15T00:00:00+08:00",
+                "to_ts": "2026-04-10T00:00:00+08:00",
+            },
+        )
+        self.assertEqual(body.status_code, 200)
+        self.assertContains(body, "范围 2026-03-15 ~ 2026-04-09")
+        event = ReviewAudit.objects.filter(kind="read").latest("id")
+        self.assertEqual(timezone.localtime(event.date_from).date().isoformat(), "2026-03-15")
+        # 半开区间右端为 04-10 00:00；横幅的 04-09 是最后覆盖日，两者同源于同一窗口。
+        self.assertEqual(timezone.localtime(event.date_to).date().isoformat(), "2026-04-10")
 
 
 class TestEmptyState(ReviewFlow):
