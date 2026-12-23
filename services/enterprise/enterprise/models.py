@@ -179,7 +179,11 @@ class ReviewPolicy(models.Model):
 
 
 class ReviewAudit(models.Model):
-    """Write-ahead trail for every review attempt and grant/policy change."""
+    """Write-ahead trail for every review attempt and grant/policy change.
+
+    Read attempts are audited on every outcome (success, 403, 404 and 400); the
+    list and confirm pages do not produce audit rows.
+    """
 
     KINDS = [
         ("read", "成功读取"),

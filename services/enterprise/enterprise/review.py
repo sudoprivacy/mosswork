@@ -439,6 +439,7 @@ def decode_turn_cursor(request_post, key, reason):
 @protected
 @require_POST
 def review_read(request):
+    key = None
     try:
         _, policy = require_grant(request)
         key = parse_key(request.POST)
@@ -493,6 +494,23 @@ def review_read(request):
             )
             raise ServiceError("暂时无法登记本次查阅，请稍后重试。", 503) from None
     except ServiceError as exc:
+        # 403 and 404 are already logged at their raise sites; 400s are recorded here
+        # so every read attempt leaves a trail. Only fields parsed as typed values
+        # are stored — raw POST input is never persisted.
+        if exc.status == 400:
+            log_denied(
+                request.actor.id,
+                "400",
+                **(
+                    {
+                        "target_actor_id": key["actor"],
+                        "agent_id": key["agent_id"],
+                        "session_id": key["session_id"],
+                    }
+                    if key
+                    else {}
+                ),
+            )
         return list_error_response(request, request.POST, exc)
     label_from, label_to = range_labels(lo, hi)
     next_cursor = ""

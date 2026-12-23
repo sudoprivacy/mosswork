@@ -682,6 +682,48 @@ class TestPinnedWindowChain(ReviewFlow):
             self.assertContains(second, str(older)[:8])
 
 
+class TestReadDenialAudit(ReviewFlow):
+    def test_param_errors_are_audited_without_raw_input(self):
+        session = self.make_turns(1)
+        self.grant_admin()
+        today = timezone.localdate().isoformat()
+        base = {
+            "employee": EMPLOYEE.id,
+            "agent": self.agent.pk,
+            "reason": "troubleshoot",
+            "from": today,
+            "to": today,
+        }
+        no_reason = self.client.post(
+            "/review/conversations/read", {**base, "session": session, "reason": ""}
+        )
+        bad_session = self.client.post(
+            "/review/conversations/read", {**base, "session": "not-a-uuid"}
+        )
+        bad_window = self.client.post(
+            "/review/conversations/read",
+            {**base, "session": session, "from_ts": "2026/01/01", "to_ts": "2026/01/02"},
+        )
+        self.assertEqual(
+            (no_reason.status_code, bad_session.status_code, bad_window.status_code),
+            (400, 400, 400),
+        )
+        denials = list(ReviewAudit.objects.filter(kind="denied", result="400").order_by("id"))
+        self.assertEqual(len(denials), 3)
+        with_target = [d for d in denials if d.target_actor_id == EMPLOYEE.id]
+        self.assertEqual(len(with_target), 2)
+        without_target = [d for d in denials if d.target_actor_id is None]
+        self.assertEqual(len(without_target), 1)
+        self.assertIsNone(without_target[0].session_id)
+        missing = self.client.post(
+            "/review/conversations/read", {**base, "session": uuid.uuid4()}
+        )
+        self.assertEqual(missing.status_code, 404)
+        self.assertEqual(
+            ReviewAudit.objects.filter(kind="denied", result="404").count(), 1
+        )
+
+
 class TestEmptyState(ReviewFlow):
     def test_no_turns_shows_policy_empty_copy(self):
         self.grant_admin()
