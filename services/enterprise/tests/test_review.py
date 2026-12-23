@@ -803,6 +803,21 @@ class TestT09Notice(ReviewFlow):
         self.assertContains(page, f"#{EMPLOYEE.id}")
 
 
+class TestNoticeDisplay(ReviewFlow):
+    def test_notice_dates_render_in_enterprise_timezone(self):
+        from enterprise.review import review_notice_data
+
+        midnight_shanghai = datetime(2026, 12, 22, 16, 0, tzinfo=dt_timezone.utc)
+        self.policy.enabled_at = midnight_shanghai
+        self.policy.earliest_from = midnight_shanghai
+        self.policy.save()
+        data = review_notice_data()
+        self.assertEqual(data["tz_name"], "Asia/Shanghai")
+        self.assertTrue(data["effective_display"].startswith("2026-12-23"))
+        self.assertEqual(data["earliest_display"], "2026-12-23")
+        self.assertTrue(data["effective_at"].startswith("2026-12-22T16:00"))
+
+
 class TestT10FilterErrors(ReviewFlow):
     def test_list_filter_errors_render_inline_with_preserved_values(self):
         self.make_turns(1)

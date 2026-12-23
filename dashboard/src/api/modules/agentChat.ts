@@ -7,6 +7,9 @@ export interface ReviewNotice {
   notice?: LocalizedText;
   effective_at?: string;
   earliest_from?: string;
+  effective_display?: string;
+  earliest_display?: string;
+  tz_name?: string;
   contact?: string;
   policy_version?: number;
 }

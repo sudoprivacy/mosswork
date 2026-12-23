@@ -48,6 +48,10 @@ def review_notice_data():
         "notice": {"zh": policy.notice_zh, "en": policy.notice_en},
         "effective_at": policy.enabled_at.isoformat(),
         "earliest_from": policy.earliest_from.isoformat(),
+        # Rendered in the enterprise timezone so every surface shows the same dates.
+        "effective_display": timezone.localtime(policy.enabled_at).strftime("%Y-%m-%d %H:%M"),
+        "earliest_display": timezone.localtime(policy.earliest_from).strftime("%Y-%m-%d"),
+        "tz_name": timezone.get_current_timezone_name(),
         "contact": policy.contact,
         "policy_version": policy.policy_version,
     }

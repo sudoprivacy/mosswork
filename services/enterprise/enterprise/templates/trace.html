@@ -6,7 +6,7 @@
 {% endblock %}
 {% block page %}
 {% if review_notice and review_notice.enabled %}
-<div class="review-banner" role="note">{{ review_notice.notice.zh }}（生效时间：{{ review_notice.effective_at|slice:":10" }}；联系人：{{ review_notice.contact }}）</div>
+<div class="review-banner" role="note">{{ review_notice.notice.zh }}（生效时间：{{ review_notice.effective_display }} {{ review_notice.tz_name }}；联系人：{{ review_notice.contact }}）</div>
 {% endif %}
 <div class="mw-chat-chatPage" id="run-chat">
 <div class="mw-chat-chatMain">

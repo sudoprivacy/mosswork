@@ -43,7 +43,8 @@ export function markReviewNoticeRead(
   }
 }
 
-function formatDate(iso?: string): string {
+function formatDate(iso?: string, display?: string): string {
+  if (display) return display;
   if (!iso) return "";
   const parsed = new Date(iso);
   if (Number.isNaN(parsed.getTime())) return iso.slice(0, 10);
@@ -93,13 +94,13 @@ export default function ReviewNoticeModal({
         {notice?.effective_at && (
           <Typography.Paragraph type="secondary" style={{ marginBottom: 4 }}>
             {t("chat.reviewNoticeEffectiveAt", "生效时间")}:{" "}
-            {formatDate(notice.effective_at)}
+            {formatDate(notice.effective_at, notice.effective_display)}
           </Typography.Paragraph>
         )}
         {notice?.earliest_from && (
           <Typography.Paragraph type="secondary" style={{ marginBottom: 4 }}>
             {t("chat.reviewNoticeEarliestFrom", "历史适用范围")}:{" "}
-            {formatDate(notice.earliest_from)}
+            {formatDate(notice.earliest_from, notice.earliest_display)}
           </Typography.Paragraph>
         )}
         {notice?.contact && (
