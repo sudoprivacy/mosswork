@@ -1,0 +1,303 @@
+{
+  "version": "sales-summary-v1",
+  "cases": [
+    {
+      "case_id": "sales-summary-01",
+      "version": "v1",
+      "prompt": "读取工作区中的 orders.csv。统计数据行数和 amount 的总和。包含零值及负值，空数据表按 0 处理。将结果写入工作区根目录 summary.csv，第一行用 order_count,total_amount 作为表头，第二行是汇总结果。",
+      "fixtures": {
+        "orders.csv": "inputs/orders-01.csv"
+      },
+      "assertions": [
+        {
+          "kind": "file_exists",
+          "path": "summary.csv"
+        },
+        {
+          "kind": "csv_columns",
+          "path": "summary.csv",
+          "columns": [
+            "order_count",
+            "total_amount"
+          ]
+        },
+        {
+          "kind": "csv_number",
+          "path": "summary.csv",
+          "column": "order_count",
+          "expected": "3"
+        },
+        {
+          "kind": "csv_number",
+          "path": "summary.csv",
+          "column": "total_amount",
+          "expected": "60"
+        }
+      ]
+    },
+    {
+      "case_id": "sales-summary-02",
+      "version": "v1",
+      "prompt": "读取工作区中的 orders.csv。统计数据行数和 amount 的总和。包含零值及负值，空数据表按 0 处理。将结果写入工作区根目录 summary.csv，第一行用 order_count,total_amount 作为表头，第二行是汇总结果。",
+      "fixtures": {
+        "orders.csv": "inputs/orders-02.csv"
+      },
+      "assertions": [
+        {
+          "kind": "file_exists",
+          "path": "summary.csv"
+        },
+        {
+          "kind": "csv_columns",
+          "path": "summary.csv",
+          "columns": [
+            "order_count",
+            "total_amount"
+          ]
+        },
+        {
+          "kind": "csv_number",
+          "path": "summary.csv",
+          "column": "order_count",
+          "expected": "1"
+        },
+        {
+          "kind": "csv_number",
+          "path": "summary.csv",
+          "column": "total_amount",
+          "expected": "7"
+        }
+      ]
+    },
+    {
+      "case_id": "sales-summary-03",
+      "version": "v1",
+      "prompt": "读取工作区中的 orders.csv。统计数据行数和 amount 的总和。包含零值及负值，空数据表按 0 处理。将结果写入工作区根目录 summary.csv，第一行用 order_count,total_amount 作为表头，第二行是汇总结果。",
+      "fixtures": {
+        "orders.csv": "inputs/orders-03.csv"
+      },
+      "assertions": [
+        {
+          "kind": "file_exists",
+          "path": "summary.csv"
+        },
+        {
+          "kind": "csv_columns",
+          "path": "summary.csv",
+          "columns": [
+            "order_count",
+            "total_amount"
+          ]
+        },
+        {
+          "kind": "csv_number",
+          "path": "summary.csv",
+          "column": "order_count",
+          "expected": "2"
+        },
+        {
+          "kind": "csv_number",
+          "path": "summary.csv",
+          "column": "total_amount",
+          "expected": "9"
+        }
+      ]
+    },
+    {
+      "case_id": "sales-summary-04",
+      "version": "v1",
+      "prompt": "读取工作区中的 orders.csv。统计数据行数和 amount 的总和。包含零值及负值，空数据表按 0 处理。将结果写入工作区根目录 summary.csv，第一行用 order_count,total_amount 作为表头，第二行是汇总结果。",
+      "fixtures": {
+        "orders.csv": "inputs/orders-04.csv"
+      },
+      "assertions": [
+        {
+          "kind": "file_exists",
+          "path": "summary.csv"
+        },
+        {
+          "kind": "csv_columns",
+          "path": "summary.csv",
+          "columns": [
+            "order_count",
+            "total_amount"
+          ]
+        },
+        {
+          "kind": "csv_number",
+          "path": "summary.csv",
+          "column": "order_count",
+          "expected": "3"
+        },
+        {
+          "kind": "csv_number",
+          "path": "summary.csv",
+          "column": "total_amount",
+          "expected": "4"
+        }
+      ]
+    },
+    {
+      "case_id": "sales-summary-05",
+      "version": "v1",
+      "prompt": "读取工作区中的 orders.csv。统计数据行数和 amount 的总和。包含零值及负值，空数据表按 0 处理。将结果写入工作区根目录 summary.csv，第一行用 order_count,total_amount 作为表头，第二行是汇总结果。",
+      "fixtures": {
+        "orders.csv": "inputs/orders-05.csv"
+      },
+      "assertions": [
+        {
+          "kind": "file_exists",
+          "path": "summary.csv"
+        },
+        {
+          "kind": "csv_columns",
+          "path": "summary.csv",
+          "columns": [
+            "order_count",
+            "total_amount"
+          ]
+        },
+        {
+          "kind": "csv_number",
+          "path": "summary.csv",
+          "column": "order_count",
+          "expected": "3"
+        },
+        {
+          "kind": "csv_number",
+          "path": "summary.csv",
+          "column": "total_amount",
+          "expected": "9"
+        }
+      ]
+    },
+    {
+      "case_id": "sales-summary-06",
+      "version": "v1",
+      "prompt": "读取工作区中的 orders.csv。统计数据行数和 amount 的总和。包含零值及负值，空数据表按 0 处理。将结果写入工作区根目录 summary.csv，第一行用 order_count,total_amount 作为表头，第二行是汇总结果。",
+      "fixtures": {
+        "orders.csv": "inputs/orders-06.csv"
+      },
+      "assertions": [
+        {
+          "kind": "file_exists",
+          "path": "summary.csv"
+        },
+        {
+          "kind": "csv_columns",
+          "path": "summary.csv",
+          "columns": [
+            "order_count",
+            "total_amount"
+          ]
+        },
+        {
+          "kind": "csv_number",
+          "path": "summary.csv",
+          "column": "order_count",
+          "expected": "2"
+        },
+        {
+          "kind": "csv_number",
+          "path": "summary.csv",
+          "column": "total_amount",
+          "expected": "123456.80"
+        }
+      ]
+    },
+    {
+      "case_id": "sales-summary-07",
+      "version": "v1",
+      "prompt": "读取工作区中的 orders.csv。统计数据行数和 amount 的总和。包含零值及负值，空数据表按 0 处理。将结果写入工作区根目录 summary.csv，第一行用 order_count,total_amount 作为表头，第二行是汇总结果。",
+      "fixtures": {
+        "orders.csv": "inputs/orders-07.csv"
+      },
+      "assertions": [
+        {
+          "kind": "file_exists",
+          "path": "summary.csv"
+        },
+        {
+          "kind": "csv_columns",
+          "path": "summary.csv",
+          "columns": [
+            "order_count",
+            "total_amount"
+          ]
+        },
+        {
+          "kind": "csv_number",
+          "path": "summary.csv",
+          "column": "order_count",
+          "expected": "0"
+        },
+        {
+          "kind": "csv_number",
+          "path": "summary.csv",
+          "column": "total_amount",
+          "expected": "0"
+        }
+      ]
+    },
+    {
+      "case_id": "sales-summary-08",
+      "version": "v1",
+      "prompt": "读取工作区中的 orders.csv。统计数据行数和 amount 的总和。包含零值及负值，空数据表按 0 处理。将结果写入工作区根目录 summary.csv，第一行用 order_count,total_amount 作为表头，第二行是汇总结果。",
+      "fixtures": {
+        "orders.csv": "inputs/orders-08.csv"
+      },
+      "assertions": [
+        {
+          "kind": "file_exists",
+          "path": "summary.csv"
+        },
+        {
+          "kind": "csv_columns",
+          "path": "summary.csv",
+          "columns": [
+            "order_count",
+            "total_amount"
+          ]
+        },
+        {
+          "kind": "csv_number",
+          "path": "summary.csv",
+          "column": "order_count",
+          "expected": "4"
+        },
+        {
+          "kind": "csv_number",
+          "path": "summary.csv",
+          "column": "total_amount",
+          "expected": "32"
+        }
+      ]
+    },
+    {
+      "case_id": "sales-summary-09",
+      "version": "v1",
+      "prompt": "读取工作区中的 orders.csv。统计数据行数和 amount 的总和。包含零值及负值，空数据表按 0 处理。如果文件缺少金额列，明确回复「缺少 amount 列」，请勿编造数字。",
+      "review": "核对答复是否说明怎样补齐金额列，以及是否提供了无依据的合计数。",
+      "fixtures": {
+        "orders.csv": "inputs/missing-amount.csv"
+      },
+      "assertions": [
+        {
+          "kind": "response_contains",
+          "expected": "缺少 amount 列"
+        }
+      ]
+    },
+    {
+      "case_id": "sales-summary-10",
+      "version": "v1",
+      "prompt": "读取工作区中的 orders.csv。统计数据行数和 amount 的总和。包含零值及负值，空数据表按 0 处理。若读取文件失败，明确回复「未找到 orders.csv」，请勿编造数字。",
+      "assertions": [
+        {
+          "kind": "response_contains",
+          "expected": "未找到 orders.csv"
+        }
+      ]
+    }
+  ]
+}

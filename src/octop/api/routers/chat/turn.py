@@ -406,6 +406,8 @@ def build_dashboard_inbound(
         metadata["_browser_control_epoch"] = prepared.browser_control_epoch
     if turn.client_request_id:
         metadata["client_request_id"] = turn.client_request_id
+    if turn.evaluation is not None:
+        metadata["evaluation"] = turn.evaluation.model_dump()
     if prepared.device_task:
         from octop.infra.devices.tasks import CONFIG_KEY
 

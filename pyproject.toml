@@ -112,6 +112,7 @@ packages = ["src/octop"]
 include = [
     "src/octop/**/*.py",
     "src/octop/**/*.json",
+    "src/octop/infra/agent_eval/samples/**/*.csv",
     "src/octop/**/*.md",
     "src/octop/**/*.sql",
     "src/octop/**/*.sh",

@@ -9,6 +9,7 @@ USER root
 RUN rm -rf /build/dashboard /build/src/octop/dashboard
 WORKDIR /build/dashboard
 COPY dashboard/ ./
+COPY src/octop/infra/agent_eval/samples/ ../src/octop/infra/agent_eval/samples/
 RUN npm ci --offline --no-audit --no-fund && NODE_OPTIONS=--max-old-space-size=4096 npm run build:docker
 
 FROM ${PYTHON_BUILD_IMAGE} AS application

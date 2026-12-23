@@ -652,6 +652,11 @@ def build_app(
 
             app.include_router(monitoring_router)
 
+    if getattr(server, "role", "monolith") == "monolith" and canonical_identity is None:
+        from octop.api.routers.agent_eval import install as install_agent_evaluation
+
+        install_agent_evaluation(app, server.paths.root)
+
     install_dashboard(app, cfg)
     return app
 

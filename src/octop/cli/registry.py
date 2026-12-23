@@ -14,6 +14,7 @@ COMMANDS: dict[str, tuple[str, str, str]] = {
     ),
     "config": (".commands.config", "config_group", "CLI defaults (pinned user/agent)."),
     "user": (".commands.user", "user", "User management commands (admin only)."),
+    "agent-eval": (".commands.agent_eval", "agent_eval", "对比专家版本并生成评测报告。"),
     "agent": (".commands.agent", "agent", "Agent lifecycle commands."),
     "chats": (".commands.chats", "chats", "Chat REPL and session management."),
     "channel": (".commands.channel", "channel", "Channel management commands."),

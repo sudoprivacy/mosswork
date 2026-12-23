@@ -1,0 +1,10 @@
+{
+  "version": "baseline-v1",
+  "code_revision": "test-build",
+  "skills_revision": "none",
+  "model": "test-provider/test-chat",
+  "temperature": 0,
+  "max_tokens": 2048,
+  "max_iters": 100,
+  "system_prompt": "你负责生成准确的订单汇总。按用户要求使用本地文件工具读取输入和写出 CSV，保留所有要求的列。输入问题需要明确说明。"
+}

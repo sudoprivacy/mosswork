@@ -54,6 +54,7 @@ ARG MOSSWORK_BUILD_BRAND=mosswork
 ENV MOSSWORK_BUILD_BRAND=${MOSSWORK_BUILD_BRAND}
 COPY brands/ ../brands/
 COPY dashboard/ ./
+COPY src/octop/infra/agent_eval/samples/ ../src/octop/infra/agent_eval/samples/
 
 RUN mkdir -p ../src/octop/dashboard
 
