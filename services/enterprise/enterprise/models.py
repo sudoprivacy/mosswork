@@ -177,6 +177,16 @@ class ReviewPolicy(models.Model):
     singleton = models.BooleanField(default=True, unique=True)
     updated_at = models.DateTimeField(auto_now=True)
 
+    class Meta:
+        constraints = [
+            # The unique index alone still allows one True row alongside one
+            # explicitly-written False row; only True is a valid state.
+            models.CheckConstraint(
+                condition=models.Q(singleton=True),
+                name="review_policy_singleton_true",
+            ),
+        ]
+
 
 class ReviewAudit(models.Model):
     """Write-ahead trail for every review attempt and grant/policy change.

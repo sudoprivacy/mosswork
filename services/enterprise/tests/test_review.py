@@ -1,11 +1,14 @@
 import re
+import threading
 import uuid
-from datetime import datetime, timedelta, timezone as dt_timezone
+from datetime import datetime, time as dtime, timedelta, timezone as dt_timezone
 from io import StringIO
+from unittest import skipUnless
 from unittest.mock import patch
 from urllib.parse import quote
 
 from django.core.management import call_command
+from django.core.management.base import CommandError
 from django.db import IntegrityError, connection, transaction
 from django.test import TestCase, TransactionTestCase, override_settings
 from django.utils import timezone
@@ -483,8 +486,18 @@ class TestT08PaginationAndRendering(ReviewFlow):
         self.assertNotContains(first, "问题一2")
         match = re.search(rb'name="cursor" value="([^"]+)"', first.content)
         self.assertTrue(match)
+        m_ts_from = re.search(rb'name="from_ts" value="([^"]+)"', first.content)
+        m_ts_to = re.search(rb'name="to_ts" value="([^"]+)"', first.content)
+        self.assertTrue(m_ts_from and m_ts_to)
+        # 翻页按首读响应表单的真实提交方式：时间戳随游标一并回传。
         second = self.client.post(
-            "/review/conversations/read", {**payload, "cursor": match.group(1).decode()}
+            "/review/conversations/read",
+            {
+                **payload,
+                "from_ts": m_ts_from.group(1).decode(),
+                "to_ts": m_ts_to.group(1).decode(),
+                "cursor": match.group(1).decode(),
+            },
         )
         self.assertEqual(second.status_code, 200)
         self.assertContains(second, "问题一2")
@@ -662,7 +675,10 @@ class TestPinnedWindowChain(ReviewFlow):
     def test_explicit_today_window_clamps_to_first_query(self):
         self.grant_admin()
         session = self.make_turns(1)
-        t0 = timezone.now()
+        # 企业时区当天 12:00 固定时钟；两个轮次时刻显式设定，测试不依赖
+        # 真实运行时辰（凌晨运行同样成立）。
+        tz = timezone.get_current_timezone()
+        t0 = timezone.make_aware(datetime.combine(timezone.localdate(), dtime(12, 0)), tz)
         Run.objects.update(created_at=t0 - timedelta(hours=2))
         today = timezone.localdate(t0).isoformat()
         with patch("enterprise.review.timezone.now", return_value=t0):
@@ -672,26 +688,67 @@ class TestPinnedWindowChain(ReviewFlow):
             self.assertTrue(link)
             # Explicit dates clamp to the first-query moment, not next midnight.
             self.assertIn(("to_ts=" + quote(t0.isoformat())).encode(), link.group(1))
-        # A turn added after the first query stays out of the read.
-        self.start(actor=EMPLOYEE, session=session, question="钳制后新增轮")
-        confirm = self.client.get(link.group(1).decode())
-        self.assertEqual(confirm.status_code, 200)
-        fields = {
-            name: re.search(
-                rb'name="%s" value="([^"]*)"' % name.encode(), confirm.content
+            confirm = self.client.get(link.group(1).decode())
+            self.assertEqual(confirm.status_code, 200)
+            fields = {
+                name: re.search(
+                    rb'name="%s" value="([^"]*)"' % name.encode(), confirm.content
+                )
+                for name in ("employee", "agent", "session", "from", "to", "from_ts", "to_ts")
+            }
+            self.assertTrue(all(fields.values()))
+            # 确认时刻之后新增的轮次不进入正文。
+            self.start(actor=EMPLOYEE, session=session, question="钳制后新增轮")
+            new_run = Run.objects.filter(question="钳制后新增轮").latest("created_at")
+            Run.objects.filter(pk=new_run.pk).update(
+                created_at=t0 + timedelta(minutes=2)
             )
-            for name in ("employee", "agent", "session", "from", "to", "from_ts", "to_ts")
-        }
-        self.assertTrue(all(fields.values()))
-        body = self.client.post(
-            "/review/conversations/read",
-            {
-                **{k: m.group(1).decode() for k, m in fields.items()},
-                "reason": "troubleshoot",
-            },
-        )
+            body = self.client.post(
+                "/review/conversations/read",
+                {
+                    **{k: m.group(1).decode() for k, m in fields.items()},
+                    "reason": "troubleshoot",
+                },
+            )
         self.assertEqual(body.status_code, 200)
         self.assertNotContains(body, "钳制后新增轮")
+
+    @patch("enterprise.review.PAGE_SIZE", 2)
+    def test_date_only_read_pagination_pinned_to_first_query(self):
+        session = self.make_turns(3)
+        self.grant_admin()
+        payload = {
+            "employee": EMPLOYEE.id,
+            "agent": self.agent.pk,
+            "session": session,
+            "reason": "troubleshoot",
+            **self.date_params(),
+        }
+        first = self.client.post("/review/conversations/read", payload)
+        self.assertEqual(first.status_code, 200)
+        # 纯日期首读的翻页表单与游标必须携带实际生效时刻，而非回显空值。
+        fields = {
+            name: re.search(rb'name="%s" value="([^"]+)"' % name.encode(), first.content)
+            for name in ("from_ts", "to_ts", "cursor")
+        }
+        self.assertTrue(all(fields.values()))
+        values = {k: m.group(1).decode() for k, m in fields.items()}
+        # 首读后新增一轮（晚于首读窗口上界），翻页不应包含它。
+        self.start(actor=EMPLOYEE, session=session, question="首读后新增轮")
+        first_hi = ReviewAudit.objects.filter(kind="read").latest("id").date_to
+        new_run = Run.objects.filter(question="首读后新增轮").latest("created_at")
+        Run.objects.filter(pk=new_run.pk).update(
+            created_at=first_hi + timedelta(minutes=2)
+        )
+        second = self.client.post("/review/conversations/read", {**payload, **values})
+        self.assertEqual(second.status_code, 200)
+        self.assertNotContains(second, "首读后新增轮")
+        read_dates = list(
+            ReviewAudit.objects.filter(kind="read")
+            .order_by("id")
+            .values_list("date_to", flat=True)
+        )
+        self.assertEqual(read_dates[0], read_dates[1])
 
     def test_list_pagination_keeps_pinned_window(self):
         self.grant_admin()
@@ -816,8 +873,17 @@ class TestAuditRunBounds(ReviewFlow):
         self.assertEqual(first.status_code, 200)
         cursor = re.search(rb'name="cursor" value="([^"]+)"', first.content)
         self.assertTrue(cursor)
+        m_ts_from = re.search(rb'name="from_ts" value="([^"]+)"', first.content)
+        m_ts_to = re.search(rb'name="to_ts" value="([^"]+)"', first.content)
+        self.assertTrue(m_ts_from and m_ts_to)
         second = self.client.post(
-            "/review/conversations/read", {**payload, "cursor": cursor.group(1).decode()}
+            "/review/conversations/read",
+            {
+                **payload,
+                "from_ts": m_ts_from.group(1).decode(),
+                "to_ts": m_ts_to.group(1).decode(),
+                "cursor": cursor.group(1).decode(),
+            },
         )
         self.assertEqual(second.status_code, 200)
         ordered = list(Run.objects.order_by("created_at", "id").values_list("id", flat=True))
@@ -843,8 +909,17 @@ class TestAuditRunBounds(ReviewFlow):
         self.assertEqual(first.status_code, 200)
         cursor = re.search(rb'name="cursor" value="([^"]+)"', first.content)
         self.assertTrue(cursor)
+        m_ts_from = re.search(rb'name="from_ts" value="([^"]+)"', first.content)
+        m_ts_to = re.search(rb'name="to_ts" value="([^"]+)"', first.content)
+        self.assertTrue(m_ts_from and m_ts_to)
         second = self.client.post(
-            "/review/conversations/read", {**payload, "cursor": cursor.group(1).decode()}
+            "/review/conversations/read",
+            {
+                **payload,
+                "from_ts": m_ts_from.group(1).decode(),
+                "to_ts": m_ts_to.group(1).decode(),
+                "cursor": cursor.group(1).decode(),
+            },
         )
         self.assertEqual(second.status_code, 200)
         page = self.client.get("/console/audit", {"kind": "review"})
@@ -1121,6 +1196,19 @@ class MigrationDedupTest(TransactionTestCase):
                     contact="联系人",
                 )
 
+    def test_singleton_false_rejected_by_check_constraint(self):
+        call_command("migrate", "enterprise", verbosity=0)
+        # 唯一索引只挡两条 True；显式写入 False 由 CheckConstraint 拒绝。
+        with self.assertRaises(IntegrityError):
+            with transaction.atomic():
+                ReviewPolicy.objects.create(
+                    enabled_at=timezone.now(),
+                    earliest_from=timezone.now() - timedelta(days=30),
+                    notice_zh="假值策略",
+                    contact="联系人",
+                    singleton=False,
+                )
+
 
 class MigrationDedupSelectionTest(TransactionTestCase):
     """0009 collapses identical rows and aborts on real conflicts until ruled."""
@@ -1159,7 +1247,7 @@ class MigrationDedupSelectionTest(TransactionTestCase):
         self.insert_policy(now, now - timedelta(days=1), False)
         self.insert_policy(now, now - timedelta(days=365), True)
         with self.assertRaises(RuntimeError):
-            call_command("migrate", "enterprise", "0010", verbosity=0)
+            call_command("migrate", "enterprise", "0011", verbosity=0)
         self.assertEqual(self.policies().count(), 2)
         self.assertFalse(self.policy_audits().exists())
         self.clear_policies()
@@ -1171,7 +1259,7 @@ class MigrationDedupSelectionTest(TransactionTestCase):
         )
         self.insert_policy(now, now - timedelta(days=365), True)
         with self.assertRaises(RuntimeError):
-            call_command("migrate", "enterprise", "0010", verbosity=0)
+            call_command("migrate", "enterprise", "0011", verbosity=0)
         self.assertEqual(self.policies().count(), 2)
         self.clear_policies()
 
@@ -1179,7 +1267,7 @@ class MigrationDedupSelectionTest(TransactionTestCase):
         now = timezone.now()
         self.insert_policy(now, now - timedelta(days=30), False)
         self.insert_policy(now, now - timedelta(days=30), False)
-        call_command("migrate", "enterprise", "0010", verbosity=0)
+        call_command("migrate", "enterprise", "0011", verbosity=0)
         self.assertEqual(ReviewPolicy.objects.count(), 1)
         self.assertFalse(ReviewAudit.objects.filter(kind="policy").exists())
 
@@ -1188,7 +1276,7 @@ class MigrationDedupSelectionTest(TransactionTestCase):
         self.insert_policy(now, now - timedelta(days=30), False, version=1)
         self.insert_policy(now, now - timedelta(days=30), False, version=3)
         with self.assertRaises(RuntimeError):
-            call_command("migrate", "enterprise", "0010", verbosity=0)
+            call_command("migrate", "enterprise", "0011", verbosity=0)
         self.assertEqual(self.policies().count(), 2)
         self.clear_policies()
 
@@ -1197,15 +1285,81 @@ class MigrationDedupSelectionTest(TransactionTestCase):
         self.insert_policy(now, now - timedelta(days=1), False)
         self.insert_policy(now, now - timedelta(days=365), True)
         with self.assertRaises(RuntimeError):
-            call_command("migrate", "enterprise", "0010", verbosity=0)
+            call_command("migrate", "enterprise", "0011", verbosity=0)
         keep = self.policies().get(include_hidden=True)
         call_command("select_review_policy", pk=keep.pk, by=9, stdout=StringIO())
         kept = self.policies().get()
         self.assertEqual(kept.pk, keep.pk)
-        # The kept row widens both earliest_from and include_hidden: version bumps.
+        # Both rows are v1, so the always-on bump lands on v2.
         self.assertEqual(kept.policy_version, 2)
         results = list(self.policy_audits().order_by("id").values_list("result", flat=True))
         self.assertEqual(results, ["manual-dropped", "manual-selected"])
         self.assertTrue(Audit.objects.filter(action="核定对话查阅策略").exists())
-        call_command("migrate", "enterprise", "0010", verbosity=0)
+        call_command("migrate", "enterprise", "0011", verbosity=0)
         self.assertEqual(ReviewPolicy.objects.count(), 1)
+
+    def test_manual_selection_bumps_past_every_candidate_version(self):
+        # 首行 v2（限制）、次行 v1（宽）：保留低版本的宽行时，新版本必须越过
+        # 被删的 v2，否则读过 v2 告知的员工不会再收到新范围的弹窗。
+        now = timezone.now()
+        self.insert_policy(now, now - timedelta(days=1), False, version=2)
+        self.insert_policy(now, now - timedelta(days=365), True, version=1)
+        with self.assertRaises(RuntimeError):
+            call_command("migrate", "enterprise", "0011", verbosity=0)
+        keep = self.policies().get(include_hidden=True)
+        call_command("select_review_policy", pk=keep.pk, by=9, stdout=StringIO())
+        kept = self.policies().get()
+        self.assertEqual(kept.policy_version, 3)
+        audited = list(
+            self.policy_audits().order_by("id").values_list("result", "policy_version")
+        )
+        self.assertEqual(audited, [("manual-dropped", 2), ("manual-selected", 3)])
+
+    def test_stale_selection_aborts_without_writes(self):
+        now = timezone.now()
+        self.insert_policy(now, now - timedelta(days=1), False)
+        self.insert_policy(now, now - timedelta(days=365), True)
+        with self.assertRaises(RuntimeError):
+            call_command("migrate", "enterprise", "0011", verbosity=0)
+        with self.assertRaises(CommandError):
+            call_command("select_review_policy", pk=999, by=9, stdout=StringIO())
+        self.assertEqual(self.policies().count(), 2)
+        self.assertFalse(self.policy_audits().exists())
+        self.assertFalse(Audit.objects.exists())
+        self.clear_policies()
+
+    @skipUnless(connection.vendor == "postgresql", "requires FOR UPDATE row locks")
+    def test_concurrent_opposite_selections_keep_exactly_one_row(self):
+        now = timezone.now()
+        self.insert_policy(now, now - timedelta(days=1), False)
+        self.insert_policy(now, now - timedelta(days=365), True)
+        with self.assertRaises(RuntimeError):
+            call_command("migrate", "enterprise", "0011", verbosity=0)
+        first_pk, second_pk = [row.pk for row in self.policies()]
+        barrier = threading.Barrier(2)
+        outcomes = []
+
+        def ruling(pk, by):
+            barrier.wait()
+            try:
+                out = StringIO()
+                call_command("select_review_policy", pk=pk, by=by, stdout=out)
+                outcomes.append(("ok", out.getvalue()))
+            except Exception as exc:  # CommandError 或数据库异常（如死锁牺牲者）
+                outcomes.append(("err", f"{type(exc).__name__}: {exc}"))
+            finally:
+                connection.close()
+
+        threads = [
+            threading.Thread(target=ruling, args=(first_pk, 9)),
+            threading.Thread(target=ruling, args=(second_pk, 10)),
+        ]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        # 不变量与交错顺序无关（含 PG 死锁检测牺牲其一）：恒剩 1 行、
+        # 恰好一条成功管理审计、恰好一个命令成功完成。
+        self.assertEqual(self.policies().count(), 1)
+        self.assertEqual(Audit.objects.count(), 1)
+        self.assertEqual(sum(1 for status, _ in outcomes if status == "ok"), 1)

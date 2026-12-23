@@ -559,8 +559,11 @@ def review_read(request):
                 "s": str(key["session_id"]),
                 "f": label_from,
                 "t": label_to,
-                "fts": (request.POST.get("from_ts") or "").strip(),
-                "tts": (request.POST.get("to_ts") or "").strip(),
+                # Pin the effective window, not the raw request values: a
+                # date-only first read must paginate against the timestamps it
+                # was actually served under, so later turns stay out.
+                "fts": lo.isoformat(),
+                "tts": hi.isoformat(),
                 "r": reason,
                 "ck": last.created_at.isoformat(),
                 "ci": str(last.id),
@@ -582,8 +585,8 @@ def review_read(request):
             "next_cursor": next_cursor,
             "date_from": label_from,
             "date_to": label_to,
-            "ts_from": (request.POST.get("from_ts") or "").strip(),
-            "ts_to": (request.POST.get("to_ts") or "").strip(),
+            "ts_from": lo.isoformat(),
+            "ts_to": hi.isoformat(),
             "reason_code": reason,
             "reason_label": dict(ReviewAudit.REASONS)[reason],
             "tz_name": timezone.get_current_timezone_name(),
