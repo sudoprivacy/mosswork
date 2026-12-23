@@ -68,11 +68,21 @@ def _statements(conn: Any, month: str, user_id: int | None = None) -> dict[int, 
         item["shadow_cost_micro_cny"] = int(shadow["cost"] or 0)
         item["cost_micro_cny"] += item["shadow_cost_micro_cny"]
         item["missing_cost_count"] += int(shadow["missing"])
+    # A charge can span several grants. Only its last debit carries the cost.
+    operation_key = (
+        "l.meta_json::json->>'operation_key'"
+        if getattr(conn, "dialect", "sqlite") == "postgresql"
+        else "json_extract(l.meta_json, '$.operation_key')"
+    )
     for missing in conn.execute(
-        f"""SELECT l.user_id, COUNT(*) AS n FROM credit_ledger l
-        WHERE l.kind='consume' AND l.created_at>=? AND l.created_at<? AND l.cost_micro_cny IS NULL
-        AND NOT EXISTS (SELECT 1 FROM credit_ledger x WHERE x.cost_micro_cny IS NOT NULL AND
-        ((x.hold_id=l.hold_id) OR (x.usage_log_id=l.usage_log_id))) {scope} GROUP BY l.user_id""",
+        f"""SELECT user_id, COUNT(*) AS n FROM (
+            SELECT l.user_id FROM credit_ledger l
+            WHERE l.kind='consume' AND l.created_at>=? AND l.created_at<? {scope}
+            GROUP BY l.user_id, l.hold_id, l.usage_log_id,
+                CASE WHEN l.hold_id IS NULL AND l.usage_log_id IS NULL THEN
+                    COALESCE('op:' || ({operation_key}), CAST(l.id AS TEXT)) END
+            HAVING COUNT(l.cost_micro_cny)=0
+        ) AS unpriced GROUP BY user_id""",
         [start, end, *([user_id] if user_id is not None else [])],
     ):
         result[int(missing["user_id"])]["missing_cost_count"] += int(missing["n"])

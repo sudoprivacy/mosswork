@@ -156,14 +156,17 @@ def place_hold(
             return None
         lock_account(conn, user_id, ts, db.dialect)
         existing = conn.execute(
-            "SELECT id, user_id, kind, model_ref FROM credit_holds WHERE request_id = ?",
+            """SELECT id, user_id, kind, model_ref, amount_micro_cny, estimated_cost_micro_cny
+               FROM credit_holds WHERE request_id = ?""",
             (request_id,),
         ).fetchone()
         if existing is not None:
-            if (existing["user_id"], existing["kind"], existing["model_ref"]) != (
-                user_id,
-                kind,
-                model_ref,
+            if (
+                existing["user_id"] != user_id
+                or existing["kind"] != kind
+                or existing["model_ref"] != model_ref
+                or existing["amount_micro_cny"] != (0 if kind == "legacy_usage" else amount)
+                or existing["estimated_cost_micro_cny"] != estimated_cost
             ):
                 raise MossworkError(
                     ErrorCode.IDEMPOTENCY_CONFLICT, "hold request conflict", status=409

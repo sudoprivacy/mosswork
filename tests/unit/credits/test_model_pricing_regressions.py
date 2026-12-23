@@ -171,6 +171,73 @@ def test_concurrent_hold_reuses_reservation_and_freezes_price(wallet: Any, cap: 
     assert billing.wallet_summary(db, uid)["reserved_micro_cny"] == 0
 
 
+def test_hold_replay_checks_quote_and_cost(wallet: Any) -> None:
+    db, admin, uid = wallet
+    price(db, admin, cap=1_000_000)
+
+    def reserve(tokens: int) -> int | None:
+        return begin_billed_stream(
+            db, uid, MODEL, request_id="model-retry", max_output_tokens=tokens
+        )
+
+    first = reserve(150_000)
+    assert first is not None
+    assert reserve(150_000) == first
+    # The higher estimate hits the same cap but needs a larger cost budget.
+    for tokens in (1_000, 300_000):
+        with pytest.raises(MossworkError) as conflict:
+            reserve(tokens)
+        assert conflict.value.code == ErrorCode.IDEMPOTENCY_CONFLICT
+    assert billing.wallet_summary(db, uid)["reserved_micro_cny"] == 1_000_000
+    assert settle_hold(db, first, {"output_tokens": 100}) == 800
+    assert billing.wallet_summary(db, uid)["reserved_micro_cny"] == 0
+
+
+@pytest.mark.parametrize("cost", [None, 0, 500_000])
+def test_month_counts_missing_cost_once_per_split_call(wallet: Any, cost: int | None) -> None:
+    db, admin, uid = wallet
+    billing.upsert_pricing(
+        db,
+        model_ref=MODEL,
+        actor_id=admin,
+        input_micro=1_000_000,
+        output_micro=0,
+        cache_read_micro=0,
+        cache_write_micro=0,
+        cost_input_micro=cost,
+        effective_from=1,
+        enabled=True,
+    )
+    ts = now_ts()
+    with db.transaction() as conn:
+        for _ in range(2):
+            billing.grant_credit(
+                conn,
+                user_id=uid,
+                amount=10_000,
+                expires_at=ts + 3600,
+                source="topup_bonus",
+                kind="bonus",
+                now=ts,
+                bucket="bonus",
+                dialect=db.dialect,
+            )
+    hold = begin_billed_stream(db, uid, MODEL, prompt_tokens=50_000)
+    assert hold is not None
+    assert settle_hold(db, hold, {"uncached_input_tokens": 50_000}, now=ts) == 50_000
+    with db.connect() as conn:
+        assert (
+            conn.execute("SELECT COUNT(*) FROM credit_ledger WHERE hold_id=?", (hold,)).fetchone()[
+                0
+            ]
+            == 3
+        )
+    month = datetime.fromtimestamp(ts, ZoneInfo("Asia/Shanghai")).strftime("%Y-%m")
+    report = month_report(db, month)
+    assert report["missing_cost_count"] == int(cost is None)
+    assert report["cost_micro_cny"] == (25_000 if cost else 0)
+
+
 def test_scheduled_costs_and_price_payloads(ops_db: Any) -> None:
     db, admin, operator = ops_db
     app = FastAPI()
