@@ -68,10 +68,8 @@ def quote_model_hold(pricing: Any, prompt_tokens: int, max_output_tokens: int) -
         pricing=pricing,
     )
     floor = min_balance_micro()
-    cap = int(pricing.hold_cap_micro_cny or DEFAULT_HOLD_CAP_MICRO)
-    if raw <= 0:
-        raw = floor
-    return max(floor, min(raw, cap)) if cap >= floor else max(raw, floor)
+    cap = pricing.hold_cap_micro_cny
+    return max(floor, min(raw, DEFAULT_HOLD_CAP_MICRO if cap is None else cap))
 
 
 def _usage_payload(
@@ -156,13 +154,21 @@ def place_hold(
     with db.transaction() as conn:
         if not credit_billing_enabled(conn, user_id):
             return None
+        lock_account(conn, user_id, ts, db.dialect)
         existing = conn.execute(
-            "SELECT id FROM credit_holds WHERE request_id = ?",
+            "SELECT id, user_id, kind, model_ref FROM credit_holds WHERE request_id = ?",
             (request_id,),
         ).fetchone()
         if existing is not None:
+            if (existing["user_id"], existing["kind"], existing["model_ref"]) != (
+                user_id,
+                kind,
+                model_ref,
+            ):
+                raise MossworkError(
+                    ErrorCode.IDEMPOTENCY_CONFLICT, "hold request conflict", status=409
+                )
             return int(existing["id"])
-        lock_account(conn, user_id, ts, db.dialect)
         expire_due_grants(conn, user_id, ts)
         available, status, _reserved, _debt = spendable_micro(conn, user_id, ts)
         if status == "frozen":
@@ -194,10 +200,23 @@ def place_hold(
             )
         from octop.infra.credits.operations import check_model_budget
 
-        if pricing_id and not pricing_snapshot:
+        if pricing_id:
+            if kind == "model":
+                # Freeze the exact version before the request leaves the wallet transaction.
+                conn.execute(
+                    "UPDATE model_pricing SET locked_at=? WHERE id=? AND locked_at IS NULL",
+                    (ts, pricing_id),
+                )
             saved = conn.execute("SELECT * FROM model_pricing WHERE id=?", (pricing_id,)).fetchone()
             if saved is not None:
-                pricing_snapshot = ModelPricingRow.from_row(saved).snapshot()
+                snapshot = ModelPricingRow.from_row(saved).snapshot()
+                if kind == "model" and pricing_snapshot and pricing_snapshot != snapshot:
+                    raise MossworkError(
+                        ErrorCode.PRICING_VERSION_LOCKED,
+                        "price changed during reservation",
+                        status=409,
+                    )
+                pricing_snapshot = pricing_snapshot or snapshot
         check_model_budget(conn, db.dialect, model_ref, ts, estimated_cost)
         _check_caps(conn, user_id, ts, amount)
         if kind == "legacy_usage":
@@ -211,6 +230,7 @@ def place_hold(
               user_id, request_id, kind, model_ref, pricing_id, amount_micro_cny,
               turn_key, status, created_at, expires_at, pricing_snapshot, estimated_cost_micro_cny
             ) VALUES (?, ?, ?, ?, ?, ?, ?, 'held', ?, ?, ?, ?)
+            ON CONFLICT(request_id) DO NOTHING
             RETURNING id
             """,
             (
@@ -228,7 +248,7 @@ def place_hold(
             ),
         ).fetchone()
         if row is None:
-            raise MossworkError(ErrorCode.INTERNAL_ERROR, "hold insert failed")
+            raise MossworkError(ErrorCode.IDEMPOTENCY_CONFLICT, "hold request conflict", status=409)
         if amount:
             conn.execute(
                 """
@@ -538,7 +558,7 @@ def _apply_settlement(
     if str(hold["kind"]) == "legacy_usage":
         raw_usage = usage_log_id if usage_log_id is not None else hold["usage_log_id"]
         ledger_usage_id = None if raw_usage is None else int(raw_usage)
-    if cost > 0:
+    if cost > 0 or hold["kind"] == "model":
         fefo_debit(
             conn,
             user_id=user_id,
@@ -546,7 +566,7 @@ def _apply_settlement(
             kind="consume",
             now=ts,
             usage_log_id=ledger_usage_id,
-            model_ref=str(hold["model_ref"]),
+            model_ref=pricing.model_ref if hold["kind"] == "model" else str(hold["model_ref"]),
             pricing_id=pricing.id,
             allow_partial=True,
             dialect=db.dialect,
@@ -660,6 +680,10 @@ def settle_turn(
                 (turn_key, user_id),
             ).fetchall()
         else:
+            if "/" not in model_ref:
+                pricing = lookup_pricing(conn, model_ref, ts)
+                if pricing is not None:
+                    model_ref = pricing.model_ref
             holds = conn.execute(
                 """
                 SELECT id, status FROM credit_holds

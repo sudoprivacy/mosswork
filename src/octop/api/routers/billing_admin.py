@@ -985,13 +985,21 @@ def set_budget(
     user: User = Depends(require_permission("billing.pricing")),
     server: Any = Depends(get_server),
 ) -> dict[str, Any]:
+    ref = body.model_ref.strip()
     with server.services.db.transaction() as conn:
+        if "/" not in ref and not ref.startswith("plugin:"):
+            pricing = lookup_pricing(conn, ref, now_ts())
+            if pricing is None:
+                raise MossworkError(
+                    ErrorCode.MODEL_PRICING_MISSING, "model pricing missing", status=422
+                )
+            ref = pricing.model_ref
         conn.execute(
             """INSERT INTO model_budgets(model_ref,daily_micro_cny,updated_by,updated_at) VALUES(?,?,?,?)
                ON CONFLICT(model_ref) DO UPDATE SET daily_micro_cny=excluded.daily_micro_cny,updated_by=excluded.updated_by,updated_at=excluded.updated_at""",
-            (body.model_ref, body.daily_micro_cny, user.id, now_ts()),
+            (ref, body.daily_micro_cny, user.id, now_ts()),
         )
-    return body.model_dump()
+    return {**body.model_dump(), "model_ref": ref}
 
 
 class PartnerBody(BaseModel):

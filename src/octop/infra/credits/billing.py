@@ -458,7 +458,9 @@ def fefo_debit(
     refund_id: int | None = None,
 ) -> int:
     """Debit ``amount`` micro-CNY. Non-paid buckets go first, then FEFO. Returns the amount taken."""
-    if amount <= 0:
+    # A zero-price model call still incurs upstream cost and consumes budget.
+    free_usage = amount == 0 and kind == "consume" and pricing_id is not None
+    if amount <= 0 and not free_usage:
         return 0
     if usage_log_id is not None and hold_id is None:
         existing = conn.execute(
@@ -539,7 +541,7 @@ def fefo_debit(
             recharge_order_id=recharge_order_id,
             refund_id=refund_id,
         )
-    if not parts and (overflow or kind == "adjust"):
+    if not parts and (overflow or kind == "adjust" or free_usage):
         _insert_ledger(
             conn,
             user_id=user_id,
@@ -557,6 +559,8 @@ def fefo_debit(
                     {"requested_micro_cny": -amount, "applied_micro_cny": 0}
                     if kind == "adjust"
                     else {"overflow_micro_cny": overflow}
+                    if overflow
+                    else {}
                 ),
             },
             now=now,
@@ -857,12 +861,13 @@ def settle_measured_usage(
             output_tokens=output_tokens,
             pricing=pricing,
         )
-        if cost <= 0:
-            conn.execute(
-                "UPDATE usage_log SET billing_status = 'settled', sell_micro_cny = 0, pricing_id = ? WHERE id = ?",
-                (pricing.id, usage_log_id),
-            )
-            return 0
+        basis = _cost_micro(
+            uncached_input_tokens=uncached_input_tokens,
+            cache_read_tokens=cache_read_tokens,
+            cache_write_tokens=cache_write_tokens,
+            output_tokens=output_tokens,
+            pricing=pricing,
+        )
         charged = fefo_debit(
             conn,
             user_id=user_id,
@@ -870,25 +875,19 @@ def settle_measured_usage(
             kind="consume",
             now=ts,
             usage_log_id=usage_log_id,
-            model_ref=model_ref,
+            model_ref=pricing.model_ref,
             pricing_id=pricing.id,
             allow_partial=True,
             dialect=db.dialect,
-            cost_micro_cny=_cost_micro(
-                uncached_input_tokens=uncached_input_tokens,
-                cache_read_tokens=cache_read_tokens,
-                cache_write_tokens=cache_write_tokens,
-                output_tokens=output_tokens,
-                pricing=pricing,
-            ),
+            cost_micro_cny=basis,
         )
         conn.execute(
             """
             UPDATE usage_log
-            SET billing_status = 'settled', sell_micro_cny = ?, pricing_id = ?
+            SET billing_status = 'settled', sell_micro_cny = ?, cost_micro_cny = ?, pricing_id = ?
             WHERE id = ?
             """,
-            (charged, pricing.id, usage_log_id),
+            (charged, basis, pricing.id, usage_log_id),
         )
         return charged
 
@@ -1392,8 +1391,8 @@ def upsert_pricing(
     model_ref: str,
     input_micro: int,
     output_micro: int,
-    cache_read_micro: int,
-    cache_write_micro: int,
+    cache_read_micro: int | None,
+    cache_write_micro: int | None,
     effective_from: int,
     enabled: bool,
     actor_id: int,
@@ -1409,8 +1408,13 @@ def upsert_pricing(
     currency_note: str | None = None,
     version_note: str | None = None,
     override_reason: str | None = None,
+    cost_updates: dict[str, int | None] | None = None,
+    can_edit_costs: bool = True,
 ) -> dict[str, Any]:
     ts = now_ts()
+    model_ref = model_ref.strip()
+    if not model_ref:
+        raise MossworkError(ErrorCode.RECHARGE_STATE_INVALID, "empty model reference", status=422)
     if model_ref == "plugin:voice":
         raise MossworkError(
             ErrorCode.PRICING_VERSION_LOCKED,
@@ -1430,23 +1434,13 @@ def upsert_pricing(
         unit = "second" if model_ref == "plugin:video" else "call"
     if effective_to is not None and effective_to <= effective_from:
         raise MossworkError(ErrorCode.RECHARGE_STATE_INVALID, "invalid price window", status=422)
-    _reject_below_cost(
-        sell=(input_micro, output_micro, cache_read_micro, cache_write_micro, unit_price_micro),
-        cost=(
-            cost_input_micro,
-            cost_output_micro,
-            cost_cache_read_micro,
-            cost_cache_write_micro,
-            cost_unit_price_micro,
-        ),
-        override_reason=override_reason,
-    )
     with db.transaction() as conn:
+        if db.dialect == "postgresql":
+            # Serialize even the first insert for a new effective date.
+            conn.execute("SELECT pg_advisory_xact_lock(hashtext(?))", ("pricing/" + model_ref,))
         current = conn.execute(
-            """
-            SELECT id, locked_at FROM model_pricing
-            WHERE model_ref = ? AND effective_from = ?
-            """,
+            "SELECT * FROM model_pricing WHERE model_ref=? AND effective_from=?"
+            + for_update(db.dialect),
             (model_ref, effective_from),
         ).fetchone()
         if current is not None and current["locked_at"] is not None:
@@ -1455,6 +1449,43 @@ def upsert_pricing(
                 "pricing version is locked",
                 status=409,
             )
+        if cost_updates is not None:
+            # Omitted costs inherit from the target version, including scheduled
+            # and disabled rows. Explicit null is a finance-only clear.
+            prior = (
+                ModelPricingRow.from_row(current)
+                if current is not None
+                else lookup_pricing(conn, model_ref, effective_from)
+            )
+
+            def cost(field: str) -> int | None:
+                suffix = "" if field == "unit_price" else "_per_1m"
+                previous = getattr(prior, f"cost_{field}_micro_cny{suffix}", None)
+                value = cost_updates.get(field, previous)
+                if value != previous and not can_edit_costs:
+                    raise MossworkError(ErrorCode.FORBIDDEN, "billing.finance", status=403)
+                return value
+
+            cost_input_micro = cost("input")
+            cost_output_micro = cost("output")
+            cost_cache_read_micro = cost("cache_read")
+            cost_cache_write_micro = cost("cache_write")
+            cost_unit_price_micro = cost("unit_price")
+            if cache_read_micro is None:
+                cache_read_micro = prior.cache_read_micro_cny_per_1m if prior else 0
+            if cache_write_micro is None:
+                cache_write_micro = prior.cache_write_micro_cny_per_1m if prior else 0
+        _reject_below_cost(
+            sell=(input_micro, output_micro, cache_read_micro, cache_write_micro, unit_price_micro),
+            cost=(
+                cost_input_micro,
+                cost_output_micro,
+                cost_cache_read_micro,
+                cost_cache_write_micro,
+                cost_unit_price_micro,
+            ),
+            override_reason=override_reason,
+        )
         next_version = conn.execute(
             "SELECT MIN(effective_from) FROM model_pricing WHERE model_ref=? AND effective_from>?",
             (model_ref, effective_from),

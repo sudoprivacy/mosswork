@@ -27,7 +27,6 @@ from octop.infra.credits.billing import (
     cny_to_micro,
     ledger_page,
     list_pricing,
-    lookup_pricing,
     manual_adjust,
     upsert_pricing,
     wallet_summary,
@@ -71,11 +70,16 @@ class PricingBody(BaseModel):
     cost_unit_price_cny: str | None = None
     version_note: str | None = Field(default=None, max_length=500)
     hold_cap_cny: str | None = None
-    effective_from: int | None = None
-    effective_to: int | None = None
+    effective_from: int | None = Field(None, ge=0, le=253402300799)
+    effective_to: int | None = Field(None, ge=0, le=253402300799)
     currency_note: str | None = None
     override_reason: str | None = None
     enabled: bool = True
+
+    @field_validator("model_ref", mode="before")
+    @classmethod
+    def _trim_ref(cls, value: Any) -> Any:
+        return value.strip() if isinstance(value, str) else value
 
     @field_validator(
         "input_cny_per_1m",
@@ -94,15 +98,9 @@ class PricingBody(BaseModel):
     def _prices_are_non_negative(cls, value: str | None) -> str | None:
         if value is None:
             return None
+        if not re.fullmatch(r"[0-9]+(?:\.[0-9]{1,6})?", value):
+            raise ValueError("Use up to six decimal places for rates")
         return non_negative_cny(value)
-
-    @model_validator(mode="after")
-    def _plugin_amounts(self) -> PricingBody:
-        if self.model_ref.startswith("plugin:"):
-            for value in (self.input_cny_per_1m, self.unit_price_cny, self.cost_unit_price_cny):
-                if value is not None and not re.fullmatch(r"[0-9]+(?:\.[0-9]{1,6})?", value):
-                    raise ValueError("Use up to six decimal places for plugin rates")
-        return self
 
 
 class SmsConfigBody(BaseModel):
@@ -252,51 +250,29 @@ async def put_pricing(
     user: User = Depends(require_permission("billing.pricing")),
     server: Any = Depends(get_server),
 ) -> dict[str, Any]:
-    cache_read_micro: int | None
-    cache_write_micro: int | None
-    with server.services.db.connect() as conn:
-        prior = lookup_pricing(conn, body.model_ref, now_ts())
-    if body.cache_read_cny_per_1m is None:
-        cache_read_micro = prior.cache_read_micro_cny_per_1m if prior else 0
-    else:
-        cache_read_micro = cny_to_micro(body.cache_read_cny_per_1m)
-    if body.cache_write_cny_per_1m is None:
-        cache_write_micro = prior.cache_write_micro_cny_per_1m if prior else 0
-    else:
-        cache_write_micro = cny_to_micro(body.cache_write_cny_per_1m)
-
     def _optional_micro(raw: str | None) -> int | None:
         return None if raw is None else cny_to_micro(raw)
 
-    cost_fields = ("input", "output", "cache_read", "cache_write", "unit_price")
-    costs = {}
-    for field in cost_fields:
+    cost_updates = {}
+    for field in ("input", "output", "cache_read", "cache_write", "unit_price"):
         suffix = "" if field == "unit_price" else "_per_1m"
         key = f"cost_{field}_cny{suffix}"
-        prior_value = getattr(prior, f"cost_{field}_micro_cny{suffix}", None)
-        requested = (
-            _optional_micro(getattr(body, key)) if key in body.model_fields_set else prior_value
-        )
-        if requested != prior_value and not user_has_permission(user, "billing.finance"):
-            raise MossworkError(ErrorCode.FORBIDDEN, "billing.finance", status=403)
-        costs[field] = requested
+        if key in body.model_fields_set:
+            cost_updates[field] = _optional_micro(getattr(body, key))
     upsert_pricing(
         server.services.db,
         model_ref=body.model_ref,
         input_micro=cny_to_micro(body.input_cny_per_1m),
         output_micro=cny_to_micro(body.output_cny_per_1m),
-        cache_read_micro=cache_read_micro,
-        cache_write_micro=cache_write_micro,
+        cache_read_micro=_optional_micro(body.cache_read_cny_per_1m),
+        cache_write_micro=_optional_micro(body.cache_write_cny_per_1m),
         effective_from=body.effective_from if body.effective_from is not None else now_ts(),
         enabled=body.enabled,
         actor_id=user.id,
         effective_to=body.effective_to,
-        cost_input_micro=costs["input"],
-        cost_output_micro=costs["output"],
-        cost_cache_read_micro=costs["cache_read"],
-        cost_cache_write_micro=costs["cache_write"],
+        cost_updates=cost_updates,
+        can_edit_costs=user_has_permission(user, "billing.finance"),
         unit_price_micro=_optional_micro(body.unit_price_cny),
-        cost_unit_price_micro=costs["unit_price"],
         unit=("second" if body.model_ref == "plugin:video" else "call")
         if body.model_ref.startswith("plugin:")
         else "token_1m",

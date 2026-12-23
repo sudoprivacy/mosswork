@@ -16,13 +16,21 @@ def _nonnegative_int(value: Any) -> int:
 
 
 def _detail_total(details: Mapping[str, Any], *names: str) -> int:
-    direct = sum(_nonnegative_int(details.get(name)) for name in names)
-    prefixed = sum(
-        _nonnegative_int(value)
-        for key, value in details.items()
-        if isinstance(key, str) and any(key.endswith(f"_{name}") for name in names)
-    )
-    return direct + prefixed
+    # Names are aliases for one measure. A reported total takes precedence
+    # over modality subtotals, which can themselves use different aliases.
+    for name in names:
+        total = _nonnegative_int(details.get(name))
+        if total:
+            return total
+    parts: dict[str, int] = {}
+    for name in names:
+        suffix = "_" + name
+        for key, value in details.items():
+            if isinstance(key, str) and key.endswith(suffix):
+                count = _nonnegative_int(value)
+                if count:
+                    parts.setdefault(key.removesuffix(suffix), count)
+    return sum(parts.values())
 
 
 def normalize_usage_metadata(raw: Mapping[str, Any]) -> dict[str, int]:
@@ -55,15 +63,16 @@ def normalize_usage_metadata(raw: Mapping[str, Any]) -> dict[str, int]:
         "reasoning_tokens",
     )
 
-    input_tokens = _nonnegative_int(raw.get("input_tokens") or raw.get("prompt_tokens"))
+    input_tokens = _nonnegative_int(raw.get("input_tokens")) or _nonnegative_int(raw.get("prompt_tokens"))
     explicit_uncached = raw.get("uncached_input_tokens")
+    if not input_tokens:
+        input_tokens = _nonnegative_int(explicit_uncached) + cache_read + cache_write
+    cache_read = min(cache_read, input_tokens)
+    cache_write = min(cache_write, input_tokens - cache_read)
+    uncached_input = input_tokens - cache_read - cache_write
     if explicit_uncached is not None:
-        uncached_input = _nonnegative_int(explicit_uncached)
-        if input_tokens == 0:
-            input_tokens = uncached_input + cache_read + cache_write
-    else:
-        uncached_input = max(0, input_tokens - cache_read - cache_write)
-    output_tokens = _nonnegative_int(raw.get("output_tokens") or raw.get("completion_tokens"))
+        uncached_input = min(uncached_input, _nonnegative_int(explicit_uncached))
+    output_tokens = _nonnegative_int(raw.get("output_tokens")) or _nonnegative_int(raw.get("completion_tokens"))
 
     return {
         "input_tokens": input_tokens,

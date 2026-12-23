@@ -106,9 +106,15 @@ def test_open_price(tmp_path):
     db, u, a = seeded(tmp_path)
     _price(db, a)
     h = begin_billed_stream(db, u, "demo/m", max_output_tokens=100000)
-    _price(db, a, output_micro=3000000)
+    with pytest.raises(MossworkError) as locked:
+        _price(db, a, output_micro=3000000)
+    assert str(locked.value.code) == "PRICING_VERSION_LOCKED"
+    _price(db, a, output_micro=3000000, effective_from=2)
     settle_hold(db, h, {"output_tokens": 100000}, usage(db, u, h))
     assert debit(db) == (1, 100000)
+    new = begin_billed_stream(db, u, "demo/m", max_output_tokens=100000)
+    settle_hold(db, new, {"output_tokens": 100000}, usage(db, u, new))
+    assert debit(db) == (2, 400000)
 
 
 def test_repair(tmp_path):

@@ -275,7 +275,7 @@ def begin_billed_stream(
         user_id=user_id,
         request_id=request_id or uuid.uuid4().hex,
         kind="model",
-        model_ref=model_ref or "unknown",
+        model_ref=pricing.model_ref,
         amount=amount,
         turn_key=turn_key,
         pricing_id=pricing.id,
