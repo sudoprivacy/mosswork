@@ -68,7 +68,14 @@ class IsolatedNode:
 
 
 @contextmanager
-def managed_node(
+def managed_node(folder: Path, **options):
+    """Expose just the profile path to controller and operations tests."""
+    with managed_runtime(folder, **options) as live:
+        yield live.profile
+
+
+@contextmanager
+def managed_runtime(
     folder: Path,
     *,
     engine: str,

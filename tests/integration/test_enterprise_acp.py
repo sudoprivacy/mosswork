@@ -14,7 +14,7 @@ from octop.infra.agents.acp_chat import register_acp_agent
 from tests.support.app import mosswork_client, write_mosswork_config
 from tests.support.auth import auth_header, bootstrap_admin
 from tests.support.http import chat_ws_path, serve_http, ws_chat_turn, ws_connect
-from tests.support.managed_acp import managed_node, provider
+from tests.support.managed_acp import managed_runtime, provider
 from tests.support.sudocode_loopback import deep_profile, model_app, write_profile
 
 
@@ -61,7 +61,7 @@ async def test_resume_across_products(tmp_mosswork_home, tmp_path, monkeypatch, 
             (write_profile if engine == "sudocode" else deep_profile)(profile, url)
             node = nullcontext(None)
         else:
-            node = managed_node(
+            node = managed_runtime(
                 tmp_path / "runtime",
                 engine=engine,
                 cohost=runtime == "cohost",
@@ -272,7 +272,7 @@ async def test_native_decisions_and_stop(tmp_mosswork_home, tmp_path, monkeypatc
             write_profile(profile, url)
             node = nullcontext(None)
         else:
-            node = managed_node(
+            node = managed_runtime(
                 tmp_path / "node", engine="sudocode", cohost=runtime == "cohost", url=url
             )
         with node as live:
