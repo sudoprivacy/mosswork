@@ -1330,7 +1330,7 @@ class ExecutionRepo:
             for table in ("providers", "settings", "connectors", "skill_packages"):
                 query = f"SELECT * FROM {table}"
                 if table == "settings":
-                    query += " WHERE key NOT LIKE 'execution.plugin-report.%'"
+                    query += " WHERE key NOT LIKE 'execution.plugin-report.%' AND key NOT LIKE 'execution.plugin-bootstrap.%' AND key NOT IN ('execution.plugin-bundle','execution.plugin-target')"
                 rows = sorted(
                     wire(
                         {

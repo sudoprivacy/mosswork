@@ -27,6 +27,29 @@ class SettingsRepo:
                 (key, value),
             )
 
+    def publish_plugin_set(self, previous: str | None, revision: str, bundle: str) -> bool:
+        """Atomically publish one complete set unless a concurrent editor won."""
+        with self._db.transaction() as conn:
+            if previous is None:
+                changed = conn.execute(
+                    "INSERT INTO settings(key,value) VALUES('execution.plugin-target',?) "
+                    "ON CONFLICT(key) DO NOTHING",
+                    (revision,),
+                )
+            else:
+                changed = conn.execute(
+                    "UPDATE settings SET value=? WHERE key='execution.plugin-target' AND value=?",
+                    (revision, previous),
+                )
+            if changed.rowcount != 1:
+                return False
+            conn.execute(
+                "INSERT INTO settings(key,value) VALUES('execution.plugin-bundle',?) "
+                "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                (bundle,),
+            )
+            return True
+
     def update_json_object(self, key: str, fields: dict[str, Any]) -> None:
         """Merge top-level fields atomically, including on the first concurrent save."""
         with self._db.transaction() as conn:
