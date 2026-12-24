@@ -11,6 +11,7 @@ from typing import Any
 from langchain.agents.middleware import AgentMiddleware
 from langchain_core.messages import ToolMessage
 from langgraph.config import get_config
+from langgraph.types import Command
 from moss_harness.skills.catalog import skill_identity_keys
 
 from octop.infra.agents.middleware.token_quota import configurable_user_id
@@ -50,7 +51,7 @@ class _ToolAccess:
 
 
 class _ToolFailure(Exception):
-    def __init__(self, result: ToolMessage):
+    def __init__(self, result: ToolMessage | Command[Any]):
         self.result = result
 
 
@@ -273,7 +274,7 @@ class ExternalEventToolMiddleware(AgentMiddleware[Any, Any]):
     async def awrap_model_call(self, request: Any, handler: Any) -> Any:
         return await handler(await offload(self._narrow, request))
 
-    async def _paid(self, user_id: int, request: Any, handler: Any) -> ToolMessage:
+    async def _paid(self, user_id: int, request: Any, handler: Any) -> ToolMessage | Command[Any]:
         name = _tool_name(request)
         config = get_config().get("configurable") or {}
         task = f"web/{config.get('agent_id', '')}/{config.get('thread_id', '')}"
@@ -284,9 +285,13 @@ class ExternalEventToolMiddleware(AgentMiddleware[Any, Any]):
             body["duration"] = args["duration"]
 
         async def invoke() -> dict[str, Any]:
-            result: ToolMessage = await handler(request)
-            if result.status == "error" or (
-                isinstance(result.content, str) and result.content.startswith("Error:")
+            result: ToolMessage | Command[Any] = await handler(request)
+            # Deferred tools activate their schema with a Command before execution.
+            # Preserve the graph update and release the reservation for this attempt.
+            if (
+                isinstance(result, Command)
+                or result.status == "error"
+                or (isinstance(result.content, str) and result.content.startswith("Error:"))
             ):
                 raise _ToolFailure(result)
             return result.model_dump(mode="json")

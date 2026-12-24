@@ -10,6 +10,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from langchain_core.messages import ToolMessage
+from langgraph.types import Command
 from tests.unit.credits.test_pr2_operations import ops_db as ops_db
 from tests.unit.promos.test_event_credits import _priced_user
 
@@ -41,6 +42,51 @@ def price(db, actor, ref, start, rate, *, enabled=True, **kwargs):
         unit="second" if ref == "plugin:video" else "call",
         **kwargs,
     )
+
+
+@pytest.mark.parametrize("plugin,units", [("image", 1), ("video", 4)])
+async def test_deferred_media_activation_releases_hold_and_preserves_command(
+    tmp_path, monkeypatch, plugin, units
+):
+    ref = f"plugin:{plugin}"
+    db, uid = _priced_user(tmp_path, ref)
+    try:
+        price(db, uid, ref, 1, 10_000, cost_unit_price_micro=2_000)
+        monkeypatch.setattr(tools, "get_config", lambda: {"configurable": {"thread_id": "media"}})
+        monkeypatch.setattr(tools, "configurable_user_id", lambda: uid)
+        row = SimpleNamespace(user_id=uid, enabled=True, is_shared=False)
+        mw = tools.ExternalEventToolMiddleware(db, lambda: row, Mock(), Mock())
+        name = f"generate_{plugin}"
+        args = {"duration": units} if plugin == "video" else {}
+        request = SimpleNamespace(tool_call={"name": name, "args": args, "id": "activate"})
+        activation = Command(
+            update={
+                "loaded_tool_names": [name],
+                "messages": [
+                    ToolMessage(
+                        content="tool_schema_not_loaded", tool_call_id="activate", status="error"
+                    )
+                ],
+            }
+        )
+        before = billing.wallet_summary(db, uid)["available_micro_cny"]
+        assert await mw.awrap_tool_call(request, AsyncMock(return_value=activation)) is activation
+        wallet = billing.wallet_summary(db, uid)
+        assert wallet["reserved_micro_cny"] == 0
+        assert wallet["available_micro_cny"] == before
+
+        retry = SimpleNamespace(tool_call={**request.tool_call, "id": "generate"})
+        generate = AsyncMock(return_value=ToolMessage(content="done", tool_call_id="generate"))
+        for _ in range(2):
+            assert (await mw.awrap_tool_call(retry, generate)).content == "done"
+        generate.assert_awaited_once()
+        with db.connect() as conn:
+            rows = conn.execute("SELECT * FROM credit_ledger WHERE kind='consume'").fetchall()
+        assert len(rows) == 1
+        assert rows[0]["delta_micro_cny"] == -units * 10_000
+        assert rows[0]["cost_micro_cny"] == units * 2_000
+    finally:
+        db.close()
 
 
 @pytest.mark.parametrize("seconds", [4, 9])
