@@ -1,5 +1,6 @@
 """Begin in a dashboard and resume the original native thread over the private socket."""
 
+import asyncio
 import json
 import os
 import tempfile
@@ -58,7 +59,7 @@ async def test_resume_across_products(tmp_mosswork_home, tmp_path, monkeypatch, 
         if local:
             profile = home / "profile"
             (write_profile if engine == "sudocode" else deep_profile)(profile, url)
-            node = nullcontext(profile)
+            node = nullcontext(None)
         else:
             node = managed_node(
                 tmp_path / "runtime",
@@ -67,7 +68,9 @@ async def test_resume_across_products(tmp_mosswork_home, tmp_path, monkeypatch, 
                 url=url,
                 memory=b"operator-memory-fixture" if memory_mode != "skip" else None,
             )
-        with node as profile:
+        with node as live:
+            if live is not None:
+                profile = live.profile
             async with mosswork_client(home, patch_llm=False) as (client, server):
                 await bootstrap_admin(client, home)
                 owner = server.services.user_repo.get_by_username("admin").id
@@ -175,7 +178,6 @@ async def test_resume_across_products(tmp_mosswork_home, tmp_path, monkeypatch, 
 @asynccontextmanager
 async def _workstation(directory: Path, transport: str):
     """Run the compiled Go loopback harness and built Enterprise workstation."""
-    import asyncio
     import secrets
 
     from playwright.async_api import async_playwright
@@ -268,13 +270,14 @@ async def test_native_decisions_and_stop(tmp_mosswork_home, tmp_path, monkeypatc
         if local:
             profile = home / "profile"
             write_profile(profile, url)
-            node = nullcontext(profile)
+            node = nullcontext(None)
         else:
             node = managed_node(
                 tmp_path / "node", engine="sudocode", cohost=runtime == "cohost", url=url
             )
-        with node as profile:
-            sandbox = home if local else profile.parent
+        with node as live:
+            if live is not None:
+                profile = live.profile
             async with mosswork_client(home, patch_llm=False) as (client, server):
                 await bootstrap_admin(client, home)
                 owner = server.services.user_repo.get_by_username("admin").id
@@ -302,6 +305,18 @@ async def test_native_decisions_and_stop(tmp_mosswork_home, tmp_path, monkeypatc
                     assert original.session_id
                     async with _workstation(directory, "local" if local else "nexus") as page:
 
+                        async def read_result(number):
+                            name = f"review-{number}.txt"
+                            if live is None:
+                                files = list(home.rglob(name))
+                                if not files:
+                                    return None
+                                (file,) = files
+                                return file.read_bytes()
+                            root = "workspace" if runtime == "managed" else f"workspaces/{thread}"
+                            path = f"/agents/operator-acp/{root}/{name}"
+                            return await asyncio.to_thread(live.read, path)
+
                         async def send(text):
                             await page.get_by_label("傳送訊息").fill(text)
                             await page.get_by_role("button", name="傳送", exact=True).click()
@@ -310,7 +325,7 @@ async def test_native_decisions_and_stop(tmp_mosswork_home, tmp_path, monkeypatc
                             await send("check decision")
                             panel = page.get_by_label("確認操作")
                             await panel.wait_for(timeout=40000)
-                            assert not list(sandbox.rglob(f"review-{number - 1}.txt"))
+                            assert await read_result(number - 1) is None
                             assert f"review-{number - 1}.txt" in await panel.inner_text()
                             assert await panel.get_by_role("button").count() == 4
                             await panel.get_by_role("button", name=answer, exact=True).click()
@@ -318,8 +333,8 @@ async def test_native_decisions_and_stop(tmp_mosswork_home, tmp_path, monkeypatc
                                 timeout=40000
                             )
                             await page.get_by_text("已完成", exact=True).wait_for(timeout=5000)
-                            (proof,) = sandbox.rglob("review-*.txt")
-                            assert proof.name == "review-2.txt" and proof.read_text() == "approved"
+                            assert await read_result(2) == b"approved"
+                            assert await read_result(4) is None
                         await send("hold-turn")
                         # Exercise cancellation both mid-stream and during a pending decision.
                         if local:
@@ -331,5 +346,6 @@ async def test_native_decisions_and_stop(tmp_mosswork_home, tmp_path, monkeypatc
                             )
                         await page.get_by_role("button", name="停止", exact=True).click()
                         await page.get_by_text("執行已停止").wait_for(timeout=10000)
-                        assert not list(sandbox.rglob("review-6.txt"))
+                        assert await read_result(6) is None
+                        assert await read_result(2) == b"approved"
                         assert repo.resolve(agent, thread, owner) == original

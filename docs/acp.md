@@ -100,6 +100,8 @@ The owner, agent, model and workspace must match the daemon's deployment. The au
 mosswork agent add-acp --engine sudocode "Remote SudoCode" --user alice --transport nexus --profile /etc/mosswork/remote
 ```
 
+On a dedicated managed-child node, shell commands start in the deployment's native working directory. File tools use the agent's durable Nexus directory `/agents/<agent>/workspace`. The node derives this directory from its authorized profile. Different threads of this Agent share those files and have separate transcripts. Cloud cohost workspaces remain scoped to the registered project. Check a new installation by approving a disposable write, reading it back after reattachment, and confirming that a rejected write creates no file.
+
 For a managed Deep Agent, install the `nexus-agent` extra on the worker host. Use the Python executable from that environment with `-I -m octop.infra.native_host.deep_agent /profile --managed`. Put the node's `managed-child.json` and the descriptor set generated from the matching Nexus VFS proto in `/profile`. Name the descriptor set `vfs.pb`. Configure an OpenAI-compatible model through the node's `/model` mount. The worker checks the private launch handshake and workspace before accepting ACP and uses the local daemon's authenticated VFS for model requests.
 
 ```sh

@@ -45,7 +45,8 @@ async def test_managed_primary_chat(tmp_mosswork_home, tmp_path, engine, cohost)
             cohost=cohost,
             url=url,
             memory=b"remote-observation" if native else None,
-        ) as profile:
+        ) as live:
+            profile = live.profile
             async with mosswork_client(home, patch_llm=False) as (client, setup):
                 await bootstrap_admin(client, home)
                 owner = setup.services.user_repo.get_by_username("admin").id
@@ -134,7 +135,8 @@ async def test_cohost_two_agents_share_one_owner_runtime(tmp_mosswork_home, tmp_
     home, requests = tmp_mosswork_home, []
     write_mosswork_config(home)
     async with serve_http(provider(requests)) as url:
-        with managed_node(tmp_path / "runtime", engine="sudocode", url=url, cohost=True) as primary:
+        with managed_node(tmp_path / "runtime", engine="sudocode", url=url, cohost=True) as live:
+            primary = live.profile
             secondary = primary.with_name("secondary")
             shutil.copytree(primary, secondary)
             manifest = secondary / "nexus.json"
@@ -208,7 +210,8 @@ async def test_remote_observation_to_existing_local_session(tmp_mosswork_home, t
     ):
         with managed_node(
             tmp_path / "ops", engine="sudocode", url=node_url, memory=b"private-remote-observation"
-        ) as profile:
+        ) as live:
+            profile = live.profile
             local_profile = home / "local-operator"
             write_profile(local_profile, local_url)
             async with mosswork_client(home, patch_llm=False) as (client, setup):

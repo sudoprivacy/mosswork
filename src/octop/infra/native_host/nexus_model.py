@@ -55,11 +55,15 @@ def validate_bootstrap(frame: Any, profile: dict[str, Any]) -> Path:
             or not value
             or value in {".", ".."}
             or "/" in value
+            or "\\" in value
             or not value.isprintable()
             or value.strip() != value
         ):
             raise ValueError("Invalid managed descriptor")
-    if frame["workspaceVfsRoot"] != f"/proc/{desc['pid']}/workspace":
+    if frame["workspaceVfsRoot"] not in (
+        f"/agents/{desc['name']}/workspace",
+        f"/proc/{desc['pid']}/workspace",
+    ):
         raise ValueError("Invalid managed workspace")
     endpoint = urlsplit(frame["connection"]["endpoint"])
     if not endpoint.port or endpoint.geturl() != f"https://127.0.0.1:{endpoint.port}":

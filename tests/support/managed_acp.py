@@ -11,7 +11,9 @@ import subprocess
 import sys
 import tempfile
 import time
+from collections.abc import Callable
 from contextlib import contextmanager
+from dataclasses import dataclass
 from pathlib import Path
 
 from fastapi import FastAPI, Request
@@ -57,6 +59,12 @@ def provider(requests, *, tool=None):
         return StreamingResponse(reply(), media_type="text/event-stream")
 
     return app
+
+
+@dataclass(frozen=True)
+class IsolatedNode:
+    profile: Path
+    read: Callable[[str], bytes | None]
 
 
 @contextmanager
@@ -327,4 +335,14 @@ def _node(folder, engine, url, vault_socket, memory, cohost):
                     "content": base64.b64encode(memory).decode(),
                 },
             )
-        yield profile
+
+        def read(path: str) -> bytes | None:
+            # Read through the disposable node's VFS. A native shell directory
+            # is not evidence that the managed file tool used its mount.
+            schema = "nexus/grpc/vfs/vfs.proto"
+            service = "nexus.grpc.vfs.NexusVFSService/"
+            if not rpc(schema, service + "Stat", {"path": path}).get("found"):
+                return None
+            return base64.b64decode(rpc(schema, service + "Read", {"path": path})["content"])
+
+        yield IsolatedNode(profile, read)
