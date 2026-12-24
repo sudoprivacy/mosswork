@@ -8,6 +8,7 @@ import io
 import json
 import shutil
 import tempfile
+import time
 import uuid
 import zipfile
 from pathlib import Path
@@ -15,6 +16,7 @@ from typing import Any
 
 from moss_harness.plugins.manifest import PluginManifest
 from moss_harness.plugins.registry import LoadedPlugin
+from packaging.version import InvalidVersion, Version
 
 from octop.infra.errors import ErrorCode, MossworkError
 
@@ -23,6 +25,7 @@ from .manager import PluginManager, _write_global_plugin_enabled
 
 TARGET = "execution.plugin-target"
 BUNDLE = "execution.plugin-bundle"
+BOOTSTRAP = "execution.plugin-bootstrap."
 
 
 class Catalog(PluginManager):
@@ -41,10 +44,7 @@ class Catalog(PluginManager):
         return LoadedPlugin(manifest, dest)
 
 
-def _publish(repo: Any, previous: str | None, manager: PluginManager) -> bool:
-    disabled = {item["id"] for item in manager.list_installed() if not item["enabled"]}
-    root = manager.plugins_dir.parent
-    manifest = describe(root, disabled)
+def _archive(root: Path, manifest: dict[str, Any]) -> bytes:
     raw = _encode(manifest)
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as archive:
@@ -55,11 +55,119 @@ def _publish(repo: Any, previous: str | None, manager: PluginManager) -> bool:
                 archive.write(root / relative, relative.as_posix())
         for path in manifest["wheels"]:
             archive.write(root / "wheels" / path, "wheels/" + path)
+    return buf.getvalue()
+
+
+def _bundle(manager: PluginManager) -> tuple[dict[str, Any], bytes]:
+    disabled = {item["id"] for item in manager.list_installed() if not item["enabled"]}
+    root = manager.plugins_dir.parent
+    manifest = describe(root, disabled)
+    return manifest, _archive(root, manifest)
+
+
+def _publish(repo: Any, previous: str | None, manager: PluginManager) -> bool:
+    manifest, bundle = _bundle(manager)
+    raw = _encode(manifest)
     digest = hashlib.sha256(raw).hexdigest()
     revision = digest + "." + uuid.uuid4().hex
-    return bool(
-        repo.publish_plugin_set(previous, revision, base64.b64encode(buf.getvalue()).decode())
+    return bool(repo.publish_plugin_set(previous, revision, base64.b64encode(bundle).decode()))
+
+
+def _bootstrap(repo: Any, node: str, incarnation: str, manager: PluginManager) -> None:
+    manifest, bundle = _bundle(manager)
+    repo.set(
+        BOOTSTRAP + node,
+        json.dumps(
+            {
+                "incarnation": incarnation,
+                "manifest": manifest,
+                "bundle": base64.b64encode(bundle).decode(),
+                "reported_at": time.time(),
+            },
+            separators=(",", ":"),
+        ),
     )
+
+
+def _version_key(value: str) -> tuple[int, Any]:
+    try:
+        return (1, Version(value))
+    except InvalidVersion:
+        return (0, value)
+
+
+def _merge_bootstrap(repo: Any, execution_repo: Any) -> bool:
+    rows = [
+        row
+        for row in execution_repo.nodes()
+        if row.get("role") == "worker"
+        and row.get("state") == "ready"
+        and row.get("lease_until")
+        and float(row["lease_until"]) > time.time()
+    ]
+    snapshots: list[tuple[dict[str, Any], Path]] = []
+    with tempfile.TemporaryDirectory() as temp:
+        root = Path(temp)
+        for row in rows:
+            raw = repo.get(BOOTSTRAP + row["node_id"])
+            if not raw:
+                return False
+            payload = json.loads(raw)
+            if payload.get("incarnation") != row.get("incarnation"):
+                return False
+            source = root / row["node_id"]
+            source.mkdir()
+            with zipfile.ZipFile(io.BytesIO(base64.b64decode(payload["bundle"]))) as archive:
+                archive.extractall(source)
+            snapshots.append((payload["manifest"], source))
+        if not snapshots:
+            return False
+
+        chosen: dict[str, tuple[dict[str, Any], Path]] = {}
+        for manifest, source in snapshots:
+            for plugin_id, item in manifest["plugins"].items():
+                previous = chosen.get(plugin_id)
+                candidate = (item, source)
+                if previous is None or (
+                    _version_key(item["version"]),
+                    hashlib.sha256(_encode(item["files"])).hexdigest(),
+                ) > (
+                    _version_key(previous[0]["version"]),
+                    hashlib.sha256(_encode(previous[0]["files"])).hexdigest(),
+                ):
+                    chosen[plugin_id] = candidate
+
+        merged = root / "merged"
+        (merged / "plugins").mkdir(parents=True)
+        (merged / "wheels").mkdir()
+        plugins: dict[str, Any] = {}
+        for plugin_id, (item, source) in sorted(chosen.items()):
+            destination = merged / "plugins" / plugin_id
+            destination.mkdir()
+            for path in item["files"]:
+                target = destination / path
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(source / "plugins" / plugin_id / path, target)
+            plugins[plugin_id] = {
+                **item,
+                "enabled": any(
+                    manifest["plugins"].get(plugin_id, {}).get("enabled", False)
+                    for manifest, _ in snapshots
+                ),
+            }
+        wheels: dict[str, str] = {}
+        for manifest, source in snapshots:
+            for path, digest in manifest["wheels"].items():
+                if path not in wheels or digest > wheels[path]:
+                    wheels[path] = digest
+                    target = merged / "wheels" / path
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copyfile(source / "wheels" / path, target)
+        manifest = {"format": 1, "plugins": plugins, "wheels": wheels}
+        bundle = _archive(merged, manifest)
+        raw = _encode(manifest)
+        revision = hashlib.sha256(raw).hexdigest() + "." + uuid.uuid4().hex
+        return bool(repo.publish_plugin_set(None, revision, base64.b64encode(bundle).decode()))
 
 
 def _extract(repo: Any, revision: str, root: Path) -> None:
@@ -168,10 +276,25 @@ def edit(
         return result
 
 
-def synchronize(repo: Any, manager: PluginManager, home: Path, revision: str | None) -> str:
+def synchronize(
+    repo: Any,
+    manager: PluginManager,
+    home: Path,
+    revision: str | None,
+    *,
+    node: str = "",
+    incarnation: str = "",
+    execution_repo: Any | None = None,
+) -> str | None:
     if not revision:
-        _publish(repo, None, manager)
+        if execution_repo is None:
+            _publish(repo, None, manager)
+        else:
+            _bootstrap(repo, node, incarnation, manager)
+            _merge_bootstrap(repo, execution_repo)
         revision = repo.get(TARGET)
+        if not revision:
+            return None
     assert revision
     digest = revision.split(".")[0]
     old_dir, old_config = manager.plugins_dir, manager._config_path

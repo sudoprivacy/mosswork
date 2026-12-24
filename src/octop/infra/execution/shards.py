@@ -178,8 +178,12 @@ class RuntimeShards:
                             self.server.plugin_manager,
                             self.server.paths.root,
                             target,
+                            node=self.node,
+                            incarnation=self.incarnation,
+                            execution_repo=self.repo,
                         )
-                        await registry.reload_all()
+                        if applied:
+                            await registry.reload_all()
                     except Exception:
                         await self.service.io.run(
                             self.repo.record_plugin_report,
