@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 
 import pytest
+from tests.support.product_schema import SCHEMA_HEAD
 
 from octop.infra.db.migrate import run_migrations
 from octop.infra.db.pool import SqlitePool
@@ -40,7 +41,7 @@ def test_sqlite_migration_adds_sms_status(tmp_path: Path) -> None:
             "INSERT INTO phone_sms_sends(phone, purpose, sent_at) VALUES ('13800000000', 'login', 1)"
         )
         status = conn.execute("SELECT status FROM phone_sms_sends").fetchone()[0]
-    assert version == 51
+    assert version == SCHEMA_HEAD
     assert "status" in columns
     assert status == "ok"
 
@@ -67,5 +68,5 @@ def test_postgres_migration_adds_sms_status() -> None:
             ).fetchone()
     finally:
         pool.close()
-    assert version == 51
+    assert version == SCHEMA_HEAD
     assert row is not None

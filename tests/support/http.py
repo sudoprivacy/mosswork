@@ -182,6 +182,7 @@ async def ws_chat_turn(
     auth: dict[str, str],
     *,
     mcp_servers: list[str] | None = None,
+    thread_id: str | None = None,
     text: str = "hi",
 ) -> list[dict[str, Any]]:
     body: dict[str, Any] = {
@@ -189,6 +190,8 @@ async def ws_chat_turn(
         "text": text,
         "messages": [{"role": "user", "content": text}],
     }
+    if thread_id is not None:
+        body["thread_id"] = thread_id
     if mcp_servers is not None:
         body["mcp_servers"] = mcp_servers
     app = client._mosswork_app  # type: ignore[attr-defined]

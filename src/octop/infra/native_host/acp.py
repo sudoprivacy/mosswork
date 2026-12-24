@@ -26,6 +26,14 @@ from moss_harness.acp.peer_arrival import PeerArrival
 from moss_harness.acp.runtime_status import supports_engine_observation
 
 from octop import __version__
+from octop.infra.native_host.acp_protocol import (
+    HOST_CONTEXT_METHOD,
+    host_context_meta,
+    matches_session,
+    supports_host_context,
+    supports_session_load,
+    text_prompt,
+)
 
 from .context import (
     BackendHostContextResolver,
@@ -214,7 +222,7 @@ class CohostAcpSession:
                 self._host.close()
         elif (
             self._native_delivery
-            and event.message.get("method") == "_sudocode/session/host_context"
+            and event.message.get("method") == HOST_CONTEXT_METHOD
             and "id" in event.message
         ):
             try:
@@ -349,15 +357,11 @@ class CohostAcpSession:
                     "sessionId": self.session_id,
                     "cwd": execution_cwd,
                     "mcpServers": servers,
-                    "_meta": {"sudocode": {"hostContext": {"version": 1}}},
+                    "_meta": host_context_meta(),
                 },
             )
             phase = "load_result"
-            if not isinstance(result, dict) or any(
-                result[key] != self.session_id
-                for key in ("sessionId", "session_id", "id")
-                if key in result
-            ):
+            if not matches_session(result, self.session_id):
                 raise HostUnavailable("ACP load returned a different or invalid session")
             phase = "post_load"
             await host.check_ready("session_load", resource_ref)
@@ -381,22 +385,10 @@ class CohostAcpSession:
 
     @staticmethod
     def _supports_required_protocol(result: object) -> bool:
-        if not isinstance(result, dict) or type(result.get("protocolVersion")) is not int:
-            return False
-        if result["protocolVersion"] != 1:
-            return False
-        capabilities = result.get("agentCapabilities")
-        meta = result.get("_meta")
-        namespace = meta.get("sudocode") if isinstance(meta, dict) else None
-        if not isinstance(capabilities, dict) or capabilities.get("loadSession") is not True:
-            return False
-        if not isinstance(namespace, dict):
-            return False
-        return all(
-            isinstance(value := namespace.get(name), dict)
-            and type(value.get("version")) is int
-            and value["version"] == 1
-            for name in ("hostContext", "inputDelivery")
+        return (
+            supports_session_load(result)
+            and supports_host_context(result)
+            and supports_engine_observation(result.get("_meta"), "inputDelivery")
         )
 
     def _check_ready(self) -> Connection:
@@ -410,7 +402,7 @@ class CohostAcpSession:
         return self._connection
 
     async def _receive(self, method: str, params: Any, notification: bool) -> Any:
-        if method == "_sudocode/session/host_context" and not notification:
+        if method == HOST_CONTEXT_METHOD and not notification:
             epoch = self._input_epoch
             token = None
             evidence = None
@@ -830,7 +822,7 @@ class CohostAcpSession:
             try:
                 result = await connection.send_request(
                     "session/prompt",
-                    {"sessionId": self.session_id, "prompt": [{"type": "text", "text": text}]},
+                    text_prompt(self.session_id, text),
                 )
                 phase = "prompt_result"
                 await self._host.check_current()

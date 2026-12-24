@@ -3,36 +3,25 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
+from contextlib import aclosing
 from typing import Any
 from uuid import uuid4
 
-from moss_harness.backends.utils import ASYNC_DEFENSIVE_OP_ERRORS
+from acp.exceptions import RequestError
 
 logger = logging.getLogger(__name__)
 
 ACP_AGENT_META_KEY = "moss-harness.agent"
-ACP_ERROR_META_KEY = "moss-harness.error"
 
 
 class _StreamTracker:
-    """Convert cumulative harness text into ACP incremental deltas."""
+    """Correlate streamed tool fragments within one model call."""
 
     def __init__(self) -> None:
-        self._prev_text = ""
-        self._prev_thinking = ""
         self._seen_tool_ids: set[str] = set()
         self._tool_inputs: dict[str, Any] = {}
-
-    def delta_text(self, cumulative: str) -> str:
-        delta = cumulative[len(self._prev_text) :] if cumulative.startswith(self._prev_text) else cumulative
-        self._prev_text = cumulative
-        return delta
-
-    def delta_thinking(self, cumulative: str) -> str:
-        delta = cumulative[len(self._prev_thinking) :] if cumulative.startswith(self._prev_thinking) else cumulative
-        self._prev_thinking = cumulative
-        return delta
 
     def is_new_tool_call(self, tool_id: str) -> bool:
         if tool_id in self._seen_tool_ids:
@@ -90,14 +79,12 @@ def _chunk_to_updates(
 
     if ctype == "token":
         text = str(chunk.get("content") or "")
-        delta = tracker.delta_text(text)
-        if delta:
-            updates.append(update_agent_message(text_block(delta)))
+        if text:
+            updates.append(update_agent_message(text_block(text)))
     elif ctype == "reasoning":
         text = str(chunk.get("content") or "")
-        delta = tracker.delta_thinking(text)
-        if delta:
-            updates.append(update_agent_thought(text_block(delta)))
+        if text:
+            updates.append(update_agent_thought(text_block(text)))
     elif ctype == "tool_call_chunk":
         idx_key = f"_idx_{chunk.get('index', 0)}"
         name_frag = str(chunk.get("name") or "")
@@ -133,6 +120,55 @@ def _chunk_to_updates(
             ),
         )
     return updates
+
+
+async def _review_actions(conn: Any, session_id: str, request: Any, stopped: asyncio.Event) -> list[dict[str, str]]:
+    """Only a live one-time decision can resume a tool interrupt."""
+    from acp.schema import PermissionOption, ToolCallUpdate
+
+    if not isinstance(request, dict):
+        raise RequestError.invalid_params()
+    actions = request.get("action_requests")
+    configs = request.get("review_configs", [])
+    if not isinstance(actions, list) or not actions or not isinstance(configs, list):
+        raise RequestError.invalid_params()
+    allowed: dict[str, list[str]] = {}
+    for item in configs:
+        if not isinstance(item, dict) or not isinstance(item.get("action_name"), str):
+            raise RequestError.invalid_params()
+        name = item["action_name"]
+        if name in allowed or not isinstance(item.get("allowed_decisions"), list):
+            raise RequestError.invalid_params()
+        allowed[name] = item["allowed_decisions"]
+    decisions = []
+    for action in actions:
+        if stopped.is_set():
+            return []
+        if not isinstance(action, dict) or not isinstance(action.get("args"), dict):
+            raise RequestError.invalid_params()
+        name = action.get("name")
+        if not isinstance(name, str) or not 0 < len(name) <= 128 or name == "ask_user_question":
+            raise RequestError.invalid_params()
+        choices = allowed.get(name, [] if configs else ["approve", "reject"])
+        if "reject" not in choices:
+            raise RequestError.invalid_params()
+        approved = False
+        if "approve" in choices:
+            raw = json.dumps(action["args"], ensure_ascii=False, allow_nan=False)
+            if len(raw) > 16384:
+                raise RequestError.invalid_params()
+            response = await conn.request_permission(
+                session_id=session_id,
+                tool_call=ToolCallUpdate(tool_call_id=uuid4().hex, title=name, raw_input=raw),
+                options=[
+                    PermissionOption(option_id="allow_once", name="Allow once", kind="allow_once"),
+                    PermissionOption(option_id="reject_once", name="Reject", kind="reject_once"),
+                ],
+            )
+            result = response.outcome
+            approved = result.outcome == "selected" and result.option_id == "allow_once"
+        decisions.append({"type": "approve" if approved else "reject"})
+    return decisions
 
 
 class HarnessACPAgent:
@@ -180,24 +216,53 @@ class HarnessACPAgent:
     async def load_session(self, cwd: str, session_id: str, **kwargs: Any) -> Any:
         from acp.schema import LoadSessionResponse
 
-        self._sessions[session_id] = {"cwd": cwd}
-        logger.info("ACP load_session: id=%s cwd=%s", session_id, cwd)
+        if session_id in self._cancel_events:
+            raise RequestError.invalid_params()
+        if session_id in self._sessions:
+            if self._sessions[session_id]["cwd"] != cwd:
+                raise RequestError.invalid_params()
+        else:
+            # A restart must reopen the durable conversation, never mint a new
+            # thread under an arbitrary caller-supplied identifier.
+            saver = getattr(self._harness, "checkpointer", None)
+            if not saver or not await saver.aget_tuple({"configurable": {"thread_id": session_id}}):
+                raise RequestError.invalid_params()
+            self._sessions[session_id] = {"cwd": cwd}
         meta = {ACP_AGENT_META_KEY: self._agent_id} if self._agent_id else None
         return LoadSessionResponse(field_meta=meta)
+
+    async def _forward(self, chunks: Any, session_id: str, cancel_event: asyncio.Event) -> dict[str, Any] | None:
+        tracker = _StreamTracker()
+        tool_name_buf: dict[str, str] = {}
+        tool_id_buf: dict[str, str] = {}
+
+        pending = None
+        async with aclosing(chunks):
+            async for chunk in chunks:
+                if cancel_event.is_set():
+                    break
+                if chunk.get("type") == "hitl_required":
+                    if pending is not None or not isinstance(chunk.get("request"), dict):
+                        raise RequestError.invalid_params()
+                    pending = chunk["request"]
+                    continue
+                if chunk.get("type") == "error":
+                    raise RequestError.internal_error()
+                for update in _chunk_to_updates(chunk, tracker, tool_name_buf=tool_name_buf, tool_id_buf=tool_id_buf):
+                    await self._conn.session_update(session_id=session_id, update=update)
+        return pending
 
     async def prompt(self, prompt: Any, session_id: str, **kwargs: Any) -> Any:
         from acp.schema import PromptResponse
 
+        if session_id not in self._sessions or session_id in self._cancel_events:
+            raise RequestError.invalid_params()
         text = _extract_prompt_text(prompt)
         if not text:
             return PromptResponse(stop_reason="end_turn")
 
         cancel_event = asyncio.Event()
         self._cancel_events[session_id] = cancel_event
-        tracker = _StreamTracker()
-        tool_name_buf: dict[str, str] = {}
-        tool_id_buf: dict[str, str] = {}
-
         request = {
             "messages": [{"role": "user", "content": text}],
             "thread_id": session_id,
@@ -206,31 +271,29 @@ class HarnessACPAgent:
         }
 
         try:
-            async for chunk in self._harness.stream(request):
-                if cancel_event.is_set():
-                    logger.info("ACP prompt cancelled: session=%s", session_id)
+            chunks = self._harness.stream(request)
+            while not cancel_event.is_set():
+                pending = await self._forward(chunks, session_id, cancel_event)
+                if pending is None or cancel_event.is_set():
                     break
-                for update in _chunk_to_updates(
-                    chunk,
-                    tracker,
-                    tool_name_buf=tool_name_buf,
-                    tool_id_buf=tool_id_buf,
-                ):
-                    await self._conn.session_update(session_id=session_id, update=update)
-        except ASYNC_DEFENSIVE_OP_ERRORS as exc:
-            logger.exception("ACP prompt error: session=%s", session_id)
-            await self._report_prompt_error(session_id, exc)
+                decisions = await _review_actions(self._conn, session_id, pending, cancel_event)
+                if cancel_event.is_set():
+                    break
+                chunks = self._harness.resume_hitl(session_id, decisions)
+        except Exception:
+            # Never return arbitrary provider or tool exceptions over the wire.
+            raise RequestError.internal_error() from None
         finally:
             self._cancel_events.pop(session_id, None)
 
-        return PromptResponse(stop_reason="end_turn")
+        return PromptResponse(stop_reason="cancelled" if cancel_event.is_set() else "end_turn")
 
     async def close_session(self, session_id: str, **kwargs: Any) -> Any:
         from acp.schema import CloseSessionResponse
 
         logger.info("ACP close_session: session=%s", session_id)
+        await self.cancel(session_id)
         self._sessions.pop(session_id, None)
-        self._cancel_events.pop(session_id, None)
         return CloseSessionResponse()
 
     async def cancel(self, session_id: str, **kwargs: Any) -> None:
@@ -238,22 +301,7 @@ class HarnessACPAgent:
         event = self._cancel_events.get(session_id)
         if event is not None:
             event.set()
-
-    async def _report_prompt_error(self, session_id: str, exc: BaseException) -> None:
-        from acp import text_block
-        from acp.schema import AgentMessageChunk
-
-        try:
-            await self._conn.session_update(
-                session_id=session_id,
-                update=AgentMessageChunk(
-                    session_update="agent_message_chunk",
-                    content=text_block(f"Error: {exc}"),
-                    field_meta={ACP_ERROR_META_KEY: True},
-                ),
-            )
-        except ASYNC_DEFENSIVE_OP_ERRORS:
-            logger.exception("ACP: failed to report prompt error (session=%s)", session_id)
+            self._harness.cancel(session_id)
 
 
 def _acp_agent_cls(harness: Any, *, agent_id: str = "") -> type:

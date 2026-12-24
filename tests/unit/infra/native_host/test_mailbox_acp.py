@@ -35,7 +35,7 @@ class MailboxPeer(Sdk):
         if self.lost == method:
             raise ControllerSdkError("OUTCOME_UNKNOWN", is_outcome_uncertain=True)
         if method == "initialize":
-            result = INITIALIZED
+            result = {**INITIALIZED, "agentInfo": {"name": "scode", "version": "fixture"}}
         elif method == "session/load":
             assert message["params"]["sessionId"] == BINDING.native.durable_session_id
             if self.missing:
@@ -206,3 +206,27 @@ async def test_lost_append_withdraws_strict_consumer_without_replay_or_new(metho
     assert not any(
         message["method"] in {"session/new", "session/cancel"} for message in peer.requests
     )
+
+
+async def test_standard_chat_wire_reloads_exact_session_on_fresh_mailbox():
+    """Only the ACP codec is under test. The peer supplies no product admission."""
+    from octop.infra.native_host.chat import AcpChat
+
+    original = BINDING.native.durable_session_id
+    for missing in (False, True):
+        peer = MailboxPeer(missing=missing)
+        streams, _, _, _, _ = await setup(peer)
+        chat = AcpChat(streams.reader, streams.writer)
+        try:
+            async with asyncio.timeout(5):
+                if missing:
+                    from acp.exceptions import RequestError
+
+                    with pytest.raises(RequestError):
+                        await chat.open("/workspace", original)
+                else:
+                    assert await chat.open("/workspace", original) == original
+                assert [m["method"] for m in peer.requests] == ["initialize", "session/load"]
+        finally:
+            await streams.close()
+            await chat.close()

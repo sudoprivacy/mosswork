@@ -456,3 +456,88 @@ def test_shipped_skill_upgrade_preserves_customer_slug_listing_and_recommendatio
     )
     assert len(repo.versions(rid)) == 2 and len(repo.versions(owned["resource_id"])) == 1
     assert repo.resource("mosswork-skill-inspection-checklist") is None
+
+
+def test_shared_skill_review_scope_revisions_revocation_and_rollback(market_env):
+    from octop.infra.market.host_skills import TemplateSkills
+    from octop.infra.market.proposal import SkillProposal, propose_skill
+
+    services, users = market_env
+    author = ResourceMarket(services, users["developer"])
+    admin = ResourceMarket(services, users["admin"])
+    directory = TemplateSkills(admin.repo, services.paths.root, "sudoapi-ops")
+    other = TemplateSkills(admin.repo, services.paths.root, "other-role")
+    private = "PRIVATE-OBSERVATION-ONLY-THIS-MACHINE"
+    proposal = SkillProposal(
+        template="sudoapi-ops",
+        slug="check-login",
+        version="1.0.0",
+        description="Inspect a login error",
+        procedure="Read the documented error state.",
+        verification="Record the observed status without identifiers.",
+        id="example.md",
+        revision="a" * 64,
+    )
+    for raw in [
+        private,
+        "someone@example.org",
+        "192.0.2.5",
+        "Bearer token",
+        "/Users/guest/session",
+    ]:
+        with pytest.raises(MossworkError):
+            propose_skill(author, proposal.model_copy(update={"procedure": raw}), private)
+    assert not author.repo.by_slug(proposal.slug)
+    draft = propose_skill(author, proposal, private)
+    assert draft["state"] == "submitted"
+    resource = draft["resource_id"]
+
+    def review(item, *, publish=True, expected=None):
+        return admin.review(
+            item["draft_id"],
+            item["object_sha256"],
+            publish=publish,
+            note="review",
+            reviewed_template=proposal.template,
+            expected_version=expected,
+        )
+
+    diff = admin.skill_diff(draft["draft_id"])
+    assert diff["expected_version"] is None
+    assert private not in str(diff) and private not in str(draft)
+    assert "+Read the documented error state." in diff["diff"]
+    assert not directory.describe()
+    with pytest.raises(MossworkError):
+        author.review(draft["draft_id"], draft["object_sha256"], publish=True, note="")
+    with pytest.raises(MossworkError):
+        admin.review(draft["draft_id"], draft["object_sha256"], publish=True, note="")
+    review(draft)
+    first = admin.detail(resource)["resource"]["recommended_version_id"]
+    old = "check-login@" + first
+    with pytest.raises(PermissionError):
+        directory.read(old)
+    assert old in directory.describe() and not other.describe()
+    assert proposal.procedure in directory.read(old)
+    second = propose_skill(
+        author,
+        proposal.model_copy(update={"version": "1.0.1", "procedure": "Inspect current state."}),
+        private,
+    )
+    assert "-Read the documented error state." in admin.skill_diff(second["draft_id"])["diff"]
+    with pytest.raises(MossworkError):
+        review(second)
+    review(second, expected=first)
+    with pytest.raises(PermissionError):
+        directory.read(old)
+    new = admin.detail(resource)["resource"]["recommended_version_id"]
+    assert new in directory.describe() and first not in directory.describe()
+    assert "Inspect current state." in directory.read("check-login@" + new)
+    rejected = propose_skill(author, proposal.model_copy(update={"version": "1.0.2"}), private)
+    review(rejected, publish=False)
+    assert new in directory.describe()
+    admin.recommend(resource, first, new)
+    assert old in directory.describe()
+    admin.listing(resource, False)
+    with pytest.raises(PermissionError):
+        directory.read(old)
+    assert not directory.describe()

@@ -249,6 +249,36 @@ async def _prepare_dashboard_turn(
 
     access = ExpertAccess(server.services)
     access.assert_use(user.id, agent_id)
+    inbound_content = content_parts_from_dashboard_turn(turn)
+    if server.app_runtime.agent_registry.is_private_acp(agent_id) is True:
+        if row.user_id != user.id or row.is_shared:
+            raise MossworkError.localized(ErrorCode.FORBIDDEN)
+        if (
+            turn.device
+            or turn.skills
+            or turn.mcp_servers
+            or turn.target_agent_ids
+            or turn.knowledge_base_ids
+            or turn.default_model
+            or turn.hitl_policy is not None
+            or _turn_plain_text(turn).startswith("/")
+            or not _turn_plain_text(turn).strip()
+            or not inbound_content
+            or any(not isinstance(part, TextContent) for part in inbound_content)
+        ):
+            raise MossworkError(ErrorCode.SLASH_BAD_ARGS, "This agent accepts plain text only.")
+        thread_id, session_key, thread = await _dashboard_thread(server, agent_id, user.id, turn)
+        return PreparedDashboardTurn(
+            thread_id=thread_id,
+            session_key=session_key,
+            mcp_servers=None,
+            skills=None,
+            model_ref=None,
+            inbound_content=inbound_content,
+            composer_context=None,
+            inbound_attachments=[],
+            cloud_task=bool(thread and getattr(thread, "execution_mode_locked", False)),
+        )
     # Capture at user admission, before model/MCP preparation can await. A turn
     # queued before Stop must not acquire the browser after Stop has fenced it.
     from octop.infra.browser.control import profile_control
@@ -303,23 +333,7 @@ async def _prepare_dashboard_turn(
             )
 
     thread_registry = server.app_runtime.gateway.thread_registry
-    thread_id, session_key = await resolve_thread_id(
-        agent_id=agent_id,
-        user_id=user.id,
-        thread_registry=thread_registry,
-        thread_id=turn.thread_id,
-        session_key=turn.session_key,
-    )
-    runtime_repo = getattr(server.services, "company_runtime_repo", None)
-    thread = thread_registry.get_thread(thread_id)
-    if getattr(thread, "execution_mode", None) == "local" or (
-        runtime_repo is not None and runtime_repo.binding(thread_id)
-    ):
-        raise MossworkError(
-            ErrorCode.FORBIDDEN,
-            "company_local_thread_read_only_on_server",
-            details={"reason": "company_local_thread_read_only_on_server"},
-        )
+    thread_id, session_key, thread = await _dashboard_thread(server, agent_id, user.id, turn)
     model_ref = (turn.default_model or "").strip() or None
     if (
         model_ref is not None
@@ -349,7 +363,6 @@ async def _prepare_dashboard_turn(
         model_ref=model_ref,
         default_model=default_model,
     )
-    inbound_content = content_parts_from_dashboard_turn(turn)
     inbound_attachments = inbound_attachments_from_parts(inbound_content)
     if inbound_attachments:
         from octop.api.common.attachments import check_attachment_read
@@ -385,6 +398,30 @@ async def _prepare_dashboard_turn(
         browser_control_epoch=browser_epoch,
         cloud_task=bool(thread and getattr(thread, "execution_mode_locked", False)),
     )
+
+
+async def _dashboard_thread(
+    server: Any, agent_id: str, user_id: int, turn: ChatTurnBody
+) -> tuple[str, str, Any]:
+    thread_registry = server.app_runtime.gateway.thread_registry
+    thread_id, session_key = await resolve_thread_id(
+        agent_id=agent_id,
+        user_id=user_id,
+        thread_registry=thread_registry,
+        thread_id=turn.thread_id,
+        session_key=turn.session_key,
+    )
+    runtime_repo = getattr(server.services, "company_runtime_repo", None)
+    thread = thread_registry.get_thread(thread_id)
+    if getattr(thread, "execution_mode", None) == "local" or (
+        runtime_repo is not None and runtime_repo.binding(thread_id)
+    ):
+        raise MossworkError(
+            ErrorCode.FORBIDDEN,
+            "company_local_thread_read_only_on_server",
+            details={"reason": "company_local_thread_read_only_on_server"},
+        )
+    return thread_id, session_key, thread
 
 
 def build_dashboard_inbound(

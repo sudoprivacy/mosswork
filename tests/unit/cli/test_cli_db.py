@@ -31,6 +31,118 @@ def _bootstrap(fake_home: Path) -> None:
     assert result.exit_code == 0, result.output
 
 
+def test_operator_registers_private_sudocode_offline(fake_home: Path) -> None:
+    import json
+
+    from octop.cli.support.db import open_cli_services
+
+    _bootstrap(fake_home)
+    runner = CliRunner()
+    profile = fake_home / "profile"
+    profile.mkdir()
+    args = [
+        "agent",
+        "add-acp",
+        "--engine",
+        "sudocode",
+        "Local",
+        "--user",
+        "alice",
+        "--profile",
+        str(profile),
+    ]
+    assert runner.invoke(cli, args).exit_code != 0
+    (profile / "sudocode.json").write_text("{}", encoding="utf-8")
+    result = runner.invoke(cli, args)
+    assert result.exit_code == 0, result.output
+    aid = json.loads(result.output)["agent_id"]
+    assert str(profile) not in result.output
+    assert runner.invoke(cli, args).exit_code != 0
+    bind = ["agent", "bind-acp-template", aid, "--user", "alice", "--template"]
+    assert runner.invoke(cli, [*bind, "missing"]).exit_code != 0
+    for _ in range(2):
+        result = runner.invoke(cli, [*bind, "sudoapi-ops"])
+        assert result.exit_code == 0, result.output
+    with open_cli_services() as services:
+        assert services.repos.agent_repo.get(aid).template_name == "sudoapi-ops"
+        assert services.repos.acp_repo.placements().keys() == {aid}
+        assert services.repos.agent_repo.managed_agent_ids() == {aid}
+
+
+def test_operator_registers_nexus_profile_offline(fake_home: Path) -> None:
+    import json
+
+    from octop.cli.support.db import open_cli_services
+    from tests.support.nexus_chat import write_nexus_profile
+
+    _bootstrap(fake_home)
+    profile = fake_home / "managed"
+    write_nexus_profile(profile)
+    args = [
+        "agent",
+        "add-acp",
+        "--engine",
+        "sudocode",
+        "Remote",
+        "--user",
+        "alice",
+        "--profile",
+        str(profile),
+    ]
+    runner = CliRunner()
+    assert runner.invoke(cli, args).exit_code != 0
+    args.extend(["--transport", "nexus"])
+    result = runner.invoke(cli, args)
+    assert result.exit_code == 0, result.output
+    assert str(profile) not in result.output and "node.invalid" not in result.output
+    with open_cli_services() as services:
+        assert services.repos.acp_repo.placements().keys() == {
+            json.loads(result.output)["agent_id"]
+        }
+    assert not (profile / "calls").exists()
+
+
+def test_operator_cohost_requires_sudocode_and_derives_its_project(fake_home: Path) -> None:
+    import hashlib
+    import json
+
+    from octop.infra.native_host.nexus_chat import NexusProfile
+    from tests.support.nexus_chat import write_nexus_profile
+
+    profile = fake_home / "deployment"
+    write_nexus_profile(profile)
+    file = profile / "nexus.json"
+    original = json.loads(file.read_bytes())
+    old_digest = hashlib.sha256(
+        json.dumps(original, sort_keys=True).encode() + b"\0" + (profile / "ca.pem").read_bytes()
+    ).hexdigest()
+    for raw in (original, dict(original, runtime="managed_child")):
+        file.write_text(json.dumps(raw))
+        assert NexusProfile.read(profile).binding(profile) == old_digest
+    cohost = dict(original, runtime="cohost")
+    file.write_text(json.dumps(cohost))
+    with pytest.raises(ValueError):
+        NexusProfile.read(profile)
+    del cohost["workspace"]
+    file.write_text(json.dumps(cohost))
+    with pytest.raises(ValueError):
+        NexusProfile.read(profile, engine="deepagent")
+    deployment = NexusProfile.read(profile)
+    assert deployment.binding(profile) != old_digest
+    assert deployment.workspace_for("thread-1") == "/agents/remote-engine/workspaces/thread-1"
+    for unsafe in ("", "..", "other/thread", "/absolute", "x" * 129):
+        with pytest.raises(PermissionError):
+            deployment.workspace_for(unsafe)
+    for invalid in (
+        {"runtime": "auto"},
+        {"agent_id": "../elsewhere"},
+        {"runtime": "managed_child"},
+    ):
+        file.write_text(json.dumps(cohost | invalid))
+        with pytest.raises(ValueError):
+            NexusProfile.read(profile)
+
+
 def test_list_agents_offline(fake_home: Path) -> None:
     _bootstrap(fake_home)
     paths = PathLayout(fake_home / ".mosswork")

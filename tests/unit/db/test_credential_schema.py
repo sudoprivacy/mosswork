@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+from tests.support.product_schema import SCHEMA_HEAD
 
 from octop.infra.db import migrate
 from octop.infra.db.migrate import run_migrations
@@ -96,7 +97,7 @@ def test_converging_migration_histories(tmp_path, monkeypatch, history):
     run_migrations(db)
     run_migrations(db)
     with db.connect() as conn:
-        assert conn.execute("SELECT version FROM _schema_version").fetchone()[0] == 51
+        assert conn.execute("SELECT version FROM _schema_version").fetchone()[0] == SCHEMA_HEAD
         for table in (*TABLES, "execution_placements", "execution_node_capacity", "source_objects"):
             conn.execute(f"SELECT 1 FROM {table} LIMIT 1")
         if lineage == "main":
@@ -129,7 +130,7 @@ def test_upgrade_from_either_046(tmp_path, monkeypatch, history):
     run_migrations(db)
     run_migrations(db)
     with db.connect() as conn:
-        assert conn.execute("SELECT version FROM _schema_version").fetchone()[0] == 51
+        assert conn.execute("SELECT version FROM _schema_version").fetchone()[0] == SCHEMA_HEAD
         row = conn.execute(
             "SELECT deleted_at, revision FROM credential_templates WHERE template_id = 'kept'"
         ).fetchone()

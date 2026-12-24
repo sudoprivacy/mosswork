@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import secrets
 from collections import deque
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
@@ -51,6 +52,8 @@ class WebSocketHub:
         self._conn_user: dict[str, int] = {}
         self._active_turns: set[str] = set()
         self._cloud_turns: dict[str, CloudTurn] = {}
+        self._review_clients: set[str] = set()
+        self._reviews: dict[str, tuple[str, asyncio.Future[str | None]]] = {}
 
     def cloud_turn(self, thread_id: str) -> CloudTurn | None:
         return self._cloud_turns.get(thread_id)
@@ -78,9 +81,12 @@ class WebSocketHub:
         *,
         user_id: int | None = None,
         dashboard_notifications: bool = False,
+        tool_review: bool = False,
     ) -> None:
         self._unbind_user(connection_id)
         self._connections[connection_id] = send_fn
+        if tool_review:
+            self._review_clients.add(connection_id)
         if user_id is None:
             return
         self._conn_user[connection_id] = user_id
@@ -89,6 +95,7 @@ class WebSocketHub:
         self._user_conns.setdefault(user_id, set()).add(connection_id)
 
     def unregister(self, connection_id: str) -> None:
+        self._review_clients.discard(connection_id)
         self.unsubscribe_connection(connection_id)
         self._unbind_user(connection_id)
         self._connections.pop(connection_id, None)
@@ -128,12 +135,64 @@ class WebSocketHub:
             self._drop_subscriber(tid, connection_id)
 
     def _drop_subscriber(self, thread_id: str, connection_id: str) -> None:
+        pending = self._reviews.pop(connection_id, None)
+        if pending and not pending[1].done():
+            pending[1].set_result(None)
         conns = self._thread_subscribers.get(thread_id)
         if conns is None:
             return
         conns.discard(connection_id)
         if not conns:
             self._thread_subscribers.pop(thread_id, None)
+
+    async def review_tool(
+        self,
+        connection: str,
+        thread: str,
+        agent: str,
+        tool: str,
+        raw: str,
+        choices: tuple[str, ...] = ("allow_once",),
+    ) -> str | None:
+        """One originating socket, never the thread broadcast or execution log."""
+        if (
+            connection not in self._review_clients
+            or self._conn_thread.get(connection) != thread
+            or connection in self._reviews
+        ):
+            return None
+        nonce = secrets.token_hex(16)
+        decision: asyncio.Future[str | None] = asyncio.get_running_loop().create_future()
+        self._reviews[connection] = (nonce, decision)
+        frame = {"type": "tool_review", "thread_id": thread, "review_id": nonce}
+        try:
+            async with asyncio.timeout(120):
+                if not await self.push(
+                    connection,
+                    {**frame, "agent": agent, "tool": tool, "input": raw, "choices": choices},
+                ):
+                    return None
+                selected = await decision
+                return selected if selected in choices else None
+        except TimeoutError:
+            return None
+        finally:
+            if self._reviews.get(connection) == (nonce, decision):
+                del self._reviews[connection]
+                await self.push(connection, {**frame, "type": "tool_review_closed"})
+
+    def answer_review(self, connection: str, frame: dict[str, Any]) -> None:
+        pending = self._reviews.get(connection)
+        if (
+            pending
+            and self._conn_thread.get(connection) == frame.get("thread_id")
+            and pending[0] == frame.get("review_id")
+            and not pending[1].done()
+        ):
+            selected = frame.get("choice")
+            if "choice" not in frame and frame.get("approved") is True:
+                selected = "allow_once"
+            pending[1].set_result(selected if isinstance(selected, str) else None)
 
     def mark_turn_active(self, thread_id: str) -> None:
         tid = thread_id.strip()

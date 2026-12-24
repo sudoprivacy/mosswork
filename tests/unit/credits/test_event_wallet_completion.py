@@ -17,6 +17,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from httpx import Response
 from openpyxl import load_workbook
+from tests.support.product_schema import SCHEMA_HEAD
 
 from octop.api.app import _install_exception_handlers
 from octop.api.deps import current_user, get_server
@@ -706,7 +707,7 @@ def test_upgrade_039_keeps_users_and_identifies_only_previously_billable_usage(
         migrate.run_migrations(db)
         migrate.run_migrations(db)
         with db.connect() as conn:
-            assert conn.execute("SELECT version FROM _schema_version").fetchone()[0] == 51
+            assert conn.execute("SELECT version FROM _schema_version").fetchone()[0] == SCHEMA_HEAD
             member = conn.execute(
                 "SELECT promo_registered, permissions FROM users WHERE id=?", (old_member,)
             ).fetchone()

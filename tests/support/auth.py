@@ -86,6 +86,7 @@ async def seed_openai_provider(
     *,
     name: str = "openai",
     api_key: str = "k",
+    base_url: str = "https://api.openai.com/v1",
 ) -> None:
     r = await client.post(
         "/api/admin/providers",
@@ -93,7 +94,7 @@ async def seed_openai_provider(
         json={
             "name": name,
             "kind": "openai",
-            "base_url": "https://api.openai.com/v1",
+            "base_url": base_url,
             "api_key": api_key,
             "models": [
                 {
@@ -187,6 +188,7 @@ async def create_provider(
     name: str = "openai",
     kind: str = "openai",
     api_key: str = "k",
+    base_url: str = "https://api.openai.com/v1",
     **extra: Any,
 ) -> dict[str, Any]:
     body: dict[str, Any] = {"name": name, "kind": kind, "api_key": api_key, **extra}

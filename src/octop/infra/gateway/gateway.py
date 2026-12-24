@@ -173,7 +173,11 @@ class Gateway:
                 {"type": "steer.discarded", "thread_id": thread_id, **asdict(discarded)},
             )
         row = self._thread_registry.get_thread(thread_id)
-        if row is not None and row.agent_id == agent_id:
+        if (
+            row is not None
+            and row.agent_id == agent_id
+            and self._agent_manager.is_private_acp(row.agent_id) is not True
+        ):
             await pause_user_browser(row.user_id, self._agent_manager.paths.root)
 
     @property
@@ -580,7 +584,11 @@ class Gateway:
 
         self._agent_manager.cancel_stream(agent_id.strip(), thread_id)
         row = self._thread_registry.get_thread(thread_id)
-        if row is not None and row.agent_id == agent_id.strip():
+        if (
+            row is not None
+            and row.agent_id == agent_id.strip()
+            and self._agent_manager.is_private_acp(row.agent_id) is not True
+        ):
             await pause_user_browser(row.user_id, self._agent_manager.paths.root)
         logger.info(
             "preempt cancel: agent=%s thread=%s cmd=/%s",

@@ -6,7 +6,7 @@ import asyncio
 import json
 import re
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from typing import Literal, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -74,7 +74,7 @@ class _Endpoint(BaseModel):
     transcript: str = Field(pattern=r"^/conversations/[a-f0-9]{32}/transcript$")
 
 
-class _Session(BaseModel):
+class ManagedSessionSnapshot(BaseModel):
     model_config = ConfigDict(strict=True, extra="ignore")
 
     session_id: str = Field(min_length=1)
@@ -85,15 +85,41 @@ class _Session(BaseModel):
     workspace_path: str = Field(min_length=1)
     state: Literal["registered", "warming_up", "ready", "busy", "awaiting_input", "terminated"]
     session_endpoint: _Endpoint
+    model: str | None = None
+
+    @classmethod
+    def parse_rpc(cls, raw: str) -> ManagedSessionSnapshot:
+        return cls.model_validate(_response(raw))
+
+    def matches(self, execution: PublishedCohostExecution) -> bool:
+        return (
+            self.session_id == execution.process_id
+            and self.workspace_path == execution.workspace_path
+            and self.session_endpoint.model_dump(exclude={"protocol"}) == asdict(execution.endpoint)
+        )
 
 
-class _StartedSession(BaseModel):
+class ManagedStart(BaseModel):
     model_config = ConfigDict(strict=True, extra="ignore")
 
     session_id: str = Field(min_length=1)
     session_endpoint: _Endpoint
     workspace_path: str = Field(min_length=1)
     durable_session_id: str | None = None
+
+    @classmethod
+    def parse_rpc(cls, raw: str) -> ManagedStart:
+        return cls.model_validate(_response(raw))
+
+    def execution(self) -> PublishedCohostExecution:
+        endpoint = self.session_endpoint
+        return PublishedCohostExecution(
+            self.session_id,
+            CohostSessionEndpoint(
+                endpoint.channel_id, endpoint.agent, endpoint.controller, endpoint.transcript
+            ),
+            self.workspace_path,
+        )
 
 
 def _invalid_constant(_value: str) -> None:
@@ -168,16 +194,12 @@ async def prepare_managed_resume(
         raise ManagedResumeCancelled(None) from None
     execution = None
     try:
-        started = _StartedSession.model_validate(_response(raw))
-        endpoint = started.session_endpoint
-        execution = PublishedCohostExecution(
-            started.session_id,
-            CohostSessionEndpoint(
-                endpoint.channel_id, endpoint.agent, endpoint.controller, endpoint.transcript
-            ),
-            started.workspace_path,
-        )
-        if started.durable_session_id is not None or endpoint.agent != binding.native.agent_id:
+        started = ManagedStart.parse_rpc(raw)
+        execution = started.execution()
+        if (
+            started.durable_session_id is not None
+            or execution.endpoint.agent != binding.native.agent_id
+        ):
             raise HostUnavailable("Managed resume returned an unexpected channel")
         host = CohostRuntimeHost(
             binding,
@@ -240,14 +262,12 @@ class CohostRuntimeHost(NativeHostPort):
                 json.dumps({"session_id": self._execution.process_id}),
                 "",
             )
-            snapshot = _Session.model_validate(_response(raw))
+            snapshot = ManagedSessionSnapshot.parse_rpc(raw)
             if (
                 snapshot.owner_id != binding.native.owner_id
                 or snapshot.agent_id != binding.native.agent_id
             ):
                 raise PermissionError("Execution does not belong to the bound owner and Agent")
-            expected = self._execution.endpoint
-            endpoint = snapshot.session_endpoint
             active = (
                 load_state != "prepared"
                 and snapshot.durable_session_id == binding.native.durable_session_id
@@ -259,15 +279,7 @@ class CohostRuntimeHost(NativeHostPort):
                 and snapshot.durable_session_id is None
                 and snapshot.prepared_resume_session_id == binding.native.durable_session_id
             )
-            if (
-                snapshot.session_id != self._execution.process_id
-                or snapshot.workspace_path != self._execution.workspace_path
-                or not (active or prepared)
-                or endpoint.channel_id != expected.channel_id
-                or endpoint.agent != expected.agent
-                or endpoint.controller != expected.controller
-                or endpoint.transcript != expected.transcript
-            ):
+            if not snapshot.matches(self._execution) or not (active or prepared):
                 raise HostUnavailable("Original managed execution is no longer ready")
             # The RPC may yield while the original host is replaced or load is
             # revoked. Do not infer a native incarnation from the public handle.

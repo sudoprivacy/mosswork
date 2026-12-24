@@ -400,7 +400,26 @@ const post = <T>(path: string, body?: unknown) =>
     body: JSON.stringify(body ?? {}),
   });
 
+export type MemoryDocument = {
+  kind: "document";
+  id: string;
+  revision: string;
+  content: string;
+};
+export type DocumentOperation =
+  | { op: "list" }
+  | { op: "read"; id: string }
+  | { op: "replace"; id: string; revision: string; content: string }
+  | { op: "delete"; id: string; revision: string };
+export type DocumentResult =
+  | MemoryDocument
+  | { kind: "list"; ids: string[] }
+  | { kind: "conflict" | "deleted" | "missing" | "unavailable" | "unbound" };
+
 export const memoryDashboardApi = {
+  documents: (aid: string, operation: DocumentOperation) =>
+    post<DocumentResult>(`${base(aid)}/documents`, operation),
+
   // listings
   listAtoms: (aid: string, body?: ListAtomsBody) =>
     post<ListAtomsResponse>(`${base(aid)}/atoms/list`, body),

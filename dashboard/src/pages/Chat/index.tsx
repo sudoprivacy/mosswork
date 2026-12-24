@@ -229,6 +229,7 @@ function ChatPageInner() {
     () => agents.find((a) => a.agent_id === resolvedAgentId) ?? null,
     [agents, resolvedAgentId],
   );
+  const textOnlyChat = activeAgent?.chat_input === "text";
   const agentChatReady = isAgentChatReady(activeAgent?.state, activeAgent);
   const trajectoryEnabled =
     activeAgent !== null && activeAgent.config?.enable_trajectory !== false;
@@ -237,6 +238,7 @@ function ChatPageInner() {
   const { device, initializing: deviceInitializing } = useChatDeviceSelection(
     resolvedAgentId,
     isTeamChat ||
+      textOnlyChat ||
       Boolean(activeAgent?.is_shared) ||
       Boolean(activeAgent?.bridge),
   );
@@ -307,12 +309,13 @@ function ChatPageInner() {
     markReviewNoticeRead(user?.id, reviewNotice?.policy_version);
     setReviewNoticeOpen(false);
   }, [user?.id, reviewNotice?.policy_version]);
-  const { skills: chatSkills } = useSkills(
-    chatSkillCatalogAgentId(resolvedAgentId, agentChatReady, agentsLoading),
+  const catalogAgentId = chatSkillCatalogAgentId(
+    resolvedAgentId,
+    agentChatReady && !textOnlyChat,
+    agentsLoading,
   );
-  const chatSubagents = useChatSubagents(
-    chatSkillCatalogAgentId(resolvedAgentId, agentChatReady, agentsLoading),
-  );
+  const { skills: chatSkills } = useSkills(catalogAgentId);
+  const chatSubagents = useChatSubagents(catalogAgentId);
   const [trajectoryDrawerOpen, setTrajectoryDrawerOpen] = useState(false);
   const [turnRailVisible, setTurnRailVisible] = useState(false);
   const {
@@ -646,7 +649,10 @@ function ChatPageInner() {
   );
 
   const needsModelConfiguration =
-    !enterpriseChat && modelsReady && availableModels.length === 0;
+    !enterpriseChat &&
+    !textOnlyChat &&
+    modelsReady &&
+    availableModels.length === 0;
   const { contextMaxTokens, contextUsedTokens, contextBreakdown } =
     useChatContextWindow(
       messages,
@@ -767,14 +773,14 @@ function ChatPageInner() {
     activeThreadId,
     sessions,
     messagesLength: messages.length,
-    selectedModel,
-    selectedConnectors,
-    selectedKnowledgeBaseIds,
-    reasoningMode,
-    reasoningEffort,
-    conversationMode,
-    hitlPolicy,
-    device,
+    selectedModel: textOnlyChat ? null : selectedModel,
+    selectedConnectors: textOnlyChat ? [] : selectedConnectors,
+    selectedKnowledgeBaseIds: textOnlyChat ? [] : selectedKnowledgeBaseIds,
+    reasoningMode: textOnlyChat ? "auto" : reasoningMode,
+    reasoningEffort: textOnlyChat ? null : reasoningEffort,
+    conversationMode: textOnlyChat ? "craft" : conversationMode,
+    hitlPolicy: textOnlyChat ? undefined : hitlPolicy,
+    device: textOnlyChat ? null : device,
     defaultModel: activeAgent?.default_model ?? null,
     sendMessage,
     createSession,
@@ -2086,6 +2092,7 @@ function ChatPageInner() {
                 )
               }
               ref={chatInputRef}
+              textEngine={textOnlyChat ? (activeAgent?.chat_engine === "deepagent" ? "Deep Agent" : "SudoCode") : undefined}
               onSend={wrappedHandleSend}
               onQueue={(item) => enqueueQueued({ ...item, device })}
               queuedItems={displayQueuedItems}
@@ -2112,8 +2119,10 @@ function ChatPageInner() {
                 prefillInputRef.current = "";
               }}
               availableModels={availableModels}
-              selectedModel={selectedModel}
-              onModelChange={enterpriseChat ? undefined : setSelectedModel}
+              selectedModel={textOnlyChat ? null : selectedModel}
+              onModelChange={
+                enterpriseChat || textOnlyChat ? undefined : setSelectedModel
+              }
               reasoningMode={reasoningMode}
               reasoningEffort={reasoningEffort}
               onReasoningChange={handleReasoningChange}
@@ -2124,7 +2133,9 @@ function ChatPageInner() {
                 hitlEnabled ? handleComposerHitlPolicyChange : undefined
               }
               availableConnectors={isTeamChat ? undefined : chatConnectors}
-              selectedConnectors={isTeamChat ? [] : selectedConnectors}
+              selectedConnectors={
+                isTeamChat || textOnlyChat ? [] : selectedConnectors
+              }
               onConnectorsChange={
                 isTeamChat ? undefined : handleConnectorsChange
               }
@@ -2132,7 +2143,7 @@ function ChatPageInner() {
                 isTeamChat ? undefined : chatKnowledgeBases
               }
               selectedKnowledgeBaseIds={
-                isTeamChat ? [] : selectedKnowledgeBaseIds
+                isTeamChat || textOnlyChat ? [] : selectedKnowledgeBaseIds
               }
               onKnowledgeBaseIdsChange={
                 isTeamChat ? undefined : handleKnowledgeBaseIdsChange

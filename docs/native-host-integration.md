@@ -1,21 +1,18 @@
 # Managed host integration
 
-Mosswork's managed execution consumer preserves the original durable session.
-The selected first replacement integration is owner-authenticated
-`nexusd-cluster` with `spawn_spec scode`, strict ACP and `serve_managed`. Its
-provider must use the official owner connection and one `ManagedRuntimeContext`
-for session, file, mailbox and model I/O. A failed attachment must not select a
-local engine, direct model request or newly created session.
+MossWork preserves the original durable session. The
+[private dashboard entry](acp.md#run-on-a-remote-nexus-host) supports two
+explicit placements over the same owner-authenticated ACP connection.
+Cloud SudoCode uses an in-process provider in the owner's `nexusd-cohost`.
+Host operations use a registered managed child of `nexusd-cluster`. The
+trusted node owns its child launch profile and bootstrap. No browser-supplied
+command or endpoint can select a runtime.
 
-Trusted composition resolves the canonical owner and placement before credential
-access. Authenticated child bootstrap and activation are required for this
-selected cluster route. Controller credentials must not become owner or child
-credentials; the historical optional `identity=null`/local path is refused.
-
-The existing in-process cohost remains for current production sessions and safety
-repairs until replacement acceptance. Its `start_session_v1` without `spawn_spec`
-is a reference path, not the selected replacement launch. The consumer names
-below do not establish an installed or qualified cluster provider.
+Resolve owner and placement before credential access. Keep controller and
+child credentials separate. Failed attachment must not trigger a local engine,
+direct model request, new transcript, or retry in the other launch mode.
+These dashboard routes do not confer the separate membership, custody and
+action grants required by the retained-session interfaces below.
 
 For a node-managed subprocess, the trusted provider can resolve the original
 binding with `resolve_trusted_host(..., preparing_load=True)`. A native
@@ -41,6 +38,8 @@ the exact published execution cwd, and a resolved `TrustedHostContext`:
 3. Load the original native durable ID. A load error, malformed result or
    different returned ID refuses attachment. There is no `session/new` fallback.
 4. Recheck the current binding, authorization and admission after load.
+
+Each controller connection opens one mailbox. After closing it, authenticate a fresh controller for the same owner and obtain the endpoint issued for that controller. Preserve the original durable session ID and check the current placement and grants again before loading it. A process ID, an earlier controller's endpoint, or a matching public snapshot cannot authorize a reconnect. Keep a live attachment while its transport is healthy. Closing a browser tab does not authorize cancellation of the managed agent.
 
 The inputDelivery consumer now exposes `submit_input(original_client_id, text,
 delivery="queue" | "steer")`. It sends the existing authenticated

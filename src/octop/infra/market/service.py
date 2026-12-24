@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import difflib
 import json
 from pathlib import Path
 from typing import Any, Literal
@@ -202,7 +203,39 @@ class ResourceMarket:
             raise MossworkError.localized(ErrorCode.MARKET_CONFLICT) from exc
         return self._item(self._draft(draft_id))
 
-    def review(self, draft_id: str, digest: str, *, publish: bool, note: str) -> dict[str, Any]:
+    def skill_diff(self, draft_id: str) -> dict[str, str | None]:
+        self.require_admin()
+        draft = self._draft(draft_id)
+        package = parse_package(self._read(draft["object_sha256"]))
+        if not package.manifest.target_template:
+            raise invalid("skill_manifest")
+        current = self._resource(draft["resource_id"])["recommended_version_id"]
+        previous = self.skill_document(current)["content"] if current else ""
+        content = package.files["SKILL.md"].decode("utf-8")
+        changes = difflib.unified_diff(
+            previous.splitlines(),
+            content.splitlines(),
+            fromfile="recommended/SKILL.md",
+            tofile="proposed/SKILL.md",
+            lineterm="",
+        )
+        return {
+            "target_template": package.manifest.target_template,
+            "object_sha256": draft["object_sha256"],
+            "expected_version": current,
+            "diff": "\n".join(changes),
+        }
+
+    def review(
+        self,
+        draft_id: str,
+        digest: str,
+        *,
+        publish: bool,
+        note: str,
+        reviewed_template: str | None = None,
+        expected_version: str | None = None,
+    ) -> dict[str, Any]:
         self.require_admin()
         if not publish and not note.strip():
             raise invalid("review_note_required")
@@ -217,6 +250,8 @@ class ResourceMarket:
                 publish=publish,
                 version_id=new_ulid(),
                 note=note,
+                reviewed_template=reviewed_template,
+                expected_version=expected_version,
                 dependencies=[item.model_dump() for item in package.manifest.dependencies]
                 if package
                 else [],
@@ -269,10 +304,10 @@ def example_package(kind: Literal["skill", "expert"]) -> bytes:
         name: (root / kind / name).read_bytes() for name in ("market.json", "README.md", *entries)
     }
     files["README.md"] += b"\n" + (root / "package-rules.md").read_bytes()
-    return parse_package(_example_archive(files)).archive()
+    return parse_package(package_archive(files)).archive()
 
 
-def _example_archive(files: dict[str, bytes]) -> bytes:
+def package_archive(files: dict[str, bytes]) -> bytes:
     import io
     import zipfile
 

@@ -320,13 +320,15 @@ async def cancel_thread(
     registry = server.app_runtime.agent_registry
     hub = server.app_runtime.gateway.ws_hub
     if execution is None and row.execution_mode_locked and hub.cancel_queued_cloud_turn(thread_id):
-        await pause_user_browser(user.id, server.paths.root)
+        if registry.is_private_acp(agent_id) is not True:
+            await pause_user_browser(user.id, server.paths.root)
         return CancelThreadResponse(thread_id=thread_id, requested=True)
     active = hub.is_turn_active(thread_id)
     if active:
-        registry.get_agent(agent_id)
+        if not registry.is_private_acp(agent_id):
+            registry.get_agent(agent_id)
         await server.app_runtime.gateway.cancel_dashboard_turn(agent_id, thread_id)
-    else:
+    elif registry.is_private_acp(agent_id) is not True:
         await pause_user_browser(user.id, server.paths.root)
     return CancelThreadResponse(thread_id=thread_id, requested=active)
 

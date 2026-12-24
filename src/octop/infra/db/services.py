@@ -6,6 +6,7 @@ from dataclasses import dataclass
 
 from octop.config import MossworkConfig
 from octop.infra.db.pool import DatabasePool
+from octop.infra.db.repos.acp import AcpRepo
 from octop.infra.db.repos.agents import AgentRepo
 from octop.infra.db.repos.audit import AuditRepo
 from octop.infra.db.repos.backends import BackendRepo
@@ -63,6 +64,10 @@ class RepoBundle:
     @property
     def source_objects(self) -> SourceObjectRepo:
         return SourceObjectRepo(self.db)
+
+    @property
+    def acp_repo(self) -> AcpRepo:
+        return AcpRepo(self.db)
 
     @property
     def promo_agent_job_repo(self) -> PromoAgentJobRepo:

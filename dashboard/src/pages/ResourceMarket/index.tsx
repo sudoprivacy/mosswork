@@ -32,6 +32,7 @@ import { userCan } from "../../utils/permissions";
 import { authApi } from "../../api/modules/auth";
 import {
   resourceMarketApi,
+  type SkillDiff,
   type MarketDetail,
   type MarketDraft,
   type MarketResource,
@@ -137,6 +138,7 @@ export default function ResourceMarketPage() {
     MarketResource | null | undefined
   >();
   const [file, setFile] = useState<File>();
+  const [review, setReview] = useState<SkillDiff>();
   const [decision, setDecision] = useState<"publish" | "reject">();
   const [reviewNote, setReviewNote] = useState("");
   const detailSequence = useRef(0);
@@ -292,6 +294,32 @@ export default function ResourceMarketPage() {
   const draft = detail?.drafts.find((item) => item.draft_id === draftId);
   const canManage =
     detail && (admin || detail.resource.owner_user_id === userId);
+
+  const hasTarget =
+    decision === "publish" && Boolean(draft?.manifest.target_template);
+  const reviewReady =
+    review &&
+    review.object_sha256 === draft?.object_sha256 &&
+    review.target_template === draft?.manifest.target_template;
+  useEffect(() => {
+    setReview(undefined);
+    if (!hasTarget || !draft) return;
+    let current = true;
+    resourceMarketApi
+      .skillDiff(draft.draft_id)
+      .then((diff) => {
+        if (current) setReview(diff);
+      })
+      .catch((error: unknown) => {
+        if (current) {
+          setDecision(undefined);
+          report(error);
+        }
+      });
+    return () => {
+      current = false;
+    };
+  }, [hasTarget, draft?.draft_id, draft?.object_sha256]);
 
   const draftContent = draft && (
     <div className={styles.stack}>
@@ -860,7 +888,10 @@ export default function ResourceMarketPage() {
         open={Boolean(decision)}
         confirmLoading={busy}
         okButtonProps={{
-          disabled: !draft || (decision === "reject" && !reviewNote.trim()),
+          disabled:
+            !draft ||
+            (hasTarget && !reviewReady) ||
+            (decision === "reject" && !reviewNote.trim()),
         }}
         onCancel={() => {
           if (!busy) setDecision(undefined);
@@ -868,15 +899,50 @@ export default function ResourceMarketPage() {
         okText={t("resourceMarket.confirm")}
         cancelText={t("resourceMarket.cancel")}
         onOk={() => {
-          if (!draft || !decision) return;
+          if (!draft || !decision || (hasTarget && !reviewReady)) return;
           void execute(async () => {
-            await resourceMarketApi.review(draft, decision, reviewNote);
+            if (hasTarget) {
+              await resourceMarketApi.review(
+                draft,
+                decision,
+                reviewNote,
+                review,
+              );
+            } else {
+              await resourceMarketApi.review(draft, decision, reviewNote);
+            }
             setDecision(undefined);
           });
         }}
       >
         <div className={styles.stack}>
-          <Alert type="warning" message={t("resourceMarket.reviewHint")} />
+          {hasTarget &&
+            (reviewReady && review ? (
+              <>
+                <Alert
+                  type="warning"
+                  showIcon
+                  message={t("resourceMarket.templateReview", {
+                    template: review.target_template,
+                  })}
+                />
+                <pre
+                  style={{
+                    whiteSpace: "pre-wrap",
+                    overflowWrap: "anywhere",
+                    maxHeight: 300,
+                    overflow: "auto",
+                  }}
+                >
+                  {review.diff || t("resourceMarket.noDocumentChange")}
+                </pre>
+              </>
+            ) : (
+              <Spin />
+            ))}
+          {!hasTarget && (
+            <Alert type="warning" message={t("resourceMarket.reviewHint")} />
+          )}
           <Input.TextArea
             aria-label={t("resourceMarket.reviewNote")}
             placeholder={t("resourceMarket.reviewNote")}

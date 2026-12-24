@@ -317,7 +317,11 @@ def _key_commands(msg: dict[str, Any], key: str) -> list[str]:
             "x": "cut",
             "z": "redo" if shift else "undo",
             "y": "redo",
+            "home": "moveToBeginningOfDocument",
+            "end": "moveToEndOfDocument",
         }.get(key.lower())
+        if command and shift and command.startswith("move"):
+            command += "AndModifySelection"
         return [command] if command else []
     if msg.get("altKey") or msg.get("ctrlKey") or msg.get("metaKey"):
         return []
