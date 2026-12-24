@@ -12,7 +12,7 @@ from unittest.mock import MagicMock
 import httpx
 import pytest
 
-from octop.api.nexus_controller import Controller, _grants
+from octop.api.acp_controller import Controller, _grants
 from octop.infra.db.repos.acp import AcpPlacement, Conversation
 
 requires_unix = pytest.mark.skipif(os.name != "posix", reason="Unix controller socket")
@@ -22,7 +22,7 @@ HEADERS = {"X-Enterprise-Tenant": "4", "X-Enterprise-User": "5"}
 
 
 @asynccontextmanager
-async def controller():
+async def controller(*, archive=None):
     seen = []
     repos = MagicMock()
     repos.user_repo.get.return_value = SimpleNamespace(role="admin", disabled=False)
@@ -33,15 +33,21 @@ async def controller():
 
     async def stream(agent, request):
         prompt = request["dashboard_prompt"]
-        assert prompt.owner == 8 and prompt.selection.native_session == "original"
+        assert prompt.owner == 8 and prompt.selection.conversation.session_id == "original"
         decision = await prompt.review("vault_use", "confirm update", ("reject_once", "allow_once"))
         seen.append(decision)
         reason = "cancelled" if prompt.selection.stop.is_set() else "end_turn"
         yield {"type": "acp_end", "reason": reason}
 
+    def record(stream, **_kwargs):
+        return stream
+
+    gateway = SimpleNamespace(processor=SimpleNamespace(record_harness_turn=record))
     server = SimpleNamespace(
         services=SimpleNamespace(repos=repos),
-        app_runtime=SimpleNamespace(agent_registry=SimpleNamespace(stream=stream)),
+        app_runtime=SimpleNamespace(
+            agent_registry=SimpleNamespace(stream=stream), gateway=gateway, history_archive=archive
+        ),
     )
     with tempfile.TemporaryDirectory(dir="/tmp") as root:
         grants = Path(root) / "owners.json"
@@ -149,3 +155,43 @@ async def test_restart_recovers_refused_socket_without_displacing_live_listener(
         finally:
             await listener.close()
         assert not listener.path.exists()
+
+
+@requires_unix
+async def test_history_rechecks_access_and_only_returns_display_text(monkeypatch):
+    async with controller(archive=object()) as (client, grants, _):
+        revoke = False
+
+        async def page(_archive, _registry, agent, thread, *, limit, offset):
+            assert (agent, thread, limit, offset) == ("agent", "thread", 50, 7)
+            if revoke:
+                grants.write_text("[]")
+            return {
+                "has_more": True,
+                "messages": [
+                    {"type": "tool", "data": {"content": "private-result"}},
+                    {"type": "human", "data": {"content": "ask"}},
+                    {
+                        "type": "ai",
+                        "data": {
+                            "content": [
+                                {"type": "thinking", "text": "private-thinking"},
+                                {"type": "text", "text": "answer"},
+                                {"type": "tool_use", "text": "private-args"},
+                            ]
+                        },
+                    },
+                ],
+            }
+
+        monkeypatch.setattr("octop.api.acp_controller.read_page", page)
+        body = {**TARGET, "offset": 7}
+        for field in ("transport", "owner", "session_id", "endpoint"):
+            assert (await client.post("/history", json={**body, field: "other"})).status_code == 422
+        assert (await client.post("/history", json=body)).json() == {
+            "items": [{"role": "user", "text": "ask"}, {"role": "assistant", "text": "answer"}],
+            "next_offset": 10,
+        }
+        revoke = True
+        denied = await client.post("/history", json=body)
+        assert denied.status_code == 403 and "answer" not in denied.text

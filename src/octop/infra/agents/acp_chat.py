@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from octop.infra.db.repos.acp import AcpPlacement, Engine
+from octop.infra.db.repos.acp import AcpPlacement, Conversation, Engine
 from octop.infra.errors import ErrorCode, MossworkError
 from octop.infra.market.host_skills import TemplateSkills
 from octop.infra.native_host.nexus_chat import NexusProfile, nexus_chat
@@ -25,9 +25,9 @@ if TYPE_CHECKING:
 
 
 @dataclass(frozen=True, slots=True)
-class NexusSelection:
+class AcpSelection:
     thread: str
-    native_session: str
+    conversation: Conversation
     reauthorize: Callable[[], Awaitable[None]]
     stop: asyncio.Event
 
@@ -37,7 +37,7 @@ class DashboardPrompt:
     owner: int
     text: str
     review: ToolReview | None = None
-    selection: NexusSelection | None = None
+    selection: AcpSelection | None = None
 
 
 def _validate_template(engine: Engine, template: str | None) -> None:
@@ -132,7 +132,7 @@ class AcpChats:
         owner: int,
         *,
         management: bool = False,
-        selection: NexusSelection | None = None,
+        selection: AcpSelection | None = None,
     ) -> AsyncIterator[tuple[AcpChat, str, Callable[[], Awaitable[None]], asyncio.Event]]:
         key = (agent, thread)
         if key in self._active:
@@ -147,12 +147,9 @@ class AcpChats:
             binding = original.placement.nexus_binding
             expected = original.session_id
             if selection and (
-                not binding
-                or not expected
-                or selection.thread != thread
-                or expected != selection.native_session
+                not expected or selection.thread != thread or original != selection.conversation
             ):
-                raise PermissionError("Nexus session changed")
+                raise PermissionError("Registered ACP session changed")
             if management and (engine != "sudocode" or not expected):
                 raise PermissionError("An existing SudoCode session is required")
 
@@ -251,7 +248,7 @@ class AcpChats:
         owner: int,
         operation: dict[str, str],
         *,
-        selection: NexusSelection | None = None,
+        selection: AcpSelection | None = None,
     ) -> dict[str, Any]:
         thread = (
             selection.thread

@@ -1,4 +1,4 @@
-"""Private, owner-mapped Nexus dashboard adapter. Never mount on the public app."""
+"""Private, owner-mapped ACP dashboard adapter. Never mount on the public app."""
 
 from __future__ import annotations
 
@@ -15,10 +15,12 @@ from typing import Any, Literal
 import uvicorn
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import StreamingResponse
+from langchain_core.messages import HumanMessage
 from pydantic import BaseModel, ConfigDict, Field
 
-from octop.infra.agents.acp_chat import DashboardPrompt, NexusSelection
+from octop.infra.agents.acp_chat import AcpSelection, DashboardPrompt
 from octop.infra.errors import MossworkError
+from octop.infra.history.reader import read_page
 from octop.infra.users.expert_access import ExpertAccess
 
 
@@ -29,6 +31,10 @@ class Contract(BaseModel):
 class Selection(Contract):
     agent_id: str
     thread_id: str
+
+
+class History(Selection):
+    offset: int = Field(default=0, ge=0, le=1_000_000)
 
 
 class Turn(Selection):
@@ -99,18 +105,20 @@ def private_app(server: Any, grants: Path) -> FastAPI:
                 raise PermissionError
             ExpertAccess(repos).assert_use(grant.owner, selected.agent_id)
             conn = repos.acp_repo.resolve(selected.agent_id, selected.thread_id, grant.owner)
-            if not conn.placement.nexus_binding or not conn.session_id:
+            if not conn.session_id:
                 raise PermissionError
-            return grant.owner, selected.agent_id, selected.thread_id, conn.session_id
+            return grant.owner, selected.agent_id, selected.thread_id, conn
         except (PermissionError, MossworkError):
-            raise HTTPException(404, "Bound Nexus session unavailable") from None
+            raise HTTPException(404, "Bound ACP session unavailable") from None
 
-    def select(request: Request, body: Selection, key) -> NexusSelection:
-        async def check():
-            if await asyncio.to_thread(resolve, request, body) != key:
-                raise PermissionError
+    async def reauthorize(request: Request, body: Selection, key):
+        if await asyncio.to_thread(resolve, request, body) != key:
+            raise HTTPException(409, "ACP conversation changed")
 
-        return NexusSelection(body.thread_id, key[3], check, asyncio.Event())
+    def select(request: Request, body: Selection, key) -> AcpSelection:
+        return AcpSelection(
+            body.thread_id, key[3], lambda: reauthorize(request, body, key), asyncio.Event()
+        )
 
     @app.get("/sessions")
     def sessions(request: Request):
@@ -122,8 +130,47 @@ def private_app(server: Any, grants: Path) -> FastAPI:
                 ExpertAccess(repos).assert_use(grant.owner, agent)
             except MossworkError:
                 continue
-            items.extend(repos.acp_repo.owned_nexus_sessions(agent, grant.owner))
+            items.extend(repos.acp_repo.owned_acp_sessions(agent, grant.owner))
         return {"items": items}
+
+    @app.post("/history")
+    async def history(request: Request, body: History):
+        key = await asyncio.to_thread(resolve, request, body)
+        _, agent, thread, _ = key
+        archive = server.app_runtime.history_archive
+        limit = 50
+        if archive is not None:
+            page = await read_page(
+                archive, registry, agent, thread, limit=limit, offset=body.offset
+            )
+            wires, more = page["messages"], page["has_more"]
+        else:
+            repo = server.services.thread_message_repo
+            if await asyncio.to_thread(repo.projection_status, thread) != "ready":
+                raise HTTPException(409, "Thread history pending")
+            rows, more = await asyncio.to_thread(repo.page, thread, limit=limit, offset=body.offset)
+            wires = [json.loads(row.message_json) for row in rows]
+        # Reuse the dashboard projection. Never expose tool arguments, memory,
+        # private thinking, or native session metadata to the transcript viewer.
+        items = []
+        for wire in wires:
+            role = {"human": "user", "ai": "assistant"}.get(wire.get("type"))
+            content = wire.get("data", {}).get("content")
+            if isinstance(content, list):
+                content = "".join(
+                    b if isinstance(b, str) else b["text"]
+                    for b in content
+                    if isinstance(b, str)
+                    or (
+                        isinstance(b, dict)
+                        and b.get("type") == "text"
+                        and isinstance(b.get("text"), str)
+                    )
+                )
+            if role and isinstance(content, str) and content:
+                items.append({"role": role, "text": content})
+        await reauthorize(request, body, key)
+        return {"items": items, "next_offset": body.offset + len(wires) if more else None}
 
     @app.post("/memory")
     async def memory(request: Request, body: Memory):
@@ -131,12 +178,14 @@ def private_app(server: Any, grants: Path) -> FastAPI:
         owner, agent, _, _ = key
         if (body.op == "read") != bool(body.id):
             raise HTTPException(422)
-        return await registry.manage_native_memory(
+        result = await registry.manage_native_memory(
             agent,
             owner,
             body.model_dump(include={"op", "id"}, exclude_none=True),
             selection=select(request, body, key),
         )
+        await reauthorize(request, body, key)
+        return result
 
     @app.post("/decision")
     async def decision(request: Request, body: Decision):
@@ -202,22 +251,37 @@ def private_app(server: Any, grants: Path) -> FastAPI:
 
         async def produce():
             prompt = DashboardPrompt(owner, body.prompt, review, selection=selection)
-            payload = {"thread_id": thread, "dashboard_prompt": prompt}
+            payload = {
+                "thread_id": thread,
+                "dashboard_prompt": prompt,
+                "messages": [HumanMessage(content=body.prompt)],
+            }
             try:
-                async with aclosing(registry.stream(agent, payload)) as frames:
+                await selection.reauthorize()
+                frames = server.app_runtime.gateway.processor.record_harness_turn(
+                    registry.stream(agent, payload),
+                    agent_id=agent,
+                    thread_id=thread,
+                    request=payload,
+                    resume=False,
+                )
+                reason = None
+                async with aclosing(frames):
                     async for frame in frames:
                         if frame["type"] == "token":
                             await queue.put(_event("token_delta", delta=frame["content"]))
                         if frame["type"] == "acp_end":
                             reason = frame["reason"]
-                            await queue.put(
-                                _event(
-                                    "run_completed" if reason == "end_turn" else "run_stopped",
-                                    reason=reason,
-                                )
-                            )
+                if not reason:
+                    raise RuntimeError("Missing ACP terminal event")
+                await queue.put(
+                    _event(
+                        "run_completed" if reason == "end_turn" else "run_stopped",
+                        reason=reason,
+                    )
+                )
             except Exception:
-                await queue.put(_event("run_failed", error="Nexus turn not confirmed"))
+                await queue.put(_event("run_failed", error="ACP turn not confirmed"))
             await queue.put(None)
 
         async def events():

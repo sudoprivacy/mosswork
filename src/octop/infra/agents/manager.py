@@ -29,7 +29,7 @@ from octop.i18n.domains.agents import (
     NO_MODELS_CONFIGURED,
     format_agent_start_error,
 )
-from octop.infra.agents.acp_chat import AcpChats, DashboardPrompt, NexusSelection
+from octop.infra.agents.acp_chat import AcpChats, AcpSelection, DashboardPrompt
 from octop.infra.agents.execution_backend import (
     ChatAuthority,
     ChatOperation,
@@ -1789,7 +1789,7 @@ class AgentManager:
         owner: int,
         operation: dict[str, str],
         *,
-        selection: NexusSelection | None = None,
+        selection: AcpSelection | None = None,
     ) -> dict[str, Any]:
         if (
             self._acp_chats is None

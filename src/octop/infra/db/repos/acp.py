@@ -50,19 +50,28 @@ class AcpRepo:
             for row in rows
         }
 
-    def owned_nexus_sessions(self, agent: str, owner: int) -> list[dict[str, str]]:
+    def owned_acp_sessions(self, agent: str, owner: int) -> list[dict[str, str]]:
         with self._db.connect() as conn:
             rows = conn.execute(
-                "SELECT a.agent_id, a.name, l.engine, t.thread_id, t.title, a.template_name "
+                "SELECT a.agent_id, a.name, l.engine, t.thread_id, t.title, a.template_name, "
+                "CASE WHEN l.nexus_binding IS NULL THEN 'local' ELSE 'nexus' END AS transport "
                 + _OWNED
-                + " AND l.nexus_binding IS NOT NULL AND s.native_session_id IS NOT NULL "
+                + " AND s.native_session_id IS NOT NULL AND s.native_session_id <> '' "
                 "ORDER BY t.last_active DESC, t.thread_id LIMIT 100",
                 (agent, owner),
             ).fetchall()
         return [
             {
                 field: row[field] or ""
-                for field in ("agent_id", "name", "engine", "thread_id", "title", "template_name")
+                for field in (
+                    "agent_id",
+                    "name",
+                    "engine",
+                    "thread_id",
+                    "title",
+                    "template_name",
+                    "transport",
+                )
             }
             for row in rows
         ]

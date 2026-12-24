@@ -14,6 +14,12 @@ The dashboard selects an agent and a thread. The server checks access, forwards 
 
 On a standalone server, existing Deep Agent conversations use a private local worker. The server starts the worker on first use. It shares a single ACP connection across threads and loads the original dashboard thread ID from the checkpoint store. The private dashboard extension carries structured input, usage and tool events, and approval decisions. Each turn has a fresh correlation ID. A connection failure ends that turn. A later user action can reopen the saved thread.
 
+### Enterprise workstation
+
+The Go service authenticates a human and forwards only the selected Agent and dashboard thread, the requested action and its parameters. The private listener runs in the existing MossWork process. It maps the tenant and user to one owner and an explicit Agent allowlist. The same placement registry, native session binding, history projection, review callback and cancellation path serve both dashboards. The public app does not expose this listener. See the [deployment procedure](https://github.com/sudoprivacy/mosswork-enterprise/blob/main/deploy/sudocode/README.md).
+
+Local and Nexus conversations use the same ACP client. A local engine can use stdio or the private sandbox socket. A remote engine uses the authenticated SudoStack controller and a Nexus mailbox. The server resolves transport from the original registration on every attachment. A missing socket, a changed binding or a revoked grant stops the action. The workstation cannot reroute it to another process.
+
 ### Register a private agent
 
 Select the engine and the deployment separately.

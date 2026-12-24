@@ -102,3 +102,22 @@ def model_app(requests: list[dict[str, Any]], *, tool=None) -> FastAPI:
         return StreamingResponse(reply(), media_type="text/event-stream")
 
     return app
+
+
+def deep_profile(path, url):
+    assert url.startswith("http://127.0.0.1:")
+    path.mkdir(parents=True)
+    config = {
+        "providers": [
+            {
+                "id": "fixture",
+                "protocol": "anthropic",
+                "base_url": url,
+                "api_key": "fixture",
+                "models": [{"id": "claude-sonnet-4-5"}],
+            }
+        ],
+        "default_model": "fixture/claude-sonnet-4-5",
+    }
+    (path / "deepagent.json").write_text(json.dumps(config))
+    return path

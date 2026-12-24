@@ -10,33 +10,14 @@ from octop.infra.native_host.stdio import stdio_chat
 from tests.support.app import mosswork_client, write_mosswork_config
 from tests.support.auth import auth_header, bootstrap_admin
 from tests.support.http import serve_http, ws_chat_turn
-from tests.support.sudocode_loopback import model_app
-
-
-def profile_at(path, url):
-    assert url.startswith("http://127.0.0.1:")
-    path.mkdir(parents=True)
-    config = {
-        "providers": [
-            {
-                "id": "fixture",
-                "protocol": "anthropic",
-                "base_url": url,
-                "api_key": "fixture",
-                "models": [{"id": "claude-sonnet-4-5"}],
-            }
-        ],
-        "default_model": "fixture/claude-sonnet-4-5",
-    }
-    (path / "deepagent.json").write_text(json.dumps(config))
-    return path
+from tests.support.sudocode_loopback import deep_profile, model_app
 
 
 async def test_deepagent_reopens_checkpoint_only(tmp_path):
     requests = []
     workspace = tmp_path / "runtime" / "workspace"
     async with serve_http(model_app(requests)) as url:
-        profile = profile_at(tmp_path / "profile", url)
+        profile = deep_profile(tmp_path / "profile", url)
         resume = None
         for turn in (1, 2):
             async with stdio_chat(profile, workspace, resume, engine="deepagent") as (chat, sid):
@@ -61,7 +42,7 @@ async def test_deepagent_primary_dashboard(tmp_mosswork_home):
     home = tmp_mosswork_home
     write_mosswork_config(home)
     async with serve_http(model_app(requests)) as url:
-        profile = profile_at(home / "profile", url)
+        profile = deep_profile(home / "profile", url)
         async with mosswork_client(home, patch_llm=False) as (client, setup):
             await bootstrap_admin(client, home)
             owner = setup.services.user_repo.get_by_username("admin").id

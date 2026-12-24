@@ -286,7 +286,7 @@ class MossworkServer(AgentHost):
         self.app_runtime: AppRuntime | None = None
         self.wizard_tokens = WizardTokenStore(ttl_seconds=300)
         self.devices: DeviceManager | None = None
-        self._nexus_controller = None
+        self._acp_controller = None
         self._started = False
         self._knowledge_recovery: asyncio.Task[None] | None = None
         self._started_at: int | None = None
@@ -853,15 +853,15 @@ class MossworkServer(AgentHost):
             if central:
                 await registry.publish_existing_team_directory()
 
-        controller_dir = os.environ.get("MOSSWORK_NEXUS_DIRECTORY")
+        controller_dir = os.environ.get("MOSSWORK_ACP_DIRECTORY")
         if controller_dir:
-            from octop.api.nexus_controller import Controller
+            from octop.api.acp_controller import Controller
 
             if acp_chats is None:
-                raise RuntimeError("Nexus controller requires the private session registry")
+                raise RuntimeError("ACP controller requires the private session registry")
             controller = Controller(self, Path(controller_dir))
             await controller.start()
-            self._nexus_controller = controller
+            self._acp_controller = controller
 
         # Resume Bridge links that opted into auto-reconnect (best-effort).
         async def _resume_bridges() -> None:
@@ -912,9 +912,9 @@ class MossworkServer(AgentHost):
         if not self._started:
             return
         try:
-            if self._nexus_controller is not None:
-                await self._nexus_controller.close()
-                self._nexus_controller = None
+            if self._acp_controller is not None:
+                await self._acp_controller.close()
+                self._acp_controller = None
             await self._stop_knowledge_recovery()
             await self.promo_assistants.stop()
             if self.runtime_shards is not None:
