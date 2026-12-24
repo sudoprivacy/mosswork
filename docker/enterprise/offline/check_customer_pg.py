@@ -12,6 +12,18 @@ class DatabaseCheckError(ValueError):
     pass
 
 
+def managed_instance(conn, site, purpose):
+    managed = conn.execute("SELECT to_regnamespace('mosswork_internal') IS NOT NULL").fetchone()[0]
+    if not managed:
+        return None
+    rows = conn.execute("SELECT site, purpose, instance FROM mosswork_internal.instance").fetchall()
+    if len(rows) != 1 or rows[0][:2] != (site, purpose) or not rows[0][2]:
+        raise DatabaseCheckError(
+            f"{purpose}: PostgreSQL instance belongs to another site or purpose"
+        )
+    return rows[0][2]
+
+
 def inspect(conn, purpose, fingerprint, bound):
     # This lock is scoped to a database. Two aliases for one database conflict even
     # through a proxy; competing installers must retry after the first transaction.
@@ -60,12 +72,21 @@ def inspect(conn, purpose, fingerprint, bound):
     return False
 
 
-def check_databases(urls, fingerprint, *, bind, bound):
+def check_databases(urls, fingerprint, *, bind, bound, site=None):
     pending = []
+    instances = set()
     with ExitStack() as stack:
         for purpose, url in urls.items():
             try:
                 conn = stack.enter_context(psycopg.connect(url, connect_timeout=5))
+                if site:
+                    if conn.pgconn.ssl_in_use:
+                        raise DatabaseCheckError(
+                            f"{purpose}: expected a non-SSL database connection"
+                        )
+                    instances.add(managed_instance(conn, site, purpose))
+                    if not conn.execute("SELECT pg_try_advisory_lock(724009)").fetchone()[0]:
+                        raise DatabaseCheckError(f"{purpose}: database installer lock unavailable")
                 if not inspect(conn, purpose, fingerprint, bound):
                     pending.append((purpose, conn))
             except psycopg.Error as exc:
@@ -73,6 +94,8 @@ def check_databases(urls, fingerprint, *, bind, bound):
                 raise DatabaseCheckError(
                     f"{purpose}: PostgreSQL connection or schema check failed ({type(exc).__name__})"
                 ) from None
+        if len(instances) > 1:
+            raise DatabaseCheckError("业务库与通信库的内置 PostgreSQL 实例不一致")
         if bind:
             for purpose, conn in pending:
                 conn.execute(
@@ -112,6 +135,7 @@ if __name__ == "__main__":
                 os.environ["MOSSWORK_OFFLINE_PG_FINGERPRINT"],
                 bind=args.bind,
                 bound=args.bound,
+                site=os.environ.get("MOSSWORK_OFFLINE_SITE"),
             )
         else:
             for purpose, url in urls.items():

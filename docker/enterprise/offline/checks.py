@@ -11,7 +11,7 @@ import sys
 from pathlib import Path
 from urllib.parse import urlsplit
 
-# Bridge services have fixed container ports. Edge and Workers use host networking.
+# Edge and Workers use the configured host ports inside their containers too.
 CONTAINER_PORTS = {"web": 8088, "control": 8088, "communication": 8090, "pg": 5432}
 
 
@@ -66,10 +66,11 @@ def check_ports(bindings, project, containers, owned_sockets, kernel_tcp, kernel
     for target, port in bindings:
         published_hosts = set()
         host_sockets = set()
-        container_port = CONTAINER_PORTS.get(target)
+        container_port = CONTAINER_PORTS.get(target, port)
         for cid, owner, service, oneoff, network, ports in containers:
             own = (owner, service, oneoff) == (project, target, "False")
-            if own and network == "host" and container_port is None:
+            # An upgrade may still find a pre-bridge Edge or Worker.
+            if own and network == "host" and target not in CONTAINER_PORTS:
                 host_sockets.update(owned_sockets.get(cid, ()))
             for destination, entries in (json.loads(ports) or {}).items():
                 if not destination.endswith("/tcp"):
@@ -81,7 +82,7 @@ def check_ports(bindings, project, containers, owned_sockets, kernel_tcp, kernel
                         raise ValueError(f"{target} port {port} is published by container {cid}")
                     published_hosts.add(entry["HostIp"])
         check_bind(target, port, socket.AF_INET, published_hosts, host_sockets, kernel_tcp)
-        if container_port is not None and kernel_tcp6 is not None:
+        if kernel_tcp6 is not None:
             check_bind(target, port, socket.AF_INET6, published_hosts, host_sockets, kernel_tcp6)
 
 
@@ -230,10 +231,17 @@ def recovery(message, node, generation, compose):
     )
 
 
-def worker_plan(node, boot, row, local, compose):
+def worker_plan(node, boot, row, local, compose, *, first_boot=False):
     """Return the sole safe deployment action given a DB generation and its Docker identity."""
     if not row:
         if local:
+            if (
+                first_boot
+                and local["State"]["Running"] is False
+                and local["State"].get("Status") in {"exited", "created"}
+                and local["Config"]["Labels"].get("org.mosswork.incarnation") == boot
+            ):
+                return "create"
             raise ValueError(
                 "recovery_required: local worker exists without a registered generation; inspect the original database and container"
             )
@@ -295,7 +303,7 @@ def worker_plan(node, boot, row, local, compose):
     return "replace " + next_boot
 
 
-def worker_state(project, compose_file, expected_id):
+def worker_state(project, compose_file, expected_id, phase=""):
     import docker
     from psycopg.rows import dict_row
 
@@ -308,6 +316,17 @@ def worker_state(project, compose_file, expected_id):
                WHERE n.node_id=%s""",
             (node,),
         ).fetchone()
+        first_boot = False
+        if not row and expected_id and phase == "first":
+            admission = cur.execute(
+                """SELECT EXISTS (SELECT 1 FROM settings WHERE key='execution.enrollment.' || %s)
+                   AND NOT EXISTS (SELECT 1 FROM execution_placements WHERE node_id=%s)
+                   AND NOT EXISTS (SELECT 1 FROM execution_stops WHERE node_id=%s)
+                   AND NOT EXISTS (SELECT 1 FROM settings WHERE key='execution.quarantine.' || %s)
+                   AS first_boot""",
+                (node, node, node, node),
+            ).fetchone()
+            first_boot = admission["first_boot"]
         volumes = cur.execute(
             """SELECT p.agent_id,p.volume_name FROM execution_placements p WHERE p.node_id=%s
                AND p.volume_name IS NOT NULL AND (EXISTS (SELECT 1 FROM settings s WHERE s.key IN
@@ -345,7 +364,12 @@ def worker_state(project, compose_file, expected_id):
             raise ValueError(f"Missing original named worker container for {node}")
         print(
             worker_plan(
-                node, os.environ["MOSSWORK_NODE_INCARNATION"], row, local, (project, compose_file)
+                node,
+                os.environ["MOSSWORK_NODE_INCARNATION"],
+                row,
+                local,
+                (project, compose_file),
+                first_boot=first_boot,
             )
         )
     finally:

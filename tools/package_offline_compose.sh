@@ -16,14 +16,18 @@ scratch=$(mktemp -d "$output/.pack.XXXXXX")
 trap 'rm -rf -- "$scratch"' EXIT
 dest=$scratch/$name
 mkdir -p "$dest"/{images,compose,config,desktop-clients}
-cp "$source_dir/offline/"*.sh "$source_dir/offline/"{README-运维.md,架构说明.md} "$dest/"
+for script in "$source_dir/offline/"*.sh; do
+  [[ ${script##*/} == init-databases.sh ]] || cp "$script" "$dest/"
+done
+cp "$source_dir/offline/"{README-运维.md,架构说明.md,旧版签发运维.md} "$dest/"
 cp "$source_dir/offline/config/"{site.env.example,customer-pg.json.example} "$dest/config/"
+cp "$source_dir/offline/config/site.env.template" "$dest/config/"
 mkdir -p "$dest/plugin-catalog/plugins"
 for manifest in "$source_dir"/../../src/octop/infra/agents/plugins/bundled/*/plugin.yaml; do
   cp -R "$(dirname -- "$manifest")" "$dest/plugin-catalog/plugins/"
 done
 find "$dest/plugin-catalog" -type d -name __pycache__ -prune -exec rm -rf -- {} +
-cp "$source_dir/offline/"*.py "$source_dir/init-databases.sh" "$dest/compose/"
+cp "$source_dir/offline/"*.py "$source_dir/offline/init-databases.sh" "$dest/compose/"
 cp "$source_dir/offline/"{migrate_resources.md,site_backup.md} "$dest/compose/"
 CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags='-s -w' \
   -o "$dest/compose/image-check" "$source_dir/offline/image_check.go"
@@ -31,8 +35,8 @@ chmod 755 "$dest/compose/image-check"
 # These public helpers are bind-mounted into containers running as an unprivileged UID.
 chmod 644 "$dest/compose/"*.py "$dest/compose/"*.md
 chmod 755 "$dest/"*.sh "$dest/compose/init-databases.sh"
-for helper in upgrade.sh lifecycle.sh site_upgrade.sh upgrade_files.sh \
-    compose/{image-check,site_migration.py,migrate_resources.py,site_backup.py,upgrade_database.py,upgrade_sync.py,upgrade_host.py}; do
+for helper in start.sh local_start.sh usage.sh upgrade.sh lifecycle.sh site_upgrade.sh upgrade_files.sh verify.sh \
+    compose/{initialize.py,render.py,local_config.py,legacy_config.py,worker_join.py,image-check,site_migration.py,migrate_resources.py,site_backup.py,upgrade_database.py,upgrade_sync.py,upgrade_host.py}; do
   [[ -s "$dest/$helper" ]] || { echo "Missing or empty site upgrade tool: $helper" >&2; exit 1; }
   if [[ $helper == *.sh ]]; then bash -n "$dest/$helper"; fi
 done
@@ -58,7 +62,7 @@ for role in app im pg edge; do
   ln -s "$cache/$role.tar.gz" "$dest/images/$role.tar.gz"
 done
 
-python3 - "$dest" "$version" "$revision" "$digest" <<'PY'
+python3 - "$dest" "$version" "$revision" "$digest" "$source_dir/../../services/communication/migrations" <<'PY'
 import gzip
 import hashlib
 import json
@@ -70,7 +74,18 @@ import sys
 import tarfile
 
 root = Path(sys.argv[1])
-version, revision, digest = sys.argv[2:]
+version, revision, digest, migration_dir = sys.argv[2:]
+versions = []
+for migration in sorted(Path(migration_dir).glob("*.sql")):
+    match = re.fullmatch(r"([0-9]{4})_.+\.sql", migration.name)
+    if not match or not migration.is_file() or not migration.stat().st_size:
+        sys.exit(f"Invalid communication migration: {migration.name}")
+    versions.append(int(match[1]))
+if not versions or len(set(versions)) != len(versions):
+    sys.exit("Missing or duplicate communication migration versions")
+im_index = root / "compose/im-migrations.json"
+im_index.write_text(json.dumps(versions) + "\n")
+im_index.chmod(0o644)
 roles = {"app", "im", "pg", "edge"}
 catalog = root / "plugin-catalog"
 with (catalog / "CATALOG.md").open("w", encoding="utf-8") as index:
@@ -102,6 +117,17 @@ free = shutil.disk_usage(root).free
 if free < required:
     sys.exit(f"Insufficient space in {root.parent.parent}: need {required} bytes, available {free}")
 
+class CountingReader:
+    def __init__(self, stream):
+        self.stream = stream
+        self.count = 0
+
+    def read(self, size=-1):
+        chunk = self.stream.read(size)
+        self.count += len(chunk)
+        return chunk
+
+sizes = {}
 for role, image in images.items():
     archive = root / "images" / f"{role}.tar.gz"
     config_id = image["id"].split(":", 1)[1]
@@ -109,7 +135,8 @@ for role, image in images.items():
     metadata = {}
     members = set()
     try:
-        with gzip.open(archive, "rb") as stream:
+        with gzip.open(archive, "rb") as raw:
+            stream = CountingReader(raw)
             with tarfile.open(fileobj=stream, mode="r|") as saved:
                 for member in saved:
                     path = member.name[2:] if member.name.startswith("./") else member.name
@@ -119,6 +146,7 @@ for role, image in images.items():
                             metadata[path] = saved.extractfile(member).read()
             while stream.read(1024**2):  # Consume the gzip trailer and validate its CRC.
                 pass
+            sizes[role] = stream.count
         entries = json.loads(metadata["manifest.json"])
         candidates = [
             entry for entry in entries
@@ -147,13 +175,20 @@ for role, image in images.items():
         sys.exit(f"Invalid docker save archive for {role} ({archive.name}): {exc}")
 
 manifest = dict(brand=os.environ.get("MOSSWORK_BUILD_BRAND", "mosswork"), version=version, revision=revision, source_sha256=digest,
-                platform="linux/amd64", images=images)
+                platform="linux/amd64", images=images, im_migrations="compose/im-migrations.json")
 (root / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
+# Uncompressed archive sizes measured while validating each stream; the
+# installers read them instead of trusting `gzip -l` (wrong above 4 GiB before
+# gzip 1.12) or decompressing the archives again.
+(root / "images" / "sizes.tsv").write_text("".join(f"{role} {sizes[role]}\n" for role in sorted(sizes)))
 PY
 (cd "$dest" && find -L . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum) > "$scratch/SHA256SUMS"
 mv "$scratch/SHA256SUMS" "$dest/"
+# Never ship the live config path. Extracting an archive must not replace it.
 archive=$name.tar.gz
-COPYFILE_DISABLE=1 tar -C "$scratch" -chf - "$name" | gzip -1 > "$scratch/$archive"
+owner=(--owner=0 --group=0 --numeric-owner)
+if [[ $(tar --version) == *bsdtar* ]]; then owner=(--uid 0 --gid 0 --numeric-owner); fi
+COPYFILE_DISABLE=1 tar "${owner[@]}" -C "$scratch" -chf - "$name" | gzip -1 > "$scratch/$archive"
 (cd "$scratch" && sha256sum "$archive" > "$archive.sha256")
 mv -f "$scratch/$archive" "$output/$archive"
 mv -f "$scratch/$archive.sha256" "$output/$archive.sha256"

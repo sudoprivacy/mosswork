@@ -34,6 +34,8 @@ const worker = {
   incarnation: "generation-4",
   role: "worker",
   state: "suspect",
+  origin: "http://10.0.1.5:8090",
+  address: "10.0.1.5:8090",
   updated_at: now - 31,
   lease_until: now - 60,
   running_slots: 8,
@@ -128,6 +130,7 @@ it("drills down from the admin tab using three scoped reads", async () => {
   );
   const row = within(await screen.findByRole("row", { name: /worker #2/ }));
   for (const value of [
+    "10.0.1.5:8090",
     "Suspect",
     "3 / 8",
     "3 / 2",
@@ -183,12 +186,20 @@ it("distinguishes an unavailable API from an empty worker list and supports refr
 it("shows a nullable oldest queue time and empty node review without fetching a run", async () => {
   vi.mocked(request)
     .mockResolvedValueOnce({
-      nodes: [{ ...worker, queued_count: 0, oldest_queued_at: null }],
+      nodes: [
+        {
+          ...worker,
+          queued_count: 0,
+          oldest_queued_at: null,
+          origin: null,
+          address: null,
+        },
+      ],
     })
     .mockResolvedValueOnce({ runs: [], workspaces: [] });
   openTab();
   const row = within(await screen.findByRole("row", { name: /worker #2/ }));
-  expect(row.getAllByText("—")).toHaveLength(3);
+  expect(row.getAllByText("—")).toHaveLength(4);
   fireEvent.click(row.getByRole("button", { name: "Read-only review" }));
   expect(await screen.findByText("No unresolved runs.")).toBeVisible();
   expect(

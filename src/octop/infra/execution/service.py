@@ -201,6 +201,8 @@ class ExecutionService:
                 sandbox_nano_cpus=nano_cpus,
                 sandbox_pids_limit=pids,
             )
+            if os.environ.get("MOSSWORK_DYNAMIC_WORKERS") == "1":
+                await self.node_channel.request("heartbeat")
         else:
             await self.io.run(
                 self.repo.register,

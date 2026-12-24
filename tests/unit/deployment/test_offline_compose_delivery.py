@@ -2,6 +2,7 @@
 
 import base64
 import functools
+import gzip
 import hashlib
 import http.server
 import io
@@ -121,8 +122,11 @@ def test_package_contents_identity_and_failure_cleanup(tmp_path, fault):
     else:
         success(result)
         with tarfile.open(out / NAME) as archive:
+            assert all(member.uid == member.gid == 0 for member in archive.getmembers())
+            assert f"{NAME.removesuffix('.tar.gz')}/config/site.env" not in archive.getnames()
             for helper in (
                 "initialize.py",
+                "im-migrations.json",
                 "check_customer_pg.py",
                 "restore_monolith.py",
                 "migrate_resources.py",
@@ -133,6 +137,7 @@ def test_package_contents_identity_and_failure_cleanup(tmp_path, fault):
                 "upgrade_sync.py",
                 "upgrade_database.py",
                 "upgrade_host.py",
+                "legacy_config.py",
             ):
                 assert (
                     archive.getmember(f"{NAME.removesuffix('.tar.gz')}/compose/{helper}").mode
@@ -147,12 +152,18 @@ def test_package_contents_identity_and_failure_cleanup(tmp_path, fault):
         assert header.startswith(b"\x7fELF\x02\x01") and header[18:20] == b"\x3e\x00"
         sums = (bundle / "SHA256SUMS").read_text()
         for required in (
+            "compose/im-migrations.json",
+            "compose/local_config.py",
+            "compose/worker_join.py",
+            "config/site.env.template",
             "upgrade.sh",
             "site_upgrade.sh",
             "upgrade_files.sh",
+            "verify.sh",
             "compose/upgrade_sync.py",
             "compose/upgrade_database.py",
             "compose/upgrade_host.py",
+            "compose/legacy_config.py",
             "compose/site_backup.py",
             "compose/migrate_resources.py",
             "compose/site_migration.py",
@@ -174,15 +185,32 @@ def test_package_contents_identity_and_failure_cleanup(tmp_path, fault):
             "sandbox_memory",
         }
         success(run(["sha256sum", "-c", "SHA256SUMS"], bundle))
-        for handbook in ("README-运维.md", "架构说明.md"):
+        for handbook in ("README-运维.md", "架构说明.md", "旧版签发运维.md"):
             source = ROOT / "docker/enterprise/offline" / handbook
             assert (bundle / handbook).read_bytes() == source.read_bytes()
+        guide = (bundle / "README-运维.md").read_text()
+        assert "sudo ./start.sh" in guide and "sudo ./deploy.sh join-code" in guide
+        assert "](旧版签发运维.md)" in guide
+        for obsolete in ("--prepare-site", "enrollment/outbox", "./deploy.sh --role"):
+            assert obsolete not in guide
         manifest = json.loads((bundle / "manifest.json").read_bytes())
         assert (manifest["revision"], manifest["source_sha256"]) == ("a" * 40, "b" * 64)
         assert set(manifest["images"]) == {"app", "im", "pg", "edge"}
+        sql = (ROOT / "services/communication/migrations").glob("*.sql")
+        expected = sorted(int(item.name.split("_", 1)[0]) for item in sql)
+        assert json.loads((bundle / manifest["im_migrations"]).read_bytes()) == expected
+        sizes = dict(
+            line.split() for line in (bundle / "images/sizes.tsv").read_text().splitlines()
+        )
+        for role in ("app", "im", "pg", "edge"):
+            raw = (cache / f"{role}.tar.gz").read_bytes()
+            assert int(sizes[role]) == len(gzip.decompress(raw))
         assert (bundle / "images/app.tar.gz").read_bytes() == (cache / "app.tar.gz").read_bytes()
         for script in (ROOT / "docker/enterprise/offline").glob("*.sh"):
             packaged = bundle / script.name
+            if script.name == "init-databases.sh":
+                assert not packaged.exists()
+                packaged = bundle / "compose" / script.name
             assert packaged.stat().st_mode & 0o111
             assert packaged.read_bytes() == script.read_bytes()
         packaged_clients = bundle / "desktop-clients"
@@ -196,7 +224,11 @@ def test_package_contents_identity_and_failure_cleanup(tmp_path, fault):
     success(run(["sha256sum", "-c", NAME + ".sha256"], out))
 
 
-def test_packager_requires_automatic_migration(tmp_path):
+@pytest.mark.parametrize(
+    "helper",
+    ["site_migration.py", "local_config.py", "worker_join.py", "initialize.py", "render.py"],
+)
+def test_packager_requires_runtime_helpers(tmp_path, helper):
     tools = tmp_path / "tools"
     tools.mkdir()
     package = tools / "package_offline_compose.sh"
@@ -206,11 +238,11 @@ def test_packager_requires_automatic_migration(tmp_path):
     shutil.copytree(ROOT / "docker/enterprise/offline", enterprise / "offline", dirs_exist_ok=True)
     shutil.copy(ROOT / "docker/enterprise/init-databases.sh", enterprise)
     (tmp_path / "src").symlink_to(ROOT / "src", target_is_directory=True)
-    (enterprise / "offline/site_migration.py").unlink()
+    (enterprise / "offline" / helper).unlink()
     (tmp_path / "desktop-clients").mkdir()
     result = run(["bash", package, TAG, "a" * 40, "b" * 64, tmp_path, tmp_path / "out"], tmp_path)
     assert result.returncode != 0
-    assert "Missing or empty site upgrade tool: compose/site_migration.py" in result.stderr
+    assert f"Missing or empty site upgrade tool: compose/{helper}" in result.stderr
     assert not list((tmp_path / "out").iterdir())
 
 
@@ -257,6 +289,8 @@ def test_worker_build_uses_a_separate_release_and_base_desktop_clients(tmp_path,
     assert lifecycle["verify_bundle"](bundle, tag) == tag
     with pytest.raises(ValueError, match="Downgrade"):
         lifecycle["verify_bundle"](bundle, "v1.2.4")
+    # Import the real helpers without adding bytecode to the verified release.
+    monkeypatch.setattr("sys.dont_write_bytecode", True)
     monkeypatch.syspath_prepend(str(bundle / "compose"))
     manage = runpy.run_path(str(bundle / "compose/manage.py"))
     destination = tmp_path / "installed"
@@ -264,6 +298,43 @@ def test_worker_build_uses_a_separate_release_and_base_desktop_clients(tmp_path,
     manage["install_clients"](bundle, tmp_path / "no-source", destination)
     for name in (DMG, EXE):
         assert (destination / name).read_bytes() == name.encode()
+    sums = bundle / "SHA256SUMS"
+    lines = sums.read_text().splitlines(keepends=True)
+    (bundle / "compose/im-migrations.json").unlink()
+    sums.write_text(
+        "".join(line for line in lines if not line.endswith("./compose/im-migrations.json\n"))
+    )
+    with pytest.raises(ValueError, match="Incomplete release checksum manifest"):
+        lifecycle["verify_bundle"](bundle, tag)
+    manifest = bundle / "manifest.json"
+    metadata = json.loads(manifest.read_bytes())
+    del metadata["im_migrations"]
+    manifest.write_text(json.dumps(metadata))
+
+    def refresh_checksum(path):
+        suffix = f"  ./{path.relative_to(bundle).as_posix()}\n"
+        digest = hashlib.sha256(path.read_bytes()).hexdigest()
+        sums.write_text(
+            "".join(
+                digest + suffix if line.endswith(suffix) else line
+                for line in sums.read_text().splitlines(keepends=True)
+            )
+        )
+
+    refresh_checksum(manifest)
+    # Dropping both index and declaration must fail even with recomputed checksums.
+    with pytest.raises(ValueError, match="im_migrations"):
+        lifecycle["verify_bundle"](bundle, tag)
+    # Old im-ready only read the DB and did not mount a JSON file.
+    initialize = bundle / "compose/initialize.py"
+    initialize.write_text('query = "SELECT version FROM public.schema_migrations"\n')
+    refresh_checksum(initialize)
+    with pytest.raises(ValueError, match="im_migrations"):
+        lifecycle["verify_bundle"](bundle, tag, hashes_checked=True)
+    render = bundle / "compose/render.py"
+    render.write_text('command = ["python", "/initialize.py", "--wait-im"]\n')
+    refresh_checksum(render)
+    assert lifecycle["verify_bundle"](bundle, tag) == tag
     for suffix in ("+worker.", "+worker.zzzzzzzz", "+worker.a/../b", "+worker.abcdef0+more"):
         assert (
             run(["bash", pack, TAG + suffix, "a" * 40, "b" * 64, cache, out], tmp_path).returncode
@@ -465,11 +536,12 @@ async def test_web_serves_native_downloads_and_local_updates(tmp_path, monkeypat
     clients.mkdir()
     for name in (DMG, EXE):
         (clients / name).write_bytes(name.encode())
+    paths = SimpleNamespace(root=tmp_path)
     server = SimpleNamespace(
         _started=True,
-        paths=SimpleNamespace(root=tmp_path),
+        paths=paths,
         config=config,
-        services=SimpleNamespace(config=config, settings_repo={}, secret_repo={}),
+        services=SimpleNamespace(config=config, paths=paths, settings_repo={}, secret_repo={}),
     )
     from octop.api import download_guard
 

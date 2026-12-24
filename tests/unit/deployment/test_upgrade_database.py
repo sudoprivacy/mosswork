@@ -107,6 +107,7 @@ def test_read_only_preflight_and_worker_volume_list(databases, tmp_path, monkeyp
                      VALUES ('task-1',1,'one','thread','chat','key','{}','running',0,0)""")
         result = cli("preflight", out)
         assert result.returncode == 0, result.stderr
+        assert int(result.stdout) > 0
         assert "active" in cli("backup", out).stderr
         assert "wrong site" in cli("preflight", out, site="elsewhere").stderr
         conn.execute("UPDATE execution_runs SET state='unknown'")
@@ -167,6 +168,94 @@ def test_upgrade_backup_and_restore(databases, tmp_path, monkeypatch):
     assert "app.dump" in cli("backup", out).stderr
 
 
+def test_external_coordinated_upgrade_waits_for_backup(external, tmp_path, monkeypatch):
+    import upgrade_database
+
+    times = iter((1, 3602))
+    with monkeypatch.context() as waiting:
+        waiting.setattr(upgrade_database.time, "monotonic", lambda: next(times))
+        with pytest.raises(ValueError, match="等待 DBA 确认超时"):
+            upgrade_database.wait_for_dba("one", tmp_path)
+    (tmp_path / "dba-confirmed").touch()
+    upgrade_database.snapshot("office", "one", tmp_path, coordinated=True)
+
+
+def test_external_dba_restores_both_databases_from_prompt(databases, tmp_path, monkeypatch, capsys):
+    import upgrade_database
+    import upgrade_sync
+
+    monkeypatch.setenv("MOSSWORK_OFFLINE_PG_FINGERPRINT", "bound")
+    monkeypatch.setenv("MOSSWORK_DYNAMIC_WORKERS", "1")
+    for url, purpose in zip(databases[:2], ("business", "communication"), strict=True):
+        with psycopg.connect(url) as conn:
+            conn.execute("CREATE TABLE mosswork_offline_binding(fingerprint text, purpose text)")
+            conn.execute("INSERT INTO mosswork_offline_binding VALUES ('bound', %s)", (purpose,))
+            if purpose == "communication":
+                conn.execute("INSERT INTO schema_migrations VALUES (16)")
+
+    def advance(stage):
+        assert (
+            upgrade_sync.main(
+                [
+                    stage,
+                    "--site",
+                    "office",
+                    "--batch",
+                    "one",
+                    "--bundle",
+                    "a" * 64,
+                    "--source",
+                    "v0.0.19",
+                    "--roles",
+                    "control,web,communication,w",
+                    "--workers",
+                    "w",
+                    "--pg-mode",
+                    "customer",
+                    "--timeout",
+                    "0",
+                ]
+            )
+            == 0
+        )
+
+    for stage in ("joined", "drained", "stopped", "files"):
+        advance(stage)
+
+    def dba_backup(_seconds):
+        assert "所有主机已停写" in capsys.readouterr().out
+        for i, url in enumerate(databases[:2]):
+            subprocess.run(["pg_dump", "-w", "-Fc", "-f", tmp_path / str(i), "-d", url], check=True)
+        (tmp_path / "dba-confirmed").touch()
+
+    with monkeypatch.context() as waiting:
+        waiting.setattr(upgrade_database.time, "sleep", dba_backup)
+        upgrade_database.snapshot("office", "one", tmp_path, coordinated=True)
+    for stage in ("backup", "database", "migrated"):
+        advance(stage)
+    with psycopg.connect(databases[1]) as conn:
+        conn.execute("UPDATE messages SET body='new message'")
+    with pytest.raises(ValueError, match="安全中止点"):
+        advance("finish-rollback")
+    for i, url in enumerate(databases[:2]):
+        subprocess.run(
+            [
+                "pg_restore",
+                "-w",
+                "--clean",
+                "--if-exists",
+                "--single-transaction",
+                "-d",
+                url,
+                tmp_path / str(i),
+            ],
+            check=True,
+        )
+    advance("finish-rollback")
+    with psycopg.connect(databases[1]) as conn:
+        assert conn.execute("SELECT body FROM messages").fetchone() == ("old message",)
+
+
 @pytest.fixture
 def external(databases, monkeypatch, tmp_path):
     for url, purpose in zip(databases[:2], ("business", "communication"), strict=True):
@@ -182,6 +271,7 @@ def test_external_upgrade_never_invokes_pg_tools(external, tmp_path, monkeypatch
     out = tmp_path / "out"
     result = cli("preflight", out)
     assert result.returncode == 0, result.stderr
+    assert int(result.stdout) == 0
     result = cli("backup", out)
     assert result.returncode == 0, result.stderr
     assert "database dump skipped" in result.stdout and not out.exists()

@@ -12,6 +12,9 @@ from pathlib import Path
 
 
 async def verify() -> dict[str, object]:
+    from octop.infra.utils.harness_compat import require_supported_harness
+
+    require_supported_harness()
     dependencies = {}
     for name in ("fastembed", "huggingface_hub", "onnxruntime"):
         importlib.import_module(name)

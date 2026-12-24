@@ -19,6 +19,8 @@ logger = logging.getLogger(__name__)
 
 
 def worker_topology() -> dict[str, str]:
+    if os.environ.get("MOSSWORK_DYNAMIC_WORKERS") == "1":
+        return {}
     raw = os.environ.get("MOSSWORK_WORKER_URLS") or '{"runtime-worker":"http://worker:8088"}'
     value = json.loads(raw)
     return validate_topology(value)

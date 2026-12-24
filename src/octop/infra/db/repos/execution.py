@@ -7,10 +7,12 @@ global limits and commit-ordered outbox IDs; no network/file work runs in here.
 from __future__ import annotations
 
 import hashlib
+import hmac
 import json
 from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import Any
+from urllib.parse import urlsplit
 
 from octop.infra.db.pool import DatabasePool
 from octop.infra.db.repos.usage import enterprise_token_total
@@ -352,6 +354,20 @@ class ExecutionRepo:
         row = conn.execute("SELECT value FROM settings WHERE key='execution.workers'").fetchone()
         return json.loads(row[0]) if row else {}
 
+    @classmethod
+    def _worker_addresses(cls, conn: Any) -> dict[str, tuple[str, str]]:
+        """Map node ID to (origin URL, host:port) from the configured topology."""
+        result: dict[str, tuple[str, str]] = {}
+        for node, origin in cls._topology(conn).items():
+            if not isinstance(origin, str):
+                continue
+            parts = urlsplit(origin)
+            if not parts.hostname:
+                continue
+            address = f"{parts.hostname}:{parts.port}" if parts.port else parts.hostname
+            result[node] = (origin, address)
+        return result
+
     def configure_topology(self, workers: dict[str, str]) -> None:
         """Change shard membership only after every old runtime has stop proof."""
         if not workers or len(workers) > 16:
@@ -371,6 +387,263 @@ class ExecutionRepo:
                 "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
                 (wire(workers),),
             )
+
+    def initialize_dynamic_workers(self, site: str) -> None:
+        """Bootstrap a new site exactly once. Never replace an installed topology."""
+        with self._transaction() as (conn, _):
+            row = conn.execute(
+                "SELECT value FROM settings WHERE key='execution.dynamic_site'"
+            ).fetchone()
+            if row:
+                if row[0] != site:
+                    raise ExecutionConflict("worker_site_mismatch")
+                return
+            if not site or self._topology(conn):
+                raise ExecutionConflict("worker_topology_mismatch")
+            conn.execute(
+                "INSERT INTO settings(key,value) VALUES('execution.dynamic_site',?)", (site,)
+            )
+            conn.execute(
+                "INSERT INTO settings(key,value) VALUES('execution.workers','{}') ON CONFLICT(key) DO NOTHING"
+            )
+
+    @staticmethod
+    def _require_dynamic_site(conn: Any, site: str) -> None:
+        if not conn.execute(
+            "SELECT 1 FROM settings WHERE key='execution.dynamic_site' AND value=?", (site,)
+        ).fetchone():
+            raise ExecutionConflict("worker_site_mismatch")
+        if conn.execute("SELECT 1 FROM settings WHERE key='execution.upgrade_batch'").fetchone():
+            raise ExecutionConflict("worker_upgrade_in_progress")
+
+    def issue_join_code(self, site: str, digest: str) -> int:
+        with self._transaction(notify=False) as (conn, now):
+            self._require_dynamic_site(conn, site)
+            # A completed enrollment keeps its own retry proof, independent of code expiry.
+            for row in conn.execute(
+                "SELECT key,value FROM settings WHERE key LIKE 'execution.join!_code.%' ESCAPE '!'"
+            ).fetchall():
+                if json.loads(row[1])["expires"] <= now:
+                    conn.execute("DELETE FROM settings WHERE key=?", (row[0],))
+            expires = now + 1800
+            conn.execute(
+                "INSERT INTO settings(key,value) VALUES(?,?)",
+                ("execution.join_code." + digest, wire({"site": site, "expires": expires})),
+            )
+            return expires
+
+    def revoke_join_code(self, site: str, digest: str) -> None:
+        with self._transaction(notify=False) as (conn, now):
+            self._require_dynamic_site(conn, site)
+            key = "execution.join_code." + digest
+            row = conn.execute("SELECT value FROM settings WHERE key=?", (key,)).fetchone()
+            issued = json.loads(row[0]) if row else {}
+            if (
+                issued.get("site") != site
+                or issued.get("used")
+                or issued.get("revoked")
+                or issued["expires"] <= now
+            ):
+                raise ExecutionConflict("invalid_worker_join_code")
+            issued["revoked"] = now
+            conn.execute("UPDATE settings SET value=? WHERE key=?", (wire(issued), key))
+
+    def remove_worker(self, site: str, node: str) -> None:
+        """Retire credentials only after fencing and checking every persistent owner."""
+        with self._transaction() as (conn, now):
+            self._require_dynamic_site(conn, site)
+            topology = self._topology(conn)
+            enrollment = self._enrollment(conn, node)
+            if node not in topology or not enrollment:
+                raise ExecutionConflict("unknown_worker")
+            if conn.execute("SELECT 1 FROM execution_nodes WHERE node_id=?", (node,)).fetchone():
+                self._require_worker_stopped(conn, node)
+            elif not enrollment["request_id"]:
+                # Imported legacy identities may have existed outside this database.
+                raise ExecutionConflict("executor_stop_unconfirmed")
+            if conn.execute(
+                "SELECT 1 FROM execution_placements WHERE node_id=? "
+                "UNION ALL SELECT 1 FROM execution_owners WHERE node_id=? "
+                "UNION ALL SELECT 1 FROM execution_workspaces WHERE node_id=? "
+                "UNION ALL SELECT 1 FROM execution_sandboxes WHERE node_id=? "
+                "UNION ALL SELECT 1 FROM execution_device_connections WHERE node_id=? AND state='connected' "
+                "UNION ALL SELECT 1 FROM source_package_owners WHERE node_id=? "
+                "UNION ALL SELECT 1 FROM source_draft_editors WHERE node_id=? "
+                "UNION ALL SELECT 1 FROM source_node_shards WHERE node_id=? "
+                "UNION ALL SELECT 1 FROM execution_runs WHERE node_id=? "
+                "AND state NOT IN ('completed','cancelled','failed') LIMIT 1",
+                (node,) * 9,
+            ).fetchone():
+                raise ExecutionConflict("worker_still_in_use")
+            employees = self._employee_topology(conn)
+            if node in employees:
+                if len(employees) > 1:
+                    # Removing an item from a modulo-based legacy shard list reassigns other users.
+                    raise ExecutionConflict("worker_shard_migration_required")
+                ready = conn.execute(
+                    "SELECT node_id FROM execution_nodes WHERE role='worker' AND state='ready' "
+                    "AND lease_until>? ORDER BY node_id LIMIT 1",
+                    (now,),
+                ).fetchone()
+                conn.execute(
+                    "UPDATE settings SET value=? WHERE key='execution.employee_nodes'",
+                    (wire([ready[0]] if ready else []),),
+                )
+            del topology[node]
+            conn.execute(
+                "UPDATE settings SET value=? WHERE key='execution.workers'", (wire(topology),)
+            )
+            policy = self._resource_policy(conn)
+            policy.pop(node, None)
+            self._set_dynamic_limits(conn, policy)
+            conn.execute(
+                "DELETE FROM settings WHERE key IN (?,?)",
+                ("execution.enrollment." + node, "execution.starting." + node),
+            )
+            conn.execute(
+                "INSERT INTO settings(key,value) VALUES(?,?)",
+                ("execution.removed_worker." + node, wire({"site": site, "removed": now})),
+            )
+
+    @staticmethod
+    def _enrollment(conn: Any, node: str) -> dict[str, Any]:
+        row = conn.execute(
+            "SELECT value FROM settings WHERE key=?", ("execution.enrollment." + node,)
+        ).fetchone()
+        return json.loads(row[0]) if row else {}
+
+    def accepts_worker(self, node: str, digest: str) -> bool:
+        with self.db.connect() as conn:
+            return bool(digest) and hmac.compare_digest(
+                self._enrollment(conn, node).get("digest", ""), digest
+            )
+
+    def enroll_worker(
+        self,
+        site: str,
+        node: str,
+        origin: str,
+        resources: dict[str, int],
+        digest: str,
+        *,
+        request_id: str = "",
+        code_digest: str = "",
+    ) -> None:
+        """Reserve one identity. A retry needs the original, locally persisted credential."""
+        with self._transaction() as (conn, now):
+            self._require_dynamic_site(conn, site)
+            current = self._enrollment(conn, node)
+            desired = {"origin": origin, "resources": resources}
+            if current:
+                if not hmac.compare_digest(current["digest"], digest):
+                    raise ExecutionConflict("worker_identity_conflict")
+                if request_id and (
+                    current["request_id"] != request_id
+                    or not hmac.compare_digest(current["code_digest"], code_digest)
+                ):
+                    raise ExecutionConflict("worker_identity_conflict")
+                if current["desired"] == desired:
+                    return
+                registered = conn.execute(
+                    "SELECT 1 FROM execution_nodes WHERE node_id=?", (node,)
+                ).fetchone()
+                if registered or not current["request_id"]:
+                    if request_id:
+                        raise ExecutionConflict("worker_identity_conflict")
+                    self._require_worker_stopped(conn, node)
+                else:
+                    topology = self._topology(conn)
+                    topology[node] = origin
+                    conn.execute(
+                        "UPDATE settings SET value=? WHERE key='execution.workers'",
+                        (wire(topology),),
+                    )
+                reserved = conn.execute(
+                    "SELECT COUNT(*),COALESCE(SUM(memory_bytes),0) FROM execution_sandboxes WHERE node_id=?",
+                    (node,),
+                ).fetchone()
+                if (
+                    reserved[0] > resources["sandbox_slots"]
+                    or reserved[1] > resources["sandbox_slots"] * resources["sandbox_memory"]
+                ):
+                    raise ExecutionConflict("sandbox_memory_exhausted")
+            else:
+                code_key = "execution.join_code." + code_digest
+                row = conn.execute("SELECT value FROM settings WHERE key=?", (code_key,)).fetchone()
+                issued = json.loads(row[0]) if row else {}
+                if (
+                    not request_id
+                    or issued.get("site") != site
+                    or issued.get("used")
+                    or issued.get("revoked")
+                ):
+                    raise ExecutionConflict("invalid_worker_join_code")
+                if issued["expires"] <= now:
+                    raise ExecutionConflict("worker_join_code_expired")
+                if (
+                    node in self._topology(conn)
+                    or conn.execute(
+                        "SELECT 1 FROM settings WHERE key=?", ("execution.removed_worker." + node,)
+                    ).fetchone()
+                    or conn.execute(
+                        "SELECT 1 FROM execution_nodes WHERE node_id=?", (node,)
+                    ).fetchone()
+                ):
+                    raise ExecutionConflict("worker_identity_conflict")
+                self._add_worker(conn, node, origin)
+                issued["used"] = now
+                issued["node"] = node
+                conn.execute("UPDATE settings SET value=? WHERE key=?", (wire(issued), code_key))
+                current = {"request_id": request_id, "digest": digest, "code_digest": code_digest}
+            running = resources["sandbox_slots"] * resources["tasks_per_sandbox"]
+            memory = resources["sandbox_slots"] * resources["sandbox_memory"]
+            for other, address in self._topology(conn).items():
+                if other == node:
+                    continue
+                pending = self._enrollment(conn, other)["desired"]
+                if origin in (address, pending["origin"]):
+                    raise ExecutionConflict("worker_identity_conflict")
+                limits = pending["resources"]
+                running += limits["sandbox_slots"] * limits["tasks_per_sandbox"]
+                memory += limits["sandbox_slots"] * limits["sandbox_memory"]
+            if running > 65536 or memory > 1024**5:
+                raise ExecutionConflict("execution_capacity_exceeded")
+            current["desired"] = desired
+            conn.execute(
+                "INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                ("execution.enrollment." + node, wire(current)),
+            )
+
+    def _activate_worker(self, conn: Any, node: str, desired: dict[str, Any]) -> None:
+        topology = self._topology(conn)
+        topology[node] = desired["origin"]
+        policy = self._resource_policy(conn)
+        policy[node] = desired["resources"]
+        self._set_dynamic_limits(conn, policy)
+        conn.execute("UPDATE settings SET value=? WHERE key='execution.workers'", (wire(topology),))
+        if not self._employee_topology(conn):
+            conn.execute(
+                "UPDATE settings SET value=? WHERE key='execution.employee_nodes'", (wire([node]),)
+            )
+        conn.execute("UPDATE execution_nodes SET state='ready' WHERE node_id=?", (node,))
+
+    @staticmethod
+    def _set_dynamic_limits(conn: Any, policy: dict[str, dict[str, int]]) -> None:
+        running = sum(r["sandbox_slots"] * r["tasks_per_sandbox"] for r in policy.values())
+        memory = sum(r["sandbox_slots"] * r["sandbox_memory"] for r in policy.values())
+        if running > 65536 or memory > 1024**5:
+            raise ExecutionConflict("execution_capacity_exceeded")
+        conn.execute(
+            "INSERT INTO settings(key,value) VALUES('execution.worker_resources',?) "
+            "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            (wire(policy),),
+        )
+        # The shared schema requires a positive limit; zero live nodes still admit no jobs.
+        conn.execute("UPDATE execution_control SET max_running=? WHERE id=1", (max(1, running),))
+        conn.execute(
+            "UPDATE execution_sandbox_budget SET limit_bytes=?,sandbox_bytes=?,pressure_until=0 WHERE id=1",
+            (memory, max((r["sandbox_memory"] for r in policy.values()), default=0)),
+        )
 
     def _worker_for(self, conn: Any, user: int | None) -> str | None:
         nodes = self._employee_topology(conn)
@@ -468,6 +741,8 @@ class ExecutionRepo:
 
     def add_worker(self, node: str, origin: str) -> None:
         with self._transaction() as (conn, _):
+            if conn.execute("SELECT 1 FROM settings WHERE key='execution.dynamic_site'").fetchone():
+                raise ExecutionConflict("dynamic_worker_enrollment_required")
             if self._resource_policy(conn) and self._topology(conn).get(node) != origin:
                 raise ExecutionConflict("signed_worker_resources_required")
             self._add_worker(conn, node, origin)
@@ -532,6 +807,8 @@ class ExecutionRepo:
         if not 1 <= running <= 65536 or not 6 * 1024**2 <= sandbox <= total <= 1024**5:
             raise ValueError("invalid_execution_limits")
         with self._transaction() as (conn, _):
+            if conn.execute("SELECT 1 FROM settings WHERE key='execution.dynamic_site'").fetchone():
+                raise ExecutionConflict("dynamic_worker_enrollment_required")
             if add_worker:
                 if add_worker not in resources:
                     raise ValueError("invalid_worker_topology")
@@ -1085,14 +1362,30 @@ class ExecutionRepo:
                 return False
             return True
 
-    def nodes(self) -> list[dict[str, Any]]:
+    def nodes(self, *, include_pending: bool = False) -> list[dict[str, Any]]:
         with self.db.connect() as conn:
-            return [
+            addresses = self._worker_addresses(conn)
+            rows = [
                 dict(row)
                 for row in conn.execute(
                     "SELECT node_id,incarnation,role,state,container_id,lease_until FROM execution_nodes ORDER BY node_id"
                 ).fetchall()
             ]
+            if include_pending:
+                for node in sorted(addresses.keys() - {row["node_id"] for row in rows}):
+                    rows.append(
+                        {
+                            "node_id": node,
+                            "role": "worker",
+                            "state": "registered",
+                            "incarnation": "",
+                            "container_id": "",
+                            "lease_until": None,
+                        }
+                    )
+            for row in rows:
+                row["origin"], row["address"] = addresses.get(row["node_id"], (None, None))
+            return rows
 
     def node_overview(self) -> list[dict[str, Any]]:
         with self.db.connect() as conn:
@@ -1139,6 +1432,21 @@ class ExecutionRepo:
             ).fetchall()
             policy = self._resource_policy(conn)
             result = [dict(row) for row in rows]
+            if conn.execute("SELECT 1 FROM settings WHERE key='execution.dynamic_site'").fetchone():
+                now = self._now(conn)
+                active = [
+                    r
+                    for r in result
+                    if r["role"] == "worker" and r["state"] == "ready" and r["lease_until"] > now
+                ]
+                for entry in result:
+                    entry["cluster_running_limit"] = sum(r["running_slots"] for r in active)
+                    entry["cluster_memory_limit_bytes"] = sum(
+                        r["sandbox_memory_limit_bytes"] for r in active
+                    )
+            addresses = self._worker_addresses(conn)
+            for entry in result:
+                entry["origin"], entry["address"] = addresses.get(entry["node_id"], (None, None))
             if policy:
                 slots = sum(
                     item["sandbox_slots"] * item["tasks_per_sandbox"] for item in policy.values()
@@ -1309,6 +1617,7 @@ class ExecutionRepo:
         sandbox_memory_bytes: int = 256 * 1024**2,
         sandbox_nano_cpus: int = 1_000_000_000,
         sandbox_pids_limit: int = 128,
+        dynamic: bool = False,
     ) -> None:
         if (
             not node
@@ -1327,7 +1636,13 @@ class ExecutionRepo:
         # Keep accepting the legacy argument so older callers can register,
         # while preventing it from diverging from the durable resource model.
         with self._transaction() as (conn, now):
-            if role == "worker" and (policy := self._resource_policy(conn)):
+            policy = self._resource_policy(conn) if role == "worker" else {}
+            if dynamic:
+                enrollment = self._enrollment(conn, node)
+                if role != "worker" or not enrollment:
+                    raise ExecutionConflict("worker_identity_conflict")
+                policy[node] = enrollment["desired"]["resources"]
+            if policy:
                 reported = {
                     "sandbox_slots": sandbox_slots,
                     "tasks_per_sandbox": tasks_per_sandbox,
@@ -1397,6 +1712,15 @@ class ExecutionRepo:
                 (node, incarnation, role, container_id, now + ttl, now),
             )
             if role == "worker":
+                if dynamic and (not old or old["incarnation"] != incarnation):
+                    # A newly registered generation cannot accept work until its first heartbeat.
+                    conn.execute(
+                        "UPDATE execution_nodes SET state='draining' WHERE node_id=?", (node,)
+                    )
+                    conn.execute(
+                        "INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                        ("execution.starting." + node, incarnation),
+                    )
                 conn.execute(
                     "INSERT INTO execution_node_capacity(node_id,running_slots,sandbox_slots,tasks_per_sandbox,sandbox_memory_bytes) VALUES(?,?,?,?,?) "
                     "ON CONFLICT(node_id) DO UPDATE SET running_slots=excluded.running_slots,sandbox_slots=excluded.sandbox_slots,"
@@ -1421,7 +1745,15 @@ class ExecutionRepo:
         if not 5 <= ttl <= 300:
             raise ValueError("invalid_execution_lease")
         with self._transaction() as (conn, now):
-            self._node(conn, now, node, incarnation)
+            row = self._node(conn, now, node, incarnation)
+            if (
+                row["state"] == "draining"
+                and conn.execute(
+                    "DELETE FROM settings WHERE key=? AND value=?",
+                    ("execution.starting." + node, incarnation),
+                ).rowcount
+            ):
+                self._activate_worker(conn, node, self._enrollment(conn, node)["desired"])
             conn.execute(
                 "UPDATE execution_nodes SET lease_until=?,updated_at=? WHERE node_id=?",
                 (now + ttl, now, node),
@@ -1430,6 +1762,7 @@ class ExecutionRepo:
     def drain(self, node: str, incarnation: str) -> None:
         with self._transaction() as (conn, now):
             self._node(conn, now, node, incarnation)
+            conn.execute("DELETE FROM settings WHERE key=?", ("execution.starting." + node,))
             conn.execute(
                 "UPDATE execution_nodes SET state='draining',updated_at=? WHERE node_id=?",
                 (now, node),

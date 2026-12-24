@@ -8,7 +8,41 @@ from pathlib import Path
 
 import click
 
-from octop.cli.support.db import open_cli_services
+from octop.cli.support.db import open_cli_services, resolve_cli_locale
+from octop.i18n import tr
+
+
+def _worker_error(exc: ValueError) -> click.ClickException:
+    key = {
+        "dynamic_control_required": "control",
+        "invalid_worker_join_code": "code",
+        "invalid_worker_credential": "code",
+        "worker_join_code_expired": "code",
+        "worker_site_mismatch": "site",
+        "worker_site_or_version_mismatch": "version",
+        "worker_upgrade_in_progress": "upgrade",
+        "unknown_worker": "unknown",
+        "worker_still_in_use": "busy",
+        "worker_shard_migration_required": "shards",
+        "executor_stop_unconfirmed": "stop",
+        "dynamic_worker_enrollment_required": "dynamic",
+        "signed_worker_resources_required": "signed",
+        "workspace_migration_required": "migration",
+        "worker_identity_conflict": "identity",
+        "invalid_worker_name": "identity",
+        "invalid_worker_address": "address",
+        "invalid_worker_topology": "topology",
+        "worker_topology_mismatch": "topology",
+        "worker_reconfiguration_required": "reconfigure",
+        "invalid_worker_resources": "resources",
+        "invalid_execution_limits": "resources",
+        "sandbox_memory_exhausted": "memory",
+        "execution_capacity_exceeded": "capacity",
+        "execution_payload_too_large": "payload",
+        "MOSSWORK_WORKER_URLS must map node IDs to fixed HTTP origins": "address",
+        "workers must have distinct origins": "address",
+    }.get(str(exc).partition(":")[0], "error")
+    return click.ClickException(tr(f"execution.worker.{key}", resolve_cli_locale(migrate=False)))
 
 
 @click.group()
@@ -16,11 +50,93 @@ def execution() -> None:
     """检查共享执行、确认容器停止及核对未知结果。"""
 
 
-@execution.command("nodes")
-def nodes() -> None:
-    """列出节点、启动代次及停止状态。"""
+@execution.command("join-code")
+@click.option("--display", is_flag=True, help="显示可直接交给节点运维人员的加入信息。")
+def join_code(display: bool) -> None:
+    """在动态站点 Control 本机签发一次性加入码。"""
+    from octop.infra.execution.enrollment import issue_code
+
     with open_cli_services(migrate=False) as services:
-        click.echo(json.dumps(services.execution_repo.nodes(), ensure_ascii=False, indent=2))
+        try:
+            result = issue_code(services.execution_repo)
+        except ValueError as exc:
+            raise _worker_error(exc) from exc
+    if display:
+        locale = resolve_cli_locale(migrate=False)
+        click.echo(f"{tr('execution.worker.site_label', locale)}  {result['site']}")
+        click.echo(f"WORKER_JOIN_URL={result['url']}")
+        click.echo(f"{tr('execution.worker.code_label', locale)}  {result['code']}")
+    else:
+        click.echo(json.dumps(result))
+
+
+@execution.command("revoke-join-code")
+def revoke_join_code() -> None:
+    """撤销未使用的加入码。"""
+    from octop.infra.execution.enrollment import revoke_code
+
+    stream = click.get_text_stream("stdin")
+    code = (
+        click.prompt(
+            tr("execution.worker.code_label", resolve_cli_locale(migrate=False)), hide_input=True
+        )
+        if stream.isatty()
+        else stream.readline().strip()
+    )
+    with open_cli_services(migrate=False) as services:
+        try:
+            revoke_code(services.execution_repo, code)
+        except ValueError as exc:
+            raise _worker_error(exc) from exc
+    click.echo(json.dumps({"revoked": True}))
+
+
+@execution.command("remove-worker")
+@click.option("--node", required=True)
+def remove_worker(node: str) -> None:
+    """移除已停止且无任务和归属的节点，保留历史。"""
+    from octop.infra.execution.enrollment import remove_worker as retire
+
+    with open_cli_services(migrate=False) as services:
+        try:
+            retire(services.execution_repo, node)
+        except ValueError as exc:
+            raise _worker_error(exc) from exc
+    click.echo(json.dumps({"removed": node}))
+
+
+@execution.command("nodes")
+@click.option("--json", "as_json", is_flag=True, help="输出原始 JSON。")
+@click.pass_context
+def nodes(ctx: click.Context, as_json: bool) -> None:
+    """列出节点、地址、启动代次及停止状态。"""
+    from octop.infra.execution.enrollment import dynamic_workers
+
+    as_json = as_json or bool((ctx.obj or {}).get("json_out"))
+    with open_cli_services(migrate=False) as services:
+        repo = services.execution_repo
+        rows = repo.nodes(include_pending=True) if dynamic_workers() else repo.nodes()
+    if as_json:
+        click.echo(json.dumps(rows, ensure_ascii=False, indent=2))
+        return
+    table = [("NODE", "ADDRESS", "ROLE", "STATE", "INCARNATION", "LEASE_UNTIL")]
+    for row in rows:
+        lease = row.get("lease_until")
+        table.append(
+            (
+                str(row.get("node_id", "")),
+                str(row.get("address") or "-"),
+                str(row.get("role", "")),
+                str(row.get("state", "")),
+                str(row.get("incarnation", "")),
+                "-" if lease is None else str(lease),
+            )
+        )
+    widths = [max(len(cell) for cell in column) for column in zip(*table, strict=True)]
+    for line in table:
+        click.echo(
+            "  ".join(cell.ljust(width) for cell, width in zip(line, widths, strict=True)).rstrip()
+        )
 
 
 @execution.command("add-worker")
@@ -28,11 +144,19 @@ def nodes() -> None:
 @click.option("--origin", required=True)
 def add_worker(node: str, origin: str) -> None:
     """登记新执行节点的可信地址，保留已有员工、设备与工作区归属。"""
+    from octop.infra.execution.enrollment import dynamic_workers
     from octop.infra.execution.shards import validate_topology
 
-    selected = validate_topology({node: origin})
-    with open_cli_services(migrate=False) as services:
-        services.execution_repo.add_worker(node, selected[node])
+    if dynamic_workers():
+        raise click.ClickException(
+            tr("execution.worker.dynamic", resolve_cli_locale(migrate=False))
+        )
+    try:
+        selected = validate_topology({node: origin})
+        with open_cli_services(migrate=False) as services:
+            services.execution_repo.add_worker(node, selected[node])
+    except ValueError as exc:
+        raise _worker_error(exc) from exc
 
 
 @execution.command("inspect")

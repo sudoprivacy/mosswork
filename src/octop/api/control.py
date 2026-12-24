@@ -1,9 +1,8 @@
 """Management HTTP surface shared by independent runtime hosts."""
 
-import os
+import logging
 import re
 from functools import cache
-from pathlib import Path
 from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, FastAPI, Header, HTTPException, Response
@@ -42,12 +41,27 @@ from octop.infra.execution.control_tasks import (
     transition_receipt,
     worker_claim,
 )
-from octop.infra.execution.node_channel import authenticate_node
+from octop.infra.execution.enrollment import authorized_worker, dynamic_workers, enroll
 from octop.infra.execution.runtime_grants import issue_runtime_grant
 from octop.infra.execution.sandbox_usage import attach_samples
 from octop.infra.execution.service import ExecutionConflict
 from octop.infra.market.packages import MAX_BYTES
 from octop.infra.utils.immutable_files import read_object
+
+logger = logging.getLogger(__name__)
+_ENROLLMENT_REASONS = {
+    "invalid_worker_join_code",
+    "worker_join_code_expired",
+    "worker_site_or_version_mismatch",
+    "worker_site_mismatch",
+    "worker_upgrade_in_progress",
+    "worker_identity_conflict",
+    "executor_stop_unconfirmed",
+    "sandbox_memory_exhausted",
+    "execution_capacity_exceeded",
+    "workspace_migration_required",
+    "execution_payload_too_large",
+}
 
 
 class TaskSubmission(BaseModel):
@@ -116,6 +130,29 @@ class RuntimeGrantResponse(BaseModel):
     token: str
     origin: str
     expires_at: int
+
+
+class WorkerConfiguration(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    site: str = Field(min_length=1, max_length=48)
+    version: str = Field(min_length=1, max_length=128)
+    node: str = Field(min_length=1, max_length=48)
+    origin: str = Field(min_length=1, max_length=128)
+    resources: dict[str, Any]
+
+
+class WorkerJoin(WorkerConfiguration):
+    request_id: str = Field(min_length=16, max_length=128)
+    token: str = Field(min_length=32, max_length=256, repr=False)
+
+
+class WorkerMaterial(BaseModel):
+    site: str
+    node: str
+    public: str
+    identity: str
+    im_endpoint: str
+    public_url: str
 
 
 class WorkerRequest(BaseModel):
@@ -331,9 +368,8 @@ def build_control_app(server: Any) -> FastAPI:
     async def market_object(
         body: MarketObjectRequest, authorization: str = Header(default="")
     ) -> Response:
-        registry = os.environ.get("MOSSWORK_NODE_REGISTRY_FILE")
-        if not registry or not await management_read(
-            server, authenticate_node, body.node, authorization, Path(registry)
+        if not await management_read(
+            server, authorized_worker, server.services.execution_repo, body.node, authorization
         ):
             raise HTTPException(403)
         if body.node not in await management_read(server, server.services.execution_repo.topology):
@@ -466,6 +502,42 @@ def build_control_app(server: Any) -> FastAPI:
 
     install_jwt_auth(app, server)
 
+    async def apply_worker(
+        body: WorkerConfiguration, response: Response, authorization: str
+    ) -> WorkerMaterial:
+        response.headers["Cache-Control"] = "no-store"
+        try:
+            result = await management_read(
+                server, enroll, server.services.execution_repo, authorization, **body.model_dump()
+            )
+        except ExecutionConflict as exc:
+            # Never log raw exceptions, node names, credentials or request bodies.
+            reason = str(exc).partition(":")[0]
+            logger.warning(
+                "Worker enrollment denied action=%s reason=%s",
+                "join" if isinstance(body, WorkerJoin) else "configure",
+                reason if reason in _ENROLLMENT_REASONS else "other",
+            )
+            denied = HTTPException(403, detail="worker_enrollment_denied")
+        except ValueError:
+            denied = HTTPException(422, detail="invalid_worker_configuration")
+        else:
+            return WorkerMaterial(**result)
+        # The shared HTTP handler logs chained exceptions, including their raw arguments.
+        raise denied
+
+    @app.post("/_cluster/worker/join", include_in_schema=False)
+    async def join_worker(
+        body: WorkerJoin, response: Response, authorization: str = Header(default="")
+    ) -> WorkerMaterial:
+        return await apply_worker(body, response, authorization)
+
+    @app.post("/_cluster/worker/configure", include_in_schema=False)
+    async def configure_worker(
+        body: WorkerConfiguration, response: Response, authorization: str = Header(default="")
+    ) -> WorkerMaterial:
+        return await apply_worker(body, response, authorization)
+
     @app.post("/_cluster/worker/{action}", include_in_schema=False)
     async def worker(
         action: Literal[
@@ -485,9 +557,8 @@ def build_control_app(server: Any) -> FastAPI:
         body: WorkerRequest,
         authorization: str = Header(default=""),
     ) -> Any:
-        registry = os.environ.get("MOSSWORK_NODE_REGISTRY_FILE")
-        if not registry or not await management_read(
-            server, authenticate_node, body.node, authorization, Path(registry)
+        if not await management_read(
+            server, authorized_worker, server.services.execution_repo, body.node, authorization
         ):
             raise HTTPException(403)
         repo = server.services.execution_repo
@@ -509,6 +580,7 @@ def build_control_app(server: Any) -> FastAPI:
                 sandbox_memory_bytes=body.sandbox_memory_bytes or 256 * 1024**2,
                 sandbox_nano_cpus=body.sandbox_nano_cpus,
                 sandbox_pids_limit=body.sandbox_pids_limit,
+                dynamic=dynamic_workers(),
             )
         elif action == "heartbeat":
             await management_read(server, repo.heartbeat, body.node, body.incarnation)

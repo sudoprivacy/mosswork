@@ -16,6 +16,7 @@
     "asOf": "Read at {{time}} ({{timezone}})",
     "loadError": "Could not load records. Refresh to try again.",
     "node": "Node",
+    "address": "Address",
     "incarnation": "Node incarnation",
     "state": "State",
     "updated": "State updated",

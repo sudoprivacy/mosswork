@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Called under the local deployment lock, after the site's writers have stopped.
+# Estimate and archive the same local sources. Only archive after writers stop.
 backup_site_files() (
   set -eo pipefail
   umask 077
@@ -15,13 +15,21 @@ backup_site_files() (
   }
   regular() { [[ -f $1 && ! -L $1 ]] || die "Missing or unsafe backup file: $1"; }
   directory "$site"
-  directory "$backup_dir"
+  if [[ ${1:-} == --estimate ]]; then
+    plan=$(mktemp)
+    trap "rm -f -- $(printf '%q' "$plan")" EXIT
+    if ((${#workers[@]})); then site_task volumes > "$plan"; fi
+  else
+    directory "$backup_dir"
+  fi
   regular "$plan"
   regular "$site/installed.json"
   regular "$site/site.fingerprint"
   [[ -s $site/site.fingerprint ]] || die "Empty site fingerprint"
   config=$(realpath "$settings")
-  [[ $config == "$site/.env" || $config == "$site/site.env" ]] || die "Unexpected site configuration"
+  [[ $config == "$site/.env" || $config == "$site/site.env" ||
+     $config == "$site/.runtime/.env" || $config == "$site/.runtime/issued.env" ]] ||
+    die "Unexpected site configuration"
   [[ "moss-$(sed -n 's/^SITE_ID=//p' "$config")" == "$project" ]] || die "Backup project mismatch"
   data=$(sed -n 's/^DATA_ROOT=//p' "$config")
   directory "$data"
@@ -31,15 +39,25 @@ backup_site_files() (
   # Limit the site archive to persistent state. The installation root can also
   # contain releases, DATA_ROOT, and the destination upgrade-backups directory.
   [[ -f $site/docker-compose.yml || -f $site/compose.json ]] || die "Missing Compose model"
-  for entry in .env site.env docker-compose.yml compose.json storage.json pending-render.json \
-      authority.json initial-admin customer-pg.json customer-pg.bound pg-ca enrollment tls; do
+  for entry in .env site.env .runtime/.env .runtime/issued.env .runtime/worker-config-pending.json \
+      docker-compose.yml compose.json storage.json pending-render.json \
+      authority.json initial-admin customer-pg.json customer-pg.bound pg-ca enrollment tls \
+      config/site.env secrets VERSION .dynamic-workers .active-version .installed; do
     if [[ -L $site/$entry ]]; then
-      [[ $entry == .env && $(readlink "$site/.env") == site.env && -f $site/site.env ]] ||
-        die "Unexpected configuration link: $entry"
+      case $entry:$(readlink "$site/$entry") in
+        .env:site.env) regular "$site/site.env";;
+        site.env:.env) regular "$site/.env";;
+        *) die "Unexpected configuration link: $entry";;
+      esac
     elif [[ ! -e $site/$entry ]]; then
       continue
     fi
     files+=("$entry")
+  done
+  for entry in "$site"/.initialized-*; do
+    [[ -e $entry || -L $entry ]] || continue
+    regular "$entry"
+    files+=("${entry##*/}")
   done
   # Don't let GNU tar's unanchored exclusions remove similarly named user files.
   if [[ $(tar --version) == *'GNU tar'* ]]; then exclusions+=(--anchored); fi
@@ -89,6 +107,31 @@ backup_site_files() (
     mounts+=("$mount")
     archives+=("volume-$volume.tar.gz")
   done < "$plan"
+
+  if [[ ${1:-} == --estimate ]]; then
+    # Count apparent file sizes plus tar metadata without reading file contents.
+    # Match the anchored tar exclusions, including PGDATA and nested backups.
+    local -a prune=() race=() sizes=(-printf '%s\n')
+    if [[ $(uname -s) == Darwin ]]; then
+      sizes=(-exec stat -f %z '{}' +)
+    elif [[ $(find --version 2>/dev/null) == *'GNU findutils'* ]]; then
+      race=(-ignore_readdir_race)
+    fi
+    for entry in "${exclusions[@]}"; do
+      if [[ $entry == --exclude=* ]]; then prune+=(-path "${entry#--exclude=}" -prune -o); fi
+    done
+    {
+      (cd "$site" && find "${files[@]}" "${race[@]}" "${sizes[@]}") || exit 1
+      (cd "$data" && find "${paths[@]}" "${race[@]}" "${prune[@]}" "${sizes[@]}") || exit 1
+      for mount in "${mounts[@]}"; do find "$mount" "${race[@]}" "${sizes[@]}" || exit 1; done
+    } | awk '{bytes += $1 + 1536} END {printf "%.0f\n", int((bytes + 1023) / 1024)}' ||
+      die '备份空间扫描失败，请检查路径和读取权限。若站点文件正在变化，请重试预检。'
+    # Some find versions also ignore a disappearing starting path.
+    for entry in "${files[@]/#/$site/}" "${paths[@]/#/$data/}" "${mounts[@]}"; do
+      [[ -e $entry ]] || die "备份来源已消失，请核对后重试预检：$entry"
+    done
+    exit
+  fi
 
   identity() {
     printf '%s\n' "$project" "$backup_id" "$prefix" "$site" "$data" "${roles[*]}"

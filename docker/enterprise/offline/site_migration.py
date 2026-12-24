@@ -169,9 +169,11 @@ class Migration:
             raise ValueError("wrong site database")
         row = conn.execute("SELECT value FROM settings WHERE key='execution.workers'").fetchone()
         topology = json.loads(row[0]) if row else {}
-        configured = os.getenv("MOSSWORK_WORKER_URLS")
+        dynamic = os.getenv("MOSSWORK_DYNAMIC_WORKERS") == "1"
+        configured = None if dynamic else os.getenv("MOSSWORK_WORKER_URLS")
         if (
-            not topology
+            not row
+            or (not topology and not dynamic)
             or topology != self.topology
             or (configured is not None and json.loads(configured) != topology)
         ):
@@ -333,7 +335,7 @@ class Migration:
 
     def _plan(self, row: Json) -> tuple[Json, list[Json]]:
         scans = self._scans()
-        report = plan(scans)
+        report = plan(scans) if scans else {"workers": [], "items": {}}
         for name, item in report["items"].items():
             if item["state"] not in ("ready", "shared", "withdrawn"):
                 raise ValueError(
@@ -379,7 +381,7 @@ class Migration:
                     (digest(report),),
                 )
             return
-        old = scans[0]["items"]
+        old = scans[0]["items"] if scans else {}
         store = SharedResources(self.s)
         for name, item in report["items"].items():
             kind, key = name.split(":", 1)
@@ -506,7 +508,11 @@ def main() -> int:
     args = parser.parse_args()
     if args.action not in {"check", "status"} and not (args.source and args.backup_id):
         parser.error("provide --source and --backup-id for this upgrade")
-    if args.action in {"prepare", "begin"} and not os.getenv("MOSSWORK_WORKER_URLS"):
+    if (
+        args.action in {"prepare", "begin"}
+        and not os.getenv("MOSSWORK_WORKER_URLS")
+        and os.getenv("MOSSWORK_DYNAMIC_WORKERS") != "1"
+    ):
         raise ValueError("missing configured Worker topology on Control")
     paths = PathLayout.from_env()
     # load_config creates a file on first use. A legacy Worker can have no

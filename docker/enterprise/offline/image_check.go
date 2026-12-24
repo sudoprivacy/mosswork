@@ -150,18 +150,40 @@ func savedConfig(ref string) (string, error) {
 	return config, exit
 }
 
-func verify(ref, expected, cache string, optional bool) (string, error) {
+func receiptPath(cache, id, expected string) string {
+	return filepath.Join(cache, "linux-amd64-"+id[7:]+"-"+expected[7:])
+}
+
+func recordReceipt(cache, id, expected, ref string) error {
+	if cache == "" {
+		return nil
+	}
+	if err := os.MkdirAll(cache, 0700); err != nil {
+		return fmt.Errorf("cannot create receipt cache %s: %w", cache, err)
+	}
+	if err := os.WriteFile(receiptPath(cache, id, expected), []byte(ref), 0600); err != nil {
+		return fmt.Errorf("cannot record verification receipt for %s: %w", ref, err)
+	}
+	return nil
+}
+
+// verify resolves the local image ID for ref. In fast mode it only inspects
+// and checks a cached receipt: it never exports the image to recompute its
+// config digest, so status and repeated checks stay cheap.
+func verify(ref, expected, cache string, optional, fast bool) (string, error) {
 	id, err := inspect(ref, optional)
 	if err != nil || id == "" || id == expected {
 		return id, err
 	}
 	// A content-addressed index/manifest ID cannot acquire a different config.
 	// Cache only under the operator-owned installation directory.
-	receipt := filepath.Join(cache, "linux-amd64-"+id[7:]+"-"+expected[7:])
 	if cache != "" {
-		if data, err := os.ReadFile(receipt); err == nil && string(data) == ref {
+		if data, err := os.ReadFile(receiptPath(cache, id, expected)); err == nil && string(data) == ref {
 			return id, nil
 		}
+	}
+	if fast {
+		return "", fmt.Errorf("%s is not verified yet (run the installer or upgrade once)", ref)
 	}
 	actual, err := savedConfig(ref)
 	if err != nil {
@@ -177,10 +199,37 @@ func verify(ref, expected, cache string, optional bool) (string, error) {
 	if id != after {
 		return "", fmt.Errorf("image tag changed during verification: %s", ref)
 	}
-	if cache != "" && os.MkdirAll(cache, 0700) == nil {
-		_ = os.WriteFile(receipt, []byte(ref), 0600)
+	if err := recordReceipt(cache, id, expected, ref); err != nil {
+		return "", err
 	}
 	return id, nil
+}
+
+// verifyArchive records a receipt from the very archive docker load just
+// consumed, avoiding a second full export of the image.
+func verifyArchive(stream io.Reader, ref, expected, cache string) (string, error) {
+	before, err := inspect(ref, false)
+	if err != nil {
+		return "", err
+	}
+	actual, err := archiveDigest(stream, ref)
+	if err != nil {
+		return "", err
+	}
+	if actual != expected {
+		return "", fmt.Errorf("archive config %s does not match expected %s for %s", actual, expected, ref)
+	}
+	after, err := inspect(ref, false)
+	if err != nil {
+		return "", err
+	}
+	if before != after {
+		return "", fmt.Errorf("image tag changed during verification: %s", ref)
+	}
+	if err := recordReceipt(cache, after, expected, ref); err != nil {
+		return "", err
+	}
+	return after, nil
 }
 
 func lookup(path, role string) (string, string, error) {
@@ -205,14 +254,107 @@ func lookup(path, role string) (string, string, error) {
 	return ref, expected, nil
 }
 
+// Match lifecycle_package.py's ordered_roles without running the app image.
+func installedRoles(record, settings string) (string, error) {
+	data, err := os.ReadFile(record)
+	if err != nil {
+		return "", err
+	}
+	var roles []string
+	if json.Unmarshal(data, &roles) != nil || len(roles) == 0 {
+		return "", errors.New("invalid installed.json: expected a nonempty role list")
+	}
+	name := regexp.MustCompile(`^[a-z][a-z0-9-]{0,47}$`)
+	installed := make(map[string]bool)
+	for _, role := range roles {
+		if !name.MatchString(role) || installed[role] {
+			return "", errors.New("invalid or duplicate role in installed.json")
+		}
+		installed[role] = true
+	}
+
+	env, err := os.ReadFile(settings)
+	if err != nil {
+		return "", err
+	}
+	var workers []map[string]any
+	for _, line := range strings.Split(string(env), "\n") {
+		if value, ok := strings.CutPrefix(line, "WORKERS="); ok {
+			value = strings.Trim(strings.TrimSpace(value), "'")
+			if json.Unmarshal([]byte(value), &workers) != nil {
+				return "", errors.New("invalid WORKERS in site settings")
+			}
+			break
+		}
+	}
+	if workers == nil {
+		return "", errors.New("missing WORKERS list in site settings")
+	}
+	order := []string{"pg", "communication", "control", "web", "edge"}
+	reserved := map[string]bool{"im-migrate": true, "initialize": true}
+	for _, role := range order {
+		reserved[role] = true
+	}
+	for _, worker := range workers {
+		id, ok := worker["id"].(string)
+		if !ok || !name.MatchString(id) || reserved[id] {
+			return "", errors.New("invalid, reserved or duplicate worker ID in WORKERS")
+		}
+		reserved[id] = true
+		order = append(order, id)
+	}
+	var result []string
+	for _, role := range order {
+		if installed[role] {
+			result = append(result, role)
+		}
+	}
+	if len(result) != len(roles) {
+		return "", errors.New("installed.json refers to an unknown role or missing worker")
+	}
+	return strings.Join(result, "\n"), nil
+}
+
 func run() (string, error) {
+	roles := flag.Bool("installed-roles", false, "print installed roles in site order without Docker")
 	optional := flag.Bool("optional", false, "allow a missing local tag")
+	fast := flag.Bool("fast", false, "only inspect and check the receipt cache; never export the image")
 	cache := flag.String("cache", "", "private verification receipt directory")
 	running := flag.String("running", "", "actual image ID of a running container")
 	archive := flag.String("archive", "", "print config digest for this tag from a docker save stream")
+	verifyArchivePath := flag.String("verify-archive", "", "record a receipt from this docker save stream ('-' for stdin)")
 	flag.Parse()
+	if *roles {
+		if flag.NArg() != 2 {
+			return "", errors.New("usage: image-check --installed-roles installed.json SITE_ENV")
+		}
+		return installedRoles(flag.Arg(0), flag.Arg(1))
+	}
 	if *archive != "" {
 		return archiveDigest(os.Stdin, *archive)
+	}
+	if *verifyArchivePath != "" {
+		if flag.NArg() != 2 {
+			return "", errors.New("usage: image-check --verify-archive - images.tsv ROLE")
+		}
+		ref, expected, err := lookup(flag.Arg(0), flag.Arg(1))
+		if err != nil {
+			return "", err
+		}
+		var stream io.Reader = os.Stdin
+		if *verifyArchivePath != "-" {
+			file, err := os.Open(*verifyArchivePath)
+			if err != nil {
+				return "", err
+			}
+			defer file.Close()
+			stream = file
+		}
+		id, err := verifyArchive(stream, ref, expected, *cache)
+		if err != nil {
+			return "", fmt.Errorf("%s: %w", flag.Arg(1), err)
+		}
+		return id, nil
 	}
 	if flag.NArg() != 2 {
 		return "", errors.New("usage: image-check [options] images.tsv ROLE")
@@ -221,7 +363,7 @@ func run() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	id, err := verify(ref, expected, *cache, *optional)
+	id, err := verify(ref, expected, *cache, *optional, *fast)
 	if err != nil {
 		return "", fmt.Errorf("%s: %w", flag.Arg(1), err)
 	}

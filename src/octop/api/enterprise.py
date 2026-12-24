@@ -35,6 +35,7 @@ from octop.api.routers import communication, executions, users
 from octop.api.routers.auth import client_download_router
 from octop.branding import SERVER_NAME
 from octop.infra.errors import ErrorCode, MossworkError
+from octop.infra.execution.enrollment import dynamic_workers
 from octop.infra.execution.runtime_grants import GRANT_HEADER
 from octop.infra.execution.service import ExecutionConflict
 
@@ -77,7 +78,7 @@ def build_web_app(
     from octop.api.routers.agent_eval import PREFIX as AGENT_EVAL_PREFIX
     from octop.api.routers.agent_eval import install as install_agent_evaluation
 
-    origin = _origin(upstream, "MOSSWORK_WORKER_URL")
+    origin = "" if dynamic_workers() and control_url else _origin(upstream, "MOSSWORK_WORKER_URL")
     control = _origin(control_url, "MOSSWORK_CONTROL_URL") if control_url is not None else None
     client = runtime_client or httpx.AsyncClient(
         timeout=httpx.Timeout(120, connect=3, pool=2),
@@ -233,9 +234,12 @@ def build_web_app(
                         raise ExecutionConflict("workspace_placement_unavailable")
                     return target, None
         owner = await runtime_owner(server, path, user, query, headers=headers)
-        return await server.management_io.run(
-            server.services.execution_repo.route, owner
-        ) or origin, None
+        selected = (
+            await server.management_io.run(server.services.execution_repo.route, owner) or origin
+        )
+        if not selected:
+            raise ExecutionConflict("executor_fenced")
+        return selected, None
 
     @app.exception_handler(MossworkError)
     async def mosswork_error(_: Request, exc: MossworkError) -> JSONResponse:
@@ -443,6 +447,8 @@ def build_web_app(
                     await server.management_io.run(server.services.execution_repo.route, owner)
                     or origin
                 )
+                if not selected:
+                    raise ExecutionConflict("executor_fenced")
             else:
                 raw = websocket.query_params.get("token") or extract_raw_token(
                     authorization=websocket.headers.get("authorization"),

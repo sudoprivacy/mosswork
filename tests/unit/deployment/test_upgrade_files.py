@@ -39,7 +39,27 @@ tar() {
     if [[ $* == *data.tar.gz* && $FAULT == tar ]]; then return 42; fi
     command tar "$@"
 }
-backup_site_files
+site_task() { [[ $1 == volumes ]] && cat "$backup_dir/volumes.tsv"; }
+if [[ $FAULT == scan-* ]]; then
+    uname() { echo Linux; }
+    find() {
+        if [[ $1 == --version ]]; then echo 'find (GNU findutils)'; return; fi
+        if [[ $* == *-maxdepth* ]]; then command find "$@"; return; fi
+        [[ " $* " == *" -ignore_readdir_race "* ]] || return 1
+        if [[ $1 == */_data ]]; then
+            case $FAULT in
+                scan-denied) echo 'Permission denied' >&2; return 1;;
+                scan-missing) mv "$1" "$1.moved";;
+            esac
+        fi
+        echo 1024
+    }
+fi
+if [[ $FAULT == estimate || $FAULT == scan-* ]]; then
+    backup_site_files --estimate
+else
+    backup_site_files
+fi
 """
 
 
@@ -60,6 +80,8 @@ def run(tmp_path):
     write(root / "docker-compose.yml", "services: {}")
     write(root / "enrollment/outbox/a.tar", "secret")
     write(root / ".stopped-a", "proof")
+    for entry in (".active-version", ".installed", ".initialized-v0.0.19"):
+        write(root / entry, "v0.0.19")
     write(data / ".moss-site", marker)
     write(data / "pg/data/PG_VERSION", "16")
     for role, part in (("a", "app"), ("control", "app"), ("communication", "media")):
@@ -84,6 +106,42 @@ def run(tmp_path):
     return invoke, batch
 
 
+def test_estimate_tolerates_vanishing_entries_but_requires_readable_roots(run):
+    invoke, batch = run
+    result = invoke("scan-race")
+    assert result.returncode == 0, result.stderr
+    assert int(result.stdout) > 0
+    result = invoke("scan-denied")
+    assert result.returncode and "Permission denied" in result.stderr
+    assert "读取权限" in result.stderr and "重试预检" in result.stderr
+    result = invoke("scan-missing")
+    assert result.returncode and "备份来源已消失" in result.stderr
+    assert not (batch / "files").exists()
+
+
+def test_estimate_includes_local_workspace_and_excludes_pgdata_and_nested_backups(run, tmp_path):
+    invoke, batch = run
+    root = tmp_path.resolve()
+
+    def estimate():
+        result = invoke("estimate")
+        assert result.returncode == 0, result.stderr
+        return int(result.stdout)
+
+    initial = estimate()
+    for path in ("data/pg/data/large", "data/control/app/backups/large"):
+        with (root / path).open("wb") as stream:
+            stream.truncate(64 * 1024**2)
+    assert estimate() == initial
+    for path in ("data/communication/media/msg", f"docker/volumes/{VOLUME}/_data/big"):
+        with (root / path).open("wb") as stream:
+            stream.truncate(32 * 1024**2)
+    assert estimate() >= initial + 64 * 1024
+    assert OTHER not in (root / "calls").read_text()
+    assert list(batch.iterdir()) == [batch / "volumes.tsv"]
+    assert invoke("estimate", owner="wrong").returncode != 0
+
+
 def test_stopped_files_recoverable_and_idempotent(run, tmp_path):
     invoke, batch = run
     result = invoke()
@@ -92,6 +150,7 @@ def test_stopped_files_recoverable_and_idempotent(run, tmp_path):
     assert files.stat().st_mode & 0o777 == 0o700
     with tarfile.open(files / "site.tar.gz") as site:
         assert site.getmember("enrollment/outbox/a.tar").mode == 0o600
+        assert {".active-version", ".installed", ".initialized-v0.0.19"} <= set(site.getnames())
         assert {"installed.json", ".env", "docker-compose.yml", ".stopped-a"} <= set(
             site.getnames()
         )
@@ -111,6 +170,28 @@ def test_stopped_files_recoverable_and_idempotent(run, tmp_path):
     write(files / "data.tar.gz", "broken")
     assert invoke().returncode != 0
     assert (files / "data.tar.gz").read_text() == "broken"
+
+
+@pytest.mark.parametrize("link,target", [(".env", "site.env"), ("site.env", ".env")])
+def test_backup_preserves_old_site_alias_in_either_direction(run, tmp_path, link, target):
+    invoke, batch = run
+    if target == "site.env":
+        (tmp_path / ".env").rename(tmp_path / target)
+    (tmp_path / link).symlink_to(target)
+    assert invoke("estimate").returncode == 0
+    result = invoke()
+    assert result.returncode == 0, result.stderr
+    with tarfile.open(batch / "files/site.tar.gz") as archive:
+        assert archive.getmember(link).linkname == target
+        assert archive.getmember(target).isfile()
+
+
+def test_backup_does_not_follow_external_config_alias(run, tmp_path):
+    invoke, _ = run
+    (tmp_path / "site.env").symlink_to("../other-site/.env")
+    for action in ("estimate", ""):
+        result = invoke(action)
+        assert result.returncode and "Unexpected configuration link" in result.stderr
 
 
 def test_old_compose_without_local_worker(run, tmp_path):
