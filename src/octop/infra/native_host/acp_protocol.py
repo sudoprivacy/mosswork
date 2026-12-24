@@ -30,6 +30,12 @@ def supports_session_load(result: object) -> TypeGuard[dict[str, Any]]:
     )
 
 
+def supports_session_close(result: dict[str, Any]) -> bool:
+    capabilities = result.get("agentCapabilities")
+    session = capabilities.get("sessionCapabilities") if isinstance(capabilities, dict) else None
+    return isinstance(session, dict) and isinstance(session.get("close"), dict)
+
+
 def matches_session(result: object, session_id: str) -> bool:
     # The ACP load result may omit an ID. Any returned identifiers must agree.
     return isinstance(result, dict) and all(

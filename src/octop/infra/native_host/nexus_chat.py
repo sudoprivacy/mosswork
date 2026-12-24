@@ -264,9 +264,6 @@ async def nexus_chat(
             admitted_policy = policy
             yield chat, session
         finally:
-            try:
-                await streams.close()
-            finally:
-                await chat.close()
+            await chat.close(detach=streams.close)
     finally:
         await sdk.close()

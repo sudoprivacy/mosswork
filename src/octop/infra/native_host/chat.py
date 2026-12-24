@@ -6,7 +6,7 @@ import asyncio
 import hashlib
 import json
 from collections.abc import AsyncGenerator, Awaitable, Callable
-from contextlib import suppress
+from contextlib import AsyncExitStack, suppress
 from typing import Any
 
 from acp.connection import Connection, StreamDirection, StreamEvent
@@ -22,6 +22,7 @@ from octop.infra.native_host.acp_protocol import (
     matches_session,
     supports_engine_observation,
     supports_host_context,
+    supports_session_close,
     supports_session_load,
     text_prompt,
 )
@@ -60,6 +61,7 @@ class AcpChat:
         self._frames: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue(maxsize=1024)
         self.stop_reason: str | None = None
         self._memory = False
+        self._can_close = False
         self._invalid = False
         self._prompting = False
         self._review: EngineReview | None = None
@@ -307,6 +309,7 @@ class AcpChat:
             operations if supports_engine_observation(info.get("_meta"), "vaultApproval") else None
         )
         self._session_id = session_id
+        self._can_close = supports_session_close(info)
         return session_id
 
     async def memory(self, operation: dict[str, str]) -> dict[str, Any]:
@@ -392,6 +395,21 @@ class AcpChat:
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
 
-    async def close(self) -> None:
-        with suppress(ConnectionError):
-            await self._connection.close()
+    async def close(self, *, detach: Callable[[], Awaitable[None]] | None = None) -> None:
+        # Await the engine's writer release while the authenticated transport
+        # is still attached. Disconnect alone can race the next session/load.
+        session, self._session_id = self._session_id, None
+        try:
+            async with AsyncExitStack() as cleanup:
+                if detach is not None:
+                    cleanup.push_async_callback(detach)
+                if session and self._can_close and not self._invalid and not self._prompting:
+                    async with asyncio.timeout(10):
+                        result = await self._connection.send_request(
+                            "session/close", {"sessionId": session}
+                        )
+                    if not matches_session(result, session):
+                        raise RuntimeError("Unconfirmed ACP session close")
+        finally:
+            with suppress(ConnectionError):
+                await self._connection.close()

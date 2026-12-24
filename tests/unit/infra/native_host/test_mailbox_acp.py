@@ -4,6 +4,7 @@ import asyncio
 import json
 
 import pytest
+from acp.exceptions import RequestError
 from tests.unit.infra.native_host.test_acp import BINDING, INITIALIZED, PRINCIPAL, Authority
 from tests.unit.native_host.test_mailbox import ENDPOINT, Sdk
 
@@ -16,11 +17,14 @@ from octop.infra.native_host.sdk import ControllerSdkError
 class MailboxPeer(Sdk):
     """Native replies and SDK transport here are fixtures, not real runtime proof."""
 
-    def __init__(self, *, missing=False, lost=None):
+    def __init__(self, *, missing=False, lost=None, close_capability=None):
         super().__init__()
         self.requests = []
         self.responses = asyncio.Queue()
         self.missing, self.lost = missing, lost
+        self.close_capability = close_capability
+        self.close_request = asyncio.Event()
+        self.release = asyncio.Event()
 
     async def session_operation(self, operation, payload=""):
         if operation != "send":
@@ -36,6 +40,16 @@ class MailboxPeer(Sdk):
             raise ControllerSdkError("OUTCOME_UNKNOWN", is_outcome_uncertain=True)
         if method == "initialize":
             result = {**INITIALIZED, "agentInfo": {"name": "scode", "version": "fixture"}}
+            if self.close_capability is not None:
+                result["agentCapabilities"] = {
+                    **result["agentCapabilities"],
+                    "sessionCapabilities": {"close": self.close_capability},
+                }
+        elif method == "session/close":
+            assert message["params"] == {"sessionId": BINDING.native.durable_session_id}
+            self.close_request.set()
+            await self.release.wait()
+            result = {}
         elif method == "session/load":
             assert message["params"]["sessionId"] == BINDING.native.durable_session_id
             if self.missing:
@@ -220,8 +234,6 @@ async def test_standard_chat_wire_reloads_exact_session_on_fresh_mailbox():
         try:
             async with asyncio.timeout(5):
                 if missing:
-                    from acp.exceptions import RequestError
-
                     with pytest.raises(RequestError):
                         await chat.open("/workspace", original)
                 else:
@@ -230,3 +242,43 @@ async def test_standard_chat_wire_reloads_exact_session_on_fresh_mailbox():
         finally:
             await streams.close()
             await chat.close()
+
+
+@pytest.mark.parametrize("close_capability", [{}, False, None])
+async def test_close_waits_for_negotiated_native_release_before_detaching(close_capability):
+    from octop.infra.native_host.chat import AcpChat
+
+    peer = MailboxPeer(close_capability=close_capability)
+    streams, *_ = await setup(peer)
+    chat = AcpChat(streams.reader, streams.writer)
+    async with asyncio.timeout(5):
+        await chat.open("/workspace", BINDING.native.durable_session_id)
+        closing = asyncio.create_task(chat.close(detach=streams.close))
+        expected = ["initialize", "session/load"]
+        if isinstance(close_capability, dict):
+            await peer.close_request.wait()
+            assert not closing.done()
+            assert not any(operation == "close" for operation, _ in peer.operations)
+            expected.append("session/close")
+        peer.release.set()
+        await closing
+        assert [m["method"] for m in peer.requests] == expected
+        assert [op for op, _ in peer.operations].count("close") == 1
+
+
+async def test_lost_session_close_detaches_without_resending():
+    from octop.infra.native_host.chat import AcpChat
+
+    peer = MailboxPeer(close_capability={}, lost="session/close")
+    streams, *_ = await setup(peer)
+    chat = AcpChat(streams.reader, streams.writer)
+    async with asyncio.timeout(5):
+        await chat.open("/workspace", BINDING.native.durable_session_id)
+        with pytest.raises((ConnectionError, RuntimeError, RequestError)):
+            await chat.close(detach=streams.close)
+        assert [m["method"] for m in peer.requests] == [
+            "initialize",
+            "session/load",
+            "session/close",
+        ]
+        assert [op for op, _ in peer.operations].count("close") == 1
