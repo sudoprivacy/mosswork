@@ -4,7 +4,7 @@ description: An open-source, self-hosted AI work and collaboration platform for 
 ---
 
 <div class="rspress-site-home">
-<main>
+<main id="home-top" tabindex="-1">
 <div class="rspress-home-stage">
 <section class="rspress-home-hero" aria-labelledby="home-title">
   <div class="rspress-home-copy">
@@ -18,10 +18,23 @@ description: An open-source, self-hosted AI work and collaboration platform for 
     <p class="rspress-home-release">Stable release v0.0.19 · macOS ARM64 · Windows x64 · server Linux amd64</p>
   </div>
 
-  <figure class="rspress-home-preview">
-    <figcaption><img src="/mosswork-mark.svg" alt="" /> mosswork desktop workspace</figcaption>
-    <img src="/guides/desktop-new-conversation-zh.jpg" alt="Desktop workspace menu with options to start a cloud or local task" width="1774" height="1117" fetchpriority="high" decoding="async" />
-  </figure>
+  <section class="rspress-boundary-map" aria-labelledby="boundary-title">
+    <h2 id="boundary-title">Work boundaries</h2>
+    <div class="rspress-boundary-node">
+      <strong>Employee computer</strong>
+      <span>Project files, tools and task results</span>
+    </div>
+    <div class="rspress-boundary-link">Connects to company-configured capabilities</div>
+    <div class="rspress-boundary-node">
+      <strong>Company server</strong>
+      <span>Accounts, permissions, experts, knowledge and messaging</span>
+    </div>
+    <div class="rspress-boundary-link">Provides inference and media capabilities</div>
+    <div class="rspress-boundary-node">
+      <strong>Model services</strong>
+      <span>Company-configured internal or external model services</span>
+    </div>
+  </section>
 </section>
 </div>
 
@@ -42,24 +55,6 @@ description: An open-source, self-hosted AI work and collaboration platform for 
     </div>
   </div>
 </section>
-
-<section class="rspress-boundary-map" aria-labelledby="boundary-title">
-    <h2 id="boundary-title">Work boundaries</h2>
-    <div class="rspress-boundary-node">
-      <strong>Employee computer</strong>
-      <span>Project files, tools and task results</span>
-    </div>
-    <div class="rspress-boundary-link">Connects to company-configured capabilities</div>
-    <div class="rspress-boundary-node">
-      <strong>Company server</strong>
-      <span>Accounts, permissions, experts, knowledge and messaging</span>
-    </div>
-    <div class="rspress-boundary-link">Provides inference and media capabilities</div>
-    <div class="rspress-boundary-node">
-      <strong>Model services</strong>
-      <span>Company-configured internal or external model services</span>
-    </div>
-  </section>
 
 <section class="rspress-home-products" aria-labelledby="products-title">
   <h2 id="products-title">Workspace, knowledge and collaboration</h2>
@@ -143,6 +138,7 @@ description: An open-source, self-hosted AI work and collaboration platform for 
     <span>sudoprivacy.com registration</span>
     <a href="https://beian.miit.gov.cn/" lang="zh">京ICP备20011614号</a>
     <a href="https://www.beian.gov.cn/portal/registerSystemInfo?recordcode=11010802035764" lang="zh">京公网安备 11010802035764号</a>
+    <a class="rspress-home-back-top" href="#home-top">Back to top <span aria-hidden="true">↑</span></a>
   </div>
 </footer>
 </div>
