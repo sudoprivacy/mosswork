@@ -118,20 +118,6 @@ def build_web_app(
 
         if resource_monitoring_read(path, method):
             return control or origin, None
-        if (
-            control
-            and method in {"POST", "PATCH", "DELETE", "PUT"}
-            and path.startswith("/api/plugins/")
-            and not path.startswith("/api/plugins/agents/")
-            and user
-        ):
-            from octop.infra.agents.plugins.delivery import managed_site
-            from octop.infra.users.permissions import user_has_permission
-
-            if user_has_permission(user, "plugins") and await server.management_io.run(
-                managed_site, server.services
-            ):
-                raise MossworkError.localized(ErrorCode.PLUGIN_NODE_MANAGED)
         if control and (
             management_path(path, method)
             or (

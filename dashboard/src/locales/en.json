@@ -6874,6 +6874,9 @@
     "chatPermissionTitle": "External agent permission required"
   },
   "plugins": {
+    "syncFailed": "Sync failed",
+    "syncPending": "Sync pending",
+    "syncRetry": "Retry sync",
     "loadError": "Failed to load plugins",
     "saveFailed": "Save failed",
     "saved": "Saved",

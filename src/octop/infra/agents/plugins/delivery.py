@@ -245,6 +245,8 @@ def deployment_status(services: Any) -> dict[str, Any]:
                     row and services.execution_repo.node_ready(node, row["incarnation"])
                 ),
                 "reported": current,
+                "revision": report.get("revision") if current else None,
+                "failed": report.get("failed") if current else None,
                 "reported_at": reported_at,
                 "set": report.get("set") if current else None,
                 "plugins": report.get("plugins", []) if current else [],

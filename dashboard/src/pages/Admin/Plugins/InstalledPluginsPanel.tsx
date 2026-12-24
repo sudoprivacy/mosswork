@@ -60,6 +60,10 @@ async function syncPluginUis(rows: InstalledPlugin[]): Promise<void> {
 }
 
 function statusTag(row: InstalledPlugin, t: (key: string) => string) {
+  if (row.sync_status === "failed")
+    return <Tag color="error">{t("plugins.syncFailed")}</Tag>;
+  if (row.sync_status === "pending")
+    return <Tag color="processing">{t("plugins.syncPending")}</Tag>;
   if (row.error)
     return (
       <Tag color="error" bordered={false}>
@@ -96,25 +100,39 @@ export function InstalledPluginsPanel() {
   const [detail, setDetail] = useState<InstalledPlugin | null>(null);
   const { viewMode, setViewMode, showCardView } = useCardTableView("card");
 
-  const fetchPlugins = useCallback(async () => {
-    setLoading(true);
-    try {
-      const rows = await pluginsApi.list();
-      setPlugins(rows);
-      void syncPluginUis(rows).catch((err) =>
-        console.warn("[plugin-ui] sync after list failed:", err),
-      );
-    } catch (err) {
-      message.error(t("plugins.loadError"));
-      console.error(err);
-    } finally {
-      setLoading(false);
-    }
-  }, [t]);
+  const fetchPlugins = useCallback(
+    async (silent = false) => {
+      if (!silent) setLoading(true);
+      try {
+        const rows = await pluginsApi.list();
+        setPlugins(rows);
+        void syncPluginUis(rows).catch((err) =>
+          console.warn("[plugin-ui] sync after list failed:", err),
+        );
+      } catch (err) {
+        message.error(t("plugins.loadError"));
+        console.error(err);
+      } finally {
+        setLoading(false);
+      }
+    },
+    [t],
+  );
 
   useEffect(() => {
     void fetchPlugins();
   }, [fetchPlugins]);
+
+  useEffect(() => {
+    if (
+      !plugins.some(
+        (p) => p.sync_status === "pending" || p.sync_status === "failed",
+      )
+    )
+      return;
+    const timer = window.setTimeout(() => void fetchPlugins(true), 10000);
+    return () => window.clearTimeout(timer);
+  }, [plugins, fetchPlugins]);
 
   useEffect(() => {
     const onChanged = () => {
@@ -390,7 +408,9 @@ export function InstalledPluginsPanel() {
             {t("plugins.overwriteInstall")}
           </Checkbox>
           <Button loading={reloading} onClick={() => void handleReload()}>
-            {t("plugins.reload")}
+            {plugins.some((p) => p.sync_status === "failed")
+              ? t("plugins.syncRetry")
+              : t("plugins.reload")}
           </Button>
           <Button
             icon={<Upload size={16} />}

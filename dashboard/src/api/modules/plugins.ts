@@ -22,6 +22,7 @@ export interface InstalledPlugin {
   requires?: string[];
   path?: string;
   loaded?: boolean;
+  sync_status?: "failed" | "pending" | "ready";
   /** Global enable switch from config.json (default true). */
   enabled?: boolean;
   error?: string;

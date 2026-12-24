@@ -89,6 +89,16 @@ class AgentPluginsPatch(BaseModel):
     plugins: dict[str, AgentPluginEnabledPatch]
 
 
+async def _site(server: Any, operation: str, *args: Any, **kwargs: Any) -> Any:
+    from functools import partial
+
+    from octop.infra.agents.plugins.site import edit
+
+    return await server.management_io.run(
+        partial(edit, server.services, operation, *args, **kwargs)
+    )
+
+
 def _plugin_manager(server: MossworkServer) -> PluginManager:
     mgr = server.plugin_manager
     if mgr is None:
@@ -122,10 +132,8 @@ async def list_plugins(
     _user: Any = Depends(current_user),
 ) -> list[dict[str, Any]]:
     if getattr(server, "role", None) == "control":
-        from octop.api.common.reads import management_read
-        from octop.infra.agents.plugins.delivery import shared_plugins
-
-        return await management_read(server, shared_plugins, server.services)
+        response: list[dict[str, Any]] = await _site(server, "list")
+        return response
     return _plugin_manager(server).list_installed()
 
 
@@ -139,6 +147,9 @@ async def reload_plugins(
     Use after a CLI ``mosswork plugin install`` while ``mosswork run`` is already up —
     disk install does not update the running server until reload or restart.
     """
+    if getattr(server, "role", None) == "control":
+        response: dict[str, Any] = await _site(server, "retry")
+        return response
     mgr = _mutable_manager(server)
     loaded = mgr.load_installed(install_deps=True)
     if server.app_runtime is not None:
@@ -162,6 +173,9 @@ async def install_plugin(
     server: MossworkServer = Depends(get_server),
     _user: Any = Depends(require_permission("plugins")),
 ) -> dict[str, Any]:
+    if getattr(server, "role", None) == "control":
+        response: dict[str, Any] = await _site(server, "url", body.url)
+        return response
     mgr = _mutable_manager(server)
     try:
         loaded = mgr.install_url(body.url)
@@ -195,6 +209,11 @@ async def upload_plugin(
 
     ``force=True`` overwrites an already-installed plugin with the same id.
     """
+    if getattr(server, "role", None) == "control":
+        response: dict[str, Any] = await _site(
+            server, "upload", force=force, data=await file.read()
+        )
+        return response
     mgr = _mutable_manager(server)
     raw = await file.read()
     if not raw:
@@ -232,6 +251,9 @@ async def list_market_plugins(
     _user: Any = Depends(current_user),
 ) -> list[dict[str, Any]]:
     """Return the in-tree marketplace catalog (future: remote index API)."""
+    if getattr(server, "role", None) == "control":
+        response: list[dict[str, Any]] = await _site(server, "market")
+        return response
     return _plugin_manager(server).list_market()
 
 
@@ -246,6 +268,9 @@ async def install_market_plugin(
     _user: Any = Depends(require_permission("plugins")),
 ) -> dict[str, Any]:
     """Copy a catalog plugin into ``~/.mosswork/plugins`` (future: download ZIP)."""
+    if getattr(server, "role", None) == "control":
+        response: dict[str, Any] = await _site(server, "install", plugin_id, force=force)
+        return response
     mgr = _mutable_manager(server)
     loop = asyncio.get_running_loop()
     try:
@@ -284,7 +309,10 @@ async def get_market_plugin_ui_asset(
     _user: Any = Depends(current_user),
 ) -> Response:
     """Static files from the in-tree catalog (icons before install)."""
-    target = _plugin_manager(server).resolve_market_ui_file(plugin_id, file_path)
+    if getattr(server, "role", None) == "control":
+        target = await _site(server, "asset", plugin_id, path=file_path)
+    else:
+        target = _plugin_manager(server).resolve_market_ui_file(plugin_id, file_path)
     suffix = target.suffix.lower()
     media_type = _UI_CONTENT_TYPES.get(suffix) or mimetypes.guess_type(target.name)[0]
     return FileResponse(
@@ -311,6 +339,11 @@ async def patch_plugin(
     Disabled plugins are unloaded from the process registry so their tools /
     skills / hooks are unavailable to all agents until re-enabled.
     """
+    if getattr(server, "role", None) == "control":
+        response: dict[str, Any] = await _site(
+            server, "enable" if body.enabled else "disable", plugin_id
+        )
+        return response
     mgr = _mutable_manager(server)
     item = mgr.set_enabled(plugin_id, body.enabled)
     if server.app_runtime is not None:
@@ -324,6 +357,9 @@ async def uninstall_plugin(
     server: MossworkServer = Depends(get_server),
     _user: Any = Depends(require_permission("plugins")),
 ) -> dict[str, str]:
+    if getattr(server, "role", None) == "control":
+        response: dict[str, str] = await _site(server, "remove", plugin_id)
+        return response
     _mutable_manager(server).uninstall(plugin_id)
     if server.app_runtime is not None:
         await server.app_runtime.agent_registry.reload_all()
