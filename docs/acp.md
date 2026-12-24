@@ -20,6 +20,8 @@ The Go service authenticates a human and forwards only the selected Agent and da
 
 Local and Nexus conversations use the same ACP client. A local engine can use stdio or the private sandbox socket. A remote engine uses the authenticated SudoStack controller and a Nexus mailbox. The server resolves transport from the original registration on every attachment. A missing socket, a changed binding or a revoked grant stops the action. The workstation cannot reroute it to another process.
 
+SudoCode memory access requires the engine to advertise `memoryManagement` v1 on the current ACP connection. An unsupported engine returns `kind=unavailable` with `reason=unsupported_capability`. This leaves chat available. An empty directory requires a successful engine response with an empty list. No dashboard memory store is substituted.
+
 ### Register a private agent
 
 Select the engine and the deployment separately.
@@ -35,7 +37,7 @@ Stop the standalone server for offline registration. Use the server account and 
 
 With Docker isolation enabled, give each agent a private sandbox. Bind its socket directory read-only into the server at the profile path. The sandbox must accept one ACP byte stream per connection to `acp.sock`, run one selected engine process per stream, and keep its configuration, conversation history and `/workspace` across connections. Restrict socket access to the server account. Keep `sudocode.json` inside the sandbox. If the socket disappears, local chat stops until the sandbox returns.
 
-With isolation disabled, install `scode` on the server's PATH. Prepare a dedicated profile containing `sudocode.json` with the model configuration. The child runs with the server account's privileges. A separate home and workspace under `native/<agent-id>/` do not provide an OS sandbox. Only register users you trust with those privileges.
+With isolation disabled, install `scode` on the server's PATH. Prepare a dedicated profile containing `sudocode.json` with the model configuration. The dedicated SudoCode child starts in read-only mode. Before forwarding input, MossWork requires explicit confirmation of the native prompt policy on both new and loaded sessions. An incompatible engine fails closed. For an operator-enforced read-only agent use a separately restricted sandbox or host identity. The child runs with the server account's privileges. A separate home and workspace under `native/<agent-id>/` do not provide an OS sandbox. Only register users you trust with those privileges.
 
 ```sh
 mosswork agent add-acp --engine sudocode "Local SudoCode" --user alice --profile /etc/mosswork/local

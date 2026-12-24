@@ -21,7 +21,7 @@ from tests.support.auth import (
 from tests.support.fakes import FakeHarnessAgent
 from tests.support.http import chat_ws_path, serve_http, ws_chat_turn, ws_connect, ws_token
 from tests.support.nexus_chat import write_nexus_profile
-from tests.support.sudocode_loopback import model_app, write_profile
+from tests.support.sudocode_loopback import model_app, reviewed_skill_turn, write_profile
 
 
 async def provision(home: Path, profile: Path, *, template: str | None = None) -> tuple[str, int]:
@@ -47,7 +47,7 @@ async def local_agent(tmp_mosswork_home, monkeypatch):
     create = asyncio.create_subprocess_exec
 
     async def spawn(executable, *args, **kwargs):
-        assert args == ("acp",)
+        assert args == ("--permission-mode", "read-only", "acp")
         assert "MOSSWORK_HOME" not in kwargs["env"]
         return await create(sys.executable, str(driver), **kwargs)
 
@@ -203,6 +203,24 @@ async def test_owner_and_profile_are_not_interchangeable(local_agent):
         )
         sessions = [repos.acp_repo.resolve(aid, tid, owner).session_id for tid in tids]
         assert all(sessions) and len(set(sessions)) == 2
+
+
+async def test_missing_approval_policy_prevents_input_on_create_and_resume(local_agent):
+    home, profile, aid, _ = local_agent
+    async with mosswork_client(home) as (client, _):
+        auth = await auth_header(client)
+        tid = (await client.post(f"/api/agents/{aid}/threads", headers=auth)).json()["thread_id"]
+        marker = profile / "no-policy"
+        for new in (True, False):
+            marker.touch()
+            frames = await ws_chat_turn(client, aid, auth, thread_id=tid, text="should fail")
+            assert any(f["type"] == "error" for f in frames)
+            calls = (profile / "calls").read_text()
+            assert calls.count("session/prompt") == (0 if new else 1)
+            marker.unlink()
+            if new:
+                await ws_chat_turn(client, aid, auth, thread_id=tid, text="accepted")
+        assert "session/load" in calls and calls.count("session/setPermissionMode") == 3
 
 
 async def test_web_turn_cannot_grant_native_permission(local_agent):
@@ -618,8 +636,9 @@ async def test_native_memory_to_reviewed_skill_and_live_revocation(tmp_mosswork_
             repo = server.services.resource_market_repo
             version = repo.resource(draft["resource_id"])["recommended_version_id"]
             key = "host:login-check@" + version
+
             selected.append(key)
-            await ws_chat_turn(client, aid, auth, thread_id=tid, text="after approval")
+            assert await reviewed_skill_turn(client, aid, auth, tid, "after approval", key)
             assert len(traffic) == 3
             assert key in str(traffic[1]["messages"]) and "PROCEDURE_CONTENT" not in str(
                 traffic[1]["messages"]
@@ -631,7 +650,7 @@ async def test_native_memory_to_reviewed_skill_and_live_revocation(tmp_mosswork_
             )
             repo.listing(draft["resource_id"], False, owner)
             selected.append(key)
-            await ws_chat_turn(client, aid, auth, thread_id=tid, text="after withdrawal")
+            await reviewed_skill_turn(client, aid, auth, tid, "after withdrawal", key)
             assert len(traffic) == 5
             assert str(traffic[3]["messages"]).count("Current shared skills: none") == 2
             assert "PROCEDURE_CONTENT" not in str(traffic[-1]["messages"][-1])

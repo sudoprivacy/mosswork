@@ -255,6 +255,7 @@ class AcpChat:
         skill: HostSkill | None = None,
         context: HostContext | None = None,
         require_context: bool = False,
+        require_prompt: bool = False,
     ) -> str:
         async with asyncio.timeout(30):
             offer = {"_meta": {"sudocode": {MEMORY_CAPABILITY: {"version": 1}}}}
@@ -291,6 +292,15 @@ class AcpChat:
                 )
                 if not matches_session(result, session_id):
                     raise RuntimeError("Incorrect ACP session")
+            if require_prompt:
+                # Only the host that launched this dedicated child may set its policy.
+                # Both new and resumed sessions must confirm before accepting input.
+                policy = await self._connection.send_request(
+                    "session/setPermissionMode",
+                    {"sessionId": session_id, "permissionMode": "prompt"},
+                )
+                if policy != {}:
+                    raise RuntimeError("Unconfirmed ACP approval policy")
         if self._invalid:
             raise RuntimeError("Invalid ACP stream")
         self._operations = (
@@ -300,8 +310,10 @@ class AcpChat:
         return session_id
 
     async def memory(self, operation: dict[str, str]) -> dict[str, Any]:
-        if not self._memory or not self._session_id or self._invalid or self._prompting:
+        if not self._session_id or self._invalid or self._prompting:
             return {"kind": "unavailable"}
+        if not self._memory:
+            return {"kind": "unavailable", "reason": "unsupported_capability"}
         async with asyncio.timeout(30):
             response = await self._connection.send_request(
                 MEMORY_METHOD, {"sessionId": self._session_id, "operation": operation}

@@ -192,7 +192,7 @@ async def test_cohost_two_agents_share_one_owner_runtime(tmp_mosswork_home, tmp_
 )
 async def test_remote_observation_to_existing_local_session(tmp_mosswork_home, tmp_path):
     """Share the reviewed procedure only. Rollback and withdrawal need no new chat."""
-    from tests.support.sudocode_loopback import model_app, write_profile
+    from tests.support.sudocode_loopback import model_app, reviewed_skill_turn, write_profile
 
     remote_requests, local_requests, calls = [], [], []
     home = tmp_mosswork_home
@@ -294,9 +294,11 @@ async def test_remote_observation_to_existing_local_session(tmp_mosswork_home, t
                     key = "host:inspect-health@" + version
                     calls.append(key)
                     before = len(local_requests)
-                    await ws_chat_turn(
-                        client, local, auth, thread_id=tid, text="read the current procedure"
+                    approved = await reviewed_skill_turn(
+                        client, local, auth, tid, "read the current procedure", key
                     )
+                    if expected:
+                        assert approved
                     assert len(local_requests) == before + 2
                     assert local_requests[-1]["system"] == local_requests[0]["system"]
                     assert local_requests[-1]["tools"] == local_requests[0]["tools"]

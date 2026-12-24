@@ -3,7 +3,7 @@
 import json
 import os
 import tempfile
-from contextlib import nullcontext
+from contextlib import asynccontextmanager, nullcontext
 from pathlib import Path
 
 import httpx
@@ -12,7 +12,7 @@ import pytest
 from octop.infra.agents.acp_chat import register_acp_agent
 from tests.support.app import mosswork_client, write_mosswork_config
 from tests.support.auth import auth_header, bootstrap_admin
-from tests.support.http import chat_ws_path, serve_http, ws_connect
+from tests.support.http import chat_ws_path, serve_http, ws_chat_turn, ws_connect
 from tests.support.managed_acp import managed_node, provider
 from tests.support.sudocode_loopback import deep_profile, model_app, write_profile
 
@@ -47,6 +47,12 @@ async def test_resume_across_products(tmp_mosswork_home, tmp_path, monkeypatch, 
     home = tmp_mosswork_home
     write_mosswork_config(home)
     transport_name = "stdio" if local else "nexus"
+    memory_mode = "skip"
+    if engine == "sudocode" and os.getenv("MOSSWORK_NATIVE_MEMORY") == "1":
+        memory_mode = (
+            os.getenv("MOSSWORK_TEST_COHOST_MEMORY", "read") if runtime == "cohost" else "read"
+        )
+        assert memory_mode in ("read", "unsupported")
     reply = "Local stream reply " if local else "isolated-result-"
     async with serve_http(model_app(requests) if local else provider(requests)) as url:
         if local:
@@ -55,7 +61,11 @@ async def test_resume_across_products(tmp_mosswork_home, tmp_path, monkeypatch, 
             node = nullcontext(profile)
         else:
             node = managed_node(
-                tmp_path / "runtime", engine=engine, cohost=runtime == "cohost", url=url
+                tmp_path / "runtime",
+                engine=engine,
+                cohost=runtime == "cohost",
+                url=url,
+                memory=b"operator-memory-fixture" if memory_mode != "skip" else None,
             )
         with node as profile:
             async with mosswork_client(home, patch_llm=False) as (client, server):
@@ -82,6 +92,16 @@ async def test_resume_across_products(tmp_mosswork_home, tmp_path, monkeypatch, 
                 assert reply + "1" in "".join(f["content"] for f in frames if f["type"] == "token")
                 original = server.services.repos.acp_repo.resolve(agent, thread, owner).session_id
                 assert original
+                if memory_mode == "read" and local:
+                    memory = (
+                        server.services.paths.root
+                        / "native"
+                        / agent
+                        / "workspace"
+                        / ".nexus/sudocode/memory"
+                    )
+                    memory.mkdir(parents=True, exist_ok=True)
+                    (memory / "login.md").write_text("operator-memory-fixture")
             with tempfile.TemporaryDirectory(dir="/tmp") as private:
                 grants = Path(private) / "owners.json"
                 grants.write_text(
@@ -121,7 +141,9 @@ async def test_resume_across_products(tmp_mosswork_home, tmp_path, monkeypatch, 
                             await enterprise.post("/turn", json={**payload, "thread_id": "missing"})
                         ).status_code == 404
                         if os.environ.get("ENTERPRISE_TEST_SERVER"):
-                            await _resume_in_browser(Path(private), reply, item["transport"])
+                            await _resume_in_browser(
+                                Path(private), reply, item["transport"], engine, memory_mode
+                            )
                         else:
                             response = await enterprise.post("/turn", json=payload)
                             assert "event: token_delta" in response.text, response.text
@@ -138,6 +160,9 @@ async def test_resume_across_products(tmp_mosswork_home, tmp_path, monkeypatch, 
                             await enterprise.post("/history", json=selection)
                         ).status_code == 403
                         assert (await enterprise.post("/turn", json=payload)).status_code == 403
+                        assert (
+                            await enterprise.post("/memory", json={**selection, "op": "list"})
+                        ).status_code == 403
                     assert (
                         server.services.repos.acp_repo.resolve(agent, thread, owner).session_id
                         == original
@@ -147,7 +172,8 @@ async def test_resume_across_products(tmp_mosswork_home, tmp_path, monkeypatch, 
             assert "question-1" in json.dumps(requests[-1]["messages"])
 
 
-async def _resume_in_browser(directory: Path, reply: str, transport: str) -> None:
+@asynccontextmanager
+async def _workstation(directory: Path, transport: str):
     """Run the compiled Go loopback harness and built Enterprise workstation."""
     import asyncio
     import secrets
@@ -178,15 +204,132 @@ async def _resume_in_browser(directory: Path, reply: str, transport: str) -> Non
             await link.wait_for(timeout=10000)
             assert ("本機 ACP" if transport == "local" else "Nexus") in await link.inner_text()
             await link.click()
-            await page.get_by_text(reply + "1", exact=True).wait_for(timeout=8000)
-            await page.get_by_label("傳送訊息").fill("question-2", timeout=8000)
-            await page.get_by_role("button", name="傳送", exact=True).click()
-            await page.get_by_text(reply + "2", exact=True).wait_for(timeout=65000)
-            await page.get_by_text("已完成", exact=True).wait_for(timeout=5000)
-            await page.reload()
-            await page.get_by_text(reply + "2", exact=True).wait_for(timeout=8000)
-            assert await page.get_by_text(reply + "1", exact=True).count() == 1
+            yield page
             await browser.close()
     finally:
         (directory / "done").touch()
         assert await asyncio.wait_for(process.wait(), timeout=5) == 0
+
+
+async def _resume_in_browser(
+    directory: Path, reply: str, transport: str, engine: str, memory_mode: str
+) -> None:
+    async with _workstation(directory, transport) as page:
+        await page.get_by_text(reply + "1", exact=True).wait_for(timeout=8000)
+        await page.get_by_label("傳送訊息").fill("question-2", timeout=8000)
+        await page.get_by_role("button", name="傳送", exact=True).click()
+        await page.get_by_text(reply + "2", exact=True).wait_for(timeout=65000)
+        await page.get_by_text("已完成", exact=True).wait_for(timeout=5000)
+        await page.reload()
+        await page.get_by_text(reply + "2", exact=True).wait_for(timeout=8000)
+        assert await page.get_by_text(reply + "1", exact=True).count() == 1
+        assert await page.get_by_text(reply + "2", exact=True).count() == 1
+        if memory_mode != "skip":
+            await page.get_by_text("原生記憶", exact=True).click()
+            await page.get_by_role("button", name="讀取目錄").click()
+        if memory_mode == "read":
+            await page.get_by_role("button", name="login.md").click(timeout=20000)
+            await page.get_by_text("operator-memory-fixture", exact=True).wait_for(timeout=20000)
+        elif memory_mode == "unsupported":
+            await page.get_by_text("此執行引擎未提供原生記憶管理，仍可繼續對話。").wait_for(
+                timeout=20000
+            )
+            assert await page.get_by_role("button", name="login.md").count() == 0
+        elif engine == "deepagent":
+            assert await page.get_by_text("原生記憶", exact=True).count() == 0
+
+
+@pytest.mark.skipif(
+    not (os.getenv("MOSSWORK_TEST_SCODE_PATH") and os.getenv("ENTERPRISE_TEST_SERVER")),
+    reason="Needs installed SudoCode, Go loopback harness and Enterprise workstation",
+)
+@pytest.mark.parametrize("runtime", ["local", "cohost", "managed"])
+async def test_native_decisions_and_stop(tmp_mosswork_home, tmp_path, monkeypatch, runtime):
+    home = tmp_mosswork_home
+    local = runtime == "local"
+    if local:
+        monkeypatch.setattr(
+            "octop.infra.native_host.stdio.which", lambda _: os.environ["MOSSWORK_TEST_SCODE_PATH"]
+        )
+    elif not os.getenv(
+        "MOSSWORK_TEST_COHOST_PATH" if runtime == "cohost" else "MOSSWORK_TEST_NEXUS_DAEMON"
+    ):
+        pytest.skip("Requires isolated Nexus runtime")
+    requests = []
+    reply = "Local stream reply " if local else "isolated-result-"
+
+    def tool(_):
+        if len(requests) in (2, 4) or (not local and len(requests) == 6):
+            return "write_file", {"path": f"review-{len(requests)}.txt", "content": "approved"}
+        return None
+
+    write_mosswork_config(home)
+    async with serve_http((model_app if local else provider)(requests, tool=tool)) as url:
+        if local:
+            profile = home / "profile"
+            write_profile(profile, url)
+            node = nullcontext(profile)
+        else:
+            node = managed_node(
+                tmp_path / "node", engine="sudocode", cohost=runtime == "cohost", url=url
+            )
+        with node as profile:
+            sandbox = home if local else profile.parent
+            async with mosswork_client(home, patch_llm=False) as (client, server):
+                await bootstrap_admin(client, home)
+                owner = server.services.user_repo.get_by_username("admin").id
+                agent = register_acp_agent(
+                    server.services.repos,
+                    owner,
+                    "Ops",
+                    profile,
+                    transport="stdio" if local else "nexus",
+                )
+            with tempfile.TemporaryDirectory(dir="/tmp") as private:
+                directory = Path(private)
+                (directory / "owners.json").write_text(
+                    json.dumps([{"tenant": 4, "user": 9, "owner": owner, "agents": [agent]}])
+                )
+                monkeypatch.setenv("MOSSWORK_ACP_DIRECTORY", private)
+                async with mosswork_client(home, patch_llm=False) as (client, server):
+                    auth = await auth_header(client)
+                    thread = (
+                        await client.post(f"/api/agents/{agent}/threads", headers=auth)
+                    ).json()["thread_id"]
+                    await ws_chat_turn(client, agent, auth, thread_id=thread, text="initial turn")
+                    repo = server.services.repos.acp_repo
+                    original = repo.resolve(agent, thread, owner)
+                    assert original.session_id
+                    async with _workstation(directory, "local" if local else "nexus") as page:
+
+                        async def send(text):
+                            await page.get_by_label("傳送訊息").fill(text)
+                            await page.get_by_role("button", name="傳送", exact=True).click()
+
+                        for number, answer in [(3, "僅允許一次"), (5, "拒絕這次")]:
+                            await send("check decision")
+                            panel = page.get_by_label("確認操作")
+                            await panel.wait_for(timeout=40000)
+                            assert not list(sandbox.rglob(f"review-{number - 1}.txt"))
+                            assert f"review-{number - 1}.txt" in await panel.inner_text()
+                            assert await panel.get_by_role("button").count() == 4
+                            await panel.get_by_role("button", name=answer, exact=True).click()
+                            await page.get_by_text(reply + str(number), exact=True).wait_for(
+                                timeout=40000
+                            )
+                            await page.get_by_text("已完成", exact=True).wait_for(timeout=5000)
+                            (proof,) = sandbox.rglob("review-*.txt")
+                            assert proof.name == "review-2.txt" and proof.read_text() == "approved"
+                        await send("hold-turn")
+                        # Exercise cancellation both mid-stream and during a pending decision.
+                        if local:
+                            await page.get_by_text(reply + "6", exact=True).wait_for(timeout=15000)
+                        else:
+                            await page.get_by_label("確認操作").wait_for(timeout=40000)
+                            assert (
+                                "review-6.txt" in await page.get_by_label("確認操作").inner_text()
+                            )
+                        await page.get_by_role("button", name="停止", exact=True).click()
+                        await page.get_by_text("執行已停止").wait_for(timeout=10000)
+                        assert not list(sandbox.rglob("review-6.txt"))
+                        assert repo.resolve(agent, thread, owner) == original

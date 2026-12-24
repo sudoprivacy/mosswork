@@ -87,7 +87,7 @@ async def _engine_stdio(
         if not binary:
             raise RuntimeError("Local SudoCode is not configured")
         env["SUDO_CODE_CONFIG_HOME"] = str(config_home)
-        return [str(Path(binary).absolute()), "acp"], env
+        return [str(Path(binary).absolute()), "--permission-mode", "read-only", "acp"], env
 
     argv, env = await asyncio.to_thread(prepare)
     child = await create_subprocess_exec(
@@ -143,6 +143,7 @@ async def stdio_chat(
                     context=context,
                     skill=skill,
                     require_context=require_context,
+                    require_prompt=engine == "sudocode" and endpoint is None,
                 ),
             )
         finally:

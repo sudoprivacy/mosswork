@@ -65,6 +65,12 @@ for line in sys.stdin:
         else:
             token(session, "history already recorded")
             send(id=req["id"], result={})
+    elif method == "session/setPermissionMode":
+        assert params == {"sessionId": session, "permissionMode": "prompt"}
+        if (root / "no-policy").exists():
+            send(id=req["id"], error={"code": -32601, "message": "Unsupported method"})
+        else:
+            send(id=req["id"], result={})
     elif method == "session/prompt":
         assert params["sessionId"] == session
         pending = req["id"]

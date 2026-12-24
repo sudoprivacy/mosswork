@@ -18,7 +18,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import StreamingResponse
 
 
-def provider(requests):
+def provider(requests, *, tool=None):
     app = FastAPI()
 
     @app.post("/v1/chat/completions")
@@ -34,11 +34,23 @@ def provider(requests):
                 "object": "chat.completion.chunk",
                 "model": body["model"],
             }
-            for delta, stop in [
-                ({"role": "assistant", "content": f"isolated-result-{n}"}, None),
-                ({}, "stop"),
-            ]:
-                line = dict(**prefix, choices=[{"index": 0, "delta": delta, "finish_reason": stop}])
+            call = tool(body) if tool else None
+            delta = {"role": "assistant", "content": f"isolated-result-{n}"}
+            if call:
+                name, arguments = call
+                delta = {
+                    "role": "assistant",
+                    "tool_calls": [
+                        {
+                            "index": 0,
+                            "id": f"call-{n}",
+                            "type": "function",
+                            "function": {"name": name, "arguments": json.dumps(arguments)},
+                        }
+                    ],
+                }
+            for chunk, stop in [(delta, None), ({}, "tool_calls" if call else "stop")]:
+                line = dict(**prefix, choices=[{"index": 0, "delta": chunk, "finish_reason": stop}])
                 yield "data: " + json.dumps(line) + "\n\n"
             yield "data: [DONE]\n\n"
 

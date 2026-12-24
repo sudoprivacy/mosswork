@@ -8,6 +8,8 @@ from typing import Any
 from fastapi import FastAPI, Request
 from fastapi.responses import StreamingResponse
 
+from tests.support.http import chat_ws_path, ws_connect
+
 
 def write_profile(profile: Path, url: str) -> None:
     assert url.startswith("http://127.0.0.1:")
@@ -55,14 +57,15 @@ def model_app(requests: list[dict[str, Any]], *, tool=None) -> FastAPI:
                     "usage": {"input_tokens": 10, "output_tokens": 0},
                 },
             )
-            skill = tool(body) if tool else None
-            if skill:
+            call = tool(body) if tool else None
+            if call:
+                name, arguments = ("Skill", {"skill": call}) if isinstance(call, str) else call
                 yield event(
                     "content_block_start",
                     index=0,
                     content_block={
                         "type": "tool_use",
-                        "name": "Skill",
+                        "name": name,
                         "id": f"tool-{count}",
                         "input": {},
                     },
@@ -72,7 +75,7 @@ def model_app(requests: list[dict[str, Any]], *, tool=None) -> FastAPI:
                     index=0,
                     delta={
                         "type": "input_json_delta",
-                        "partial_json": json.dumps({"skill": skill}),
+                        "partial_json": json.dumps(arguments),
                     },
                 )
                 yield event("content_block_stop", index=0)
@@ -121,3 +124,27 @@ def deep_profile(path, url):
     }
     (path / "deepagent.json").write_text(json.dumps(config))
     return path
+
+
+async def reviewed_skill_turn(client, agent, auth, thread, text, key) -> bool:
+    """Allow just this fixture's Skill lookup, even when testing withdrawal."""
+    async with ws_connect(client._mosswork_app, chat_ws_path(agent, auth) + "&tool_review=1") as ws:
+        await ws.send_json({"type": "user_turn", "thread_id": thread, "text": text})
+        approved = False
+        while True:
+            frame = await ws.receive_json(timeout=15)
+            assert frame["type"] != "error"
+            if frame["type"] == "done":
+                return approved
+            if frame["type"] == "tool_review":
+                assert frame["thread_id"] == thread and key in frame["input"]
+                assert not approved and "allow_once" in frame["choices"]
+                approved = True
+                await ws.send_json(
+                    {
+                        "type": "tool_review_decision",
+                        "thread_id": thread,
+                        "review_id": frame["review_id"],
+                        "choice": "allow_once",
+                    }
+                )
