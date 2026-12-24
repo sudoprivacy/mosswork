@@ -149,7 +149,12 @@ def test_worker_refuses_wrong_database_before_using_code(worker, field):
 
 
 @pytest.mark.parametrize("fingerprint", ["old-site-fingerprint", None])
-def test_upgraded_worker_uses_exact_previous_binding(worker, fingerprint):
+@pytest.mark.parametrize("resume", [False, True])
+def test_upgraded_worker_uses_exact_previous_binding(worker, fingerprint, resume, monkeypatch):
+    import local_config
+    import provisioning
+    import render
+
     worker.rows["execution.legacy_upgrade"] = json.dumps(
         {"site": "demo", "business_binding": fingerprint}
     )
@@ -162,7 +167,34 @@ def test_upgraded_worker_uses_exact_previous_binding(worker, fingerprint):
     assert "offline_site" in sql[0] and "execution.dynamic_site" in sql[1]
     assert "execution.legacy_upgrade" in sql[2] and "to_regclass" in sql[3]
     assert any("SELECT fingerprint" in query for query in sql) == (fingerprint is not None)
-    assert worker.saved.exists()
+    saved = json.loads(worker.saved.read_bytes())
+    assert saved["business_binding"] == fingerprint
+    if resume:
+        # Workers enrolled before the runtime fix have no stored binding.
+        del saved["business_binding"]
+        worker.saved.write_text(json.dumps(saved))
+        worker.rows["execution.enrollment.worker-a"] = json.dumps(
+            {"digest": hashlib.sha256(saved["token"].encode()).hexdigest()}
+        )
+        worker.join.enroll(worker.site, "resume", io.StringIO())
+        worker.edge.request.assert_called_once()
+        assert json.loads(worker.saved.read_bytes()) == {**saved, "business_binding": fingerprint}
+
+    settings = worker.join.config(worker.site / ".env")
+    settings.update(LOCAL_CONFIG="1", PG_MODE="customer", CONTROL_URL=URL, EDGE_IP="10.0.1.158")
+    local = worker.site / "secrets/local.json"
+    data = json.loads(local.read_bytes())
+    data.update(volume_id="volume", identity_record={"site": "demo", "roles": ["worker"]})
+    local.write_text(json.dumps(data))
+    (worker.site / "site.fingerprint").write_text("volume")
+    monkeypatch.setattr(provisioning, "STATE", worker.site)
+    monkeypatch.setattr(render, "atomic", MagicMock())
+    material = local_config.local_material(worker.site, settings, "worker-a")
+    env, _ = render.pg_connection(settings, material, worker.site / "secrets", "business")
+    if fingerprint is None:
+        assert "MOSSWORK_OFFLINE_PG_FINGERPRINT" not in env
+    else:
+        assert env["MOSSWORK_OFFLINE_PG_FINGERPRINT"] == fingerprint
 
 
 @pytest.mark.parametrize(

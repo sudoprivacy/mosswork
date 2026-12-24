@@ -39,12 +39,15 @@ fi
 if [[ -z $install_dir && ( -f $base/installed.json || -f $base/.site-dir ) && ! -L $base/current ]]; then install_dir=$base; fi
 prefix=${install_dir:-${MOSS_RELEASE_DIR:-/data/moss-server}}
 site=${MOSS_SITE_DIR:-$prefix}
-if [[ -z ${MOSS_SITE_DIR:-} && -f $prefix/.site-dir ]]; then
+if [[ -z ${MOSS_SITE_DIR:-} && -L $prefix/.site-dir ]]; then
+  die '站点目录记录 .site-dir 不能使用软链接。'
+elif [[ -z ${MOSS_SITE_DIR:-} && -f $prefix/.site-dir ]]; then
   site=$(cat "$prefix/.site-dir")
 elif [[ -z ${MOSS_SITE_DIR:-} && -L $prefix/deploy.lock ]]; then
   site=$(dirname -- "$(realpath -e -- "$prefix/deploy.lock")")
-elif [[ -z ${MOSS_SITE_DIR:-} && -f /etc/mosswork/site.env &&
-        ( $prefix == /opt/moss-server || ( -z $install_dir && ! -e $prefix/.env ) ) ]]; then
+elif [[ -z ${MOSS_SITE_DIR:-} && ( -f /etc/mosswork/site.env || -f /etc/mosswork/.runtime/.env ) &&
+        ( $prefix == /opt/moss-server || ( -z $install_dir && ! -e $prefix/.runtime/.env &&
+          ! -e $prefix/.env && ! -e $prefix/site.env ) ) ]]; then
   site=/etc/mosswork
   prefix=${install_dir:-${MOSS_RELEASE_DIR:-/opt/moss-server}}
 elif [[ -n ${MOSS_SITE_DIR:-} && -z $install_dir && -z ${MOSS_RELEASE_DIR:-} ]]; then
@@ -144,10 +147,19 @@ prepare_images() {
   app=$(verified_or_record "$base" app)
 }
 
-envfile=$site/.env
 source "$base/lifecycle.sh"
-if [[ ! -e $site/.upgrade-state || ${MOSS_DEPLOY_LOCK_HELD:-} != 1 ]]; then
+if [[ -f $base/local_start.sh ]]; then
   source "$base/local_start.sh"
+  envfile=$(runtime_env_file "$site")
+else
+  # Legacy upgrade drivers can restore an existing installation without the
+  # local-start helper. Never bootstrap a new site through this fallback.
+  [[ -e $site/.upgrade-state && ${MOSS_DEPLOY_LOCK_HELD:-} == 1 &&
+     ! -e $site/.runtime && ! -L $site/.runtime && ! -L $site/.env && -f $site/.env ]] ||
+    die '缺少 local_start.sh，请检查离线包。'
+  envfile=$site/.env
+fi
+if [[ ! -e $site/.upgrade-state || ${MOSS_DEPLOY_LOCK_HELD:-} != 1 ]]; then
   require_installed_version
   if [[ $base == "$prefix" && ! -L $prefix/current && -s $site/installed.json ]]; then
     base=$(active_release "$prefix") || die '找不到已安装版本，请恢复原版本目录。'
@@ -158,11 +170,12 @@ if [[ $action == join-code || $action == revoke-join-code || $action == remove-w
   if [[ $action == local-start ]]; then start_from_config; else manage_enrollment; fi
   exit
 fi
-if [[ -f $site/site.env && ! -e $envfile ]]; then ln -s site.env "$envfile"; fi
 if [[ ! -e $envfile ]]; then
   source_env=$base/config/site.env
-  [[ ! -f $base/.env ]] || source_env=$base/.env
-  [[ -f $source_env ]] || die "Configure $envfile or copy config/site.env.example to config/site.env"
+  [[ ! -L $base/config && ! -L $source_env && -f $source_env ]] ||
+    die '请检查 config/site.env，旧版签发流程请按 config/site.env.example 配置。'
+  install -d -m 0700 "$site/.runtime"
+  envfile=$site/.runtime/.env
   install -m 0600 "$source_env" "$envfile"
 fi
 setting() { sed -n "s/^$1=//p" "$envfile"; }
@@ -197,7 +210,7 @@ if [[ -z $data || ( $data == /data/moss-server/data && $prefix != /data/moss-ser
   data=$prefix/data
   # Materialize the per-host default so lifecycle tools and Compose see the same path.
   resolved_env=$(realpath -e -- "$envfile")
-  tmp_env=$(mktemp "$site/.env.XXXXXX")
+  tmp_env=$(mktemp "$resolved_env.XXXXXX")
   awk -v root="$data" '/^DATA_ROOT=/{print "DATA_ROOT="root; found=1; next} {print} END{if(!found) print "DATA_ROOT="root}' "$resolved_env" > "$tmp_env"
   mv -fT -- "$tmp_env" "$resolved_env"
 fi
@@ -293,6 +306,10 @@ port_inventory() {
   done
 }
 local_config=$(setting LOCAL_CONFIG)
+if [[ $action == deploy && $upgrading == false && $local_config != 1 && -e $site/.dynamic-workers ]]; then
+  apply_issued_config
+  compose=(docker compose --env-file "$envfile" -p "moss-$project" -f "$model")
+fi
 if [[ $action == prepare ]]; then manage prepare; active_release "$prefix" >/dev/null || activate; exit; fi
 trap 'echo "Deployment check failed on $(hostname) for $role $node. Inspect: sudo docker compose -p moss-$project -f $model logs --tail 100 ${node:-$role}" >&2' ERR
 port_inventory | manage ports

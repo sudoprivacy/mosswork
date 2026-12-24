@@ -126,7 +126,15 @@ def test_host_network_listener_ownership(helpers, target):
 
 
 @pytest.mark.parametrize(
-    ("role", "internal"), [("web", 8088), ("control", 8088), ("communication", 8090), ("pg", 5432)]
+    ("role", "internal"),
+    [
+        ("web", 8088),
+        ("control", 8088),
+        ("communication", 8090),
+        ("pg", 5432),
+        ("edge", 18080),
+        (NODE, 18080),
+    ],
 )
 def test_bridge_role_owns_only_its_published_tcp_port(helpers, role, internal):
     checks, _ = helpers
@@ -147,6 +155,9 @@ def test_bridge_role_owns_only_its_published_tcp_port(helpers, role, internal):
         ["-", "00000000000000000000000000000000:46A0", "-", "0A", "-", "-", "-", "-", "-", "456"]
     ]
     checks.check_ports(bindings, COMPOSE[0], [wildcard], {}, tcp, tcp6)
+    ipv4_only = publication(role, ["0.0.0.0"])
+    with pytest.raises(ValueError, match="another interface"):
+        checks.check_ports(bindings, COMPOSE[0], [ipv4_only], {}, tcp, tcp6)
     # The old mapping on 10.0.0.1 can be replaced, even with docker-proxy disabled.
     legacy = publication(role, ["10.0.0.1"])
     checks.check_ports(bindings, COMPOSE[0], [legacy], {}, [])
@@ -344,6 +355,8 @@ def test_combined_and_incremental_roles_keep_existing_site(helpers, tmp_path, mo
     services = yaml.safe_load(model_path.read_bytes())["services"]
     assert services == json.loads((site / "compose.json").read_bytes())["services"]
     assert services["pg"] == pg_model["services"]["pg"]
+    assert services[NODE]["ports"] == ["18088:18088"]
+    assert "network_mode" not in services[NODE]
     assert set(services) == {
         "pg",
         "pg-preflight",

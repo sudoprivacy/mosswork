@@ -238,7 +238,7 @@ Control、Web、Communication 分机时，先在相关机器的 `secrets/im-iden
 
 ### 调整 Worker 配额
 
-本节仅适用于以本机配置安装的 Worker。旧签发站点升级后，原节点仍沿用原凭据和资源策略，生成的 `config/site.env` 只供核对。修改该文件不会调整旧节点的配额，动态站点也不能再用旧的 `configure-worker` 命令。需调整时可新增符合要求的节点，完成工作区迁移和核验后再退役旧节点。
+本节适用于以本机配置安装的 Worker，以及已经完成升级的旧签发站点。旧签发站点升级时会自动把原配置转换为 `config/site.env`，不需要运维手工修改配置。原签发凭据保存在 `.runtime/issued.env`，实际运行配置由 `.runtime/.env` 管理。升级后只有 Worker 资源字段可以通过 `config/site.env` 调整，身份、地址、数据库和签发字段必须保持原值。
 
 在执行机运行 `sudo ./stop.sh --role worker`，编辑 `config/site.env` 的 `SANDBOX_SLOTS`、`TASKS_PER_SANDBOX`、`SANDBOX_MEMORY`、`SANDBOX_CPUS` 或 `SANDBOX_PIDS_LIMIT`。保持节点名不变，执行 `sudo ./start.sh --role worker`，在 Control 核对容量。
 
@@ -263,7 +263,7 @@ Control、Web、Communication 分机时，先在相关机器的 `secrets/im-iden
 
 预检按各机 `upgrade-backups` 所在分区估算本机配置、角色数据、工作区卷和 Control 上内置两库的备份空间，同盘计入待加载镜像，并预留 1 GiB。预检后数据增长、外部对象存储下载及其他进程占用可能超出估算，请另留余量。排空后若备份因磁盘不足失败，先扩容或清理无关文件，保留本批次目录，用同一包和编号续跑。
 
-**旧站保留原身份、连接策略和凭据来源。** 升级生成的 `config/site.env` 用于核对，不能替代旧站原有配置和凭据。仍在维护原版本时查阅[旧版多角色站点运维参考](旧版签发运维.md)。
+**旧站升级不需要修改配置文件。** 在新包解压目录直接执行上面的 `upgrade.sh --site --preflight` 和 `upgrade.sh --site` 即可。升级器会保留原身份、连接策略和凭据来源，将可编辑配置写入 `config/site.env`，把旧签发配置和内部运行文件保存到 `.runtime/`。升级完成后日常使用原安装目录中的 `start.sh`、`stop.sh` 和 `status.sh`。仍在维护原版本时查阅[旧版多角色站点运维参考](旧版签发运维.md)。
 
 ### 中止等待和整站回退
 

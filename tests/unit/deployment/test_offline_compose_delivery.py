@@ -137,6 +137,7 @@ def test_package_contents_identity_and_failure_cleanup(tmp_path, fault):
                 "upgrade_sync.py",
                 "upgrade_database.py",
                 "upgrade_host.py",
+                "legacy_config.py",
             ):
                 assert (
                     archive.getmember(f"{NAME.removesuffix('.tar.gz')}/compose/{helper}").mode
@@ -162,6 +163,7 @@ def test_package_contents_identity_and_failure_cleanup(tmp_path, fault):
             "compose/upgrade_sync.py",
             "compose/upgrade_database.py",
             "compose/upgrade_host.py",
+            "compose/legacy_config.py",
             "compose/site_backup.py",
             "compose/migrate_resources.py",
             "compose/site_migration.py",

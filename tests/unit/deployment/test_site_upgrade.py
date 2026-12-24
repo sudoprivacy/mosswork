@@ -21,9 +21,9 @@ base=$PWD/delivery
 app=installed
 prefix=$PWD
 site=$PWD
-settings=$PWD/.env
+settings=$(runtime_env_file "$site")
 release=$PWD
-echo "DATA_ROOT=$PWD" > "$settings"
+if [[ ! -f $settings ]]; then echo "DATA_ROOT=$PWD" > "$settings"; fi
 bundle=$PWD/delivery
 project=moss-office
 compose=(docker compose -p "$project")
@@ -58,7 +58,11 @@ stop_services() {
 }
 stop_workers() { echo "stop workers" >> events; }
 activate_release() { ln -sfn "$3" current; [[ $FAIL != activate ]]; }
-realpath() { if [[ $* == *current ]]; then readlink "$prefix/current"; else echo "$bundle"; fi; }
+realpath() {
+    if [[ $* == *current ]]; then readlink "$prefix/current";
+    elif [[ $* == *".env" ]]; then command realpath "${!#}";
+    else echo "$bundle"; fi
+}
 tail() { :; }
 docker() {
     if [[ $1 == info ]]; then echo "$PWD"; return; fi
@@ -77,6 +81,10 @@ docker() {
         fi
         if [[ $2 == published && $FAIL == late-marker ]]; then
             echo "$digest $backup_id" > .upgrade-abort
+        fi
+        if [[ $2 == convert ]]; then
+            mkdir -p "$conversion"
+            printf 'converted\n' > "$conversion/site.env"
         fi
         if [[ $2 == preflight && $FAIL == unknown ]]; then
             echo "resolve unknown runs before upgrade" >&2
@@ -292,6 +300,80 @@ def test_preflight_and_unknown_runs_do_not_stop(tmp_path, preflight, fail):
     assert (tmp_path / "events").read_text().splitlines() == ["host validate", "host preflight"]
     assert not (tmp_path / "upgrade-backups").exists()
     assert not (tmp_path / ".upgrade-state").exists()
+
+
+def test_existing_converted_config_is_checked_before_drain(tmp_path):
+    delivery = tmp_path / "delivery"
+    run_upgrade(tmp_path, preflight=True)
+    (delivery / "compose/local_config.py").touch()
+    old = tmp_path / "releases/v0.0.19"
+    old.mkdir(parents=True)
+    (tmp_path / "current").symlink_to(old)
+    (tmp_path / "config").mkdir()
+    (tmp_path / "config/site.env").write_text("operator-edited\n")
+    result = run_upgrade(tmp_path, preflight=True)
+    assert result.returncode != 0
+    assert "拒绝覆盖" in result.stderr
+    assert "stop" not in (tmp_path / "events").read_text()
+
+
+def test_legacy_site_upgrade_creates_internal_runtime_config(tmp_path):
+    delivery = tmp_path / "delivery"
+    run_upgrade(tmp_path, preflight=True)
+    (delivery / "compose/local_config.py").touch()
+    old = tmp_path / "releases/v0.0.19"
+    old.mkdir(parents=True)
+    (tmp_path / "current").symlink_to(old)
+    result = run_upgrade(tmp_path)
+    assert result.returncode == 0, result.stderr
+    assert (tmp_path / "config/site.env").read_text() == "converted\n"
+    assert (tmp_path / ".runtime/issued.env").read_text() == "DATA_ROOT=" + str(tmp_path) + "\n"
+    assert (tmp_path / ".runtime/.env").read_text() == (
+        tmp_path / ".runtime/issued.env"
+    ).read_text()
+    assert not (tmp_path / ".env").exists()
+
+
+@pytest.mark.parametrize("original", [".env", "site.env", ".runtime/.env"])
+def test_converted_site_moves_runtime_without_readopting_workers(tmp_path, original):
+    marker = tmp_path / ".dynamic-workers"
+    marker.write_text("previous-bundle")
+    operator = tmp_path / "config/site.env"
+    operator.parent.mkdir()
+    operator.write_text("SANDBOX_SLOTS=4\n")
+    issued = f"DATA_ROOT={tmp_path}\n"
+    effective = issued
+    if original == ".runtime/.env":
+        (tmp_path / ".runtime").mkdir()
+        (tmp_path / ".runtime/issued.env").write_text(issued)
+        effective += "WORKER_OVERRIDES='{}'\n"
+    elif original == ".env":
+        (tmp_path / "site.env").symlink_to(original)
+    (tmp_path / original).write_text(effective)
+    assert run_upgrade(tmp_path, preflight=True).returncode == 0
+    for helper in ("local_config.py", "legacy_config.py"):
+        (tmp_path / "delivery/compose" / helper).touch()
+    result = run_upgrade(tmp_path, preflight=True)
+    assert result.returncode == 0, result.stderr
+    assert (tmp_path / original).read_text() == effective
+    assert not (tmp_path / "current").exists()
+    result = run_upgrade(tmp_path, fail="activate")
+    assert result.returncode != 0
+    assert (tmp_path / original).read_text() == effective
+    assert (tmp_path / ".runtime/issued.env").read_text() == issued
+    assert (tmp_path / ".runtime/.env").read_text() == effective
+    # The real activation removes current before clearing the upgrade journal.
+    (tmp_path / "current").unlink()
+    result = run_upgrade(tmp_path)
+    assert result.returncode == 0, result.stderr
+    events = (tmp_path / "events").read_text()
+    assert "host adopt-workers" not in events and "host convert" not in events
+    assert marker.read_text() == "previous-bundle"
+    assert operator.read_text() == "SANDBOX_SLOTS=4\n"
+    assert (tmp_path / ".runtime/issued.env").read_text() == issued
+    assert (tmp_path / ".runtime/.env").read_text() == effective
+    for path in (tmp_path / ".env", tmp_path / "site.env"):
+        assert not path.exists() and not path.is_symlink()
 
 
 @pytest.mark.parametrize("preflight", [True, False])

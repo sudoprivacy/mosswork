@@ -12,13 +12,15 @@ args=("$@")
 for ((i=0; i<${#args[@]}; i++)); do
   if [[ ${args[i]} == --install-dir ]]; then prefix=${args[i+1]:?缺少安装目录}; fi
 done
-if [[ ! -L $prefix/current && ! -f $prefix/.site-dir ]] &&
-   { [[ -f $prefix/secrets/local.json || -e $prefix/.installed ]] ||
-     [[ -f $prefix/config/site.env.template && ! -e $prefix/.env && ! -e $prefix/installed.json ]] ||
-     grep -qsx 'LOCAL_CONFIG=1' "$prefix/.env"; }; then
-  site=$prefix
+if [[ ! -L $prefix/current && ! -f $prefix/.site-dir ]]; then
   source "$base/local_start.sh"
-  require_installed_version
-  exec "$base/deploy.sh" local-start --install-dir "$prefix" "$@"
+  envfile=$(runtime_env_file "$prefix")
+  if grep -qsx 'LOCAL_CONFIG=1' "$envfile" ||
+     [[ ! -e $envfile && ( -f $prefix/secrets/local.json || -e $prefix/.installed ||
+        ( ! -e $prefix/installed.json && ( -f $prefix/config/site.env.template || -f $prefix/config/site.env ) ) ) ]]; then
+    site=$prefix
+    require_installed_version
+    exec "$base/deploy.sh" local-start --install-dir "$prefix" "$@"
+  fi
 fi
 lifecycle_main start "$@"

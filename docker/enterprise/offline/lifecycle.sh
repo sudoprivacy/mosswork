@@ -2,6 +2,32 @@
 # Shared by start.sh, stop.sh, status.sh, upgrade.sh and verify.sh.
 die() { echo "$*" >&2; exit 1; }
 
+runtime_env_file() {
+  local root=$1 name other
+  [[ ! -L $root/.runtime && ! -L $root/.runtime/.env ]] || die '运行配置路径不能使用软链接。'
+  for name in .env site.env; do
+    if [[ -L $root/$name ]]; then
+      other=site.env
+      if [[ $name == site.env ]]; then other=.env; fi
+      [[ $(readlink "$root/$name") == "$other" && ! -L $root/$other && -f $root/$other ]] ||
+        die "请核对旧站配置链接 $root/$name"
+    elif [[ -e $root/$name && ! -f $root/$name ]]; then
+      die "站点配置必须是普通文件 $root/$name"
+    fi
+  done
+  if [[ -e $root/.runtime/.env ]]; then
+    [[ -f $root/.runtime/.env ]] || die '运行配置必须是普通文件。'
+    printf '%s\n' "$root/.runtime/.env"
+  elif [[ -e $root/.runtime/issued.env ]]; then
+    [[ -f $root/.runtime/issued.env ]] || die '原签发配置必须是普通文件。'
+    printf '%s\n' "$root/.runtime/issued.env"
+  elif [[ ! -e $root/.env && -f $root/site.env ]]; then
+    printf '%s\n' "$root/site.env"
+  else
+    printf '%s\n' "$root/.env"
+  fi
+}
+
 # Always use the helper shipped with the invoking scripts. Older installed
 # releases have images.tsv but no checker and may need it even for status.
 verified_image() {
@@ -281,7 +307,7 @@ restore_local() {
 }
 
 upgrade_local() {
-  local source digest version phase=stop record target conversion=''
+  local source digest version phase=stop record target conversion='' migrate_runtime=false
   $site_upgrade || die '请从独立的新包目录执行 sudo ./upgrade.sh --site'
   source=$(realpath -e -- "$bundle")
   [[ -d $source ]] || die '请从独立的新包目录执行升级'
@@ -303,9 +329,15 @@ upgrade_local() {
     conversion=$site/.upgrade-config-$digest
     [[ ! -L $conversion && ! -L $prefix/config && ! -L $prefix/config/site.env ]] ||
       die "请检查 $prefix/config 和升级暂存目录，不能使用软链接"
-    if [[ -e $prefix/config/site.env ]] && ! cmp -s "$conversion/site.env" "$prefix/config/site.env"; then
-      die "配置文件已存在，请先核对并移走 $prefix/config/site.env"
-    fi
+    migrate_runtime=true
+  elif [[ -z ${cleanup:-} && -f $source/compose/legacy_config.py && -f $site/.dynamic-workers ]] &&
+       ! grep -qx 'LOCAL_CONFIG=1' "$settings"; then
+    # Earlier upgrades already adopted the Workers and removed current, but
+    # still used a root .env. Move only the files, never re-import the grants.
+    [[ ! -L $site/.dynamic-workers && ! -L $prefix/config && ! -L $prefix/config/site.env &&
+       -s $prefix/config/site.env && -f $prefix/config/site.env ]] ||
+      die "请核对原站点标记并恢复 $prefix/config/site.env"
+    migrate_runtime=true
   fi
   record="$digest ${roles[*]}"
   if [[ -n ${cleanup:-} ]]; then
@@ -339,6 +371,35 @@ upgrade_local() {
   run_site_upgrade
 }
 
+prepare_legacy_runtime() {
+  local source=$1 resolved runtime=$site/.runtime issued effective
+  issued=$runtime/issued.env
+  effective=$runtime/.env
+  if [[ -f $issued ]]; then source=$issued; fi
+  resolved=$(realpath -e -- "$source") || die '无法读取原签发配置'
+  [[ $resolved == "$site"/* ]] || die '原签发配置必须位于站点目录内'
+  [[ ! -L $runtime && ! -L $issued && ! -L $effective ]] ||
+    die '运行配置路径不能使用软链接。'
+  install -d -m 0700 "$runtime"
+  if [[ -e $issued ]]; then
+    cmp -s "$resolved" "$issued" || die '原签发配置已变化，请恢复原升级批次'
+  else
+    install -m 0600 "$resolved" "$issued"
+  fi
+  if [[ ! -e $effective ]]; then install -m 0600 "$issued" "$effective"; fi
+}
+
+retire_legacy_runtime_files() {
+  local path
+  for path in "$site/.env" "$site/site.env"; do
+    if [[ -L $path ]]; then
+      rm -f -- "$path"
+    elif [[ -f $path ]] && cmp -s "$path" "$site/.runtime/issued.env"; then
+      rm -f -- "$path"
+    fi
+  done
+}
+
 finish_upgrade() {
   # The symlink change and removal of the journal are separate filesystem operations.
   if $site_upgrade; then write_record "$journal" "activate $record"; fi
@@ -352,8 +413,10 @@ finish_upgrade() {
       install -m 0600 "$conversion/site.env" "$prefix/config/site.env"
     fi
   fi
+  if $migrate_runtime; then prepare_legacy_runtime "$settings"; fi
   activate_release "$prefix" "$site" "$target"
   [[ $(active_release "$prefix") == "$target" ]] || die "Installer did not activate $version"
+  if $migrate_runtime; then retire_legacy_runtime_files; fi
   if [[ -s $site/.upgrade-backup ]]; then
     local prior saved_id
     read -r prior saved_id < "$site/.upgrade-backup"
@@ -403,7 +466,7 @@ lifecycle_main() {
   if $site_upgrade; then
     [[ -z $bundle ]] || die 'Run --site from the extracted target bundle without --bundle'
     bundle=$base
-    for item in site_upgrade.sh upgrade_files.sh compose/{image-check,upgrade_host.py,upgrade_sync.py,upgrade_database.py,site_backup.py,site_migration.py,migrate_resources.py}; do
+    for item in site_upgrade.sh upgrade_files.sh compose/{image-check,upgrade_host.py,legacy_config.py,upgrade_sync.py,upgrade_database.py,site_backup.py,site_migration.py,migrate_resources.py}; do
       [[ -s $base/$item ]] || die "Missing site upgrade tool: $item"
     done
   elif $preflight || [[ -n $backup_id ]]; then
@@ -432,8 +495,8 @@ lifecycle_main() {
   fi
   unset DOCKER_CONTEXT DOCKER_TLS_VERIFY DOCKER_CERT_PATH COMPOSE_PROJECT_NAME COMPOSE_FILE COMPOSE_PROFILES COMPOSE_ENV_FILES
   export DOCKER_HOST=unix:///var/run/docker.sock COMPOSE_IGNORE_ORPHANS=true
-  settings=$site/.env
-  if [[ ! -f $settings ]]; then settings=$site/site.env; fi
+  if [[ -f $base/local_start.sh ]]; then source "$base/local_start.sh"; fi
+  settings=$(runtime_env_file "$site")
   exec 9>>"$site/deploy.lock"
   if $site_upgrade || [[ $action == status ]]; then
     local lock_mode=-x

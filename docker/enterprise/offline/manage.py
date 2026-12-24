@@ -15,6 +15,32 @@ from render import render
 BUNDLE = Path("/bundle")
 
 
+def runtime_env_file(site: Path) -> Path:
+    runtime = site / ".runtime"
+    settings = runtime / ".env"
+    require(not runtime.is_symlink() and not settings.is_symlink(), "Unexpected runtime symlink")
+    legacy = site / ".env"
+    original = site / "site.env"
+    for path, target in ((legacy, original), (original, legacy)):
+        if path.is_symlink():
+            require(
+                path.readlink() == Path(target.name)
+                and not target.is_symlink()
+                and target.is_file(),
+                "Unexpected legacy configuration symlink",
+            )
+        elif path.exists():
+            require(path.is_file(), "Invalid legacy configuration")
+    if settings.exists():
+        require(settings.is_file(), "Invalid runtime configuration")
+        return settings
+    issued = runtime / "issued.env"
+    if issued.exists():
+        require(issued.is_file(), "Invalid issued configuration")
+        return issued
+    return original if not legacy.exists() and original.exists() else legacy
+
+
 def write_model(path, project, model):
     # "name" keeps bare 'docker compose ps/logs' on the installer's project.
     data = {"name": "moss-" + project, **model}
@@ -138,7 +164,7 @@ def pg_identity(path):
 
 def main():
     action, role, node, release, gid, *args = sys.argv[1:]
-    settings = config(STATE / ".env")
+    settings = config(runtime_env_file(STATE))
     root = Path(settings["DATA_ROOT"])
     require(str(root) == os.environ["HOST_DATA"], "DATA_ROOT differs from mounted path")
     workers = settings["WORKERS"]
@@ -185,7 +211,7 @@ def main():
     )
     require(
         set(prior) <= set(ROLES) | workers.keys(),
-        "Missing original role definition; restore site.env",
+        "Missing original role definition; restore the site configuration",
     )
     require(
         set(pending) <= set(targets), "Resume the interrupted installation with its original role"

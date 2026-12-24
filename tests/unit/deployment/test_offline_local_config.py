@@ -101,10 +101,30 @@ def test_all_in_one_reuses_identity_and_mounts_secrets(host, tmp_path):
     assert services["pg"]["environment"]["DB_NAME"] == "business"
     assert services["pg"]["environment"]["POSTGRES_PASSWORD_FILE"] == "/run/secrets/bootstrap"
     assert "$$DB_PASSWORD_FILE" in services["pg"]["healthcheck"]["test"][1]
-    for role, expected_host in (("control", "pg"), ("worker-a", "127.0.0.1")):
+    assert {role: svc["ports"] for role, svc in services.items() if "ports" in svc} == {
+        "pg": ["19182:5432"],
+        "communication": ["8090:8090"],
+        "control": ["18081:8088"],
+        "web": ["18080:8088"],
+        "edge": ["19180:19180", "19181:19181"],
+        "worker-a": ["19186:19186"],
+    }
+    assert all("network_mode" not in svc for svc in services.values())
+    assert services["worker-a"]["command"][-1] == "19186"
+    assert (
+        services["worker-a"]["healthcheck"]["test"][-1] == "http://127.0.0.1:19186/api/health/ready"
+    )
+    assert "--resolve 10.0.1.158:19180:127.0.0.1" in services["edge"]["healthcheck"]["test"][-1]
+    nginx = (tmp_path / "data/edge/nginx/site.conf").read_text()
+    assert "listen 19180;" in nginx and "listen 19181 ssl;" in nginx
+    assert "proxy_pass http://10.0.1.158:18080;" in nginx
+    assert "proxy_pass http://10.0.1.158:18081;" in nginx
+    for role in ("control", "worker-a"):
         url = urlsplit((tmp_path / f"data/{role}/secrets/business-pg.url").read_text())
-        assert url.hostname == expected_host and url.query == "sslmode=disable"
+        assert url.hostname == "pg" and url.port == 5432 and url.query == "sslmode=disable"
         assert unquote(url.password) == "testing!/#$@"
+    join = urlsplit(json.loads(saved)["worker_pg"]["url"])
+    assert join.hostname == "127.0.0.1" and join.port == 19182
     host("all-in-one", text)
     assert (tmp_path / "secrets/local.json").read_bytes() == saved
 
@@ -132,13 +152,16 @@ def test_pg_only_does_not_require_app_addresses(host):
     assert services["pg"]["ports"] == ["19182:5432"]
 
 
-def test_remote_worker_requires_only_business_database(host):
-    text = "WORKER_IP=10.0.1.29\nWORKER_ID=worker-a\nWORKER_JOIN_URL=http://10.0.1.158:19181\n"
+def test_remote_worker_requires_only_business_database(host, tmp_path):
+    text = "WORKER_IP=10.0.1.29\nWORKER_ID=worker-a\nWORKER_PORT=9283\nWORKER_JOIN_URL=http://10.0.1.158:19181\n"
     _, services = host("worker", text + BUSINESS + "DB_HOST=10.0.1.159\nDB_PORT=19182\n", join=True)
     env = services["worker-a"]["environment"]
     assert env["MOSSWORK_CONTROL_HTTP_IP"] == "10.0.1.158"
     assert env["MOSSWORK_IM_URL"] == "http://10.0.1.158:8090"
     assert "MOSSWORK_IM_DATABASE_URL_FILE" not in env
+    assert services["worker-a"]["ports"] == ["9283:9283"]
+    db = urlsplit((tmp_path / "data/worker-a/secrets/business-pg.url").read_text())
+    assert db.hostname == "10.0.1.159" and db.port == 19182
 
 
 def test_edge_only_requires_no_database(host):

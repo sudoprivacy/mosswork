@@ -36,7 +36,7 @@ chmod 755 "$dest/compose/image-check"
 chmod 644 "$dest/compose/"*.py "$dest/compose/"*.md
 chmod 755 "$dest/"*.sh "$dest/compose/init-databases.sh"
 for helper in start.sh local_start.sh usage.sh upgrade.sh lifecycle.sh site_upgrade.sh upgrade_files.sh verify.sh \
-    compose/{initialize.py,render.py,local_config.py,worker_join.py,image-check,site_migration.py,migrate_resources.py,site_backup.py,upgrade_database.py,upgrade_sync.py,upgrade_host.py}; do
+    compose/{initialize.py,render.py,local_config.py,legacy_config.py,worker_join.py,image-check,site_migration.py,migrate_resources.py,site_backup.py,upgrade_database.py,upgrade_sync.py,upgrade_host.py}; do
   [[ -s "$dest/$helper" ]] || { echo "Missing or empty site upgrade tool: $helper" >&2; exit 1; }
   if [[ $helper == *.sh ]]; then bash -n "$dest/$helper"; fi
 done

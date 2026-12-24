@@ -179,7 +179,7 @@ def databases(fields, roles):
     ):
         if not consumers.intersection(roles):
             continue
-        # Workers use host networking. All other app containers use the Compose bridge.
+        # All role containers use the Compose bridge and publish their host port.
         host = fields.get(prefix + "HOST")
         if local:
             require(not host or host == fields.get("APP_IP"), f"{prefix}HOST 与本机 pg 冲突")
@@ -487,6 +487,8 @@ def local_material(site, settings, target):
         path = site / "secrets/worker.json"
         require(path.is_file() and not path.is_symlink(), "请先完成 Worker 登记")
         joined = json.loads(path.read_bytes())
+        # Enrollment verifies the original database binding of an upgraded site.
+        result["binding"] = joined.get("business_binding", data["binding"])
         result.update(
             {
                 key: joined[key]

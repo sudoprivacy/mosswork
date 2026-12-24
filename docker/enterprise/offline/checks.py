@@ -11,7 +11,7 @@ import sys
 from pathlib import Path
 from urllib.parse import urlsplit
 
-# Bridge services have fixed container ports. Edge and Workers use host networking.
+# Edge and Workers use the configured host ports inside their containers too.
 CONTAINER_PORTS = {"web": 8088, "control": 8088, "communication": 8090, "pg": 5432}
 
 
@@ -66,10 +66,11 @@ def check_ports(bindings, project, containers, owned_sockets, kernel_tcp, kernel
     for target, port in bindings:
         published_hosts = set()
         host_sockets = set()
-        container_port = CONTAINER_PORTS.get(target)
+        container_port = CONTAINER_PORTS.get(target, port)
         for cid, owner, service, oneoff, network, ports in containers:
             own = (owner, service, oneoff) == (project, target, "False")
-            if own and network == "host" and container_port is None:
+            # An upgrade may still find a pre-bridge Edge or Worker.
+            if own and network == "host" and target not in CONTAINER_PORTS:
                 host_sockets.update(owned_sockets.get(cid, ()))
             for destination, entries in (json.loads(ports) or {}).items():
                 if not destination.endswith("/tcp"):
@@ -81,7 +82,7 @@ def check_ports(bindings, project, containers, owned_sockets, kernel_tcp, kernel
                         raise ValueError(f"{target} port {port} is published by container {cid}")
                     published_hosts.add(entry["HostIp"])
         check_bind(target, port, socket.AF_INET, published_hosts, host_sockets, kernel_tcp)
-        if container_port is not None and kernel_tcp6 is not None:
+        if kernel_tcp6 is not None:
             check_bind(target, port, socket.AF_INET6, published_hosts, host_sockets, kernel_tcp6)
 
 

@@ -27,7 +27,9 @@ backup_site_files() (
   regular "$site/site.fingerprint"
   [[ -s $site/site.fingerprint ]] || die "Empty site fingerprint"
   config=$(realpath "$settings")
-  [[ $config == "$site/.env" || $config == "$site/site.env" ]] || die "Unexpected site configuration"
+  [[ $config == "$site/.env" || $config == "$site/site.env" ||
+     $config == "$site/.runtime/.env" || $config == "$site/.runtime/issued.env" ]] ||
+    die "Unexpected site configuration"
   [[ "moss-$(sed -n 's/^SITE_ID=//p' "$config")" == "$project" ]] || die "Backup project mismatch"
   data=$(sed -n 's/^DATA_ROOT=//p' "$config")
   directory "$data"
@@ -37,7 +39,8 @@ backup_site_files() (
   # Limit the site archive to persistent state. The installation root can also
   # contain releases, DATA_ROOT, and the destination upgrade-backups directory.
   [[ -f $site/docker-compose.yml || -f $site/compose.json ]] || die "Missing Compose model"
-  for entry in .env site.env docker-compose.yml compose.json storage.json pending-render.json \
+  for entry in .env site.env .runtime/.env .runtime/issued.env .runtime/worker-config-pending.json \
+      docker-compose.yml compose.json storage.json pending-render.json \
       authority.json initial-admin customer-pg.json customer-pg.bound pg-ca enrollment tls \
       config/site.env secrets VERSION .dynamic-workers .active-version .installed; do
     if [[ -L $site/$entry ]]; then

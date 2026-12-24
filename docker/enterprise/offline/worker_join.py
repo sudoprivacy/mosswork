@@ -13,6 +13,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 import psycopg
+from manage import runtime_env_file
 from provisioning import STATE, atomic, config, encode
 
 from octop import __version__
@@ -49,7 +50,7 @@ def check_database(conn, site, local):
         table = conn.execute("SELECT to_regclass('public.mosswork_offline_binding')").fetchone()
         if expected is None:
             require(table == (None,), mismatch)
-            return
+            return None
         require(table and table[0] is not None, mismatch)
     else:
         expected = local["binding"]
@@ -58,6 +59,7 @@ def check_database(conn, site, local):
         "SELECT fingerprint FROM public.mosswork_offline_binding WHERE purpose='business'"
     ).fetchone()
     require(binding == (expected,), mismatch)
+    return expected
 
 
 def exchange(site, url, key, body, operation):
@@ -98,7 +100,7 @@ def exchange(site, url, key, body, operation):
 
 
 def enroll(site: Path, action, stream):
-    settings = config(site / ".env")
+    settings = config(runtime_env_file(site))
     state = site / "secrets"
     saved = state / "worker.json"
     pending = state / "worker-pending.json"
@@ -122,7 +124,7 @@ def enroll(site: Path, action, stream):
     local = json.loads((state / "local.json").read_bytes())
     db = local.get("worker_pg") or local["business_pg"]
     with psycopg.connect(db["url"], connect_timeout=8) as conn:
-        check_database(conn, body["site"], local)
+        binding = check_database(conn, body["site"], local)
         if action == "resume":
             prior = json.loads(saved.read_bytes())
             require(
@@ -141,6 +143,8 @@ def enroll(site: Path, action, stream):
             )
     if action == "resume":
         if prior.get("origin") == body["origin"] and prior.get("resources") == resources:
+            if "business_binding" not in prior or prior["business_binding"] != binding:
+                atomic(saved, encode({**prior, "business_binding": binding}))
             return
         result = exchange(site, url, prior["token"], body, "configure")
         token = prior["token"]
@@ -168,7 +172,7 @@ def enroll(site: Path, action, stream):
         result = exchange(site, url, key, {**body, **request}, "join")
     require(result["site"] == body["site"] and result["node"] == node, "节点登记返回身份不匹配")
     fields = {k: result[k] for k in ("public", "identity", "im_endpoint", "public_url")}
-    atomic(saved, encode({**body, **fields, "token": token}))
+    atomic(saved, encode({**body, **fields, "token": token, "business_binding": binding}))
     pending.unlink(missing_ok=True)
     print(f"节点 {node} 配置已登记")
 

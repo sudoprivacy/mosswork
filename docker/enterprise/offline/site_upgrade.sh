@@ -99,7 +99,7 @@ stage_site() {
   for worker in "${workers[@]}"; do
     "${installer[@]}" --role worker --node "$worker" --defer-init
   done
-  compose=(docker compose --env-file "$site/.env" -p "$project" -f "$site/docker-compose.yml")
+  compose=(docker compose --env-file "$settings" -p "$project" -f "$site/docker-compose.yml")
   if has_role control; then
     migration_task initialize begin
   fi
@@ -251,6 +251,15 @@ run_site_upgrade() {
       "$source/compose/image-check" --cache "$site/.image-checks" --verify-archive - "$source/images.tsv" app >/dev/null
     upgrade_image=$(verified_image "$source" app --fast)
   fi
+  if [[ -z ${cleanup:-} && -n ${conversion:-} && ! -f $conversion/site.env ]] &&
+     { ! $preflight || [[ -e $prefix/config/site.env ]]; }; then
+    install -d -m 0700 "$conversion"
+    site_task convert
+  fi
+  if [[ -n ${conversion:-} && -e $prefix/config/site.env ]]; then
+    [[ ! -L $prefix/config/site.env ]] && cmp -s "$conversion/site.env" "$prefix/config/site.env" ||
+      die "拒绝覆盖 $prefix/config/site.env，请先核对文件归属"
+  fi
   if [[ -n ${cleanup:-} ]]; then
     cleanup_site
     return
@@ -264,10 +273,6 @@ run_site_upgrade() {
   if [[ ! -f $journal ]]; then write_record "$journal" "$phase $record"; fi
   write_record "$site/.upgrade-backup" "$digest $backup_id"
   install -d -m 0700 "$backup_dir"
-  if [[ -n ${conversion:-} && ! -f $conversion/site.env ]]; then
-    install -d -m 0700 "$conversion"
-    site_task convert
-  fi
   # The child keeps fd 9 (the deployment lock) until activation, even on SSH hangup.
   echo "Site upgrade in progress. Run the same command on each host. Backup: $backup_dir. Log: $log"
   : > "$log"

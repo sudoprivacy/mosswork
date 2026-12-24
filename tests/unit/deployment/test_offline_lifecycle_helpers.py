@@ -112,6 +112,7 @@ def test_busy_abort_requires_local_control(tmp_path, installed, journal, signal)
         "upgrade_files.sh",
         "compose/image-check",
         "compose/upgrade_host.py",
+        "compose/legacy_config.py",
         "compose/upgrade_sync.py",
         "compose/upgrade_database.py",
         "compose/site_backup.py",
@@ -265,6 +266,34 @@ def test_legacy_conversion_preserves_only_local_database_access(monkeypatch):
     im = legacy_config(settings, ["communication"], [external])
     assert b"IM_DB_PASSWORD=a@b\n" in im and b"\nDB_PASSWORD" not in im
     assert b"IM_DB_NAME=old\n" in im and b"sslmode=disable" not in im
+
+
+def test_legacy_runtime_moves_root_configuration_to_internal_layout(tmp_path):
+    (tmp_path / ".env").write_text("SITE_ID=office\nDATA_ROOT=/data/office\n")
+    (tmp_path / "site.env").symlink_to(".env")
+    (tmp_path / "config").mkdir()
+    (tmp_path / "config/site.env").write_text("converted\n")
+    driver = r"""
+set -eu
+source "$1/lifecycle.sh"
+realpath() { echo "${!#}"; }
+site=$PWD
+settings=$site/.env
+prepare_legacy_runtime "$settings"
+retire_legacy_runtime_files
+[[ -f $site/.runtime/issued.env && -f $site/.runtime/.env ]]
+[[ ! -e $site/.env && ! -e $site/site.env ]]
+[[ $(runtime_env_file "$site") == "$site/.runtime/.env" ]]
+"""
+    result = subprocess.run(
+        ["bash", "-euc", driver, "driver", OFFLINE],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    assert result.returncode == 0, result.stderr
+    assert (tmp_path / ".runtime/.env").read_text() == "SITE_ID=office\nDATA_ROOT=/data/office\n"
 
 
 DRIVER = r"""

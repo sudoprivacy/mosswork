@@ -1,4 +1,30 @@
 #!/usr/bin/env bash
+runtime_env_file() {
+  local root=$1 name other
+  [[ ! -L $root/.runtime && ! -L $root/.runtime/.env ]] || die '运行配置路径不能使用软链接。'
+  for name in .env site.env; do
+    if [[ -L $root/$name ]]; then
+      other=site.env
+      if [[ $name == site.env ]]; then other=.env; fi
+      [[ $(readlink "$root/$name") == "$other" && ! -L $root/$other && -f $root/$other ]] ||
+        die "请核对旧站配置链接 $root/$name"
+    elif [[ -e $root/$name && ! -f $root/$name ]]; then
+      die "站点配置必须是普通文件 $root/$name"
+    fi
+  done
+  if [[ -e $root/.runtime/.env ]]; then
+    [[ -f $root/.runtime/.env ]] || die '运行配置必须是普通文件。'
+    printf '%s\n' "$root/.runtime/.env"
+  elif [[ -e $root/.runtime/issued.env ]]; then
+    [[ -f $root/.runtime/issued.env ]] || die '原签发配置必须是普通文件。'
+    printf '%s\n' "$root/.runtime/issued.env"
+  elif [[ ! -e $root/.env && -f $root/site.env ]]; then
+    printf '%s\n' "$root/site.env"
+  else
+    printf '%s\n' "$root/.env"
+  fi
+}
+
 # VERSION can be replaced by tar. Never infer a fresh install from a missing
 # release when the site already has a deployment record.
 require_installed_version() {
@@ -26,7 +52,7 @@ require_installed_version() {
 control_execution() {
   [[ -s $site/docker-compose.yml && -s $site/installed.json ]] ||
     die '请先在 Control 所在机启动应用。'
-  docker compose --env-file "$site/.env" -f "$site/docker-compose.yml" -p "moss-$project" \
+  docker compose --env-file "$envfile" -f "$site/docker-compose.yml" -p "moss-$project" \
     exec -T control mosswork execution "$@"
 }
 
@@ -56,6 +82,38 @@ worker_request() {
   docker run "${args[@]}" "$app" /bundle/compose/worker_join.py "$@"
 }
 
+# A converted host still uses the original signed grants. Control and Edge
+# may be down during a restart, so only the Worker batch sends quota updates.
+apply_issued_config() {
+  local declared name running live='' validate=1 url host edge
+  local -a network=(--network none)
+  [[ ! -L $prefix/config && ! -L $prefix/config/site.env && -f $prefix/config/site.env ]] ||
+    die '请恢复升级生成的 config/site.env。'
+  chmod 600 "$prefix/config/site.env"
+  declared=$(installed_roles "$site/installed.json" "$envfile") || die '无法核对本机角色。'
+  while IFS= read -r name; do
+    case $name in ''|pg|communication|control|web|edge) continue;; esac
+    running=$(service_ids -q "$name")
+    if [[ -n $running ]]; then live+=${live:+,}$name; fi
+  done <<< "$declared"
+  if selected worker; then
+    validate=0
+    network=(--network host)
+    url=$(setting CONTROL_URL)
+    edge=$(setting EDGE_IP)
+    if [[ $url =~ ^https://([a-zA-Z0-9.-]+)(:[0-9]+)?/?$ ]]; then
+      host=${BASH_REMATCH[1]}
+      if [[ $host != "$edge" ]]; then network+=(--add-host "$host:$edge"); fi
+    fi
+  fi
+  docker run --rm --pull never "${network[@]}" --user 0 --cap-drop ALL --cap-add DAC_OVERRIDE --cap-add CHOWN \
+    -e LIVE_WORKERS="$live" -e VALIDATE_ONLY="$validate" -e PYTHONDONTWRITEBYTECODE=1 \
+    -v "$site:/site" -v "$prefix/config:/operator:ro" -v "$release:/bundle:ro" \
+    --entrypoint python "$app" /bundle/compose/legacy_config.py
+  envfile=$(runtime_env_file "$site")
+  [[ $envfile == "$site/.runtime/.env" && -s $envfile ]] || die '旧站运行配置未生成。'
+}
+
 # Record only a digest. A changed configuration, missing role, restart, or
 # interrupted render must go through the regular checks again.
 running_snapshot() {
@@ -64,7 +122,7 @@ running_snapshot() {
   ids=$(docker ps -aq --no-trunc --filter "label=com.docker.compose.project=moss-$project" \
     --filter 'label=com.docker.compose.oneoff=False' | sort) || return 1
   [[ -n $ids ]] || return 1
-  local -a files=("$site/config/site.env" "$site/.env" "$site/installed.json" "$site/storage.json"
+  local -a files=("$site/config/site.env" "$envfile" "$site/installed.json" "$site/storage.json"
     "$site/docker-compose.yml" "$site/site.fingerprint" "$site/secrets/local.json" "$release/SHA256SUMS")
   local file
   for file in "$site/secrets/worker.json" "$site/secrets/im-identity" "$site/tls/"*.pem; do
@@ -80,7 +138,7 @@ running_snapshot() {
 start_from_config() {
   local configured fixed worker=false control=false code='' snapshot live=0 previous running
   [[ -z $requested_role || $requested_role == worker ]] || die '请用 ROLES 配置本机角色，或指定 --role worker。'
-  [[ -f $site/config/site.env && ! -L $site/config/site.env && ! -L $envfile ]] ||
+  [[ ! -L $site/config && -f $site/config/site.env && ! -L $site/config/site.env && ! -L $envfile ]] ||
     die '请检查 config/site.env。新站可执行 sudo ./init.sh 生成后编辑，旧站请恢复原配置。'
   [[ ! -e $site/.upgrade-state ]] || die '上次升级未完成，请使用原升级包续跑。'
   if [[ ! -s $site/installed.json && ! -s $site/pending-render.json ]]; then
@@ -115,6 +173,8 @@ start_from_config() {
   docker run --rm --pull never --network none --user 0 --cap-drop ALL --cap-add DAC_OVERRIDE --cap-add CHOWN \
     -e HOST_SITE="$site" -e LIVE_WORKER="$live" -e PYTHONDONTWRITEBYTECODE=1 -v "$site:/site" -v "$release:/bundle:ro" \
     --entrypoint python "$app" /bundle/compose/local_config.py
+  envfile=$(runtime_env_file "$site")
+  grep -qsx 'LOCAL_CONFIG=1' "$envfile" || die '本机运行配置未生成，请检查 config/site.env。'
   project=$(sed -n 's/^SITE_ID=//p' "$envfile")
   configured=$(sed -n 's/^ROLES=//p' "$envfile")
   node=$(sed -n 's/^WORKER_ID=//p' "$envfile")
