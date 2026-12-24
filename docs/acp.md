@@ -20,6 +20,8 @@ The Go service authenticates a human and forwards only the selected Agent and da
 
 Local and Nexus conversations use the same ACP client. A local engine can use stdio or the private sandbox socket. A remote engine uses the authenticated SudoStack controller and a Nexus mailbox. The server resolves transport from the original registration on every attachment. A missing socket, a changed binding or a revoked grant stops the action. The workstation cannot reroute it to another process.
 
+On a connection advertising `agentCapabilities.sessionCapabilities.close`, the client awaits `session/close` on the verified native session before releasing its transport. This releases the writer while preserving the durable transcript for `session/load`. A transport disconnect alone can leave the prior writer active during a rapid reconnect. If an acknowledgement is lost, the client detaches without replaying a prompt or memory edit.
+
 SudoCode memory access requires the engine to advertise `memoryManagement` v1 on the current ACP connection. An unsupported engine returns `kind=unavailable` with `reason=unsupported_capability`. This leaves chat available. An empty directory requires a successful engine response with an empty list. No dashboard memory store is substituted.
 
 ### Register a private agent
