@@ -56,13 +56,14 @@ body {
 
 /* Share the landing page gutter between its content and the site navigation. */
 :root {
-  --mosswork-home-width: 1200px;
+  --mosswork-home-width: 1180px;
   --mosswork-home-gutter: clamp(20px, 5vw, 64px);
   --mosswork-home-paper: #fbf9f4;
   --mosswork-home-section: #f3eee5;
   --mosswork-home-card: #fffdf8;
   --mosswork-home-line: #e3dbcf;
   --mosswork-home-accent: #a34512;
+  --mosswork-home-glow: #ffc47e;
 }
 
 :root.dark {
@@ -71,6 +72,7 @@ body {
   --mosswork-home-card: #18212d;
   --mosswork-home-line: #334155;
   --mosswork-home-accent: #fbbf24;
+  --mosswork-home-glow: #764622;
 }
 
 .rp-nav .rp-nav__title__link {
@@ -110,23 +112,67 @@ body {
 }
 
 .rspress-home-hero,
+.rspress-boundary-map,
+.rspress-home-footer > *,
 .rspress-home-explore > *,
 .rspress-home-products > * {
   width: min(var(--mosswork-home-width), calc(100% - 2 * var(--mosswork-home-gutter)));
   margin-inline: auto;
 }
 
+.rspress-home-stage {
+  background:
+    linear-gradient(var(--mosswork-home-paper), transparent 38%),
+    radial-gradient(circle, var(--mosswork-home-line) 1px, transparent 1px) 0 0 / 7px 7px,
+    radial-gradient(ellipse at 50% 85%, var(--mosswork-home-glow), transparent 74%);
+}
+
 .rspress-home-hero {
-  display: grid;
-  grid-template-columns: minmax(0, 1.65fr) minmax(0, 1fr);
+  padding-block: clamp(60px, 8vw, 112px) clamp(28px, 5vw, 70px);
+  text-align: center;
+}
+
+.rspress-home-preview {
+  overflow: hidden;
+  max-width: 1000px;
+  margin: clamp(34px, 5vw, 68px) auto 0;
+  border: 1px solid var(--mosswork-home-line);
+  border-radius: clamp(12px, 1.8vw, 24px);
+  background: var(--mosswork-home-card);
+  box-shadow: 0 22px 72px #43240f38, 0 0 0 8px #ffffff38;
+  text-align: start;
+}
+
+.rspress-home-preview figcaption {
+  display: flex;
   align-items: center;
-  gap: clamp(32px, 5vw, 76px);
-  min-block-size: clamp(610px, 78svh, 850px);
-  padding-block: clamp(56px, 7.2vw, 104px);
+  gap: 9px;
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--mosswork-home-line);
+  color: var(--rp-c-text-2);
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.rspress-home-preview figcaption img,
+.rspress-home-footer-brand img {
+  width: 22px;
+  height: 22px;
+}
+
+.rspress-home-preview > img {
+  display: block;
+  width: 100%;
+  height: auto;
 }
 
 .rspress-home-kicker {
-  margin: 0 0 20px;
+  display: inline-block;
+  margin: 0 0 18px;
+  padding: 5px 14px;
+  border: 1px solid var(--mosswork-home-line);
+  border-radius: 99px;
+  background: var(--mosswork-home-card);
   color: var(--mosswork-home-accent);
   font-size: 14px;
   font-weight: 700;
@@ -134,7 +180,7 @@ body {
 
 .rspress-home-copy h1 {
   margin: 0;
-  font-size: clamp(36px, 4.65vw, 68px);
+  font-size: clamp(34px, 5.6vw, 80px);
   font-weight: 750;
   letter-spacing: -0.045em;
   line-height: 1.14;
@@ -150,8 +196,8 @@ body {
 }
 
 .rspress-home-copy h1 + p {
-  max-width: 55ch;
-  margin: 22px 0 0;
+  max-width: 63ch;
+  margin: 22px auto 0;
   color: var(--rp-c-text-2);
   font-size: clamp(16px, 1.45vw, 20px);
   line-height: 1.65;
@@ -160,6 +206,7 @@ body {
 .rspress-home-actions {
   display: flex;
   flex-wrap: wrap;
+  justify-content: center;
   gap: 10px;
   margin-top: 26px;
 }
@@ -171,7 +218,7 @@ body {
   min-height: 46px;
   padding-inline: 16px;
   border: 1px solid var(--mosswork-home-line);
-  border-radius: 6px;
+  border-radius: 99px;
   background: var(--mosswork-home-card);
   color: var(--rp-c-text-1);
   font-size: 15px;
@@ -181,12 +228,13 @@ body {
 
 .rspress-home-actions a:first-child {
   border-color: transparent;
-  background: var(--mosswork-home-accent);
+  background: #173f34;
   color: #fff;
 }
 
 .dark .rspress-home-actions a:first-child {
-  color: #10151d;
+  background: #d7f0dd;
+  color: #173f34;
 }
 
 .rspress-home-actions a:hover {
@@ -205,6 +253,11 @@ body {
 }
 
 .rspress-boundary-map {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: center;
+  gap: 12px;
+  margin-block: clamp(36px, 6vw, 76px);
   padding: clamp(20px, 2.5vw, 34px);
   border: 1px solid #354353;
   border-radius: 12px;
@@ -217,7 +270,8 @@ body {
 }
 
 .rspress-boundary-map h2 {
-  margin: 0 0 18px;
+  grid-column: 1 / -1;
+  margin: 0 0 4px;
   color: #f4c47f;
   font-size: 14px;
   font-weight: 700;
@@ -249,9 +303,7 @@ body {
   align-items: center;
   gap: 10px;
   min-height: 30px;
-  margin-left: 18px;
-  padding-left: 10px;
-  border-left: 1px solid #c28d47;
+  max-width: 17ch;
   color: #f4c47f;
   font-size: 12px;
   line-height: 1.4;
@@ -263,7 +315,7 @@ body {
   height: 5px;
   border-right: 1px solid currentColor;
   border-bottom: 1px solid currentColor;
-  transform: rotate(45deg);
+  transform: rotate(-45deg);
   content: '';
 }
 
@@ -393,8 +445,9 @@ body {
   gap: 10px;
   padding: clamp(14px, 1.8vw, 22px);
   border: 1px solid var(--mosswork-home-line);
-  border-radius: 8px;
+  border-radius: 18px;
   background: var(--mosswork-home-card);
+  box-shadow: 0 12px 30px #3424160a;
 }
 
 .rspress-home-feature-media {
@@ -465,25 +518,98 @@ body {
   margin-top: 16px;
 }
 
-@media (max-width: 900px) {
-  .rspress-home-hero {
-    grid-template-columns: minmax(0, 1fr) minmax(0, 0.8fr);
-    gap: 32px;
+.rspress-home-start,
+.rspress-home-footer {
+  background: #122b25;
+  color: #f2f9f3;
+}
+
+.rspress-home-start .rspress-home-links a {
+  border-color: #557568;
+  border-radius: 16px;
+  background: #203e34;
+  color: #f2f9f3;
+}
+
+.rspress-home-start .rspress-home-links a:hover {
+  border-color: #b5ebc9;
+}
+
+.rspress-home-start .rspress-home-links span,
+.rspress-home-footer {
+  color: #c6dad0;
+}
+
+.rspress-home-start .rspress-home-links a::after {
+  color: #b5ebc9;
+}
+
+.rspress-home-footer-grid {
+  display: grid;
+  grid-template-columns: 1.4fr 1fr 1fr;
+  gap: 26px 36px;
+  padding-block: 40px;
+  border-top: 1px solid #557568;
+}
+
+.rspress-home-footer nav {
+  display: grid;
+  align-content: start;
+  justify-items: start;
+  gap: 8px;
+}
+
+.rspress-home-footer h2,
+.rspress-home-footer p {
+  margin: 0;
+}
+
+.rspress-home-footer h2,
+.rspress-home-footer-brand {
+  color: #f2f9f3;
+  font-weight: 750;
+}
+
+.rspress-home-footer-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+  font-size: 26px;
+}
+
+.rspress-home-footer a:hover {
+  color: #b5ebc9;
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
+
+.rspress-home-footer-record {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 20px;
+  padding-block: 18px 24px;
+  border-top: 1px solid #557568;
+  font-size: 13px;
+}
+
+@media (max-width: 820px) {
+  .rspress-boundary-map {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 6px;
   }
 
-  .rspress-home-copy h1 {
-    font-size: clamp(30px, 4.3vw, 40px);
+  .rspress-boundary-link {
+    max-width: none;
+    margin-left: 16px;
+  }
+
+  .rspress-boundary-link::before {
+    transform: rotate(45deg);
   }
 }
 
 @media (max-width: 700px) {
-  .rspress-home-hero {
-    grid-template-columns: minmax(0, 1fr);
-    gap: 36px;
-    min-block-size: auto;
-    padding-block: 40px 48px;
-  }
-
   .rspress-home-copy h1 {
     font-size: clamp(30px, 7.4vw, 48px);
   }
@@ -522,6 +648,15 @@ body {
 @media (max-width: 520px) {
   .rspress-home-links {
     grid-template-columns: minmax(0, 1fr);
+  }
+
+  .rspress-home-footer-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 24px 16px;
+  }
+
+  .rspress-home-footer-grid > div {
+    grid-column: 1 / -1;
   }
 }
 
