@@ -289,6 +289,15 @@ def test_worker_build_uses_a_separate_release_and_base_desktop_clients(tmp_path,
     assert lifecycle["verify_bundle"](bundle, tag) == tag
     with pytest.raises(ValueError, match="Downgrade"):
         lifecycle["verify_bundle"](bundle, "v1.2.4")
+    # Import the real helpers without adding bytecode to the verified release.
+    monkeypatch.setattr("sys.dont_write_bytecode", True)
+    monkeypatch.syspath_prepend(str(bundle / "compose"))
+    manage = runpy.run_path(str(bundle / "compose/manage.py"))
+    destination = tmp_path / "installed"
+    manage["install_clients"](bundle, bundle / "desktop-clients", destination)
+    manage["install_clients"](bundle, tmp_path / "no-source", destination)
+    for name in (DMG, EXE):
+        assert (destination / name).read_bytes() == name.encode()
     sums = bundle / "SHA256SUMS"
     lines = sums.read_text().splitlines(keepends=True)
     (bundle / "compose/im-migrations.json").unlink()
@@ -326,13 +335,6 @@ def test_worker_build_uses_a_separate_release_and_base_desktop_clients(tmp_path,
     render.write_text('command = ["python", "/initialize.py", "--wait-im"]\n')
     refresh_checksum(render)
     assert lifecycle["verify_bundle"](bundle, tag) == tag
-    monkeypatch.syspath_prepend(str(bundle / "compose"))
-    manage = runpy.run_path(str(bundle / "compose/manage.py"))
-    destination = tmp_path / "installed"
-    manage["install_clients"](bundle, bundle / "desktop-clients", destination)
-    manage["install_clients"](bundle, tmp_path / "no-source", destination)
-    for name in (DMG, EXE):
-        assert (destination / name).read_bytes() == name.encode()
     for suffix in ("+worker.", "+worker.zzzzzzzz", "+worker.a/../b", "+worker.abcdef0+more"):
         assert (
             run(["bash", pack, TAG + suffix, "a" * 40, "b" * 64, cache, out], tmp_path).returncode
@@ -534,11 +536,12 @@ async def test_web_serves_native_downloads_and_local_updates(tmp_path, monkeypat
     clients.mkdir()
     for name in (DMG, EXE):
         (clients / name).write_bytes(name.encode())
+    paths = SimpleNamespace(root=tmp_path)
     server = SimpleNamespace(
         _started=True,
-        paths=SimpleNamespace(root=tmp_path),
+        paths=paths,
         config=config,
-        services=SimpleNamespace(config=config, settings_repo={}, secret_repo={}),
+        services=SimpleNamespace(config=config, paths=paths, settings_repo={}, secret_repo={}),
     )
     from octop.api import download_guard
 
