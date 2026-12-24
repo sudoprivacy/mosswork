@@ -32,7 +32,7 @@ from octop.infra.credits.billing import (
     wallet_summary,
 )
 from octop.infra.db.repos._base import now_ts
-from octop.infra.db.repos.credit_usage import is_event_account
+from octop.infra.db.repos.credit_usage import active_model_refs, is_event_account
 from octop.infra.errors import ErrorCode, MossworkError
 from octop.infra.identity.phone_auth import normalize_phone
 from octop.infra.payments import MOCK_CHANNELS, mock_enabled, mock_secret, record_mock_channel_paid
@@ -172,10 +172,12 @@ def _services_promo(server: Any) -> PromoService:
 
 
 @router.get("/summary", summary="Credit wallet summary")
-async def summary(
-    user: User = Depends(current_user), server: Any = Depends(get_server)
+def summary(
+    view: Literal["full", "balance", "badge"] = "full",
+    user: User = Depends(current_user),
+    server: Any = Depends(get_server),
 ) -> dict[str, Any]:
-    return wallet_summary(server.services.db, user.id)
+    return wallet_summary(server.services.db, user.id, view=view)
 
 
 @router.post("/redeem", summary="Redeem a claimed voucher into the wallet")
@@ -198,7 +200,7 @@ async def redeem(
 
 
 @router.get("/ledger", summary="Credit ledger page")
-async def ledger(
+def ledger(
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=20, ge=1, le=100),
     kind: str = Query(default="all"),
@@ -224,28 +226,28 @@ async def ledger(
 
 
 @admin_router.get("/pricing", summary="List model and plugin prices in CNY")
-async def get_pricing(
+def get_pricing(
+    view: Literal["full", "summary", "catalog"] = "full",
     _user: User = Depends(require_permission("promo_campaigns", "billing.pricing")),
     server: Any = Depends(get_server),
 ) -> dict[str, Any]:
-    items = list_pricing(server.services.db)
-    priced = {
-        item["model_ref"]
-        for item in items
-        if item["active"] and not str(item["model_ref"]).startswith("plugin:")
-    }
+    db = server.services.db
+    if view == "catalog" or not user_has_permission(_user, "billing.pricing"):
+        items = []
+        with db.connect() as conn:
+            priced = active_model_refs(conn, now_ts())
+    else:
+        items = list_pricing(db, compact=view == "summary")
+        priced = {item["model_ref"] for item in items if item["active"]}
     catalog = [
         {**model, "priced": str(model.get("ref") or "") in priced}
         for model in ModelAccess(server.services).catalog()
     ]
-    if not user_has_permission(_user, "billing.pricing"):
-        # The campaign picker needs availability, never the upstream costs.
-        return {"catalog": catalog, "items": []}
     return {"items": items, "catalog": catalog}
 
 
 @admin_router.put("/pricing", summary="Save a model or plugin price version in CNY")
-async def put_pricing(
+def put_pricing(
     body: PricingBody,
     user: User = Depends(require_permission("billing.pricing")),
     server: Any = Depends(get_server),
@@ -281,7 +283,7 @@ async def put_pricing(
         currency_note=body.currency_note,
         override_reason=body.override_reason,
     )
-    return {"items": list_pricing(server.services.db)}
+    return {"items": list_pricing(server.services.db, model_ref=body.model_ref, compact=True)}
 
 
 @admin_router.get(
@@ -465,17 +467,17 @@ def create_recharge(
 
 
 @router.get("/recharge-orders", summary="List my recharge orders")
-async def my_recharge_orders(
+def my_recharge_orders(
+    page: int | None = Query(None, ge=1, le=2147483647),
     user: User = Depends(current_user),
     server: Any = Depends(get_server),
 ) -> dict[str, Any]:
     from octop.infra.credits.recharge import RechargeService
 
-    return {
-        "items": RechargeService(server.services.db, server.services.secret_repo).list_user_orders(
-            user.id
-        )
-    }
+    service = RechargeService(server.services.db, server.services.secret_repo)
+    if page is not None:
+        return service.user_orders_page(user.id, page)
+    return {"items": service.list_user_orders(user.id)}
 
 
 @router.get("/recharge-orders/{order_no}", summary="Read one recharge order")
@@ -561,8 +563,9 @@ async def redeem_card(
 
 
 @router.get("/statements", summary="Monthly wallet statement")
-async def statements(
+def statements(
     month: BillingMonth,
+    ledger_only: bool = False,
     page_number: int = Query(default=1, ge=1),
     user: User = Depends(current_user),
     server: Any = Depends(get_server),
@@ -581,6 +584,8 @@ async def statements(
     )
     from octop.infra.credits.finance import month_statement
 
+    if ledger_only:
+        return page
     return {**month_statement(server.services.db, month, user.id), **page}
 
 

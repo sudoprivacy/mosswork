@@ -281,6 +281,21 @@
     "comp": "补偿额度 - comp"
   },
   "billingOps": {
+    "termTips": {
+      "available": "当前可以继续消费的余额，已扣除过期额度、预占金额和欠款影响。",
+      "reserved": "已为进行中的模型或插件请求暂时锁定的金额，结算或失败后会释放或转为实际消费。",
+      "debt": "消费超过可用额度后形成的待偿还金额，可能触发账户冻结。",
+      "globalLedger": "按钱包流水汇总的全局余额变化，用于核对账本是否守恒。",
+      "debtLedger": "只统计欠款形成和偿还相关的流水，用于单独核对欠款侧。",
+      "debtAccounts": "当前存在欠款的账户余额合计。",
+      "debtError": "欠款侧账本与欠款账户汇总之间的差额，正常应为 0。",
+      "bucketLedger": "按余额分桶核对账本中的变动和当前剩余余额，正常误差应为 0。",
+      "recognizedSale": "充值卡本金已经被用户消费后确认的销售收入。",
+      "deferredSale": "已出库但尚未兑换的充值卡销售金额，兑换前暂不确认收入。",
+      "unredeemedFace": "尚未兑换充值卡的面值总额，不一定等于销售金额。",
+      "discount": "充值卡面值与按成本基础确认收入之间的差额。",
+      "reversal": "已出库充值卡作废时冲回的销售金额。"
+    },
     "payout": {
       "original": "原路退回",
       "offline": "线下打款",
@@ -291,6 +306,11 @@
     "staleRequest": "该申请超过本单剩余可退本金，请核对已有退款记录。",
     "reversed": "已冲红",
     "refundApprovalHint": "退款需另一位财务人员审批。批准后，原路退款由系统提交，线下打款需财务另行办理。",
+    "refundWindowExpired": "该订单已超过原路退款期限（{{days}} 天）。",
+    "refundWindowUseOffline": "请切换为线下退款，完成身份核验后由财务人员线下打款。",
+    "identityVerificationRequired": "线下退款必须完成身份核验。",
+    "identityVerificationHint": "请核对收款人身份和退款订单归属，核验结果会留在退款审计记录中。",
+    "originalRefundIdentityHint": "原路退款退回原支付账户，不需要单独核验线下收款人。",
     "otherReviewer": "待另一位财务人员审批",
     "confirmRefund": "确认批准 {{order}} 的 {{amount}} 元退款申请（{{method}}）？",
     "refundSubmitted": "{{refund}} 已申请{{method}}，待另一位财务人员审批。",
@@ -590,10 +610,7 @@
     "edition": "企业版",
     "pageTitle": "mosswork 企业版"
   },
-  "layout": {
-    "collapsePanel": "收起面板",
-    "expandPanel": "展开面板"
-  },
+  "layout": { "collapsePanel": "收起面板", "expandPanel": "展开面板" },
   "desktopChrome": {
     "group": "窗口控制",
     "minimize": "最小化",
@@ -1346,18 +1363,10 @@
       "configured": "已配置",
       "unconfigured": "未配置",
       "providers": {
-        "tavily": {
-          "desc": "AI 驱动的网络搜索，提供智能摘要答案"
-        },
-        "brave": {
-          "desc": "注重隐私的独立搜索引擎"
-        },
-        "google": {
-          "desc": "基于 Google 自定义搜索引擎的网络搜索"
-        },
-        "kimi": {
-          "desc": "Moonshot（Kimi）AI 内置联网搜索能力"
-        },
+        "tavily": { "desc": "AI 驱动的网络搜索，提供智能摘要答案" },
+        "brave": { "desc": "注重隐私的独立搜索引擎" },
+        "google": { "desc": "基于 Google 自定义搜索引擎的网络搜索" },
+        "kimi": { "desc": "Moonshot（Kimi）AI 内置联网搜索能力" },
         "parallel": {
           "desc": "\u652f\u6301\u533f\u540d\u514d\u8d39\u989d\u5ea6\u7684\u5b9e\u65f6\u7f51\u7edc\u641c\u7d22"
         }
@@ -1755,10 +1764,7 @@
       "pathMappingHint": "路径须以 / 开头（从根目录起），且不能仅为 /。",
       "pathInvalidRoot": "路径不能仅为 /，请填写具体子路径（如 /data）"
     },
-    "backendGroups": {
-      "builtin": "内置后端",
-      "configured": "已配置存储"
-    },
+    "backendGroups": { "builtin": "内置后端", "configured": "已配置存储" },
     "backendPathMappings": "路径映射（可选）",
     "addPathMapping": "添加路径映射",
     "advancedOptions": "高级选项",
@@ -1965,10 +1971,7 @@
     "localArtifactsWebHint": "成果保存在任务电脑，当前网页不能直接访问",
     "openFileLocation": "打开文件位置",
     "file": "文件",
-    "sharedExpert": {
-      "banner": "共享专家 · 由 {{name}} 提供",
-      "flag": "共享"
-    },
+    "sharedExpert": { "banner": "共享专家 · 由 {{name}} 提供", "flag": "共享" },
     "remoteExpert": {
       "banner": "对端专家 · 经「{{name}}」云端协同。对话记录保存在专家所在侧。",
       "flag": "对端",
@@ -1991,10 +1994,7 @@
       "peerOnlyAcp": "这里的 ACP 运行器属于本机 mosswork。要开关对端专家的 ACP 工具，请打开该专家的「工具」页签。",
       "peerOnlyBrowser": "此页控制本机浏览器。对端专家请在聊天侧栏打开浏览器面板。"
     },
-    "pushToast": {
-      "title": "{{name}} 发来提醒",
-      "titleFallback": "任务提醒"
-    },
+    "pushToast": { "title": "{{name}} 发来提醒", "titleFallback": "任务提醒" },
     "memoryMaintenance": {
       "queued": "正在排队整理记忆库…",
       "pruning": "正在清理过期记忆…",
@@ -2320,10 +2320,7 @@
         "full_page": "整页",
         "tab_id": "标签页"
       },
-      "bool": {
-        "true": "是",
-        "false": "否"
-      },
+      "bool": { "true": "是", "false": "否" },
       "browser": {
         "actions": {
           "navigate": "打开网页",
@@ -2567,11 +2564,7 @@
     "unavailable": "未挂载",
     "unavailableHint": "插件未全局启用或未加载，请先在「插件管理」中启用该插件。",
     "pluginToolCount": "{{count}} 个工具",
-    "tabs": {
-      "builtin": "内置工具",
-      "acp": "ACP 工具",
-      "plugin": "插件工具"
-    },
+    "tabs": { "builtin": "内置工具", "acp": "ACP 工具", "plugin": "插件工具" },
     "categories": {
       "filesystem": "文件与终端",
       "orchestration": "规划与子智能体",
@@ -2984,10 +2977,7 @@
     "publisher-multi-platform": "多平台发布",
     "docker-management": "Docker 管理",
     "copyDenied": "技能包创建者已禁止复制",
-    "table": {
-      "actions": "操作",
-      "enabled": "启用"
-    }
+    "table": { "actions": "操作", "enabled": "启用" }
   },
   "cronJobs": {
     "title": "定时任务",
@@ -4638,10 +4628,7 @@
         "geetest-v4": "极验行为验证 v4"
       },
       "fields": {
-        "tencent": {
-          "siteKey": "CaptchaAppId",
-          "secret": "AppSecretKey"
-        },
+        "tencent": { "siteKey": "CaptchaAppId", "secret": "AppSecretKey" },
         "geetest-v4": {
           "siteKey": "验证 ID（captcha_id）",
           "secret": "验证 Key（captcha_key）"
@@ -4691,9 +4678,7 @@
       "editableHint": "检测到开发版安装，请使用 git pull 更新。",
       "networkError": "无法连接更新服务器，请检查网络。",
       "mirrorSource": "版本信息来自镜像 {{source}}，可能略滞后于官方源。",
-      "errors": {
-        "pypi_unreachable": "无法连接 PyPI，请检查网络后重试。"
-      },
+      "errors": { "pypi_unreachable": "无法连接 PyPI，请检查网络后重试。" },
       "notChecked": "尚未检查",
       "stageStarting": "启动中...",
       "stageDownloading": "下载中...",
@@ -5312,10 +5297,7 @@
       "medium": "重要",
       "low": "一般"
     },
-    "list": {
-      "kind": "类型",
-      "importanceMin": "重要程度不低于"
-    },
+    "list": { "kind": "类型", "importanceMin": "重要程度不低于" },
     "tree": {
       "title": "按主题浏览",
       "entityCount": "{{n}} 个主题",
@@ -5516,16 +5498,8 @@
       "emptyPendingSuffix": "另有 {{n}} 条候选记忆待确认，请前往「记忆沉淀」查看。",
       "lastExtract": "上次整理 {{time}}"
     },
-    "confidence": {
-      "high": "高置信",
-      "low": "低置信",
-      "medium": "中置信"
-    },
-    "time": {
-      "daysAgo": "{{n}} 天前",
-      "today": "今天",
-      "yesterday": "昨天"
-    }
+    "confidence": { "high": "高置信", "low": "低置信", "medium": "中置信" },
+    "time": { "daysAgo": "{{n}} 天前", "today": "今天", "yesterday": "昨天" }
   },
   "personalization": {
     "title": "个性化",
@@ -5597,9 +5571,7 @@
       }
     }
   },
-  "consoleBubble": {
-    "title": "消息来了"
-  },
+  "consoleBubble": { "title": "消息来了" },
   "scenes": {
     "currentScene": "当前场景",
     "title": "场景安装",
@@ -5639,18 +5611,12 @@
   "workbench": {
     "title": "工作台",
     "description": "终端与浏览器合一，实时查看并接管专家的执行面",
-    "tabs": {
-      "terminal": "终端",
-      "browser": "浏览器"
-    }
+    "tabs": { "terminal": "终端", "browser": "浏览器" }
   },
   "remoteDesktopHub": {
     "title": "远程桌面",
     "description": "在浏览器中操控服务器桌面或已连接的手机",
-    "tabs": {
-      "desktop": "服务器",
-      "phone": "手机"
-    }
+    "tabs": { "desktop": "服务器", "phone": "手机" }
   },
   "terminal": {
     "title": "终端 AI+",
@@ -7282,9 +7248,7 @@
     "migrateVaultAlready": "该连接器已迁移过",
     "migrateVaultFailed": "迁移失败"
   },
-  "mbtiPage": {
-    "pickAgent": "请先选择一个专家"
-  },
+  "mbtiPage": { "pickAgent": "请先选择一个专家" },
   "acp": {
     "description": "连接支持 ACP 协议的外部编程专家。Runner 配置对该账号下所有专家共享；可在下方按专家单独开启 acp_runner 工具。",
     "globalRunnersHint": "以下 Runner 配置对该账号下所有专家生效。",
@@ -7489,10 +7453,7 @@
         "label": "对话统计",
         "description": "查看消息数量与话题元数据"
       },
-      "list": {
-        "label": "会话列表",
-        "description": "列出最近的对话线程"
-      },
+      "list": { "label": "会话列表", "description": "列出最近的对话线程" },
       "token": {
         "label": "Token 用量",
         "description": "查看当前话题的 Token 用量"
@@ -7519,10 +7480,7 @@
       "title": "专家",
       "subtitle": "创建与管理你的 AI 专家，也可从模板库挑选场景一键新建。"
     },
-    "tasks": {
-      "title": "自动化",
-      "subtitle": "配置专家定期执行的计划任务"
-    },
+    "tasks": { "title": "自动化", "subtitle": "配置专家定期执行的计划任务" },
     "connectors": {
       "title": "连接器",
       "subtitle": "账户级连接文档、网盘与邮箱；对话时按需勾选"
@@ -7543,10 +7501,7 @@
       "title": "Token 统计",
       "subtitle": "账户 Token 消耗总览与多维分析"
     },
-    "channels": {
-      "title": "通道",
-      "subtitle": "IM 渠道与 Webhook 接入管理"
-    },
+    "channels": { "title": "通道", "subtitle": "IM 渠道与 Webhook 接入管理" },
     "mbti": {
       "title": "MBTI 人格",
       "subtitle": "选一个 MBTI 人格类型，或花 3 分钟做个测试，让 TA 拥有独一无二的性格！"
@@ -7567,10 +7522,7 @@
       "title": "模型配置",
       "subtitle": "配置对话模型、生成模型、语音模型与搜索引擎"
     },
-    "voice": {
-      "title": "语音服务",
-      "subtitle": "配置语音识别与朗读服务"
-    },
+    "voice": { "title": "语音服务", "subtitle": "配置语音识别与朗读服务" },
     "adminUsers": {
       "title": "用户管理",
       "subtitle": "管理内置账号与登录方式（通用OIDC、飞书、企微、钉钉）"
@@ -7607,22 +7559,13 @@
       "title": "插件管理",
       "subtitle": "安装并管理服务器插件；各专家的启用状态在「个性化 → 插件」中配置"
     },
-    "adminPromos": {
-      "title": "活动与额度",
-      "subtitle": "管理礼卡活动和短信"
-    },
-    "wallet": {
-      "title": "钱包",
-      "subtitle": "金额单位为人民币元（CNY）"
-    },
+    "adminPromos": { "title": "活动与额度", "subtitle": "管理礼卡活动和短信" },
+    "wallet": { "title": "钱包", "subtitle": "金额单位为人民币元（CNY）" },
     "adminBilling": {
       "title": "钱包与财务",
       "subtitle": "管理活动用户钱包、充值单、充值卡与财务对账"
     },
-    "adminUpdates": {
-      "title": "应用更新",
-      "subtitle": "检查版本与系统升级"
-    },
+    "adminUpdates": { "title": "应用更新", "subtitle": "检查版本与系统升级" },
     "browser": {
       "title": "浏览器 AI+",
       "subtitle": "基于 Chromium 的无头浏览器会话"
@@ -7696,10 +7639,7 @@
     "rotateFailed": "无法远程旋转此设备，请在设备上手动旋转。",
     "rotateFailedEmulator": "此模拟器不支持远程旋转。请使用实体机，或在模拟器工具栏中手动旋转。",
     "tabsLabel": "手机视图",
-    "tabs": {
-      "screen": "屏幕",
-      "shell": "ADB Shell"
-    },
+    "tabs": { "screen": "屏幕", "shell": "ADB Shell" },
     "shellSplitHandle": "调整 Shell 面板宽度",
     "toggleShell": "打开 ADB 调试",
     "shellNoDevice": "未选择设备",
@@ -7803,9 +7743,7 @@
       "noRecording": "请先完成一次浏览器录制"
     }
   },
-  "shortcut": {
-    "title": "快捷指令"
-  },
+  "shortcut": { "title": "快捷指令" },
   "skillRecord": {
     "applyFailed": "应用技能失败",
     "recordingStopped": "录制完成，已生成 {{steps}} 个回放步骤",
@@ -7838,10 +7776,7 @@
       "department": "部门群",
       "project": "项目群"
     },
-    "memberSources": {
-      "automatic": "自动同步",
-      "invited": "显式邀请"
-    },
+    "memberSources": { "automatic": "自动同步", "invited": "显式邀请" },
     "groupJoined": "已加入",
     "groupManageOnly": "仅管理",
     "groupArchived": "已归档",
@@ -7999,11 +7934,7 @@
       "message_not_found": "原消息已撤回、清理或无权查看，无法转发。",
       "forward_content_changed": "所选附件已发生变化，请关闭窗口后重新选择转发内容。"
     },
-    "roles": {
-      "owner": "群主",
-      "admin": "管理员",
-      "member": "成员"
-    },
+    "roles": { "owner": "群主", "admin": "管理员", "member": "成员" },
     "connection": {
       "online": "实时连接已建立",
       "connecting": "正在连接…",
@@ -8020,11 +7951,7 @@
     "noDirectoryResults": "没有找到匹配的人员或部门",
     "emptyDepartment": "这个部门暂时没有成员",
     "employeeActive": "在职",
-    "presence": {
-      "online": "在线",
-      "offline": "离线",
-      "unknown": "状态未知"
-    },
+    "presence": { "online": "在线", "offline": "离线", "unknown": "状态未知" },
     "company": "公司",
     "departmentLabel": "所属部门",
     "people": "人",
@@ -8321,10 +8248,7 @@
       "rejected": "已退回",
       "published": "已发布"
     },
-    "targets": {
-      "server": "服务器",
-      "desktop": "桌面"
-    },
+    "targets": { "server": "服务器", "desktop": "桌面" },
     "validation": {
       "size_limit": "资源包或解压后内容超过 64 MiB。",
       "file_limit": "资源包为空或文件条目超过 2000。",

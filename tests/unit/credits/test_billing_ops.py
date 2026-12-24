@@ -181,6 +181,8 @@ def test_ledger_preserves_micro_precision_and_splits_refund_reversal(
         reason="ledger refund",
         actor_id=admin,
         idempotency_key="ledger-refund",
+        identity_verified=True,
+        payee_name="Ledger User",
         now=3,
     )
     service.approve_refund(refund["id"], actor_id=reviewer, now=4)

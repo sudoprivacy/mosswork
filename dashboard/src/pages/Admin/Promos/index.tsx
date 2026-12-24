@@ -252,7 +252,9 @@ export default function AdminPromosPage() {
   }, []);
 
   const loadPricing = useCallback(async () => {
-    const payload = await request<PricingPayload>("/admin/pricing");
+    const payload = await request<PricingPayload>(
+      "/admin/pricing?view=catalog",
+    );
     setCatalog(payload.catalog ?? []);
   }, []);
 

@@ -281,6 +281,21 @@
     "comp": "Compensation - comp"
   },
   "billingOps": {
+    "termTips": {
+      "available": "Balance currently available for new usage after expired credits, reservations, and debt are accounted for.",
+      "reserved": "Amount temporarily locked for in-progress model or plugin requests. It is released or converted to usage when settled.",
+      "debt": "Amount owed after usage exceeds available credit. It may freeze the account.",
+      "globalLedger": "Global wallet-ledger balance movement used to check conservation.",
+      "debtLedger": "Ledger entries related only to debt creation and repayment, used to reconcile the debt side.",
+      "debtAccounts": "Total balance of accounts that currently have debt.",
+      "debtError": "Difference between debt-side ledger totals and debt-account totals. It should normally be zero.",
+      "bucketLedger": "Compares ledger movements with remaining balances by bucket. The normal error is zero.",
+      "recognizedSale": "Prepaid-card sales revenue recognized after the card principal is consumed.",
+      "deferredSale": "Sales amount for cards issued from stock but not yet redeemed. Revenue remains deferred until redemption.",
+      "unredeemedFace": "Total face value of prepaid cards that have not been redeemed. It may differ from the sale amount.",
+      "discount": "Difference between card face value and revenue recognized on the cost basis.",
+      "reversal": "Sales amount reversed when an issued prepaid card is voided."
+    },
     "payout": {
       "original": "Original payment method",
       "offline": "Manual payout",
@@ -291,6 +306,11 @@
     "staleRequest": "This request exceeds the remaining refundable principal. Check previous refunds for this order.",
     "reversed": "Reversed",
     "refundApprovalHint": "Another finance operator must approve the refund. The system submits original-method refunds automatically. Finance handles offline payouts separately.",
+    "refundWindowExpired": "This order is outside the {{days}}-day original-refund window.",
+    "refundWindowUseOffline": "Switch to an offline refund, verify the payee, and let Finance handle the payout.",
+    "identityVerificationRequired": "Offline refunds require identity verification.",
+    "identityVerificationHint": "Check the payee identity and order ownership. The result is retained in the refund audit record.",
+    "originalRefundIdentityHint": "Original-method refunds return to the original payment account and do not require a separate offline payee check.",
     "otherReviewer": "Awaiting another finance operator’s approval",
     "confirmRefund": "Approve the ¥{{amount}} refund for {{order}} ({{method}})?",
     "refundSubmitted": "{{refund}} requested ({{method}}). Awaiting another finance operator’s approval.",
@@ -1346,18 +1366,14 @@
       "configured": "Configured",
       "unconfigured": "Not Configured",
       "providers": {
-        "tavily": {
-          "desc": "AI-powered web search with intelligent answers"
-        },
+        "tavily": { "desc": "AI-powered web search with intelligent answers" },
         "brave": {
           "desc": "Privacy-focused search engine with independent index"
         },
         "google": {
           "desc": "Google Custom Search with your own search engine"
         },
-        "kimi": {
-          "desc": "Moonshot AI with built-in web search capability"
-        },
+        "kimi": { "desc": "Moonshot AI with built-in web search capability" },
         "parallel": {
           "desc": "Real-time web search with an anonymous free tier"
         }
@@ -2320,10 +2336,7 @@
         "full_page": "Full page",
         "tab_id": "Tab"
       },
-      "bool": {
-        "true": "Yes",
-        "false": "No"
-      },
+      "bool": { "true": "Yes", "false": "No" },
       "browser": {
         "actions": {
           "navigate": "Open a page",
@@ -2984,10 +2997,7 @@
     "publisher-multi-platform": "Multi-platform Publisher",
     "docker-management": "Docker Management",
     "copyDenied": "The package creator has disabled copying",
-    "table": {
-      "actions": "Actions",
-      "enabled": "Enabled"
-    }
+    "table": { "actions": "Actions", "enabled": "Enabled" }
   },
   "cronJobs": {
     "title": "Cron Jobs",
@@ -4638,10 +4648,7 @@
         "geetest-v4": "GeeTest v4"
       },
       "fields": {
-        "tencent": {
-          "siteKey": "CaptchaAppId",
-          "secret": "AppSecretKey"
-        },
+        "tencent": { "siteKey": "CaptchaAppId", "secret": "AppSecretKey" },
         "geetest-v4": {
           "siteKey": "Captcha ID (captcha_id)",
           "secret": "Captcha Key (captcha_key)"
@@ -5462,10 +5469,7 @@
       "preference": "Preference",
       "task": "Task"
     },
-    "list": {
-      "importanceMin": "Importance at least",
-      "kind": "Type"
-    },
+    "list": { "importanceMin": "Importance at least", "kind": "Type" },
     "migrate": {
       "alreadyAdopted": "Already migrated, skipped",
       "alreadyAdoptedAt": "This package was already imported at {{at}}",
@@ -5597,9 +5601,7 @@
       }
     }
   },
-  "consoleBubble": {
-    "title": "New Message"
-  },
+  "consoleBubble": { "title": "New Message" },
   "scenes": {
     "currentScene": "Current Scene",
     "title": "Scene Install",
@@ -5639,18 +5641,12 @@
   "workbench": {
     "title": "Workbench",
     "description": "Terminal and browser surfaces for live interaction with your agents",
-    "tabs": {
-      "terminal": "Terminal",
-      "browser": "Browser"
-    }
+    "tabs": { "terminal": "Terminal", "browser": "Browser" }
   },
   "remoteDesktopHub": {
     "title": "Remote Desktop",
     "description": "Control the host desktop or a connected phone from the browser",
-    "tabs": {
-      "desktop": "Server",
-      "phone": "Phone"
-    }
+    "tabs": { "desktop": "Server", "phone": "Phone" }
   },
   "terminal": {
     "title": "Terminal AI+",
@@ -7282,9 +7278,7 @@
     "migrateVaultAlready": "This connector was already migrated",
     "migrateVaultFailed": "Migration failed"
   },
-  "mbtiPage": {
-    "pickAgent": "Select an Agent first"
-  },
+  "mbtiPage": { "pickAgent": "Select an Agent first" },
   "acp": {
     "description": "Connect external ACP-compatible coding agents. Runner settings are shared across all your agents; enable the acp_runner tool per agent below.",
     "globalRunnersHint": "Runner configuration below applies to all agents for your account.",
@@ -7696,10 +7690,7 @@
     "rotateFailed": "Could not rotate this device remotely. Try rotating manually on the device.",
     "rotateFailedEmulator": "This emulator does not apply remote rotation. Use a physical device, or rotate from the emulator toolbar.",
     "tabsLabel": "Phone view",
-    "tabs": {
-      "screen": "Screen",
-      "shell": "ADB Shell"
-    },
+    "tabs": { "screen": "Screen", "shell": "ADB Shell" },
     "shellSplitHandle": "Resize shell panel",
     "toggleShell": "Open ADB Shell",
     "shellNoDevice": "No device selected",
@@ -7803,9 +7794,7 @@
       "noRecording": "Finish a browser recording first"
     }
   },
-  "shortcut": {
-    "title": "Shortcuts"
-  },
+  "shortcut": { "title": "Shortcuts" },
   "skillRecord": {
     "applyFailed": "Failed to apply skill",
     "recordingStopped": "Recording finished — captured {{steps}} replay steps",
@@ -7838,10 +7827,7 @@
       "department": "Department",
       "project": "Project"
     },
-    "memberSources": {
-      "automatic": "Automatic",
-      "invited": "Invited"
-    },
+    "memberSources": { "automatic": "Automatic", "invited": "Invited" },
     "groupJoined": "Joined",
     "groupManageOnly": "Management only",
     "groupArchived": "Archived",
@@ -7999,11 +7985,7 @@
       "message_not_found": "The original message was recalled, cleared or is no longer accessible.",
       "forward_content_changed": "The selected attachments changed. Close this dialog and select the content again."
     },
-    "roles": {
-      "owner": "Owner",
-      "admin": "Admin",
-      "member": "Member"
-    },
+    "roles": { "owner": "Owner", "admin": "Admin", "member": "Member" },
     "connection": {
       "online": "Connected",
       "connecting": "Connecting…",
@@ -8321,10 +8303,7 @@
       "rejected": "Rejected",
       "published": "Published"
     },
-    "targets": {
-      "server": "Server",
-      "desktop": "Desktop"
-    },
+    "targets": { "server": "Server", "desktop": "Desktop" },
     "validation": {
       "size_limit": "Package or expanded content exceeds 64 MiB.",
       "file_limit": "Package is empty or exceeds 2000 entries.",

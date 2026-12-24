@@ -10,7 +10,7 @@ vi.mock("../../hooks/useServerTimezone", () => ({
 vi.mock("../../api/request", () => ({
   getAuthToken: () => "token",
   request: vi.fn(async (url: string) => {
-    if (url === "/credits/recharge-orders") {
+    if (url === "/credits/recharge-orders?page=1") {
       const items = ["fuiou_alipay", "mock", "fuiou_wechat"].map((method) => ({
         order_no: "RC-" + method,
         channel: "online",
@@ -18,14 +18,31 @@ vi.mock("../../api/request", () => ({
         principal_cny: "12.34",
         status: "credited",
       }));
-      return { items };
+      return { items, total: items.length };
     }
     if (url.startsWith("/credits/ledger")) {
       const items = [
-        { kind: "topup", meta: { order_no: "RC-fuiou_wechat" } },
-        { kind: "topup", meta: { order_no: "RC-fuiou_alipay" } },
+        {
+          kind: "topup",
+          meta: {
+            order_no: "RC-fuiou_wechat",
+            channel: "online",
+            method: "fuiou_wechat",
+          },
+        },
+        {
+          kind: "topup",
+          meta: {
+            order_no: "RC-fuiou_alipay",
+            channel: "online",
+            method: "fuiou_alipay",
+          },
+        },
         { kind: "bonus", meta: { order_no: "RC-fuiou_alipay" } },
-        { kind: "topup", meta: { order_no: "RC-mock" } },
+        {
+          kind: "topup",
+          meta: { order_no: "RC-mock", channel: "online", method: "mock" },
+        },
         { kind: "topup", meta: { channel: "card" } },
         { kind: "topup" },
         { kind: "consume", meta: { order_no: "RC-fuiou_wechat" } },

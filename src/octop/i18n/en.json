@@ -624,6 +624,8 @@
     "RECHARGE_STATE_INVALID__invalid_refund": "Enter a positive refund amount and select a valid payout method.",
     "RECHARGE_STATE_INVALID__refund_channel": "Only online payments support original-method refunds. Request an offline refund for this order.",
     "RECHARGE_STATE_INVALID__refund_cents": "Enter the original-method refund in whole cents, with at most two decimal places.",
+    "RECHARGE_STATE_INVALID__refund_window_expired": "The original-refund window has expired after {{refund_window_days}} days (deadline {{refund_deadline}}). Use an offline refund and verify the payee.",
+    "RECHARGE_STATE_INVALID__identity_verification_required": "Offline refunds require identity verification and a payee name.",
     "CARD_STATE_INVALID__receiver_required": "Enter the person or organization receiving the cards.",
     "CARD_STATE_INVALID__direct_payment": "The cards in this release cost CNY {due_cny} in total. Verify that the full payment has been received.",
     "CARD_STATE_INVALID__stock_receipt": "Enter an amount received between CNY 0 and {due_cny}.",

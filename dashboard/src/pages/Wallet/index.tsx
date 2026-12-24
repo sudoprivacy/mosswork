@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Alert, Button, Modal, Form, Input, Select, Table, Tabs } from "antd";
 import { Bell, CreditCard, ShieldCheck, Wallet } from "lucide-react";
@@ -12,6 +12,7 @@ import { request } from "../../api/request";
 import { apiErrorMessage } from "../../utils/apiError";
 import { message } from "../../utils/antdMessage";
 import { formatMicroCny } from "../../utils/formatMicroCny";
+import BillingTermLabel from "../../components/BillingTermLabel";
 
 type Summary = {
   billing_enabled?: boolean;
@@ -35,6 +36,7 @@ type LedgerItem = {
   model_ref?: string;
   meta?: {
     order_no?: string;
+    method?: string;
     channel?: string;
     usage?: { units?: number };
     rates?: { unit_price_micro_cny?: number; input_micro_cny_per_1m?: number };
@@ -59,10 +61,37 @@ export default function WalletPage() {
   const [cardForm] = Form.useForm();
   const [showReminder, setShowReminder] = useState(false);
   const [orders, setOrders] = useState<OrderItem[]>([]);
-  const ordersByNumber = useMemo(
-    () => new Map(orders.map((order) => [order.order_no, order])),
-    [orders],
-  );
+  const [recordTab, setRecordTab] = useState("ledger");
+  const [orderPage, setOrderPage] = useState(1);
+  const [orderTotal, setOrderTotal] = useState(0);
+  const [orderRefresh, refreshOrders] = useState(0);
+  const [loadingOrders, setLoadingOrders] = useState(false);
+  const ledgerSeq = useRef(0);
+  const statementSeq = useRef(0);
+  const loadError = t("billingOps.error");
+  useEffect(() => {
+    if (recordTab !== "orders") return;
+    const controller = new AbortController();
+    setLoadingOrders(true);
+    void request<{ items: OrderItem[]; total: number }>(
+      "/credits/recharge-orders?page=" + orderPage,
+      { signal: controller.signal },
+    )
+      .then((r) => {
+        if (controller.signal.aborted) return;
+        setOrders(r.items);
+        setOrderTotal(r.total);
+      })
+      .catch((e) => {
+        if (controller.signal.aborted) return;
+        setOrders([]);
+        message.error(apiErrorMessage(e, loadError));
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setLoadingOrders(false);
+      });
+    return () => controller.abort();
+  }, [recordTab, orderPage, orderRefresh, loadError]);
 
   function rechargeSource(channel?: string, method = "") {
     if (channel === "card") return t("walletUi.card");
@@ -132,11 +161,8 @@ export default function WalletPage() {
         }
         if (kind !== "topup")
           return t("walletUi.kind." + kind, { defaultValue: kind });
-        const order = row.meta?.order_no
-          ? ordersByNumber.get(row.meta.order_no)
-          : undefined;
         return (
-          rechargeSource(order?.channel ?? row.meta?.channel, order?.method) ||
+          rechargeSource(row.meta?.channel, row.meta?.method) ||
           t("walletUi.source.recharge")
         );
       },
@@ -160,10 +186,12 @@ export default function WalletPage() {
   }>();
   const [statementPage, setStatementPage] = useState(1);
   async function changePage(p: number) {
+    const seq = ++ledgerSeq.current;
     try {
       const data = await request<{ items: LedgerItem[]; total: number }>(
         "/credits/ledger?page=" + p + "&page_size=10",
       );
+      if (seq !== ledgerSeq.current) return;
       setLedger(data.items);
       setLedgerTotal(data.total);
       setLedgerPage(p);
@@ -172,6 +200,8 @@ export default function WalletPage() {
     }
   }
   async function viewMonth(month: string, p = 1) {
+    const seq = ++statementSeq.current;
+    const pageOnly = monthly?.month === month && p !== statementPage;
     try {
       const data = await request<{
         items: LedgerItem[];
@@ -184,10 +214,14 @@ export default function WalletPage() {
         "/credits/statements?month=" +
           encodeURIComponent(month) +
           "&page_number=" +
-          p,
+          p +
+          (pageOnly ? "&ledger_only=true" : ""),
       );
+      if (seq !== statementSeq.current) return;
       setStatement(data.items);
-      setMonthly(data);
+      setMonthly(
+        pageOnly && monthly ? { ...monthly, total: data.total } : data,
+      );
       setStatementPage(p);
     } catch (e) {
       message.error(apiErrorMessage(e, t("walletUi.statementFailed"), t));
@@ -201,18 +235,20 @@ export default function WalletPage() {
   const [captchaToken, setCaptchaToken] = useState("");
 
   const reload = useCallback(async () => {
-    const [wallet, page, recharge] = await Promise.all([
-      request<Summary>("/credits/summary"),
+    const seq = ++ledgerSeq.current;
+    const [wallet, page] = await Promise.all([
+      request<Summary>("/credits/summary?view=balance"),
       request<{ items: LedgerItem[]; total: number }>(
         "/credits/ledger?page=1&page_size=10",
       ),
-      request<{ items: OrderItem[] }>("/credits/recharge-orders"),
     ]);
     setSummary(wallet);
+    setOrderPage(1);
+    refreshOrders((n) => n + 1);
+    if (seq !== ledgerSeq.current) return;
     setLedger(page.items);
     setLedgerPage(1);
     setLedgerTotal(page.total ?? page.items.length);
-    setOrders(recharge.items);
   }, []);
 
   useEffect(() => {
@@ -282,20 +318,27 @@ export default function WalletPage() {
               </strong>
             </div>
             <div>
-              {t("billingOps.available")}
+              <BillingTermLabel
+                label={t("billingOps.available")}
+                tip={t("billingOps.termTips.available")}
+              />
               <strong>¥{summary?.available_cny ?? "--"}</strong>
             </div>
             <div>
-              {t("billingOps.reserved")}
+              <BillingTermLabel
+                label={t("billingOps.reserved")}
+                tip={t("billingOps.termTips.reserved")}
+              />
               <strong>
                 {formatMicroCny(summary?.reserved_micro_cny ?? 0)}
               </strong>
             </div>
             <div>
-              {t("billingOps.debt")}
-              <strong>
-                {formatMicroCny(summary?.debt_micro_cny ?? 0)}
-              </strong>
+              <BillingTermLabel
+                label={t("billingOps.debt")}
+                tip={t("billingOps.termTips.debt")}
+              />
+              <strong>{formatMicroCny(summary?.debt_micro_cny ?? 0)}</strong>
             </div>
           </div>
           {!!summary?.buckets?.length && (
@@ -404,6 +447,8 @@ export default function WalletPage() {
         </div>
         <Tabs
           className={styles.records}
+          activeKey={recordTab}
+          onChange={setRecordTab}
           items={[
             {
               key: "ledger",
@@ -432,8 +477,16 @@ export default function WalletPage() {
                 <Table
                   rowKey="order_no"
                   dataSource={orders}
+                  loading={loadingOrders}
                   scroll={{ x: 540 }}
-                  pagination={{ pageSize: 10, hideOnSinglePage: true }}
+                  pagination={{
+                    current: orderPage,
+                    total: orderTotal,
+                    pageSize: 10,
+                    showSizeChanger: false,
+                    hideOnSinglePage: true,
+                    onChange: setOrderPage,
+                  }}
                   columns={[
                     { title: t("walletUi.orderNo"), dataIndex: "order_no" },
                     {
@@ -482,9 +535,9 @@ export default function WalletPage() {
                   </Form>
                   {monthly && (
                     <div style={{ marginTop: 12 }}>
-                      {monthly.month} · {t("billingOps.opening")} {" "}
+                      {monthly.month} · {t("billingOps.opening")}{" "}
                       {formatMicroCny(monthly.opening_micro_cny)} ·{" "}
-                      {t("billingOps.closing")} {" "}
+                      {t("billingOps.closing")}{" "}
                       {formatMicroCny(monthly.closing_micro_cny)}
                       {Object.entries(monthly.models || {}).map(
                         ([model, amount]) => (

@@ -151,7 +151,17 @@ export function OrderSearch({
     </Space>
   );
 }
-export function Events({ items }: { items: Row[] }) {
+export function Events({
+  items,
+  page,
+  total,
+  onPage,
+}: {
+  items: Row[];
+  page?: number;
+  total?: number;
+  onPage?: (page: number) => void;
+}) {
   const { t } = useTranslation();
   const zone = useServerTimezone();
   return (
@@ -160,7 +170,12 @@ export function Events({ items }: { items: Row[] }) {
       scroll={{ x: 550 }}
       dataSource={items}
       rowKey={(r) => String(r.provider) + "/" + r.event_id}
-      pagination={{ pageSize: 8, hideOnSinglePage: true }}
+      pagination={{
+        pageSize: onPage ? 10 : 8,
+        hideOnSinglePage: true,
+        showSizeChanger: false,
+        ...(onPage ? { current: page, total, onChange: onPage } : {}),
+      }}
       columns={[
         {
           title: t("opsUI.time"),

@@ -61,35 +61,51 @@ function WalletBadge({ userId }: { userId: number }) {
   const [pending, setPending] = useState<
     Summary["pending_vouchers"][number] | null
   >(null);
-  const sequence = useRef(0);
+  const pendingRequest = useRef<AbortController>();
   const active = Boolean(
     summary?.billing_enabled || summary?.pending_vouchers.length,
   );
 
-  const refresh = useCallback(() => {
-    const revision = ++sequence.current;
-    void request<Summary>("/credits/summary")
+  const refresh = useCallback((force = false) => {
+    if (pendingRequest.current && !force) return;
+    pendingRequest.current?.abort();
+    const controller = new AbortController();
+    pendingRequest.current = controller;
+    void request<Summary>("/credits/summary?view=badge", {
+      signal: controller.signal,
+    })
       .then((data) => {
-        if (revision === sequence.current) setSummary(data);
+        if (!controller.signal.aborted) setSummary(data);
       })
-      .catch(() => {});
+      .catch(() => {})
+      .finally(() => {
+        if (pendingRequest.current === controller)
+          pendingRequest.current = undefined;
+      });
   }, []);
 
   useEffect(() => {
     refresh();
+    return () => {
+      pendingRequest.current?.abort();
+      pendingRequest.current = undefined;
+    };
+  }, [refresh]);
+
+  useEffect(() => {
     const visible = () => {
       if (!document.hidden) refresh();
     };
     const interval = active ? window.setInterval(visible, 5000) : undefined;
     document.addEventListener("visibilitychange", visible);
     window.addEventListener("focus", visible);
-    window.addEventListener(CREDITS_CHANGED_EVENT, refresh);
+    const changed = () => refresh(true);
+    window.addEventListener(CREDITS_CHANGED_EVENT, changed);
     return () => {
-      sequence.current++;
       window.clearInterval(interval);
       document.removeEventListener("visibilitychange", visible);
       window.removeEventListener("focus", visible);
-      window.removeEventListener(CREDITS_CHANGED_EVENT, refresh);
+      window.removeEventListener(CREDITS_CHANGED_EVENT, changed);
     };
   }, [active, refresh]);
 
@@ -125,7 +141,7 @@ function WalletBadge({ userId }: { userId: number }) {
       setCode("");
       setPending(null);
       message.success(t("credits.redeemOk"));
-      refresh();
+      refresh(true);
     } catch (exc) {
       message.error(apiErrorMessage(exc, t("credits.redeemFailed"), t));
     } finally {

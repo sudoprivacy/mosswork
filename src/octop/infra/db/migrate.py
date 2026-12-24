@@ -2192,7 +2192,7 @@ def run_migrations(db: DatabasePool) -> None:
 def _upgrade_wallet_preview(db: DatabasePool) -> None:
     """Move wallet previews starting at 043, 046, 047 or 052 to 053 without replaying credits."""
     current = _current_version(db)
-    if not 43 <= current <= 57 or not _table_exists(db, "credit_holds"):
+    if not 43 <= current <= 58 or not _table_exists(db, "credit_holds"):
         return
     if _table_exists(db, "knowledge_document_sources"):
         # The wallet branch used 052 before main introduced ACP bindings.
@@ -2203,7 +2203,7 @@ def _upgrade_wallet_preview(db: DatabasePool) -> None:
         first_missing = 47
     else:
         first_missing = 46 if _table_exists(db, "promo_agent_jobs") else 43
-    if not first_missing <= current <= first_missing + 5:
+    if not first_missing <= current <= first_missing + (6 if first_missing == 52 else 5):
         return
     migrations = dict(_discover(db.dialect))
     steps = [migrations[i].read_text(encoding="utf-8") for i in range(first_missing, 53)]

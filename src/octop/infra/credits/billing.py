@@ -172,7 +172,14 @@ def available_grants(
 
 
 def spendable_remaining(conn: Any, user_id: int, now: int) -> int:
-    return sum(int(g["available_micro_cny"]) for g in available_grants(conn, user_id, now))
+    return int(
+        conn.execute(
+            f"""SELECT COALESCE(SUM(g.remaining_micro_cny - {RESERVED_MICRO_CNY_SQL}),0)
+           FROM credit_grants g WHERE g.user_id=? AND g.expires_at>? AND g.expired_at IS NULL
+           AND g.remaining_micro_cny>0""",
+            (user_id, now),
+        ).fetchone()[0]
+    )
 
 
 def reserved_plugin_micro(conn: Any, user_id: int) -> int:
@@ -1296,38 +1303,64 @@ def _adjust_replay(conn: Any, user_id: int, key: str, delta_micro: int) -> dict[
     return None
 
 
-def wallet_summary(db: DatabasePool, user_id: int, now: int | None = None) -> dict[str, Any]:
+def wallet_summary(
+    db: DatabasePool,
+    user_id: int,
+    now: int | None = None,
+    *,
+    view: Literal["full", "balance", "badge"] = "full",
+) -> dict[str, Any]:
     ts = now if now is not None else now_ts()
     with db.transaction() as conn:
         enabled = credit_billing_enabled(conn, user_id)
         expire_due_grants(conn, user_id, ts)
-        total_remaining = _active_remaining(conn, user_id)
+        buckets = _bucket_totals(conn, user_id)
+        total_remaining = sum(b["remaining_micro_cny"] for b in buckets)
         available, status, reserved, debt = spendable_micro(conn, user_id, ts)
         # Plugin allocations are already deducted from spendable grants.
         reserved += reserved_plugin_micro(conn, user_id)
-        granted = conn.execute(
-            """
-            SELECT COALESCE(SUM(delta_micro_cny), 0) AS total
-            FROM credit_ledger
-            WHERE user_id = ? AND delta_micro_cny > 0 AND kind IN ('redeem', 'adjust', 'topup', 'bonus')
-            """,
+        threshold = conn.execute(
+            "SELECT low_balance_threshold_micro_cny FROM credit_accounts WHERE user_id = ?",
             (user_id,),
         ).fetchone()
-        consumed = conn.execute(
-            """
-            SELECT COALESCE(SUM(-delta_micro_cny), 0) AS total
-            FROM credit_ledger
-            WHERE user_id = ? AND kind = 'consume' AND delta_micro_cny < 0
+        raw_threshold = None if threshold is None else threshold["low_balance_threshold_micro_cny"]
+        result: dict[str, Any] = {
+            "billing_enabled": enabled,
+            "available_micro_cny": available,
+            "available_cny": format_cny(available),
+            "total_remaining_micro_cny": total_remaining,
+            "display_cny": format_cny(total_remaining - debt),
+            "reserved_micro_cny": reserved,
+            "debt_micro_cny": debt,
+            "account_status": status,
+            "low_balance_alert": raw_threshold is not None and available < int(raw_threshold),
+            "buckets": buckets,
+        }
+        if view == "balance":
+            return result
+        if view == "full":
+            totals = conn.execute(
+                """
+            SELECT COALESCE(SUM(CASE WHEN delta_micro_cny>0 AND kind IN ('redeem','adjust','topup','bonus')
+                THEN delta_micro_cny ELSE 0 END),0),
+                COALESCE(SUM(CASE WHEN kind='consume' AND delta_micro_cny<0
+                THEN -delta_micro_cny ELSE 0 END),0)
+            FROM credit_ledger WHERE user_id=?
             """,
-            (user_id,),
-        ).fetchone()
+                (user_id,),
+            ).fetchone()
+            result.update(
+                total_granted_cny=format_cny(int(totals[0])),
+                total_consumed_cny=format_cny(int(totals[1])),
+            )
         grants = conn.execute(
             """
             SELECT id, remaining_micro_cny, expires_at, source, campaign_id, bucket
             FROM credit_grants
             WHERE user_id = ? AND expired_at IS NULL AND remaining_micro_cny > 0
             ORDER BY expires_at ASC, id ASC
-            """,
+            """
+            + (" LIMIT 1" if view == "badge" else ""),
             (user_id,),
         ).fetchall()
         pending = conn.execute(
@@ -1340,26 +1373,8 @@ def wallet_summary(db: DatabasePool, user_id: int, now: int | None = None) -> di
             """,
             (user_id,),
         ).fetchall()
-        buckets = _bucket_totals(conn, user_id)
-        threshold = conn.execute(
-            "SELECT low_balance_threshold_micro_cny FROM credit_accounts WHERE user_id = ?",
-            (user_id,),
-        ).fetchone()
-        raw_threshold = None if threshold is None else threshold["low_balance_threshold_micro_cny"]
-        low_balance_alert = raw_threshold is not None and available < int(raw_threshold)
     return {
-        "billing_enabled": enabled,
-        "available_micro_cny": available,
-        "available_cny": format_cny(available),
-        "total_remaining_micro_cny": total_remaining,
-        "display_cny": format_cny(total_remaining - debt),
-        "reserved_micro_cny": reserved,
-        "debt_micro_cny": debt,
-        "account_status": status,
-        "low_balance_alert": low_balance_alert,
-        "buckets": buckets,
-        "total_granted_cny": format_cny(int(granted["total"])),
-        "total_consumed_cny": format_cny(int(consumed["total"])),
+        **result,
         "pending_vouchers": [
             {
                 "voucher_code": str(row["voucher_code"]),
@@ -1587,12 +1602,33 @@ def _reject_below_cost(
             )
 
 
-def list_pricing(db: DatabasePool) -> list[dict[str, Any]]:
-    with db.connect() as conn:
-        rows = conn.execute(
-            "SELECT * FROM model_pricing ORDER BY model_ref, effective_from DESC"
-        ).fetchall()
+def list_pricing(
+    db: DatabasePool,
+    *,
+    model_ref: str | None = None,
+    compact: bool = False,
+    page: int | None = None,
+) -> list[dict[str, Any]]:
     current = now_ts()
+    where = "WHERE model_ref=?" if model_ref is not None else ""
+    params: tuple[Any, ...] = () if model_ref is None else (model_ref,)
+    sql = f"SELECT * FROM model_pricing {where}"
+    if compact:
+        # Preserve both the live edit target and the latest scheduled/disabled entry.
+        sql = f"""WITH heads AS (
+            SELECT model_ref,MAX(effective_from) AS newest,
+                MAX(CASE WHEN effective_from<=? AND (effective_to IS NULL OR effective_to>?)
+                    THEN effective_from END) AS live
+            FROM model_pricing {where} GROUP BY model_ref)
+            SELECT p.* FROM heads h JOIN model_pricing p
+                ON p.model_ref=h.model_ref AND p.effective_from IN (h.newest,h.live)"""
+        params = (current, current, *params)
+    sql += " ORDER BY model_ref, effective_from DESC"
+    if page is not None:
+        sql += " LIMIT 10 OFFSET ?"
+        params = (*params, (page - 1) * 10)
+    with db.connect() as conn:
+        rows = conn.execute(sql, params).fetchall()
     latest: dict[str, int] = {}
     for row in rows:
         if row["effective_from"] <= current and (
@@ -1702,7 +1738,7 @@ def ledger_page(
         params.append(bucket)
     offset = (page - 1) * page_size
     with db.connect() as conn:
-        count_source = source
+        count_source = source if kind in {"refund", "reversal"} else "credit_ledger l"
         total = int(
             conn.execute(
                 f"SELECT COUNT(*) AS n FROM {count_source} WHERE {where}", params
@@ -1717,6 +1753,24 @@ def ledger_page(
             """,
             (*params, page_size, offset),
         ).fetchall()
+        metadata = [_ledger_metadata(row["meta_json"]) for row in rows]
+        numbers = [
+            meta["order_no"]
+            for row, meta in zip(rows, metadata, strict=True)
+            if row["kind"] == "topup" and meta.get("order_no")
+        ]
+        if numbers:
+            marks = ",".join("?" for _ in numbers)
+            sources = {
+                r["order_no"]: r
+                for r in conn.execute(
+                    f"SELECT order_no,channel,method FROM recharge_orders WHERE user_id=? AND order_no IN ({marks})",
+                    (user_id, *numbers),
+                )
+            }
+            for row, meta in zip(rows, metadata, strict=True):
+                if row["kind"] == "topup" and (order := sources.get(meta.get("order_no"))):
+                    meta.update(channel=order["channel"], method=order["method"])
     return {
         "page": page,
         "page_size": page_size,
@@ -1730,9 +1784,9 @@ def ledger_page(
                 "delta_cny": format_cny(int(row["delta_micro_cny"])),
                 "balance_after_cny": format_cny(int(row["balance_after_micro_cny"])),
                 "model_ref": row["model_ref"],
-                "meta": _ledger_metadata(row["meta_json"]),
+                "meta": meta,
                 "created_at": int(row["created_at"]),
             }
-            for row in rows
+            for row, meta in zip(rows, metadata, strict=True)
         ],
     }

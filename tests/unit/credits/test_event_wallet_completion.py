@@ -864,7 +864,9 @@ def test_imported_voucher_role_snapshot_and_bound_login(wallet):
 
 
 @pytest.mark.parametrize("dialect", ["sqlite", "postgresql"])
-@pytest.mark.parametrize("start,preview", [(43, 48), (46, 51), (47, 52), (52, 52), (52, 57)])
+@pytest.mark.parametrize(
+    "start,preview", [(43, 48), (46, 51), (47, 52), (52, 52), (52, 57), (52, 58)]
+)
 def test_wallet_preview_adds_main_migrations_once(
     start: int, preview: int, dialect: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -887,7 +889,9 @@ def test_wallet_preview_adds_main_migrations_once(
             patch.setattr(
                 migrate,
                 "_discover",
-                lambda d: [r for r in discover(d) if r[0] < start or 53 <= r[0] <= 53 + preview - start],
+                lambda d: [
+                    r for r in discover(d) if r[0] < start or 53 <= r[0] <= 53 + preview - start
+                ],
             )
             migrate.run_migrations(db)
         with db.transaction() as conn:
@@ -901,7 +905,9 @@ def test_wallet_preview_adds_main_migrations_once(
         for _ in range(2):
             migrate.run_migrations(db)
             with db.connect() as conn:
-                assert conn.execute("SELECT version FROM _schema_version").fetchone()[0] == SCHEMA_HEAD
+                assert (
+                    conn.execute("SELECT version FROM _schema_version").fetchone()[0] == SCHEMA_HEAD
+                )
                 assert (
                     conn.execute(
                         "SELECT promo_registered FROM users WHERE id=?", (uid,)

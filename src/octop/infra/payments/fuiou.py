@@ -306,6 +306,7 @@ def _stored_config(settings: dict[str, str]) -> FuiouConfig:
         private_key=settings.get("private_key", ""),
         fuiou_public_key=settings.get("fuiou_public_key", ""),
         environment=settings.get("environment", "sandbox"),
+        refund_window_days=int(settings.get("refund_window_days", "90") or "90"),
     )
 
 
@@ -352,6 +353,7 @@ def configure(repo: Any, settings: dict[str, str], file_config: FuiouSettings = 
                 "private_key": config.private_key,
                 "fuiou_public_key": config.fuiou_public_key,
                 "environment": config.environment,
+                "refund_window_days": str(config.refund_window_days),
             }
         ).encode(),
     )

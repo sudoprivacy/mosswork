@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import time
 from datetime import datetime
 from types import SimpleNamespace
 from typing import Any
@@ -19,7 +20,7 @@ from tests.unit.credits.test_pr2_operations import ops_db as ops_db
 from octop.api.app import _install_exception_handlers
 from octop.api.deps import current_user, get_server
 from octop.api.routers import billing_admin
-from octop.config import MossworkConfig
+from octop.config import FuiouConfig, MossworkConfig
 from octop.infra.credits.billing import wallet_summary
 from octop.infra.credits.cards import CardService
 from octop.infra.credits.finance import month_report
@@ -36,6 +37,58 @@ from octop.infra.payments.webhook import (
     sweep_refunds,
 )
 from octop.infra.users.identity import User
+
+
+def test_fuiou_refund_window_and_offline_identity(ops_db: Any) -> None:
+    db, admin, reviewer = ops_db
+    service = RechargeService(db)
+    service._fuiou = FuiouConfig(
+        merchant_code="merchant",
+        public_base="https://pay.example.test",
+        private_key="private",
+        fuiou_public_key="public",
+        refund_window_days=90,
+    )
+    old = {
+        "channel": "online",
+        "method": "fuiou_wechat",
+        "created_at": int(time.time()) - 91 * 86400,
+    }
+    assert service.refund_policy(old)["original_available"] is False
+    with pytest.raises(MossworkError) as expired:
+        service._validate_payout(old, "original", 1_000_000)
+    assert expired.value.details["billing_issue"] == "refund_window_expired"
+    user_id = UserRepo(db).create(username="identity-check", role="external_event_user")
+    order = service.create_offline(
+        user_id=user_id,
+        principal_micro=1_000_000,
+        paid_micro=1_000_000,
+        method="bank_transfer",
+        payment_ref="identity-check",
+        payer_name="identity-check",
+        proof_file_ids=["qa"],
+        idempotency_key="identity-check",
+        actor_id=admin,
+    )
+    service.confirm_paid(order["id"], actor_id=reviewer)
+    app = FastAPI()
+    app.include_router(billing_admin.router)
+    _install_exception_handlers(app)
+    app.dependency_overrides[get_server] = lambda: SimpleNamespace(
+        services=SimpleNamespace(db=db, secret_repo=None, config=MossworkConfig())
+    )
+    app.dependency_overrides[current_user] = lambda: User(admin, "operator", "admin", None)
+    with TestClient(app) as client:
+        response = client.post(
+            f"/recharge-orders/{order['order_no']}/refunds",
+            json={
+                "amount_cny": "1",
+                "reason": "identity check",
+                "idempotency_key": "identity-refund",
+            },
+        )
+    assert response.status_code == 422
+    assert response.json()["error"]["details"]["billing_issue"] == "identity_verification_required"
 
 
 def test_wechat_abnormal_is_not_a_final_failure(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -163,7 +216,13 @@ def test_refund_validation_summary_and_pending_sibling(ops_db: Any) -> None:
     )
     app.dependency_overrides[current_user] = lambda: User(creator, "operator", "admin", None)
     url = f"/recharge-orders/{order['order_no']}/refunds"
-    body = {"amount_cny": "3", "reason": "test refund", "idempotency_key": "one"}
+    body = {
+        "amount_cny": "3",
+        "reason": "test refund",
+        "idempotency_key": "one",
+        "identity_verified": True,
+        "payee_name": "payer",
+    }
     with TestClient(app) as c:
         for fields in [
             {"amount_cny": "0"},

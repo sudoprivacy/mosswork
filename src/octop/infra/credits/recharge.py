@@ -9,7 +9,7 @@ from datetime import UTC, datetime
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from octop.config import MossworkConfig, RechargeConfig
+from octop.config import FuiouConfig, MossworkConfig, RechargeConfig
 from octop.infra.credits.billing import (
     _insert_ledger,
     cny_to_micro,
@@ -628,8 +628,29 @@ class RechargeService:
         room = remaining - reserved - debt
         return max(0, min(unrefunded, remaining, room))
 
-    @staticmethod
-    def _validate_payout(order: Any, method: str, amount: int) -> None:
+    def refund_policy(self, order: Any, *, now: int | None = None) -> dict[str, Any]:
+        if order["channel"] != "online":
+            return {"original_available": False, "reason": "refund_channel"}
+        if str(order["method"]) not in FUIOU_METHODS or not isinstance(self._fuiou, FuiouConfig):
+            return {"original_available": True}
+        window = int(self._fuiou.refund_window_days)
+        deadline = int(order["created_at"]) + window * 86400
+        return {
+            "original_available": (now if now is not None else now_ts()) <= deadline,
+            "refund_deadline": deadline,
+            "refund_window_days": window,
+        }
+
+    def _validate_payout(
+        self,
+        order: Any,
+        method: str,
+        amount: int,
+        *,
+        identity_verified: bool = False,
+        payee_name: str = "",
+        now: int | None = None,
+    ) -> None:
         if amount <= 0 or method not in {"original", "offline", "reversal"}:
             raise MossworkError(
                 ErrorCode.RECHARGE_STATE_INVALID,
@@ -652,6 +673,25 @@ class RechargeService:
                     status=422,
                     details={"billing_issue": "refund_cents"},
                 )
+            policy = self.refund_policy(order, now=now)
+            if not policy.get("original_available", True):
+                raise MossworkError(
+                    ErrorCode.RECHARGE_STATE_INVALID,
+                    "original refund window has expired",
+                    status=409,
+                    details={
+                        "billing_issue": "refund_window_expired",
+                        **policy,
+                        "suggested_payout_method": "offline",
+                    },
+                )
+        elif method == "offline" and (not identity_verified or not payee_name.strip()):
+            raise MossworkError(
+                ErrorCode.RECHARGE_STATE_INVALID,
+                "identity verification is required for offline refunds",
+                status=422,
+                details={"billing_issue": "identity_verification_required"},
+            )
 
     def request_refund(
         self,
@@ -679,7 +719,14 @@ class RechargeService:
                 raise MossworkError(ErrorCode.NOT_FOUND, "recharge order not found")
             if payout_method is None:
                 payout_method = "original" if order["channel"] == "online" else "offline"
-            self._validate_payout(order, payout_method, amount_micro)
+            self._validate_payout(
+                order,
+                payout_method,
+                amount_micro,
+                identity_verified=identity_verified,
+                payee_name=payee_name,
+                now=ts,
+            )
             prior = conn.execute(
                 "SELECT * FROM credit_refunds WHERE idempotency_key = ?",
                 (idempotency_key,),
@@ -822,7 +869,14 @@ class RechargeService:
                 (int(refund["order_id"]),),
             ).fetchone()
             amount = int(refund["amount_micro_cny"])
-            self._validate_payout(order, refund["payout_method"], amount)
+            self._validate_payout(
+                order,
+                refund["payout_method"],
+                amount,
+                identity_verified=bool(refund["identity_verified"]),
+                payee_name=str(refund["payee_name"] or ""),
+                now=ts,
+            )
             user_id = int(order["user_id"])
             lock_account(conn, user_id, ts, self._db.dialect)
             allowed = self.refundable(conn, order)
@@ -1150,44 +1204,52 @@ class RechargeService:
                 "(LOWER(u.username) LIKE LOWER(?) ESCAPE '!' OR o.order_no=? OR o.payment_ref=?)"
             )
             params.extend([f"%{literal}%", q, q])
-        if status:
-            filters.append("CASE WHEN r.outstanding=1 THEN 'refunding' ELSE o.status END = ?")
-            params.append(status)
         if channel:
             filters.append("o.channel=?")
             params.append(channel)
         where = " AND ".join(filters) if filters else "1=1"
+        status_filter = ""
+        if status:
+            status_filter = "WHERE CASE WHEN r.outstanding=1 THEN 'refunding' ELSE o.status END = ?"
+            params.append(status)
         pagination = ""
         if limit is not None:
             pagination = "LIMIT ? OFFSET ?"
             params.extend((limit, offset))
+        # A status filter depends on the payout priority. Otherwise rank refunds
+        # only for the orders on this page, even for the global admin list.
+        page_first = not status
+        candidates = f"""SELECT o.id,o.principal_micro_cny,o.refunded_micro_cny
+            FROM recharge_orders o LEFT JOIN users u ON u.id=o.user_id WHERE {where}
+            {"ORDER BY o.created_at DESC,o.id DESC " + pagination if page_first else ""}"""
         with self._db.connect() as conn:
             # Wallet debits happen at approval. Filter before pagination and show
             # outstanding payouts ahead of completed ones. Ignore stale requests
             # left on orders whose principal was already refunded by another request.
             rows = conn.execute(
-                f"""WITH refunds AS (
+                f"""WITH candidates AS ({candidates}), refunds AS (
                     SELECT f.id, f.order_id, f.status, f.payout_method, f.refund_no,
                         CASE WHEN f.status='paid' OR (f.status='approved' AND f.payout_method='reversal')
                             OR (f.status='failed' AND EXISTS (
                                 SELECT 1 FROM credit_ledger l WHERE l.refund_id=f.id
                                 AND l.kind='refund' AND l.delta_micro_cny>0))
                             THEN 0 ELSE 1 END AS outstanding
-                    FROM credit_refunds f JOIN recharge_orders original ON original.id=f.order_id
+                    FROM credit_refunds f JOIN candidates original ON original.id=f.order_id
                     WHERE f.status <> 'rejected'
                       AND (f.status <> 'requested' OR
                            f.amount_micro_cny <= original.principal_micro_cny - original.refunded_micro_cny)
-                      {"AND original.user_id=?" if user_id is not None else ""}
                 ), ranked AS (
                     SELECT *, ROW_NUMBER() OVER (PARTITION BY order_id ORDER BY
                         outstanding DESC, CASE WHEN outstanding=1 AND status='failed' THEN 0 ELSE 1 END, id DESC
                     ) AS priority FROM refunds
                 )
                 SELECT o.*,u.username,r.status AS refund_status,r.payout_method,r.refund_no,r.outstanding
-                FROM recharge_orders o LEFT JOIN users u ON u.id=o.user_id
+                FROM candidates c JOIN recharge_orders o ON o.id=c.id
+                LEFT JOIN users u ON u.id=o.user_id
                 LEFT JOIN ranked r ON r.order_id=o.id AND r.priority=1
-                WHERE {where} ORDER BY o.created_at DESC,o.id DESC {pagination}""",
-                (user_id, *params) if user_id is not None else tuple(params),
+                {status_filter}
+                ORDER BY o.created_at DESC,o.id DESC {"" if page_first else pagination}""",
+                tuple(params),
             ).fetchall()
         orders = []
         for row in rows:
@@ -1202,10 +1264,25 @@ class RechargeService:
                     "payout_method": row["payout_method"],
                     "refund_no": row["refund_no"],
                 }
+            order["refund_policy"] = self.refund_policy(row)
             orders.append(order)
         return orders
 
-    def list_refunds(self, *, limit: int = 50) -> list[dict[str, Any]]:
+    def user_orders_page(self, user_id: int, page: int, page_size: int = 10) -> dict[str, Any]:
+        with self._db.connect() as conn:
+            total = conn.execute(
+                "SELECT COUNT(*) FROM recharge_orders WHERE user_id=?", (user_id,)
+            ).fetchone()[0]
+        return {
+            "items": self.list_orders(
+                user_id=user_id, limit=page_size, offset=(page - 1) * page_size
+            ),
+            "total": int(total),
+            "page": page,
+            "page_size": page_size,
+        }
+
+    def list_refunds(self, *, limit: int = 50, offset: int = 0) -> list[dict[str, Any]]:
         with self._db.connect() as conn:
             rows = conn.execute(
                 """
@@ -1217,9 +1294,9 @@ class RechargeService:
                 LEFT JOIN recharge_orders o ON o.id = r.order_id
                 LEFT JOIN users owner ON owner.id = o.user_id
                 ORDER BY r.created_at DESC, r.id DESC
-                LIMIT ?
+                LIMIT ? OFFSET ?
                 """,
-                (limit,),
+                (limit, offset),
             ).fetchall()
         return [
             {
@@ -1244,7 +1321,9 @@ class RechargeService:
             for row in rows
         ]
 
-    def list_approvals(self, *, status: str = "pending", limit: int = 50) -> list[dict[str, Any]]:
+    def list_approvals(
+        self, *, status: str = "pending", limit: int = 50, offset: int = 0
+    ) -> list[dict[str, Any]]:
         with self._db.connect() as conn:
             rows = conn.execute(
                 """
@@ -1256,9 +1335,9 @@ class RechargeService:
                     THEN a.target_id ELSE o.user_id END
                 WHERE a.status = ?
                 ORDER BY a.created_at DESC, a.id DESC
-                LIMIT ?
+                LIMIT ? OFFSET ?
                 """,
-                (status, limit),
+                (status, limit, offset),
             ).fetchall()
         return [
             {

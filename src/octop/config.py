@@ -160,6 +160,7 @@ class FuiouConfig:
     timeout_ms: int = 10_000
     api_url: str = ""
     refund_url: str = ""
+    refund_window_days: int = 90
 
 
 @dataclass(frozen=True)
@@ -297,6 +298,7 @@ def fuiou_defaults() -> dict[str, str | int]:
         "private_key": "",
         "fuiou_public_key": "",
         "timeout_ms": FuiouConfig.timeout_ms,
+        "refund_window_days": FuiouConfig.refund_window_days,
         "test_api_url": "https://hlwnets-test.fuioupay.com",
         "prod_api_url": "https://hlwnets.fuioupay.com",
         "test_refund_url": "https://refund-transfer-test.fuioupay.com",
@@ -379,6 +381,10 @@ def _parse_fuiou(raw: object, directory: Path) -> FuiouConfig | None:
     if environment not in {"sandbox", "production"}:
         raise _PaymentConfigError("config.fuiou.environment must be sandbox or production")
     timeout = _positive_int(raw.get("timeout_ms", FuiouConfig.timeout_ms), "fuiou.timeout_ms")
+    refund_window_days = _positive_int(
+        raw.get("refund_window_days", FuiouConfig.refund_window_days),
+        "fuiou.refund_window_days",
+    )
     merchant, base = text("merchant_code"), text("public_base")
     private, public = key_data("private_key"), key_data("fuiou_public_key")
     if not any(
@@ -418,6 +424,7 @@ def _parse_fuiou(raw: object, directory: Path) -> FuiouConfig | None:
         timeout_ms=timeout,
         api_url=api_url.rstrip("/"),
         refund_url=refund_url.rstrip("/"),
+        refund_window_days=refund_window_days,
     )
 
 

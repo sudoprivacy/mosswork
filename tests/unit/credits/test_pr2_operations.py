@@ -466,6 +466,8 @@ def test_operator_order_references_and_invoice_response(ops_db: Any) -> None:
                     "amount_cny": "1.00",
                     "reason": "duplicate booking",
                     "idempotency_key": reference,
+                    "identity_verified": True,
+                    "payee_name": "customer",
                 },
             )
             assert refund.status_code == 200
@@ -532,6 +534,8 @@ def test_invoice_explains_fully_refunded_order(ops_db: Any) -> None:
         reason="customer refunded",
         actor_id=creator,
         idempotency_key="invoice-refunded-request",
+        identity_verified=True,
+        payee_name="Invoice Refunded",
     )
     service.approve_refund(refund["id"], actor_id=reviewer)
     with pytest.raises(MossworkError) as error:
@@ -799,6 +803,8 @@ def test_red_invoice_is_one_per_refund(ops_db: Any) -> None:
         actor_id=admin,
         idempotency_key="return1",
         payout_method="offline",
+        identity_verified=True,
+        payee_name="buyer",
     )
     with pytest.raises(MossworkError):
         register_red_invoice(db, refund["id"], "red", admin)

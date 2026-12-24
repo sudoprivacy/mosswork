@@ -624,6 +624,8 @@
     "RECHARGE_STATE_INVALID__invalid_refund": "请填写大于零的退款金额并选择有效的退款方式。",
     "RECHARGE_STATE_INVALID__refund_channel": "仅在线支付订单支持原路退款。请为这笔订单申请线下退款。",
     "RECHARGE_STATE_INVALID__refund_cents": "原路退款金额最小单位为分，请最多填写两位小数。",
+    "RECHARGE_STATE_INVALID__refund_window_expired": "该笔支付已超过原路退款期限（{{refund_window_days}} 天，截止 {{refund_deadline}}），请改用线下退款并完成身份核验。",
+    "RECHARGE_STATE_INVALID__identity_verification_required": "线下退款必须先勾选“已核验身份”，并填写收款人。",
     "CARD_STATE_INVALID__receiver_required": "请填写出库接收方。",
     "CARD_STATE_INVALID__direct_payment": "本次直销出库应收 {due_cny} 元，请核实收款并按实际出库卡片的售价合计填写。",
     "CARD_STATE_INVALID__stock_receipt": "实收金额应在 0 至 {due_cny} 元之间。",

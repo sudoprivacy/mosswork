@@ -30,6 +30,7 @@ import { apiErrorMessage } from "../../../utils/apiError";
 import { message } from "../../../utils/antdMessage";
 import { useCurrentUser } from "../../../hooks/useCurrentUser";
 import { userCan } from "../../../utils/permissions";
+import BillingTermLabel from "../../../components/BillingTermLabel";
 
 import {
   Action,
@@ -143,6 +144,7 @@ type WalletDetail = Profile & {
     status: string;
     principal_cny: string;
   }[];
+  order_total?: number;
 };
 
 type ReconcileBucket = {
@@ -182,6 +184,72 @@ function accountStatusLabel(status: string | undefined): string {
   return "未知";
 }
 
+function useBillingList<T extends Record<string, unknown>>(
+  path: string,
+  size: number,
+) {
+  const { t } = useTranslation();
+  const [data, setData] = useState<{
+    items: T[];
+    page: number;
+    total: number;
+    query: string;
+  }>({ items: [], page: 1, total: 0, query: "" });
+  const [loading, setLoading] = useState(false);
+  const current = useRef<AbortController>();
+  useEffect(() => () => current.current?.abort(), []);
+  async function load(page = 1, query = data.query) {
+    current.current?.abort();
+    const controller = new AbortController();
+    current.current = controller;
+    setLoading(true);
+    try {
+      const result = await request<{
+        items: T[];
+        total?: number;
+        has_more?: boolean;
+      }>("/admin/" + path + "?page=" + page + (query ? "&" + query : ""), {
+        signal: controller.signal,
+      });
+      if (controller.signal.aborted) return;
+      if (page > 1 && !result.items.length) {
+        void load(page - 1, query);
+        return;
+      }
+      setData({
+        page,
+        query,
+        items: result.items,
+        total:
+          result.total ??
+          (page - 1) * size + result.items.length + (result.has_more ? 1 : 0),
+      });
+    } catch (e) {
+      if (controller.signal.aborted) return;
+      setData({ items: [], page: 1, total: 0, query });
+      message.error(apiErrorMessage(e, t("billingOps.error"), t));
+    } finally {
+      if (!controller.signal.aborted) setLoading(false);
+    }
+  }
+  return {
+    load,
+    props: {
+      loading,
+      dataSource: data.items,
+      pagination: {
+        current: data.page,
+        total: data.total,
+        pageSize: size,
+        showSizeChanger: false,
+        hideOnSinglePage: true,
+        simple: true,
+        onChange: (p: number) => void load(p),
+      },
+    },
+  };
+}
+
 export default function AdminBillingPage() {
   const { t } = useTranslation();
   const user = useCurrentUser();
@@ -195,16 +263,30 @@ export default function AdminBillingPage() {
   const walletRequest = useRef(0);
   const [selectedUser, setSelectedUser] = useState<number | null>(null);
   const [walletDetail, setWalletDetail] = useState<WalletDetail | null>(null);
+  const [walletOrderPage, setWalletOrderPage] = useState(1);
+  const detailRequest = useRef<AbortController>();
+  const orderRequest = useRef<AbortController>();
+  useEffect(
+    () => () => {
+      detailRequest.current?.abort();
+      orderRequest.current?.abort();
+    },
+    [],
+  );
   const [orders, setOrders] = useState<
     (Record<string, unknown> & { refund?: RefundInfo })[]
   >([]);
-  const [cards, setCards] = useState<Record<string, unknown>[]>([]);
-  const [holds, setHolds] = useState<Record<string, unknown>[]>([]);
+  const cards = useBillingList<Record<string, unknown>>("cards", 20);
+  const holds = useBillingList<Record<string, unknown>>(
+    "finance/unsettled-usage",
+    20,
+  );
+  const refunds = useBillingList<Record<string, unknown> & RefundInfo>(
+    "refunds",
+    10,
+  );
+  const approvals = useBillingList<Record<string, unknown>>("approvals", 10);
   const [reconcile, setReconcile] = useState<ReconcileReport | null>(null);
-  const [refunds, setRefunds] = useState<
-    (Record<string, unknown> & RefundInfo)[]
-  >([]);
-  const [approvals, setApprovals] = useState<Record<string, unknown>[]>([]);
   const [payoutTarget, setPayoutTarget] = useState<string | null>(null);
   const [payoutRef, setPayoutRef] = useState("");
   const [rejectTarget, setRejectTarget] = useState<string | null>(null);
@@ -216,6 +298,10 @@ export default function AdminBillingPage() {
   const [adjustOpen, setAdjustOpen] = useState(false);
   const [orderOpen, setOrderOpen] = useState(false);
   const [refundOpen, setRefundOpen] = useState(false);
+  const [refundPolicy, setRefundPolicy] = useState<Record<
+    string,
+    unknown
+  > | null>(null);
   const [reverseOpen, setReverseOpen] = useState(false);
   const [issueOpen, setIssueOpen] = useState(false);
   const [stockOpen, setStockOpen] = useState(false);
@@ -228,15 +314,51 @@ export default function AdminBillingPage() {
 
   function loadWallet(id: number) {
     const seq = ++walletRequest.current;
-    void request<WalletDetail>(`/admin/wallets/${id}`)
+    detailRequest.current?.abort();
+    orderRequest.current?.abort();
+    const controller = new AbortController();
+    detailRequest.current = controller;
+    if (id !== selectedUser) {
+      setSelectedUser(null);
+      setWalletDetail(null);
+    }
+    void request<WalletDetail>(`/admin/wallets/${id}?section=overview`, {
+      signal: controller.signal,
+    })
       .then((detail) => {
-        if (seq !== walletRequest.current) return;
+        if (seq !== walletRequest.current || controller.signal.aborted) return;
+        setWalletOrderPage(1);
         setWalletDetail(detail);
         setSelectedUser(id);
       })
-      .catch((exc: unknown) =>
-        message.error(apiErrorMessage(exc, t("billingOps.error"), t)),
+      .catch((exc: unknown) => {
+        if (!controller.signal.aborted)
+          message.error(apiErrorMessage(exc, t("billingOps.error"), t));
+      });
+  }
+
+  async function changeWalletOrders(p: number) {
+    if (!selectedUser) return;
+    orderRequest.current?.abort();
+    const controller = new AbortController();
+    orderRequest.current = controller;
+    try {
+      const r = await request<{
+        items: WalletDetail["recharge_orders"];
+        total: number;
+      }>(`/admin/wallets/${selectedUser}?section=orders&page=${p}`, {
+        signal: controller.signal,
+      });
+      if (controller.signal.aborted) return;
+      setWalletOrderPage(p);
+      setWalletDetail(
+        (old) =>
+          old && { ...old, recharge_orders: r.items, order_total: r.total },
       );
+    } catch (e) {
+      if (!controller.signal.aborted)
+        message.error(apiErrorMessage(e, t("billingOps.error"), t));
+    }
   }
 
   const [page, setPage] = useState(1);
@@ -245,6 +367,11 @@ export default function AdminBillingPage() {
   const [cardQuery, setCardQuery] = useState("");
   const latestOrders = useRef(0);
   function loadOrders(next = page, query = filter) {
+    queryOrders(next, query);
+    void refunds.load();
+    if (userCan(user, "billing.approve")) void approvals.load();
+  }
+  function queryOrders(next: number, query = filter) {
     const seq = ++latestOrders.current;
     setFilter(query);
     setPage(next);
@@ -260,34 +387,12 @@ export default function AdminBillingPage() {
       .catch((e) =>
         message.error(apiErrorMessage(e, t("billingOps.error"), t)),
       );
-    void request<{ items: typeof refunds }>("/admin/refunds")
-      .then((data) => {
-        if (seq === latestOrders.current) setRefunds(data.items);
-      })
-      .catch((error) => {
-        if (seq !== latestOrders.current) return;
-        setRefunds([]);
-        message.error(apiErrorMessage(error, t("billingOps.error"), t));
-      });
-    void request<{ items: Record<string, unknown>[] }>("/admin/approvals")
-      .then((data) => setApprovals(data.items))
-      .catch(() => setApprovals([]));
   }
   function loadCards(q = cardQuery) {
-    void request<{ items: Record<string, unknown>[] }>(
-      "/admin/cards?q=" + encodeURIComponent(q.trim()),
-    )
-      .then((data) => setCards(data.items))
-      .catch((e) =>
-        message.error(apiErrorMessage(e, t("billingOps.error"), t)),
-      );
+    void cards.load(1, "q=" + encodeURIComponent(q.trim()));
   }
   function loadHolds() {
-    void request<{ items: Record<string, unknown>[] }>(
-      "/admin/finance/unsettled-usage",
-    )
-      .then((payload) => setHolds(payload.items))
-      .catch(() => setHolds([]));
+    void holds.load();
   }
 
   function loadReconcile() {
@@ -350,6 +455,8 @@ export default function AdminBillingPage() {
             layout="inline"
             onFinish={async (values: { q: string }) => {
               const seq = ++walletRequest.current;
+              detailRequest.current?.abort();
+              orderRequest.current?.abort();
               setSelectedUser(null);
               setWalletDetail(null);
               setWallets([]);
@@ -406,16 +513,37 @@ export default function AdminBillingPage() {
               style={{ marginTop: 16 }}
             >
               <Descriptions size="small" column={2}>
-                <Descriptions.Item label="可用余额">
+                <Descriptions.Item
+                  label={
+                    <BillingTermLabel
+                      label="可用余额"
+                      tip={t("billingOps.termTips.available")}
+                    />
+                  }
+                >
                   ¥{walletDetail?.summary?.available_cny ?? "--"}
                 </Descriptions.Item>
                 <Descriptions.Item label="账户状态">
                   {accountStatusLabel(walletDetail?.summary?.account_status)}
                 </Descriptions.Item>
-                <Descriptions.Item label="预占">
+                <Descriptions.Item
+                  label={
+                    <BillingTermLabel
+                      label="预占"
+                      tip={t("billingOps.termTips.reserved")}
+                    />
+                  }
+                >
                   {formatMicroCny(walletDetail?.summary?.reserved_micro_cny)}
                 </Descriptions.Item>
-                <Descriptions.Item label="欠款">
+                <Descriptions.Item
+                  label={
+                    <BillingTermLabel
+                      label="欠款"
+                      tip={t("billingOps.termTips.debt")}
+                    />
+                  }
+                >
                   {formatMicroCny(walletDetail?.summary?.debt_micro_cny)}
                 </Descriptions.Item>
               </Descriptions>
@@ -433,7 +561,14 @@ export default function AdminBillingPage() {
               <Table
                 style={{ marginTop: 12 }}
                 size="small"
-                pagination={false}
+                pagination={{
+                  current: walletOrderPage,
+                  total: walletDetail?.order_total,
+                  pageSize: 10,
+                  showSizeChanger: false,
+                  hideOnSinglePage: true,
+                  onChange: changeWalletOrders,
+                }}
                 rowKey="order_no"
                 dataSource={walletDetail?.recharge_orders ?? []}
                 columns={[
@@ -496,7 +631,7 @@ export default function AdminBillingPage() {
           >
             冲红
           </Button>
-          <OrderSearch page={page} more={more} load={loadOrders} />
+          <OrderSearch page={page} more={more} load={queryOrders} />
           <Table
             scroll={{ x: 950 }}
             style={{ marginTop: 16 }}
@@ -563,9 +698,8 @@ export default function AdminBillingPage() {
           <Table
             style={{ marginTop: 16 }}
             rowKey={(row) => String(row.id)}
-            dataSource={refunds}
+            {...refunds.props}
             scroll={{ x: 1240 }}
-            pagination={false}
             columns={[
               { title: "退款", dataIndex: "refund_no" },
               { title: t("walletUi.orderNo"), dataIndex: "order_no" },
@@ -681,8 +815,7 @@ export default function AdminBillingPage() {
           <Typography.Title level={5}>大额复核</Typography.Title>
           <Table
             rowKey={(row) => String(row.id)}
-            dataSource={approvals}
-            pagination={false}
+            {...approvals.props}
             columns={[
               { title: "复核", dataIndex: "id" },
               {
@@ -761,9 +894,8 @@ export default function AdminBillingPage() {
           <Table
             style={{ marginTop: 16 }}
             rowKey={(row) => String(row.card_no)}
-            dataSource={cards}
+            {...cards.props}
             scroll={{ x: 1100 }}
-            pagination={{ hideOnSinglePage: true, pageSize: 20 }}
             columns={[
               { title: "卡号", dataIndex: "card_no" },
               statusColumn,
@@ -854,8 +986,7 @@ export default function AdminBillingPage() {
           <Table
             style={{ marginTop: 16 }}
             rowKey={(row) => String(row.id)}
-            dataSource={holds}
-            pagination={false}
+            {...holds.props}
             columns={[
               { title: "Hold", dataIndex: "id" },
               usernameColumn,
@@ -960,7 +1091,14 @@ export default function AdminBillingPage() {
                       : "有差异"
                     : "加载中"}
                 </Descriptions.Item>
-                <Descriptions.Item label="全局账本">
+                <Descriptions.Item
+                  label={
+                    <BillingTermLabel
+                      label="全局账本"
+                      tip={t("billingOps.termTips.globalLedger")}
+                    />
+                  }
+                >
                   {formatMicroCny(reconcile?.ledger_delta_micro_cny)}
                 </Descriptions.Item>
                 <Descriptions.Item label="全局余额">
@@ -971,13 +1109,34 @@ export default function AdminBillingPage() {
                     reconcile?.global_conservation_error_micro_cny,
                   )}
                 </Descriptions.Item>
-                <Descriptions.Item label="欠款侧流水">
+                <Descriptions.Item
+                  label={
+                    <BillingTermLabel
+                      label="欠款侧流水"
+                      tip={t("billingOps.termTips.debtLedger")}
+                    />
+                  }
+                >
                   {formatMicroCny(reconcile?.debt_side_delta_micro_cny)}
                 </Descriptions.Item>
-                <Descriptions.Item label="欠款账户">
+                <Descriptions.Item
+                  label={
+                    <BillingTermLabel
+                      label="欠款账户"
+                      tip={t("billingOps.termTips.debtAccounts")}
+                    />
+                  }
+                >
                   {formatMicroCny(reconcile?.debt_accounts_micro_cny)}
                 </Descriptions.Item>
-                <Descriptions.Item label="欠款侧误差">
+                <Descriptions.Item
+                  label={
+                    <BillingTermLabel
+                      label="欠款侧误差"
+                      tip={t("billingOps.termTips.debtError")}
+                    />
+                  }
+                >
                   {formatMicroCny(reconcile?.debt_side_error_micro_cny)}
                 </Descriptions.Item>
               </Descriptions>
@@ -992,7 +1151,12 @@ export default function AdminBillingPage() {
                 columns={[
                   bucketColumn,
                   {
-                    title: "账本汇总",
+                    title: (
+                      <BillingTermLabel
+                        label="账本汇总"
+                        tip={t("billingOps.termTips.bucketLedger")}
+                      />
+                    ),
                     dataIndex: "ledger_micro_cny",
                     align: "right",
                     render: formatMicroCny,
@@ -1015,25 +1179,60 @@ export default function AdminBillingPage() {
                 充值卡收入确认与递延
               </Typography.Title>
               <Descriptions size="small" column={2}>
-                <Descriptions.Item label="已确认收入">
+                <Descriptions.Item
+                  label={
+                    <BillingTermLabel
+                      label="已确认收入"
+                      tip={t("billingOps.termTips.recognizedSale")}
+                    />
+                  }
+                >
                   {formatMicroCny(
                     reconcile?.card_revenue?.recognized_sale_micro_cny,
                   )}
                 </Descriptions.Item>
-                <Descriptions.Item label="未兑递延">
+                <Descriptions.Item
+                  label={
+                    <BillingTermLabel
+                      label="未兑递延"
+                      tip={t("billingOps.termTips.deferredSale")}
+                    />
+                  }
+                >
                   {formatMicroCny(
                     reconcile?.card_revenue?.deferred_sale_micro_cny,
                   )}
                 </Descriptions.Item>
-                <Descriptions.Item label="未兑面值">
+                <Descriptions.Item
+                  label={
+                    <BillingTermLabel
+                      label="未兑面值"
+                      tip={t("billingOps.termTips.unredeemedFace")}
+                    />
+                  }
+                >
                   {formatMicroCny(
                     reconcile?.card_revenue?.unredeemed_face_micro_cny,
                   )}
                 </Descriptions.Item>
-                <Descriptions.Item label="销售折扣">
+                <Descriptions.Item
+                  label={
+                    <BillingTermLabel
+                      label="销售折扣"
+                      tip={t("billingOps.termTips.discount")}
+                    />
+                  }
+                >
                   {formatMicroCny(reconcile?.card_revenue?.discount_micro_cny)}
                 </Descriptions.Item>
-                <Descriptions.Item label="作废冲回">
+                <Descriptions.Item
+                  label={
+                    <BillingTermLabel
+                      label="作废冲回"
+                      tip={t("billingOps.termTips.reversal")}
+                    />
+                  }
+                >
                   {formatMicroCny(
                     reconcile?.card_revenue?.reversal_sale_micro_cny,
                   )}
@@ -1148,7 +1347,10 @@ export default function AdminBillingPage() {
       <Modal
         title="申请退款"
         open={refundOpen}
-        onCancel={() => setRefundOpen(false)}
+        onCancel={() => {
+          setRefundOpen(false);
+          setRefundPolicy(null);
+        }}
         footer={null}
         destroyOnClose
       >
@@ -1189,6 +1391,7 @@ export default function AdminBillingPage() {
                 }),
               );
               setRefundOpen(false);
+              setRefundPolicy(null);
               loadOrders();
             } catch (exc) {
               message.error(apiErrorMessage(exc, "申请失败"));
@@ -1202,8 +1405,40 @@ export default function AdminBillingPage() {
               { required: true, message: t("billingOps.enterOrderReference") },
             ]}
           >
-            <Input />
+            <Input
+              onBlur={async (event) => {
+                const reference = event.target.value.trim();
+                if (!reference) {
+                  setRefundPolicy(null);
+                  return;
+                }
+                try {
+                  const result = await request<{
+                    items: Array<Record<string, unknown>>;
+                  }>(
+                    "/admin/recharge-orders?q=" + encodeURIComponent(reference),
+                  );
+                  setRefundPolicy(
+                    (result.items[0]?.refund_policy as
+                      | Record<string, unknown>
+                      | undefined) ?? null,
+                  );
+                } catch {
+                  setRefundPolicy(null);
+                }
+              }}
+            />
           </Form.Item>
+          {refundPolicy && refundPolicy.original_available === false && (
+            <Alert
+              type="warning"
+              showIcon
+              message={t("billingOps.refundWindowExpired", {
+                days: refundPolicy.refund_window_days,
+              })}
+              description={t("billingOps.refundWindowUseOffline")}
+            />
+          )}
           <Form.Item
             name="amount_cny"
             label="退款金额"
@@ -1232,7 +1467,14 @@ export default function AdminBillingPage() {
           <Form.Item
             name="payee_name"
             label="收款人"
-            rules={[{ required: true, message: "请填写收款人" }]}
+            dependencies={["payout_method"]}
+            rules={[
+              ({ getFieldValue }) => ({
+                required: getFieldValue("payout_method") === "offline",
+                whitespace: true,
+                message: "线下退款请填写收款人",
+              }),
+            ]}
           >
             <Input />
           </Form.Item>
@@ -1245,12 +1487,44 @@ export default function AdminBillingPage() {
             <Select
               options={[
                 { value: "offline", label: t("opsUI.offlineRefund") },
-                { value: "original", label: t("opsUI.original") },
+                {
+                  value: "original",
+                  label: t("opsUI.original"),
+                  disabled: refundPolicy?.original_available === false,
+                },
               ]}
             />
           </Form.Item>
-          <Form.Item name="identity_verified" valuePropName="checked">
-            <Checkbox>已核验身份</Checkbox>
+          <Form.Item noStyle dependencies={["payout_method"]}>
+            {({ getFieldValue }) =>
+              getFieldValue("payout_method") === "offline" ? (
+                <Form.Item
+                  name="identity_verified"
+                  valuePropName="checked"
+                  rules={[
+                    {
+                      validator: (_, value) =>
+                        value
+                          ? Promise.resolve()
+                          : Promise.reject(
+                              new Error(
+                                t("billingOps.identityVerificationRequired"),
+                              ),
+                            ),
+                    },
+                  ]}
+                  extra={t("billingOps.identityVerificationHint")}
+                >
+                  <Checkbox>已核验身份</Checkbox>
+                </Form.Item>
+              ) : (
+                <Alert
+                  type="info"
+                  showIcon
+                  message={t("billingOps.originalRefundIdentityHint")}
+                />
+              )
+            }
           </Form.Item>
           <Button onClick={() => setRefundOpen(false)}>取消</Button>
           <Button htmlType="submit" type="primary" style={{ marginLeft: 8 }}>

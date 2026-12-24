@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   Alert,
@@ -19,11 +19,13 @@ import { request } from "../../../api/request";
 import { apiErrorMessage } from "../../../utils/apiError";
 import { message } from "../../../utils/antdMessage";
 import { useServerTimezone } from "../../../hooks/useServerTimezone";
-import { formatServerDateTime } from "../../../utils/formatMessageTime";
+import {
+  formatServerDateTime,
+  formatServerYmd,
+} from "../../../utils/formatMessageTime";
 import { Action, Events, yuan } from "./BillingActions";
 
 type Item = Record<string, unknown>;
-const paged = { pageSize: 10, hideOnSinglePage: true };
 const micro = (amount?: number | null) =>
   amount == null ? null : Math.round(amount * 1000000);
 const asYuan = (value: unknown) =>
@@ -36,6 +38,8 @@ export function FinanceTools() {
   const zone = useServerTimezone();
   const [view, setView] = useState("margin");
   const [rows, setRows] = useState<Item[]>([]);
+  const [page, setPage] = useState(1);
+  const [total, setTotal] = useState(0);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [review, setReview] = useState<{ id: number; status: string }>();
@@ -51,7 +55,7 @@ export function FinanceTools() {
     budget: "billing/model-budgets",
     rules: "billing/alert-rules",
   };
-  async function refresh(key = view) {
+  async function refresh(key = view, next = 1) {
     setError("");
     setBusy(true);
     setRows([]);
@@ -63,7 +67,13 @@ export function FinanceTools() {
             "&group_by=" +
             group
           : routes[key];
-      setRows((await request<{ items: Item[] }>("/admin/" + path)).items);
+      const remote = key !== "margin" && key !== "provider";
+      const result = await request<{ items: Item[]; total?: number }>(
+        "/admin/" + path + (remote ? "?page=" + next : ""),
+      );
+      setPage(next);
+      setTotal(result.total ?? result.items.length);
+      setRows(result.items);
     } catch (e) {
       setError(apiErrorMessage(e, t("billingOps.error"), t));
     } finally {
@@ -219,6 +229,8 @@ export function FinanceTools() {
         activeKey={view}
         onChange={(key) => {
           setView(key);
+          setPage(1);
+          setTotal(0);
           setRows([]);
           setError("");
           if (key !== "margin") void refresh(key);
@@ -345,13 +357,29 @@ export function FinanceTools() {
           )}
           {error && <Alert type="error" message={error} />}
           {view === "events" ? (
-            <Events items={rows} />
+            <Events
+              items={rows}
+              page={page}
+              total={total}
+              onPage={(p) => void refresh(view, p)}
+            />
           ) : (
             <Table<Item>
               loading={busy}
               size="small"
               scroll={{ x: "max-content" }}
-              pagination={paged}
+              pagination={{
+                pageSize: 10,
+                hideOnSinglePage: true,
+                showSizeChanger: false,
+                ...(view === "margin" || view === "provider"
+                  ? {}
+                  : {
+                      current: page,
+                      total,
+                      onChange: (p: number) => void refresh(view, p),
+                    }),
+              }}
               rowKey={(r) =>
                 String(r.id ?? r.group ?? r.method ?? r.model_ref ?? r.user_id)
               }
@@ -392,14 +420,8 @@ export function FinanceTools() {
   );
 }
 
-export type Profile = {
-  ledger?: { items: Item[]; total: number };
-  summary?: { active_grants?: Item[] };
-  usage?: Item[];
-  history?: Item[];
-  refunds?: Item[];
-  limits?: Item;
-};
+type PanelPage = { items: Item[]; total: number; limits?: Item };
+export type Profile = { ledger?: PanelPage };
 export function WalletTools({
   uid,
   profile,
@@ -415,26 +437,53 @@ export function WalletTools({
   const [page, setPage] = useState(1);
   const [kind, setKind] = useState("all");
   const [bucket, setBucket] = useState("");
-  const [ledger, setLedger] = useState<Profile["ledger"]>();
   const labels = (k: string) => t("opsUI." + k);
-  const limits = profile.limits || {};
-  const data = ledger ?? profile.ledger;
-  async function query(p: number, k: string, b: string) {
-    try {
-      const updated = await request<Profile>(
-        "/admin/wallets/" +
-          uid +
-          "?" +
-          new URLSearchParams({ page: String(p), kind: k, bucket: b }),
-      );
-      setPage(p);
-      setKind(k);
-      setBucket(b);
-      setLedger(updated.ledger);
-    } catch (e) {
-      message.error(apiErrorMessage(e, t("billingOps.error"), t));
-    }
+  const [period, setPeriod] = useState<string>();
+  const month = period ?? formatServerYmd(new Date(), zone).slice(0, 7);
+  const first = tab === "ledger" && page === 1 && kind === "all" && !bucket;
+  const params = new URLSearchParams({ section: tab, page: String(page) });
+  if (tab === "ledger") {
+    params.set("kind", kind);
+    params.set("bucket", bucket);
   }
+  if (tab === "usage" && month) params.set("month", month);
+  const path =
+    first || tab === "writeoff" ? "" : "/admin/wallets/" + uid + "?" + params;
+  const [loaded, setLoaded] = useState<{ path: string; data: PanelPage }>();
+  const loadError = t("billingOps.error");
+  useEffect(() => {
+    if (!path) return;
+    const controller = new AbortController();
+    setLoaded(undefined);
+    void request<PanelPage>(path, { signal: controller.signal })
+      .then((data) => {
+        if (!controller.signal.aborted) setLoaded({ path, data });
+      })
+      .catch((e) => {
+        if (controller.signal.aborted) return;
+        setLoaded({ path, data: { items: [], total: 0 } });
+        message.error(apiErrorMessage(e, loadError));
+      });
+    return () => controller.abort();
+  }, [path, profile.ledger, loadError]);
+  const data = first
+    ? profile.ledger
+    : loaded?.path === path
+    ? loaded.data
+    : undefined;
+  const limits = data?.limits;
+  const panelProps = {
+    loading: !data,
+    dataSource: data?.items,
+    pagination: {
+      current: page,
+      total: data?.total,
+      pageSize: 10,
+      showSizeChanger: false,
+      hideOnSinglePage: true,
+      onChange: setPage,
+    },
+  };
   async function save(path: string, v: Item, method: string) {
     try {
       const r = await request<{ error?: { code: string } }>("/admin/" + path, {
@@ -444,7 +493,7 @@ export function WalletTools({
       if (r.error?.code === "APPROVAL_REQUIRED")
         message.info(t("apiErrors.APPROVAL_REQUIRED"));
       else message.success(labels("recovered"));
-      setLedger(undefined);
+      setLoaded(undefined);
       setPage(1);
       setKind("all");
       setBucket("");
@@ -474,7 +523,10 @@ export function WalletTools({
     <div style={{ marginTop: 16 }}>
       <Tabs
         activeKey={tab}
-        onChange={setTab}
+        onChange={(key) => {
+          setPage(1);
+          setTab(key);
+        }}
         items={[
           "ledger",
           "grants",
@@ -514,7 +566,10 @@ export function WalletTools({
                     ? labels("ledgerFilter")
                     : t("walletUi.kind." + value),
               }))}
-              onChange={(v) => void query(1, v, bucket)}
+              onChange={(v) => {
+                setPage(1);
+                setKind(v);
+              }}
             />
             <Select
               value={bucket}
@@ -525,22 +580,17 @@ export function WalletTools({
                   ? t("walletBuckets." + value)
                   : labels("bucketFilter"),
               }))}
-              onChange={(v) => void query(1, kind, v)}
+              onChange={(v) => {
+                setPage(1);
+                setBucket(v);
+              }}
             />
           </Space>
           <Table<Item>
             size="small"
             rowKey="id"
-            dataSource={data?.items}
+            {...panelProps}
             scroll={{ x: 600 }}
-            pagination={{
-              current: page,
-              total: data?.total,
-              pageSize: 10,
-              showSizeChanger: false,
-              hideOnSinglePage: true,
-              onChange: (p) => void query(p, kind, bucket),
-            }}
             columns={[
               dateCol,
               {
@@ -560,8 +610,7 @@ export function WalletTools({
         <Table<Item>
           rowKey="id"
           size="small"
-          pagination={paged}
-          dataSource={profile.summary?.active_grants}
+          {...panelProps}
           columns={[
             bucketCol,
             {
@@ -579,20 +628,39 @@ export function WalletTools({
         />
       )}
       {tab === "usage" && (
-        <Table<Item>
-          rowKey="model_ref"
-          size="small"
-          pagination={paged}
-          dataSource={profile.usage}
-          columns={[modelCol, amountCol]}
-        />
+        <>
+          <Space style={{ marginBottom: 8 }}>
+            <Input
+              type="month"
+              aria-label={t("billingOps.month")}
+              value={month}
+              onChange={(e) => {
+                setPage(1);
+                setPeriod(e.target.value);
+              }}
+            />
+            <Button
+              onClick={() => {
+                setPeriod("");
+                setPage(1);
+              }}
+            >
+              {t("opsUI.all")}
+            </Button>
+          </Space>
+          <Table<Item>
+            rowKey="model_ref"
+            size="small"
+            {...panelProps}
+            columns={[modelCol, amountCol]}
+          />
+        </>
       )}
       {tab === "refunds" && (
         <Table<Item>
           rowKey="refund_no"
           size="small"
-          pagination={paged}
-          dataSource={profile.refunds}
+          {...panelProps}
           columns={[
             { title: labels("refunds"), dataIndex: "refund_no" },
             amountCol,
@@ -608,8 +676,7 @@ export function WalletTools({
         <Table<Item>
           rowKey="id"
           size="small"
-          pagination={paged}
-          dataSource={profile.history}
+          {...panelProps}
           columns={[
             { ...dateCol, dataIndex: "ts" },
             { title: labels("operator"), dataIndex: "operator" },
@@ -617,7 +684,7 @@ export function WalletTools({
           ]}
         />
       )}
-      {tab === "limits" && (
+      {tab === "limits" && limits && (
         <>
           <Form
             layout="inline"

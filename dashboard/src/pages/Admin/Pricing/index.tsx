@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   Button,
@@ -129,20 +129,56 @@ export default function PricingPage() {
   const [saving, setSaving] = useState(false);
   const [editing, edit] = useState<Entry>();
   const [history, inspect] = useState<Entry>();
+  const [historyPage, setHistoryPage] = useState(1);
+  const [versions, setVersions] = useState<{
+    items: Version[];
+    total: number;
+  }>();
+  const currentLoad = useRef<AbortController>();
+  const loadError = t("billingOps.error");
   const load = useCallback(async () => {
+    currentLoad.current?.abort();
+    const controller = new AbortController();
+    currentLoad.current = controller;
     setLoading(true);
     try {
-      const result = await request<Pricing>("/admin/pricing");
+      const result = await request<Pricing>("/admin/pricing?view=summary", {
+        signal: controller.signal,
+      });
+      if (controller.signal.aborted) return;
       setData({ catalog: result.catalog ?? [], items: result.items ?? [] });
     } catch (e) {
-      message.error(apiErrorMessage(e, t("billingOps.error"), t));
+      if (controller.signal.aborted) return;
+      message.error(apiErrorMessage(e, loadError));
     } finally {
-      setLoading(false);
+      if (!controller.signal.aborted) setLoading(false);
     }
-  }, [t]);
+  }, [loadError]);
   useEffect(() => {
     void load();
+    return () => currentLoad.current?.abort();
   }, [load]);
+  useEffect(() => {
+    if (!history) return;
+    const controller = new AbortController();
+    setVersions(undefined);
+    void request<{ items: Version[]; total: number }>(
+      "/admin/pricing/" +
+        encodeURIComponent(history.ref) +
+        "/versions?page=" +
+        historyPage,
+      { signal: controller.signal },
+    )
+      .then((result) => {
+        if (!controller.signal.aborted) setVersions(result);
+      })
+      .catch((e) => {
+        if (controller.signal.aborted) return;
+        inspect(undefined);
+        message.error(apiErrorMessage(e, loadError));
+      });
+    return () => controller.abort();
+  }, [history, historyPage, loadError]);
   const name = (item: Entry) =>
     plugin
       ? t("pricingAdmin." + item.ref.slice(7), {
@@ -214,13 +250,21 @@ export default function PricingPage() {
     if (plugin) payload.input_cny_per_1m = values.unit_price_cny;
     setSaving(true);
     try {
-      await request("/admin/pricing", {
+      const updated = await request<Pick<Pricing, "items">>("/admin/pricing", {
         method: "PUT",
         body: JSON.stringify(payload),
       });
+      currentLoad.current?.abort();
+      setLoading(false);
+      setData((previous) => ({
+        ...previous,
+        items: [
+          ...updated.items.filter((r) => r.model_ref === editing.ref),
+          ...previous.items.filter((r) => r.model_ref !== editing.ref),
+        ],
+      }));
       edit(undefined);
       message.success(label("saved"));
-      await load();
     } catch (e) {
       message.error(apiErrorMessage(e, t("billingOps.error"), t));
     } finally {
@@ -238,7 +282,11 @@ export default function PricingPage() {
           disabled={!r.versions.length}
           aria-label={label("history")}
           icon={<History size={17} />}
-          onClick={() => inspect(r)}
+          onClick={() => {
+            setVersions(undefined);
+            setHistoryPage(1);
+            inspect(r);
+          }}
         />
       </Tooltip>
     </Space>
@@ -511,8 +559,16 @@ export default function PricingPage() {
           rowKey="id"
           size="small"
           scroll={{ x: 680 }}
-          pagination={{ pageSize: 10, hideOnSinglePage: true }}
-          dataSource={history?.versions}
+          loading={!versions}
+          pagination={{
+            current: historyPage,
+            total: versions?.total,
+            pageSize: 10,
+            hideOnSinglePage: true,
+            showSizeChanger: false,
+            onChange: setHistoryPage,
+          }}
+          dataSource={versions?.items}
           columns={[
             {
               title: label("duration"),
