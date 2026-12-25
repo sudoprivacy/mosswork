@@ -4,7 +4,6 @@ import {
   render,
   screen,
   waitFor,
-  within,
 } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, expect, it, vi } from "vitest";
@@ -30,14 +29,28 @@ vi.mock("../../../hooks/useServerTimezone", () => ({
   useServerTimezone: () => "UTC",
 }));
 vi.mock("../../../layouts/PageShell", () => ({
-  default: ({ children }: { children: ReactNode }) => children,
+  default: ({
+    children,
+    actions,
+  }: {
+    children: ReactNode;
+    actions: ReactNode;
+  }) => (
+    <>
+      {actions}
+      {children}
+    </>
+  ),
 }));
 vi.mock("recharts", async (importOriginal) => ({
   ...(await importOriginal<typeof import("recharts")>()),
   ResponsiveContainer: () => null,
 }));
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.clearAllMocks();
+});
 
 const now = 1_800_000_000;
 const sample = (value: number): ResourceSeries["series"][string] => ({
@@ -63,6 +76,7 @@ it("shows local telemetry and hides Worker capacity in a monolithic deployment",
   vi.mocked(resourceMonitoringApi.capacity).mockResolvedValue({
     as_of: now,
     tracking_state: "untracked",
+    additional_sandbox_limit: null,
     shared_budget: null,
     nodes: [],
   });
@@ -72,6 +86,9 @@ it("shows local telemetry and hides Worker capacity in a monolithic deployment",
 
   expect(await screen.findByText("resourceMonitoring.host_cpu")).toBeVisible();
   expect(screen.getByText("resourceMonitoring.host_memory")).toBeVisible();
+  fireEvent.click(
+    screen.getByRole("radio", { name: "resourceMonitoring.runtime" }),
+  );
   expect(
     screen.getByText("resourceMonitoring.running_sandboxes"),
   ).toBeVisible();
@@ -82,7 +99,7 @@ it("shows local telemetry and hides Worker capacity in a monolithic deployment",
   expect(screen.queryByRole("combobox")).toBeNull();
 });
 
-it("shows each Worker with capacity and trends in the same time range", async () => {
+it("loads only the selected worker and keeps the time range", async () => {
   const worker: Capacity["nodes"][number] = {
     node_id: "worker-a",
     state: "ready",
@@ -94,10 +111,19 @@ it("shows each Worker with capacity and trends in the same time range", async ()
     per_sandbox_bytes: 256 * 1024 ** 2,
     new_sandbox_estimate: 1,
     limit_reason: null,
+    occupants: [
+      {
+        agent_id: "one",
+        name: "Analyst",
+        container_name: "mosswork_private_one",
+        memory_bytes: 256 * 1024 ** 2,
+      },
+    ],
   };
   vi.mocked(resourceMonitoringApi.capacity).mockResolvedValue({
     as_of: now,
     tracking_state: "active",
+    additional_sandbox_limit: 1,
     shared_budget: {
       limit_bytes: 512 * 1024 ** 2,
       reserved_bytes: 256 * 1024 ** 2,
@@ -106,7 +132,13 @@ it("shows each Worker with capacity and trends in the same time range", async ()
     },
     nodes: [
       worker,
-      { ...worker, node_id: "worker-b", reserved_slots: 0, remaining_slots: 2 },
+      {
+        ...worker,
+        node_id: "worker-b",
+        occupants: [],
+        reserved_slots: 0,
+        remaining_slots: 2,
+      },
     ],
   });
   vi.mocked(resourceMonitoringApi.series).mockImplementation(async (node) =>
@@ -120,67 +152,106 @@ it("shows each Worker with capacity and trends in the same time range", async ()
 
   render(<ResourceMonitoring />);
 
-  const overview = within(
-    await screen.findByRole("navigation", {
-      name: "resourceMonitoring.workerOverview",
-    }),
-  );
-  expect(overview.getByText("resourceMonitoring.workersReady")).toBeVisible();
-  expect(overview.getByText("/ 2")).toBeVisible();
+  expect(await screen.findByText("Analyst")).toBeVisible();
+  expect(screen.getByText("mosswork_private_one")).toBeVisible();
+  expect(screen.getByText("resourceMonitoring.count")).toBeVisible();
+  expect(screen.getByText("resourceMonitoring.memoryLimited")).toBeVisible();
   expect(
-    overview.getByRole("progressbar", {
+    screen.getByRole("progressbar", {
       name: "resourceMonitoring.reservations",
+      value: { now: 25 },
     }),
-  ).toHaveAttribute("aria-valuenow", "25");
-  for (const nodeId of ["worker-a", "worker-b"]) {
-    const target = screen.getByRole("region", { name: nodeId });
-    const id = target.getAttribute("id");
-    expect(id).toBeTruthy();
-    expect(overview.getByRole("link", { name: nodeId })).toHaveAttribute(
-      "href",
-      `#${id}`,
-    );
-    expect(
-      within(target).getByRole("link", {
-        name: "resourceMonitoring.backToWorkerOverview",
-      }),
-    ).toHaveAttribute("href", "#resource-monitoring-workers");
-  }
-
-  const workerA = within(
-    await screen.findByRole("region", { name: "worker-a" }),
-  );
-  const workerB = within(
-    await screen.findByRole("region", { name: "worker-b" }),
-  );
-  expect(
-    screen.getByRole("progressbar", { name: "resourceMonitoring.budget" }),
-  ).toHaveAttribute("aria-valuenow", "50");
-  expect(workerA.getByRole("progressbar")).toHaveAttribute(
-    "aria-valuenow",
-    "50",
-  );
-  expect(workerB.getByRole("progressbar")).toHaveAttribute(
-    "aria-valuenow",
-    "0",
-  );
-
-  for (const group of [workerA, workerB]) {
-    expect(await group.findByText("resourceMonitoring.host_cpu")).toBeVisible();
-    expect(group.getByText("resourceMonitoring.sandbox_memory")).toBeVisible();
-    expect(group.getByText("resourceMonitoring.rejections")).toBeVisible();
-  }
-  expect(workerA.getByText("resourceMonitoring.noRejections")).toBeVisible();
-  expect(
-    workerB.getByText("resourceMonitoring.shared_memory_full"),
   ).toBeVisible();
-  expect(screen.queryByRole("combobox")).toBeNull();
-
+  expect(
+    await screen.findByText("resourceMonitoring.running_sandboxes"),
+  ).toBeVisible();
+  expect(resourceMonitoringApi.series).toHaveBeenCalledTimes(1);
+  fireEvent.click(
+    screen.getByRole("radio", { name: "resourceMonitoring.requests" }),
+  );
+  expect(screen.getByText("resourceMonitoring.noRejections")).toBeVisible();
   fireEvent.click(
     screen.getByRole("radio", { name: "resourceMonitoring.window_6h" }),
   );
-  await waitFor(() => {
-    expect(resourceMonitoringApi.series).toHaveBeenCalledWith("worker-a", "6h");
-    expect(resourceMonitoringApi.series).toHaveBeenCalledWith("worker-b", "6h");
-  });
+  await waitFor(() =>
+    expect(resourceMonitoringApi.series).toHaveBeenCalledWith("worker-a", "6h"),
+  );
+  fireEvent.click(screen.getByRole("button", { name: /worker-b/ }));
+  expect(screen.queryByText("Analyst")).toBeNull();
+  await waitFor(() =>
+    expect(resourceMonitoringApi.series).toHaveBeenCalledWith("worker-b", "6h"),
+  );
+  fireEvent.click(
+    await screen.findByRole("radio", { name: "resourceMonitoring.requests" }),
+  );
+  expect(
+    screen.getByText("resourceMonitoring.shared_memory_full"),
+  ).toBeVisible();
+  fireEvent.click(
+    screen.getByRole("button", { name: "resourceMonitoring.refresh" }),
+  );
+  await waitFor(() =>
+    expect(resourceMonitoringApi.series).toHaveBeenCalledTimes(4),
+  );
+  expect(resourceMonitoringApi.capacity).toHaveBeenCalledTimes(2);
+  vi.mocked(resourceMonitoringApi.capacity).mockRejectedValueOnce(
+    new Error("offline"),
+  );
+  fireEvent.click(
+    screen.getByRole("button", { name: "resourceMonitoring.refresh" }),
+  );
+  expect(
+    await screen.findByText("resourceMonitoring.capacityError"),
+  ).toBeVisible();
+  expect(screen.queryByRole("button", { name: /worker-b/ })).toBeNull();
 });
+
+it.each([
+  ["ready", 0, "slotsBlocked"],
+  ["ready", 1, "memoryBlocked"],
+  ["suspect", 1, "noReady"],
+] as const)(
+  "explains capacity when %s with %i slots left",
+  async (state, remaining, reason) => {
+    const memory = 256 * 1024 ** 2;
+    vi.mocked(resourceMonitoringApi.capacity).mockResolvedValue({
+      as_of: now,
+      tracking_state: "active",
+      additional_sandbox_limit: 0,
+      shared_budget: {
+        limit_bytes: memory,
+        reserved_bytes: memory,
+        remaining_bytes: 0,
+        default_per_sandbox_bytes: memory,
+      },
+      nodes: [
+        {
+          node_id: "worker",
+          state,
+          updated_at: now,
+          lease_until: now + 60,
+          sandbox_slots: 1 + remaining,
+          reserved_slots: 1,
+          remaining_slots: remaining,
+          per_sandbox_bytes: memory,
+          new_sandbox_estimate: state === "ready" ? 0 : null,
+          occupants: null,
+          limit_reason: null,
+        },
+      ],
+    });
+    vi.mocked(resourceMonitoringApi.series).mockResolvedValue({
+      ...telemetry,
+      series: { both: sample(0) },
+    });
+    render(<ResourceMonitoring />);
+    expect(
+      await screen.findByText(`resourceMonitoring.${reason}`),
+    ).toBeVisible();
+    fireEvent.click(
+      await screen.findByRole("radio", { name: "resourceMonitoring.requests" }),
+    );
+    expect(screen.getByText("resourceMonitoring.partial")).toBeVisible();
+    expect(screen.queryByText("resourceMonitoring.noRejections")).toBeNull();
+  },
+);

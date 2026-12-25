@@ -143,14 +143,15 @@ class ExecutionService:
         role: str,
         conninfo: str | None = None,
         container_id: str = "",
-        capacity: int = 2,
+        capacity: int | None = None,
         human_admissions: CanonicalRunAdmissions | None = None,
     ) -> None:
         if human_admissions is not None and human_admissions.repo is not repo:
             raise ValueError("Canonical admission must use this exact execution repository")
         self.human_admissions = human_admissions
         self.repo, self.node, self.incarnation, self.role = repo, node, incarnation, role
-        self.container_id, self.capacity = container_id, capacity
+        self.container_id = container_id
+        self.capacity = capacity if capacity is not None else (30 if role == "worker" else 2)
         # Model streams may complete together. Serialize their short database
         # operations without rejecting already-running calls or losing receipts.
         self.io = BoundedIO(workers=2, capacity=32, wait=True)

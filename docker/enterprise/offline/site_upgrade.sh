@@ -53,13 +53,16 @@ preflight_backup_space() {
 has_role() { [[ " ${roles[*]} " == *" $1 "* ]]; }
 
 # This short-lived container uses the original signed enrollment credentials.
-# Only the backup operation has a writable host mount.
+# Writable mounts are limited to the output of each operation.
 site_task() {
   local joined
   local -a mounts=()
   joined=$(IFS=,; echo "${roles[*]}")
   if [[ $1 == dump ]]; then mounts+=(-v "$backup_dir:/backup"); fi
   if [[ $1 == convert ]]; then mounts+=(-v "$conversion:/conversion"); fi
+  if [[ $1 == worker-capacity ]]; then
+    mounts+=(-v "$prefix/config:/operator:ro" -v "$2:/output")
+  fi
   if [[ -n ${conversion:-} ]]; then mounts+=(-e MOSS_CONVERT_SITE=1); fi
   docker run --rm --network host --pull never --read-only --user 0 \
     --cap-drop ALL --cap-add CHOWN --cap-add DAC_OVERRIDE --security-opt no-new-privileges \
@@ -152,7 +155,7 @@ local_snapshot() {
 
 # Keep the public Web stopped until the private Control route and Workers are ready.
 site_stage() {
-  local worker revoked=''
+  local worker revoked='' output
   case $1 in
     joined) ;;
     drained)
@@ -172,6 +175,14 @@ site_stage() {
       if has_role edge; then MOSS_SITE_INTERNAL_EDGE=1 "${installer[@]}" --role edge; fi;;
     online)
       if ((${#workers[@]})); then revoked=$(site_task revoked-workers); fi
+      if ((${#workers[@]})) && [[ -z ${conversion:-} && -f $prefix/config/site.env ]]; then
+        [[ ! -L $prefix/config && ! -L $prefix/config/site.env ]] || die '请核对 Worker 配置路径'
+        output=$(mktemp -d "$site/.capacity.XXXXXXXX")
+        site_task worker-capacity "$output"
+        if [[ -f $output/worker.json ]]; then mv -f "$output/worker.json" "$site/secrets/worker.json"; fi
+        if [[ -f $output/env ]]; then mv -f "$output/env" "$settings"; fi
+        rmdir "$output"
+      fi
       for worker in "${workers[@]}"; do
         if [[ " $revoked " == *" $worker "* ]]; then
           echo "Worker $worker 已撤销授权，保留工作区并继续停用。"

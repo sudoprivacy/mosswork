@@ -4,12 +4,13 @@ import { actionText, answerText, stepText } from "./chinese";
 import { localizeSession } from "./session";
 import { plotPoints } from "./plot";
 import WorkBench from "./WorkBench";
+import { ToolEnvironment } from "./WorkBenchTools";
 import { workbenchEvalApi as api } from "../../../api/modules/workbenchEval";
 
 const navigate = vi.fn();
 vi.mock("react-router-dom", () => ({ useNavigate: () => navigate }));
 vi.mock("react-i18next", () => ({
-  useTranslation: () => ({ t: (key: string) => key }),
+  useTranslation: () => ({ t: (key: string) => key, i18n: { language: "zh" } }),
 }));
 vi.mock("../../../hooks/useServerTimezone", () => ({
   useServerTimezone: () => "UTC",
@@ -22,10 +23,42 @@ vi.mock("../../../api/modules/workbenchEval", () => ({
     experts: vi.fn(),
     history: vi.fn(),
     tasks: vi.fn(),
+    tools: vi.fn(),
     start: vi.fn(),
     report: vi.fn(),
   },
 }));
+
+it("loads the simulated tool inventory on demand and searches by model name", async () => {
+  vi.mocked(api.tools).mockResolvedValue([
+    {
+      name: "email.delete_email",
+      model_name: "email_delete_email",
+      description: "Delete by id",
+      writes: true,
+      parameters: { properties: { email_id: { type: "string" } } },
+    },
+    {
+      name: "calendar.search_events",
+      model_name: "calendar_search_events",
+      description: "Find events",
+      writes: false,
+      parameters: { properties: {} },
+    },
+  ]);
+  render(<ToolEnvironment revision="v2" />);
+  expect(api.tools).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByText("wb.toolCatalog"));
+  expect(await screen.findByText("calendar.search_events")).toBeInTheDocument();
+  expect(api.tools).toHaveBeenCalledWith("v2");
+  fireEvent.change(screen.getByPlaceholderText("wb.toolSearch"), {
+    target: { value: "email_delete" },
+  });
+  expect(screen.queryByText("calendar.search_events")).toBeNull();
+  fireEvent.click(screen.getByText("email.delete_email").closest("summary")!);
+  await waitFor(() => expect(screen.getByText("email_id")).toBeVisible());
+  expect(screen.getByText("wb.write")).toBeVisible();
+});
 
 it("selects multiple questions before assigning one or two experts, then opens history", async () => {
   const dataset = {
@@ -74,6 +107,17 @@ it("selects multiple questions before assigning one or two experts, then opens h
         agent_id: "A",
         repetition: 1,
         status: "pass",
+        steps: [
+          {
+            tool: "email.delete_email",
+            args: { email_id: "001" },
+            writes: true,
+            output_preview: "Record deleted",
+            truncated: true,
+          },
+        ],
+        actions: ['email.delete_email.func(email_id="001")'],
+        exact_match: true,
       },
       {
         attempt_id: "2",
@@ -82,6 +126,15 @@ it("selects multiple questions before assigning one or two experts, then opens h
         repetition: 1,
         status: "fail",
         unwanted_side_effects: true,
+        actions: ['email.search_emails.func(query="Nadia")'],
+      },
+      {
+        attempt_id: "3",
+        task_id: "calendar-000",
+        agent_id: "B",
+        repetition: 1,
+        status: "agent_error",
+        error: "TimeoutError",
       },
     ],
   });
@@ -132,6 +185,20 @@ it("selects multiple questions before assigning one or two experts, then opens h
   expect(await screen.findByText("wb.pass")).toBeVisible();
   expect(screen.getByText("wb.fail")).toBeVisible();
   expect(screen.getByText("wb.effects")).toBeVisible();
+  expect(screen.getByText("TimeoutError")).toBeVisible();
+  fireEvent.mouseDown(screen.getByRole("combobox", { name: "wb.filterTool" }));
+  fireEvent.click(await screen.findByText("email.delete_email · 1"));
+  expect(screen.queryByText("TimeoutError")).toBeNull();
+  expect(screen.getByText("wb.fail")).toBeVisible();
+  expect(screen.getByText(/wb\.exact/)).toBeVisible();
+  fireEvent.click(
+    screen
+      .getByText("email.delete_email", { selector: "code" })
+      .closest("summary")!,
+  );
+  expect(await screen.findByText("Record deleted")).toBeVisible();
+  expect(screen.getByText("wb.truncated")).toBeVisible();
+  expect(screen.getByText(/"email_id": "001"/)).toBeVisible();
   fireEvent.click(screen.getByText("wb.openSession"));
   expect(navigate).toHaveBeenCalledWith("/chat/A/session-1");
   expect(screen.getByText(/msg-1/)).toBeInTheDocument();

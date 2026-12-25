@@ -169,10 +169,12 @@ DB_PORT=19182
 DB_NAME=mosswork
 DB_USER=mosswork_app
 DB_PASSWORD=<业务库密码>
-SANDBOX_SLOTS=2
+SANDBOX_SLOTS=30
 TASKS_PER_SANDBOX=1
 SANDBOX_MEMORY=256m
 ```
+
+每个 Worker 默认最多同时运行 30 个工作容器，按需创建。新装和升级时，`config/site.env` 中的 `SANDBOX_SLOTS` 留空或省略均使用 30，填写时以该值为准。按每个容器 256 MiB 计算，30 个容器合计内存上限为 7.5 GiB。请为其他服务预留内存。
 
 **先确认节点入口。** Worker 通过 Edge 访问 Control。应用四角色同机时，默认首次启动自动生成 HTTPS 节点证书。使用自建 CA 时，通过可信渠道把 Edge 的 `tls/control-ca.pem` 放到 Worker 安装目录下的 `tls/control-ca.pem`。只传 CA 公共证书，私钥保留在 Edge。使用系统信任的证书时可省略此步。
 

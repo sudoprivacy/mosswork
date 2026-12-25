@@ -510,6 +510,7 @@ class AgentManager:
         self._runtime_slots = asyncio.Semaphore(2)
         self._shared_instance_lock = asyncio.Lock()
         self._isolated_backends: dict[str, Any] = {}
+        self._idle_sweep: asyncio.Task[None] | None = None
         self._source_read_lock = asyncio.Lock()
         # Serialize start/reload per agent so parallel provider reloads cannot
         # double-register the same harness id ("already exists in the registry").
@@ -680,6 +681,10 @@ class AgentManager:
                 )
 
     async def shutdown(self) -> None:
+        if self._idle_sweep is not None:
+            self._idle_sweep.cancel()
+            await asyncio.gather(self._idle_sweep, return_exceptions=True)
+            self._idle_sweep = None
         if self._managed_backend is not None:
             self._managed_backend_started = False
             await _require_completion(self._managed_backend.aclose())
@@ -1254,6 +1259,25 @@ class AgentManager:
                 await self._harness_manager.aremove_agent(agent_id)  # type: ignore[union-attr]
                 self._repos.agent_repo.set_state(agent_id, "stopped", error=None)
 
+    def start_container_idle_sweep(self) -> None:
+        from octop.infra.execution.shards import runtime_idle_seconds
+
+        timeout = runtime_idle_seconds()
+
+        async def sweep() -> None:
+            while True:
+                await asyncio.sleep(min(5, timeout))
+                before = time.monotonic() - timeout
+                for agent_id, used in list(self.runtime_last_used.items()):
+                    if used > before:
+                        continue
+                    try:
+                        await self.evict_idle(agent_id, before=before)
+                    except Exception:
+                        logger.exception("Cannot suspend idle containers for %s", agent_id)
+
+        self._idle_sweep = asyncio.create_task(sweep(), name="monolith-container-idle")
+
     async def evict_idle(self, agent_id: str, *, before: float) -> bool:
         """Unload only quiescent runtimes; keep enabled/last_state and private volumes."""
         async with self._lock, self._lifecycle_lock_for(agent_id):
@@ -1264,8 +1288,11 @@ class AgentManager:
                 or agent_id in self._history_backfills
                 or agent_id in self._reload_tasks
                 or agent_id in self._reload_dirty
-                or await asyncio.to_thread(
-                    self._repos.execution_repo.agent_busy, agent_id, workspace_only=True
+                or (
+                    self.runtime_shards is not None
+                    and await asyncio.to_thread(
+                        self._repos.execution_repo.agent_busy, agent_id, workspace_only=True
+                    )
                 )
             ):
                 return False
@@ -1274,6 +1301,15 @@ class AgentManager:
             if not self.try_begin_history_backfill(agent_id):
                 return False
             try:
+                if self.runtime_shards is None:
+                    suspended = False
+                    for key, backend in list(self._isolated_backends.items()):
+                        if json.loads(key)[0]["agent_id"] != agent_id:
+                            continue
+                        if await asyncio.to_thread(backend.suspend_idle, before):
+                            logger.info("Idle Docker container suspended: %s", agent_id)
+                            suspended = True
+                    return suspended
                 await asyncio.to_thread(self._quiesce_mosswork_memory, agent_id)
                 if self._mosswork_harness_or_none(agent_id) is not None:
                     await self._harness_manager.aremove_agent(agent_id)  # type: ignore[union-attr]

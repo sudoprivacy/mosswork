@@ -14,6 +14,7 @@ from octop.infra.backend.isolation import isolation_enabled
 from octop.infra.execution.capacity import CapacitySnapshot, capacity_snapshot
 from octop.infra.execution.resource_metrics import running_sandboxes, sandbox_metrics
 from octop.infra.execution.resource_series import ResourceSeries, Window, resource_series
+from octop.infra.users.identity import User
 from octop.infra.users.permissions import MONITORING_VIEW
 
 CAPACITY_PATH = "/api/monitoring/capacity"
@@ -28,12 +29,21 @@ def resource_monitoring_read(path: str, method: str) -> bool:
     return method == "GET" and path.rstrip("/") in {CAPACITY_PATH, SERIES_PATH}
 
 
-@router.get(CAPACITY_PATH, summary="Read the shared sandbox budget and Worker capacity")
+@router.get(
+    CAPACITY_PATH,
+    summary="Read the shared sandbox budget and Worker capacity",
+    description=(
+        "The site limit counts shared memory once and assumes optimal placement on ready "
+        "Workers. Only administrators receive the experts occupying each Worker's slots."
+    ),
+)
 async def capacity(
-    response: Response, _: Any = viewer, server: Any = Depends(get_server)
+    response: Response, user: User = viewer, server: Any = Depends(get_server)
 ) -> CapacitySnapshot:
     response.headers["Cache-Control"] = "no-store"
-    return await management_read(server, capacity_snapshot, server.services.execution_repo)
+    return await management_read(
+        server, capacity_snapshot, server.services.execution_repo, include_experts=user.is_admin
+    )
 
 
 @router.get(SERIES_PATH, summary="Read resource metrics and trends for a Worker")

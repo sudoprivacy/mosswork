@@ -50,6 +50,13 @@ def validate_topology(value: Any) -> dict[str, str]:
     return normalized
 
 
+def runtime_idle_seconds() -> float:
+    seconds = float(os.environ.get("MOSSWORK_RUNTIME_IDLE_SECONDS", "300"))
+    if not 1 <= seconds <= 86400:
+        raise ValueError("MOSSWORK_RUNTIME_IDLE_SECONDS must be between 1 and 86400")
+    return seconds
+
+
 class RuntimeShards:
     def __init__(self, server: Any) -> None:
         self.server = server
@@ -59,20 +66,8 @@ class RuntimeShards:
         self.workers = self.repo.topology()
         if self.node not in self.workers:
             raise ValueError("worker node is absent from the initialized topology")
-        if self.service.node_channel is None:
-            configured = os.environ.get("MOSSWORK_NODE_CAPACITY", "").strip()
-            if configured.isdigit() and int(configured) > 0:
-                self.service.capacity = int(configured)
-            else:
-                from octop.infra.execution.profiles import profile
-
-                self.service.capacity = max(
-                    1, (profile().running + len(self.workers) - 1) // len(self.workers)
-                )
         self.primary = self.node == self.repo.worker_for(None)
-        self.idle_seconds = float(os.environ.get("MOSSWORK_RUNTIME_IDLE_SECONDS", "300"))
-        if not 1 <= self.idle_seconds <= 86400:
-            raise ValueError("MOSSWORK_RUNTIME_IDLE_SECONDS must be between 1 and 86400")
+        self.idle_seconds = runtime_idle_seconds()
         self._gate = asyncio.Lock()
         self._pins: Counter[int | None] = Counter()
         self._agent_pins: Counter[str] = Counter()

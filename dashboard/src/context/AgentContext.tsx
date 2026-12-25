@@ -49,6 +49,7 @@ export interface MossworkAgent {
   system_prompt: string | null;
   template_name: string | null;
   state: "running" | "stopped" | "failed" | "starting" | "stopping" | string;
+  container_count?: number;
   last_error: string | null;
   icon: string | null;
   icon_name: string | null;
@@ -164,6 +165,7 @@ export function agentsSnapshotEqual(
       return (
         a.agent_id === b.agent_id &&
         a.state === b.state &&
+        a.container_count === b.container_count &&
         a.unread_count === b.unread_count &&
         a.bootstrap_pending === b.bootstrap_pending &&
         a.name === b.name &&

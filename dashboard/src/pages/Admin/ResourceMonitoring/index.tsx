@@ -1,19 +1,16 @@
 import { useState } from "react";
 import {
   Alert,
-  Card,
-  Col,
-  Descriptions,
+  Button,
   Empty,
   Progress,
-  Row,
   Segmented,
   Space,
   Spin,
   Tag,
   Typography,
 } from "antd";
-import { ArrowRight } from "lucide-react";
+import { Bot, ChevronRight, Info, RefreshCw, Server } from "lucide-react";
 import styles from "./index.module.less";
 import useRequest from "ahooks/es/useRequest";
 import {
@@ -42,32 +39,29 @@ import {
 
 const polling = { pollingInterval: 15000, pollingWhenHidden: false };
 const hostMeasurements = ["host_cpu", "host_memory", "host_disk"];
-const measurements = [
-  ...hostMeasurements,
-  "sandbox_cpu",
-  "sandbox_memory",
-  "running_sandboxes",
-  "loaded_experts",
-  "running_tasks",
-  "acquires",
-  "duration",
-];
+const groups = {
+  runtime: [
+    "running_sandboxes",
+    "loaded_experts",
+    "running_tasks",
+    "sandbox_cpu",
+    "sandbox_memory",
+  ],
+  host: hostMeasurements,
+  requests: ["acquires", "duration", "rejections"],
+};
 const rejectionReasons = ["shared_memory_full", "node_slots_full", "both"];
 const colors = ["#4f7bd9", "#c07024", "#be5870"];
 const windows: MonitoringWindow[] = ["1h", "6h", "24h"];
-const workerOverviewId = "resource-monitoring-workers";
-
-function workerSectionId(nodeId: string) {
-  return `resource-monitoring-worker-${nodeId}`;
-}
-
 function display(metric: string, value?: number) {
   if (value == null) return "—";
   switch (metric) {
     case "host_memory":
     case "host_disk":
     case "sandbox_memory":
-      return `${(value / 1024 ** 3).toFixed(2)} GiB`;
+      return value < 1024 ** 3
+        ? `${Math.round(value / 1024 ** 2)} MiB`
+        : `${Number((value / 1024 ** 3).toFixed(2))} GiB`;
     case "host_cpu":
       return `${value.toFixed(1)}%`;
     case "sandbox_cpu":
@@ -103,6 +97,9 @@ function Trends({ data, metric }: { data: ResourceSeries; metric: string }) {
   const hasRejections =
     isRejectionChart &&
     values.some((series) => [...series.values()].some((value) => value > 0));
+  const incomplete =
+    isRejectionChart &&
+    metrics.some((key) => data.series[key]?.state !== "fresh");
   const first = Math.min(...times);
   const chart = Array.from(
     { length: Math.floor((data.end - first) / data.step) + 1 },
@@ -127,13 +124,24 @@ function Trends({ data, metric }: { data: ResourceSeries; metric: string }) {
           <XAxis
             dataKey="time"
             minTickGap={28}
+            tick={{ fontSize: 11 }}
             tickFormatter={(time: number) =>
               formatServerHourMinute(time * 1000, timezone)
             }
           />
           <YAxis
             tickFormatter={(value: number) => display(metrics[0], value)}
-            width={68}
+            allowDecimals={
+              ![
+                "running_sandboxes",
+                "loaded_experts",
+                "running_tasks",
+                "acquires",
+                "rejections",
+              ].includes(metric)
+            }
+            width={74}
+            tick={{ fontSize: 11 }}
           />
           <Tooltip
             labelFormatter={(time) =>
@@ -167,7 +175,11 @@ function Trends({ data, metric }: { data: ResourceSeries; metric: string }) {
           </Space>
         ) : (
           <Typography.Text type="secondary">
-            {t("resourceMonitoring.noRejections")}
+            {t(
+              incomplete
+                ? "resourceMonitoring.partial"
+                : "resourceMonitoring.noRejections",
+            )}
           </Typography.Text>
         ))}
     </>
@@ -178,13 +190,18 @@ function Telemetry({
   node,
   trackCapacity,
   window,
+  revision,
 }: {
+  revision: number;
   node: string;
   trackCapacity: boolean;
   window: MonitoringWindow;
 }) {
   const { t } = useTranslation();
   const timezone = useServerTimezone();
+  const [group, setGroup] = useState<keyof typeof groups>(
+    trackCapacity ? "runtime" : "host",
+  );
   const [lastSnapshot, setLastSnapshot] = useState<{
     window: MonitoringWindow;
     data: ResourceSeries;
@@ -200,7 +217,7 @@ function Telemetry({
     }),
     {
       ...polling,
-      refreshDeps: [window],
+      refreshDeps: [window, revision],
       onSuccess(result) {
         if (result.data.state === "available") setLastSnapshot(result);
       },
@@ -227,13 +244,13 @@ function Telemetry({
     );
   }
   const local = snapshot.source === "local";
-  const visibleMeasurements = local
+  const trendMetrics = local
     ? hostMeasurements
-    : measurements.filter((key) => trackCapacity || key !== "running_tasks");
-  const trendMetrics =
-    trackCapacity && !local
-      ? [...visibleMeasurements, "rejections"]
-      : visibleMeasurements;
+    : groups[group].filter((key) =>
+        trackCapacity
+          ? key !== "loaded_experts"
+          : !["running_tasks", "rejections"].includes(key),
+      );
   return (
     <Space direction="vertical" size="middle" style={{ width: "100%" }}>
       {retained && (
@@ -248,37 +265,38 @@ function Telemetry({
           {t("resourceMonitoring.localHistory")}
         </Typography.Text>
       )}
-      <Row gutter={[16, 16]}>
+      {!local && (
+        <Segmented<keyof typeof groups>
+          value={group}
+          onChange={setGroup}
+          aria-label={t("resourceMonitoring.groups")}
+          options={(["runtime", "host", "requests"] as const).map((value) => ({
+            value,
+            label: t(`resourceMonitoring.${value}`),
+          }))}
+        />
+      )}
+      <div className={styles.charts}>
         {trendMetrics.map((metric) => {
           const series = snapshot.series[metric];
           const stale = series?.state === "stale" || !!retained;
           const latest = series?.points.at(-1)?.[1];
           return (
-            <Col key={metric} xs={24} md={12} xxl={8}>
-              <Card
-                size="small"
-                style={{ height: "100%" }}
-                title={t(`resourceMonitoring.${metric}`)}
-                extra={
-                  latest != null && (
-                    <Typography.Text strong>
-                      {display(metric, latest)}
-                    </Typography.Text>
-                  )
-                }
-              >
-                {series?.sampled_at && (
-                  <Typography.Text type={stale ? "warning" : "secondary"}>
-                    {formatServerDateTime(series.sampled_at, timezone)}
-                    {stale && ` · ${t("resourceMonitoring.stale")}`}
-                  </Typography.Text>
-                )}
-                <Trends data={snapshot} metric={metric} />
-              </Card>
-            </Col>
+            <div key={metric} className={styles.chart}>
+              <div className={styles.heading}>
+                <b>{t(`resourceMonitoring.${metric}`)}</b>
+                {latest != null && <strong>{display(metric, latest)}</strong>}
+              </div>
+              <Typography.Text type={stale ? "warning" : "secondary"}>
+                {series?.sampled_at &&
+                  formatServerDateTime(series.sampled_at, timezone)}
+                {stale && ` · ${t("resourceMonitoring.stale")}`}
+              </Typography.Text>
+              <Trends data={snapshot} metric={metric} />
+            </div>
           );
         })}
-      </Row>
+      </div>
     </Space>
   );
 }
@@ -287,197 +305,240 @@ function usagePercent(used: number, total: number) {
   return Math.min(100, Math.max(0, (used / total) * 100));
 }
 
-function WorkerOverview({ capacity }: { capacity: Capacity }) {
-  const { t } = useTranslation();
-  const timezone = useServerTimezone();
-  const { nodes, shared_budget: budget } = capacity;
-  const ready = nodes.filter((node) => node.state === "ready").length;
-  const totalSlots = nodes.every((node) => node.sandbox_slots != null)
-    ? nodes.reduce((total, node) => total + (node.sandbox_slots ?? 0), 0)
-    : null;
-  const reserved = nodes.reduce(
-    (total, node) => total + node.reserved_slots,
-    0,
-  );
-  const title = t("resourceMonitoring.workerOverview");
-
+function Meter({
+  used,
+  total,
+  label,
+}: {
+  used: number;
+  total: number | null;
+  label: string;
+}) {
+  if (!total) return null;
   return (
-    <nav
-      id={workerOverviewId}
-      className={styles.overview}
-      aria-label={title}
-      tabIndex={-1}
-    >
-      <div className={styles.overviewHeader}>
-        <Typography.Title level={2} className={styles.overviewTitle}>
-          {title}
-        </Typography.Title>
-        <Typography.Text type="secondary">
-          {t("resourceMonitoring.asOf", {
-            time: formatServerDateTime(capacity.as_of, timezone),
-          })}
-        </Typography.Text>
-      </div>
-      <div className={styles.summary}>
-        <div className={styles.stat}>
-          <Typography.Text type="secondary">
-            {t("resourceMonitoring.workersReady")}
-          </Typography.Text>
-          <div className={styles.statValue}>
-            {ready} <span>/ {nodes.length}</span>
-          </div>
-        </div>
-        <div className={styles.stat}>
-          <Typography.Text type="secondary">
-            {t("resourceMonitoring.reservations")}
-          </Typography.Text>
-          <div className={styles.statValue}>
-            {reserved}
-            {totalSlots != null && <span> / {totalSlots}</span>}
-          </div>
-          {totalSlots != null && totalSlots > 0 && (
-            <Progress
-              aria-label={t("resourceMonitoring.reservations")}
-              percent={usagePercent(reserved, totalSlots)}
-              showInfo={false}
-              size="small"
-            />
-          )}
-        </div>
-        <div className={styles.stat}>
-          <Typography.Text type="secondary">
-            {t("resourceMonitoring.budget")}
-          </Typography.Text>
-          {budget ? (
-            <>
-              <div className={styles.statValue}>
-                {display("host_memory", budget.reserved_bytes)}
-                <span> / {display("host_memory", budget.limit_bytes)}</span>
-              </div>
-              <Progress
-                aria-label={t("resourceMonitoring.budget")}
-                percent={usagePercent(
-                  budget.reserved_bytes,
-                  budget.limit_bytes,
-                )}
-                showInfo={false}
-                size="small"
-              />
-              <Typography.Text type="secondary">
-                {t("resourceMonitoring.remainingMemory", {
-                  memory: display("host_memory", budget.remaining_bytes),
-                })}
-              </Typography.Text>
-            </>
-          ) : (
-            <Typography.Text>
-              {t(`resourceMonitoring.${capacity.tracking_state}`)}
-            </Typography.Text>
-          )}
-        </div>
-      </div>
-      {nodes.length === 0 && (
-        <Typography.Text type="secondary">
-          {t("resourceMonitoring.noWorkers")}
-        </Typography.Text>
-      )}
-      {nodes.length > 0 && (
-        <ul className={styles.workerLinks}>
-          {nodes.map((node) => (
-            <li key={node.node_id}>
-              <a
-                className={styles.workerLink}
-                href={`#${encodeURIComponent(workerSectionId(node.node_id))}`}
-                aria-label={node.node_id}
-              >
-                <div className={styles.workerLinkHeading}>
-                  <strong>{node.node_id}</strong>
-                  <ArrowRight size={16} aria-hidden="true" />
-                </div>
-                <div className={styles.workerLinkDetails}>
-                  <Tag color={node.state === "ready" ? "success" : undefined}>
-                    {t(`executionNodes.states.${node.state}`, {
-                      defaultValue: node.state,
-                    })}
-                  </Tag>
-                  <span>
-                    {node.sandbox_slots == null
-                      ? t("resourceMonitoring.reservedSlotsTotal", {
-                          reserved: node.reserved_slots,
-                        })
-                      : t("resourceMonitoring.workerSlotsTotal", {
-                          reserved: node.reserved_slots,
-                          total: node.sandbox_slots,
-                        })}
-                  </span>
-                </div>
-              </a>
-            </li>
-          ))}
-        </ul>
-      )}
-    </nav>
+    <Progress
+      aria-label={label}
+      percent={usagePercent(used, total)}
+      strokeColor={used >= total ? "#c07024" : "var(--fn-text-brand)"}
+      showInfo={false}
+      size="small"
+    />
   );
 }
 
-function WorkerGroup({
-  node,
-  window,
+function CapacityOverview({ capacity }: { capacity: Capacity }) {
+  const { t } = useTranslation();
+  const timezone = useServerTimezone();
+  const {
+    nodes,
+    shared_budget: budget,
+    additional_sandbox_limit: limit,
+  } = capacity;
+  const ready = nodes.filter((node) => node.state === "ready");
+  const total =
+    nodes.length && nodes.every((node) => node.sandbox_slots != null)
+      ? nodes.reduce((sum, node) => sum + (node.sandbox_slots ?? 0), 0)
+      : null;
+  const used = nodes.reduce((sum, node) => sum + node.reserved_slots, 0);
+  const blocked = !budget
+    ? "uninitialized"
+    : !nodes.length
+    ? "noWorkers"
+    : !ready.length
+    ? "noReady"
+    : limit === 0
+    ? ready.every((node) => node.limit_reason === "both")
+      ? "both"
+      : ready.every((node) => node.remaining_slots === 0)
+      ? "slotsBlocked"
+      : "memoryBlocked"
+    : null;
+  return (
+    <section>
+      <div className={styles.heading}>
+        <h2>{t("resourceMonitoring.overview")}</h2>
+        <span>
+          {t("resourceMonitoring.asOf", {
+            time: formatServerDateTime(capacity.as_of, timezone),
+          })}
+        </span>
+      </div>
+      <div className={styles.summary}>
+        <div>
+          {t("resourceMonitoring.limit")}
+          <strong className={styles.limit}>{limit ?? "—"}</strong>
+          <small>
+            {ready.length &&
+            ready.every((node) => node.remaining_slots != null) &&
+            limit != null &&
+            limit > 0 &&
+            ready.reduce((sum, node) => sum + (node.remaining_slots ?? 0), 0) >
+              limit
+              ? t("resourceMonitoring.memoryLimited")
+              : t("resourceMonitoring.placement")}
+          </small>
+        </div>
+        <div>
+          {t("resourceMonitoring.reservations")}
+          <strong>
+            {used}{" "}
+            <small>
+              {total == null
+                ? t("resourceMonitoring.noSlotLimit")
+                : `/ ${total}`}
+            </small>
+          </strong>
+          <Meter
+            used={used}
+            total={total}
+            label={t("resourceMonitoring.reservations")}
+          />
+        </div>
+        <div>
+          {t("resourceMonitoring.budget")}
+          <strong>
+            {budget ? display("sandbox_memory", budget.remaining_bytes) : "—"}
+          </strong>
+          {budget && (
+            <small>
+              {t("resourceMonitoring.reservedMemory", {
+                used: display("sandbox_memory", budget.reserved_bytes),
+                total: display("sandbox_memory", budget.limit_bytes),
+              })}
+            </small>
+          )}
+        </div>
+        <div>
+          {t("resourceMonitoring.workersReady")}
+          <strong>
+            {ready.length} <small>/ {nodes.length}</small>
+          </strong>
+          <small>
+            {nodes.length > 0 && nodes.length === ready.length
+              ? t("resourceMonitoring.allReady")
+              : t("resourceMonitoring.notReady", {
+                  count: nodes.length - ready.length,
+                })}
+          </small>
+        </div>
+      </div>
+      {blocked && (
+        <Alert
+          showIcon
+          type="warning"
+          message={t(`resourceMonitoring.${blocked}`)}
+        />
+      )}
+      <div className={styles.note}>
+        <Info size={15} />
+        {t("resourceMonitoring.slotRule")}
+      </div>
+    </section>
+  );
+}
+
+function Workers({
+  nodes,
+  current,
+  onSelect,
 }: {
-  node: WorkerCapacity;
-  window: MonitoringWindow;
+  nodes: WorkerCapacity[];
+  current: WorkerCapacity;
+  onSelect: (id: string) => void;
 }) {
   const { t } = useTranslation();
+  const byExpert = new Map<string, NonNullable<WorkerCapacity["occupants"]>>();
+  for (const entry of current.occupants ?? []) {
+    const containers = byExpert.get(entry.agent_id) ?? [];
+    containers.push(entry);
+    byExpert.set(entry.agent_id, containers);
+  }
   return (
-    <section
-      id={workerSectionId(node.node_id)}
-      aria-label={node.node_id}
-      tabIndex={-1}
-      className={styles.workerSection}
-    >
-      <Space direction="vertical" size="middle" style={{ width: "100%" }}>
-        <Space wrap size="middle">
-          <Typography.Title level={2} style={{ margin: 0, fontSize: 18 }}>
-            {node.node_id}
-          </Typography.Title>
-          <Typography.Link href={`#${workerOverviewId}`}>
-            {t("resourceMonitoring.backToWorkerOverview")}
-          </Typography.Link>
-        </Space>
-        <Card size="small" title={t("resourceMonitoring.slots")}>
-          {node.sandbox_slots != null && node.sandbox_slots > 0 && (
-            <Progress
-              aria-label={t("resourceMonitoring.reservations")}
-              percent={usagePercent(node.reserved_slots, node.sandbox_slots)}
-              format={(percent) => `${Math.round(percent ?? 0)}%`}
-            />
-          )}
-          <Descriptions size="small" column={{ xs: 1, sm: 2, xl: 4 }}>
-            <Descriptions.Item label={t("resourceMonitoring.workerState")}>
-              {t(`executionNodes.states.${node.state}`, {
-                defaultValue: node.state,
-              })}
-            </Descriptions.Item>
-            <Descriptions.Item label={t("resourceMonitoring.reservations")}>
-              {node.reserved_slots} /{" "}
-              {node.sandbox_slots ?? t("resourceMonitoring.noSlotLimit")}
-            </Descriptions.Item>
-            <Descriptions.Item label={t("resourceMonitoring.perSandbox")}>
+    <section>
+      <div className={styles.heading}>
+        <h2>{t("resourceMonitoring.workerOverview")}</h2>
+        <span>{t("resourceMonitoring.shared")}</span>
+      </div>
+      <div className={styles.workers}>
+        <div className={styles.labels} aria-hidden>
+          {["node", "reservations", "perSandbox", "estimate"].map((key) => (
+            <span key={key}>{t(`resourceMonitoring.${key}`)}</span>
+          ))}
+        </div>
+        {nodes.map((node) => (
+          <button
+            key={node.node_id}
+            className={styles.row}
+            type="button"
+            aria-pressed={node === current}
+            onClick={() => onSelect(node.node_id)}
+          >
+            <span className={styles.name}>
+              <Server size={16} />
+              <b>{node.node_id}</b>
+              <Tag color={node.state === "ready" ? "success" : "warning"}>
+                {t(`executionNodes.states.${node.state}`, {
+                  defaultValue: node.state,
+                })}
+              </Tag>
+            </span>
+            <span className={styles.usage}>
+              <span>
+                <small>{t("resourceMonitoring.reservations")} </small>
+                {node.reserved_slots} /{" "}
+                {node.sandbox_slots ?? t("resourceMonitoring.noSlotLimit")}
+              </span>
+              <Meter
+                used={node.reserved_slots}
+                total={node.sandbox_slots}
+                label={t("resourceMonitoring.reservations")}
+              />
+            </span>
+            <span>
+              <small>{t("resourceMonitoring.perSandbox")} </small>
               {display("sandbox_memory", node.per_sandbox_bytes ?? undefined)}
-            </Descriptions.Item>
-            <Descriptions.Item label={t("resourceMonitoring.estimate")}>
-              {node.new_sandbox_estimate ?? "—"}
+            </span>
+            <span>
+              <small>{t("resourceMonitoring.estimate")} </small>
+              <b>{node.new_sandbox_estimate ?? "—"}</b>
               {node.limit_reason && (
-                <Typography.Text type="secondary">
-                  {" · "}
-                  {t(`resourceMonitoring.${node.limit_reason}`)}
+                <Typography.Text type="warning">
+                  {" "}
+                  · {t(`resourceMonitoring.${node.limit_reason}`)}
                 </Typography.Text>
               )}
-            </Descriptions.Item>
-          </Descriptions>
-        </Card>
-        <Telemetry node={node.node_id} trackCapacity window={window} />
-      </Space>
+            </span>
+            <ChevronRight size={16} />
+          </button>
+        ))}
+      </div>
+      {current.occupants && current.occupants.length > 0 && (
+        <div className={styles.occupants}>
+          <b>{t("resourceMonitoring.occupants", { node: current.node_id })}</b>
+          <ul>
+            {Array.from(byExpert, ([id, containers]) => (
+              <li key={id}>
+                <div>
+                  <Bot size={16} />
+                  <b>{containers[0].name || t("resourceMonitoring.unknown")}</b>
+                  <small>{id}</small>
+                  <span>
+                    {t("resourceMonitoring.count", {
+                      count: containers.length,
+                    })}
+                  </span>
+                </div>
+                {containers.map((entry) => (
+                  <div key={entry.container_name}>
+                    <small>{entry.container_name}</small>
+                    <span>{display("sandbox_memory", entry.memory_bytes)}</span>
+                  </div>
+                ))}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
     </section>
   );
 }
@@ -485,23 +546,35 @@ function WorkerGroup({
 export default function ResourceMonitoring() {
   const { t } = useTranslation();
   const [window, setWindow] = useState<MonitoringWindow>("1h");
-  const { data, loading, error } = useRequest(
-    resourceMonitoringApi.capacity,
-    polling,
-  );
-
+  const [selected, setSelected] = useState<string>();
+  const [revision, setRevision] = useState(0);
+  const {
+    data: snapshot,
+    loading,
+    error,
+    refresh,
+  } = useRequest(resourceMonitoringApi.capacity, polling);
+  const data = error ? undefined : snapshot;
+  const local = data?.tracking_state === "untracked";
+  const current =
+    data?.nodes.find((node) => node.node_id === selected) ?? data?.nodes[0];
+  const nodeId = local ? "local" : current?.node_id;
   return (
-    <PageShell title={t("resourceMonitoring.title")}>
-      <Space direction="vertical" size="large" style={{ width: "100%" }}>
-        <Segmented<MonitoringWindow>
-          aria-label={t("resourceMonitoring.window")}
-          value={window}
-          onChange={setWindow}
-          options={windows.map((value) => ({
-            value,
-            label: t(`resourceMonitoring.window_${value}`),
-          }))}
-        />
+    <PageShell
+      title={t("resourceMonitoring.title")}
+      actions={
+        <Button
+          icon={<RefreshCw size={15} />}
+          onClick={() => {
+            refresh();
+            setRevision((n) => n + 1);
+          }}
+        >
+          {t("resourceMonitoring.refresh")}
+        </Button>
+      }
+    >
+      <div className={styles.page}>
         {error && (
           <Alert
             type="error"
@@ -510,28 +583,47 @@ export default function ResourceMonitoring() {
           />
         )}
         {loading && !data && <Spin />}
-        {data?.tracking_state === "untracked" && (
-          <>
-            <Typography.Text type="secondary">
-              {t("resourceMonitoring.untracked")}
-            </Typography.Text>
+        {data && !local && <CapacityOverview capacity={data} />}
+        {current && data && (
+          <Workers
+            nodes={data.nodes}
+            current={current}
+            onSelect={setSelected}
+          />
+        )}
+        {nodeId && (
+          <section>
+            <div className={styles.heading}>
+              <h2>
+                {local
+                  ? t("resourceMonitoring.local")
+                  : t("resourceMonitoring.trends", { node: nodeId })}
+              </h2>
+              <Segmented<MonitoringWindow>
+                aria-label={t("resourceMonitoring.window")}
+                value={window}
+                onChange={setWindow}
+                options={windows.map((value) => ({
+                  value,
+                  label: t(`resourceMonitoring.window_${value}`),
+                }))}
+              />
+            </div>
+            {local && (
+              <div className={styles.note}>
+                {t("resourceMonitoring.untracked")}
+              </div>
+            )}
             <Telemetry
-              key="local"
-              node="local"
-              trackCapacity={false}
+              key={nodeId}
+              node={nodeId}
+              trackCapacity={!local}
               window={window}
+              revision={revision}
             />
-          </>
+          </section>
         )}
-        {data && data.tracking_state !== "untracked" && (
-          <>
-            <WorkerOverview capacity={data} />
-            {data.nodes.map((node) => (
-              <WorkerGroup key={node.node_id} node={node} window={window} />
-            ))}
-          </>
-        )}
-      </Space>
+      </div>
     </PageShell>
   );
 }

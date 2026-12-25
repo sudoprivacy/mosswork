@@ -215,8 +215,9 @@ def test_retry_pg_recreation(sync, monkeypatch):
         upgrade_host.retry_postgres(lambda: int("unexpected"))
 
 
-def test_postgres_legacy_enrollment_retry(sync, pair, monkeypatch):
-    from upgrade_host import adopt_workers
+def test_postgres_legacy_enrollment_retry(sync, pair, monkeypatch, tmp_path):
+    import upgrade_host
+    from upgrade_host import adopt_workers, upgrade_capacity
 
     from octop.infra.db.migrate import run_migrations
     from octop.infra.db.pool import PostgresPool
@@ -276,6 +277,38 @@ def test_postgres_legacy_enrollment_retry(sync, pair, monkeypatch):
         )
         repo.heartbeat("legacy", "new-generation")
         assert any(row["node_id"] == "legacy" and row["state"] == "ready" for row in repo.nodes())
+
+        # An upgrade must not reinterpret a generated old limit as an operator override.
+        monkeypatch.setattr(upgrade_host, "atomic", lambda path, data: path.write_bytes(data))
+        settings["DYNAMIC_WORKERS"] = "1"
+        settings["WORKERS"]["legacy"]["id"] = "legacy"
+        operator = tmp_path / "site.env"
+        operator.write_text("WORKER_ID=legacy\n")
+        installed = tmp_path / "installed.env"
+        installed.write_text("SITE_ID=office\n")
+        args = ("retry", settings, ["legacy"], operator, installed, tmp_path)
+        with psycopg.connect(pair[0]) as conn, pytest.raises(ValueError, match="停止证明"):
+            upgrade_capacity(conn, *args)
+        repo.drain("legacy", "new-generation")
+        repo.record_stop(
+            "legacy",
+            "new-generation",
+            {"container_id": "new-container", "running": False, "finished_at": "done"},
+        )
+        with psycopg.connect(pair[0]) as conn:
+            upgrade_capacity(conn, *args)
+        assert '"sandbox_slots":30' in (tmp_path / "env").read_text()
+        repo.register(
+            "legacy",
+            "after-upgrade",
+            "worker",
+            container_id="replacement",
+            capacity=30,
+            sandbox_slots=30,
+            dynamic=True,
+        )
+        repo.heartbeat("legacy", "after-upgrade")
+        assert repo.sandbox_budget()["limit_bytes"] == 30 * 256 * 1024**2
 
 
 @pytest.mark.parametrize("binding", [None, "original-site-fingerprint"])

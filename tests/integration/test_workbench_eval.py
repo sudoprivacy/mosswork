@@ -12,7 +12,7 @@ from langchain_core.runnables import RunnableLambda
 from moss_harness.llm.factory import ChatModelFactory
 
 from octop.api.app import build_app
-from tests.support.app import mosswork_client
+from tests.support.app import mosswork_client, write_mosswork_config
 from tests.support.auth import auth_header, bootstrap_admin, seed_openai_provider
 
 BASE = "/api/admin/agent-eval/workbench"
@@ -41,6 +41,7 @@ async def test_workbench_assignments(tmp_mosswork_home):
 @pytest.mark.parametrize("distributed", [False, True])
 async def test_workbench_two_experts(tmp_mosswork_home, monkeypatch, distributed):
     monkeypatch.setenv("MOSSWORK_WORKBENCH_ROOT", str(ROOT))
+    write_mosswork_config(tmp_mosswork_home, enable_api_docs=True)
     started = asyncio.Event()
     seen = set()
 
@@ -85,9 +86,12 @@ async def test_workbench_two_experts(tmp_mosswork_home, monkeypatch, distributed
             response.raise_for_status()
             ids.append(response.json()["agent_id"])
         model = FakeListChatModel(responses=["unused"])
-        monkeypatch.setattr(
-            FakeListChatModel, "bind_tools", lambda *args, **kwargs: RunnableLambda(reply)
-        )
+
+        def bind_tools(self, tools, **kwargs):
+            assert {tool.name for tool in tools} == {tool["model_name"] for tool in specs}
+            return RunnableLambda(reply)
+
+        monkeypatch.setattr(FakeListChatModel, "bind_tools", bind_tools)
         monkeypatch.setattr(ChatModelFactory, "get_chat_model", lambda *args, **kwargs: model)
         if distributed:
             app: FastAPI = api._mosswork_app
@@ -104,6 +108,19 @@ async def test_workbench_two_experts(tmp_mosswork_home, monkeypatch, distributed
             listed = (await api.get(BASE + "/experts", headers=headers)).json()
             assert set(ids) <= {row["agent_id"] for row in listed if row["available"]}
         data = (await api.get(BASE + "/datasets", headers=headers)).json()
+        tools_url = f"{BASE}/datasets/{data['revision']}/tools"
+        assert (await api.get(tools_url)).status_code == 401
+        assert (await api.get(BASE + "/datasets/missing/tools", headers=headers)).status_code == 404
+        specs = (await api.get(tools_url, headers=headers)).json()
+        assert len(specs) == 27
+        by_name = {tool["name"]: tool for tool in specs}
+        assert by_name["calendar.delete_event"]["writes"]
+        assert "event_id" in by_name["calendar.delete_event"]["parameters"]["properties"]
+        assert not by_name["email.search_emails"]["writes"]
+        assert (await api.get("/api/docs", headers=headers)).status_code == 200
+        schema = (await api.get("/api/openapi.json", headers=headers)).json()
+        route = schema["paths"][BASE + "/datasets/{revision}/tools"]["get"]
+        assert route["summary"] and "ToolSpec" in str(route["responses"]["200"])
         assert sum(category["count"] for category in data["categories"]) == 690
         url = f"{BASE}/datasets/{data['revision']}/tasks"
         page = (
@@ -149,6 +166,9 @@ async def test_workbench_two_experts(tmp_mosswork_home, monkeypatch, distributed
             assert [e["event"] for e in trace] == ["started", "tool", "verifying", "finished"]
             assert trace[1]["step"]["tool"] == "calendar.delete_event"
             assert trace[1]["step"]["deleted"] is True
+            assert trace[1]["step"]["model_name"] == "calendar_delete_event"
+            assert trace[1]["step"]["writes"]
+            assert "deleted" in trace[1]["step"]["output_preview"]
             result = trace[-1]
             assert result["thread_id"] == result["attempt_id"]
             assert len(result["model_replies"]) == 2
@@ -205,4 +225,8 @@ async def test_workbench_email_trace():
         assert email["id"] == "00000438"
         await tools["email.delete_email"].ainvoke({"email_id": email["id"]})
         assert steps[2]["deleted"] is True
+        await tools["email.delete_email"].ainvoke({"email_id": 123})
+        await tools["email.delete_email"].ainvoke({"wrong_key": "123"})
+        assert steps[3]["rejected"] and steps[4]["rejected"]
+        assert steps[3]["output_preview"] == "Use string arguments"
         assert (await worker.verify(task))["correct"]

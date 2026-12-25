@@ -35,9 +35,25 @@ type Run = {
   experts: string[];
   planned: number;
 };
+export type ToolSpec = {
+  name: string;
+  model_name: string;
+  description: string;
+  writes: boolean;
+  parameters: {
+    properties: Record<string, { type: string }>;
+    required?: string[];
+  };
+};
 export type Step = {
   tool: string;
   args: Record<string, string>;
+  model_name?: string;
+  writes?: boolean;
+  rejected?: boolean;
+  elapsed_ms?: number;
+  output_preview?: string;
+  truncated?: boolean;
   deleted?: boolean;
   addresses?: string[];
   matches?: { id: string; address: string; time: string; inbox: boolean }[];
@@ -88,6 +104,10 @@ export const workbenchEvalApi = {
       base + "/datasets/" + encodeURIComponent(revision) + "/analytics",
     ),
   dataset: () => request<Dataset>(base + "/datasets"),
+  tools: (revision: string) =>
+    request<ToolSpec[]>(
+      base + "/datasets/" + encodeURIComponent(revision) + "/tools",
+    ),
   experts: () => request<Expert[]>(base + "/experts"),
   history: () => request<Run[]>(runs, { cache: "no-store" }),
   tasks: async (revision: string) => {

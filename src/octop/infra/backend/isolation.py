@@ -11,11 +11,11 @@ import posixpath
 import tarfile
 import threading
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from time import monotonic
 from typing import Any
-
-from requests.exceptions import Timeout
 
 from octop.infra.errors import ErrorCode, MossworkError
 from octop.infra.execution.resource_metrics import SANDBOX_ACQUIRE, SANDBOX_ACQUIRE_DURATION
@@ -193,6 +193,8 @@ def create_isolated_backend(
         def __init__(self, **kwargs: Any) -> None:
             self._mosswork_run_options: dict[str, Any] = options
             self._budget_token: str | None = None
+            self._active_io = 0
+            self._last_io: float | None = monotonic()
             try:
                 super().__init__(**kwargs)
             except BaseException:
@@ -200,6 +202,53 @@ def create_isolated_backend(
                 if hasattr(self, "_client"):
                     self._client.close()
                 raise
+
+        @contextmanager
+        def _workspace_io(self) -> Iterator[None]:
+            with self._lock:
+                self._active_io += 1
+            try:
+                yield
+            finally:
+                with self._lock:
+                    self._active_io -= 1
+                    self._last_io = monotonic()
+
+        def execute(self, command: str, *, timeout: int | None = None) -> Any:
+            with self._workspace_io():
+                return super().execute(command, timeout=timeout)
+
+        def upload_files(self, files: list[tuple[str, bytes]]) -> Any:
+            with self._workspace_io():
+                return super().upload_files(files)
+
+        def download_files(self, paths: list[str]) -> Any:
+            with self._workspace_io():
+                return super().download_files(paths)
+
+        def suspend_idle(self, before: float) -> bool:
+            """Keep the monolith's handle open. DockerSandbox wakes it on the next I/O."""
+            with self._lock, container_lock:
+                if (
+                    tracking is not None
+                    or self._closed
+                    or self._active_io
+                    or self._last_io is None
+                    or self._last_io > before
+                ):
+                    return False
+                self._container.reload()
+                if self._container.status != "running":
+                    return False
+                processes = self._container.top(ps_args="-eo pid,comm").get("Processes") or []
+                if len(processes) != 1 or processes[0][-1] != "sleep":
+                    self._last_io = monotonic()
+                    return False
+                self._container.stop(timeout=0)
+                if not stopped(self._container):
+                    raise RuntimeError("sandbox stop unconfirmed")
+                self._last_io = None
+                return True
 
         def close(self) -> None:
             if not managed_lifecycle:
@@ -442,10 +491,15 @@ def create_isolated_backend(
     # Keep existing default-policy names for standalone and legacy deployments.
     if (nano_cpus, pids_limit) != (DEFAULT_NANO_CPUS, DEFAULT_PIDS_LIMIT):
         policy.update(nano_cpus=nano_cpus, pids_limit=pids_limit)
-    execution_labels = {}
+    execution_labels: dict[str, str]
     if tracking is not None:
         _, node, incarnation = tracking
         execution_labels = {"org.mosswork.node": node, "org.mosswork.incarnation": incarnation}
+    else:
+        from octop.infra.backend.sandbox_cleanup import owner_labels
+
+        execution_labels = owner_labels()
+    if execution_labels:
         policy["execution"] = execution_labels
     fingerprint = hashlib.sha256(json.dumps(policy, sort_keys=True).encode()).hexdigest()
     name = f"mosswork_private_{fingerprint[:24]}"

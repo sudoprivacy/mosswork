@@ -12,10 +12,19 @@ export type WorkerCapacity = {
   per_sandbox_bytes: number | null;
   new_sandbox_estimate: number | null;
   limit_reason: string | null;
+  occupants:
+    | {
+        agent_id: string;
+        container_name: string;
+        name: string | null;
+        memory_bytes: number;
+      }[]
+    | null;
 };
 
 export type Capacity = {
   as_of: number;
+  additional_sandbox_limit: number | null;
   tracking_state: "active" | "untracked" | "uninitialized";
   shared_budget: {
     limit_bytes: number;

@@ -62,6 +62,8 @@ def legacy_config(settings, targets, materials):
                 fields[key.upper()] = node[key]
     elif nodes:
         fields["WORKER_IDS"] = ",".join(nodes)
+        for index, name in enumerate(nodes, 1):
+            fields[f"WORKER_{index}_SANDBOX_SLOTS"] = settings["WORKERS"][name]["sandbox_slots"]
     require(
         not any("\n" in str(value) or "\r" in str(value) for value in fields.values()),
         "原配置含多行字段，无法自动转换",
@@ -216,6 +218,77 @@ def adopt_workers(conn, settings, registry, batch, *, check_only=False):
         conn.execute("INSERT INTO settings(key,value) VALUES(%s,%s)", (key, value))
 
 
+def upgrade_capacity(conn, batch, settings, targets, operator, installed, output):
+    """Reconcile only container counts while the upgrade owns the stopped Workers."""
+    from legacy_config import effective_worker, fields, quotas
+    from local_config import read_fields
+    from provisioning import DEFAULT_SANDBOX_SLOTS, encode, normalize_worker
+
+    local = settings.get("LOCAL_CONFIG") == "1"
+    values = read_fields(operator) if local else fields(operator.read_bytes())
+    workers = settings["WORKERS"]
+    nodes = [name for name in workers if name in targets]
+    if len(nodes) == 1:
+        require(values.get("WORKER_ID") == nodes[0], "请核对 WORKER_ID")
+    else:
+        require(values.get("WORKER_IDS") == ",".join(nodes), "请核对 WORKER_IDS")
+    overrides = json.loads(settings.get("WORKER_OVERRIDES", "{}"))
+    changed = False
+    for index, node in enumerate(nodes, 1):
+        prefix = f"WORKER_{index}_" if len(nodes) > 1 else ""
+        limit = int(values.get(prefix + "SANDBOX_SLOTS") or DEFAULT_SANDBOX_SLOTS)
+        entry = effective_worker(settings, node, workers[node])
+        desired = normalize_worker({**entry, "sandbox_slots": limit})
+        key = "execution.enrollment." + node
+        row = conn.execute("SELECT value FROM settings WHERE key=%s FOR UPDATE", (key,)).fetchone()
+        require(row, f"缺少节点登记 {node}")
+        registration = json.loads(row[0])
+        if not registration["digest"]:
+            continue
+        resources = registration["desired"]["resources"]
+        if resources["sandbox_slots"] == limit and entry["sandbox_slots"] == limit:
+            continue
+        require(
+            conn.execute(
+                "SELECT value FROM settings WHERE key='execution.upgrade_batch' FOR UPDATE"
+            ).fetchone()
+            == (batch,)
+            and conn.execute(
+                "SELECT 1 FROM execution_nodes n JOIN execution_stops s "
+                "ON s.node_id=n.node_id AND s.incarnation=n.incarnation "
+                "WHERE n.role='worker' AND n.node_id=%s AND n.state='stopped'",
+                (node,),
+            ).fetchone(),
+            f"请核对升级批次及 {node} 停止证明",
+        )
+        resources["sandbox_slots"] = limit
+        conn.execute(
+            "UPDATE settings SET value=%s WHERE key=%s", (encode(registration).decode(), key)
+        )
+        if local:
+            workers[node] = desired
+        else:
+            overrides[node] = quotas(desired)
+        changed = True
+    if not changed:
+        return
+    if local:
+        saved = json.loads((installed.parent / "secrets/worker.json").read_bytes())
+        require(saved["node"] == nodes[0], "本机 Worker 身份不匹配")
+        saved["resources"]["sandbox_slots"] = workers[nodes[0]]["sandbox_slots"]
+        atomic(output / "worker.json", encode(saved))
+    field = "WORKERS" if local else "WORKER_OVERRIDES"
+    content = [
+        line
+        for line in installed.read_bytes().splitlines()
+        if not line.startswith(field.encode() + b"=")
+    ]
+    content.append(
+        field.encode() + b"='" + encode(list(workers.values()) if local else overrides) + b"'"
+    )
+    atomic(output / "env", b"\n".join(content) + b"\n")
+
+
 def check_worker_generations(conn, workers):
     registered = conn.execute(
         "SELECT node_id FROM execution_nodes WHERE role='worker' "
@@ -324,13 +397,26 @@ def main():
             for name, node in settings["WORKERS"].items()
         }
     os.environ["MOSSWORK_WORKER_URLS"] = json.dumps(workers)
-    if action in {"adopt-workers", "preflight", "revoked-workers"}:
+    if action in {"adopt-workers", "preflight", "revoked-workers", "worker-capacity"}:
         import psycopg
         from upgrade_sync import database_url
 
         def inspect():
             with psycopg.connect(database_url("MOSSWORK_DATABASE_URL"), connect_timeout=5) as conn:
-                conn.read_only = action != "adopt-workers"
+                conn.read_only = action not in {"adopt-workers", "worker-capacity"}
+                if action == "worker-capacity":
+                    from manage import runtime_env_file
+
+                    upgrade_capacity(
+                        conn,
+                        batch,
+                        settings,
+                        targets,
+                        Path("/operator/site.env"),
+                        runtime_env_file(Path("/site")),
+                        Path("/output"),
+                    )
+                    return
                 if action == "revoked-workers":
                     print(*revoked_workers(conn, settings["WORKERS"].keys() & set(targets)))
                     return

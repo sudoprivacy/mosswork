@@ -273,8 +273,8 @@ class MultihostPackageTest(unittest.TestCase):
                             {entry["source"] for entry in worker["secrets"]},
                         )
                     self.assertEqual(env["MOSSWORK_RESOURCE_PROFILE"], profile)
-                    self.assertEqual(env["MOSSWORK_NODE_CAPACITY"], "2")
-                    self.assertEqual(env["MOSSWORK_NODE_SANDBOX_SLOTS"], "2")
+                    self.assertEqual(env["MOSSWORK_NODE_CAPACITY"], "30")
+                    self.assertEqual(env["MOSSWORK_NODE_SANDBOX_SLOTS"], "30")
                     self.assertEqual(worker["pull_policy"], "never")
                     self.assertNotIn("build", worker)
                 control_env = self.settings(

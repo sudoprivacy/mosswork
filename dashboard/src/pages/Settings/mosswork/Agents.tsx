@@ -75,23 +75,31 @@ export default function MossworkAgentsPage() {
   const [actionLoadingId, setActionLoadingId] = useState<string | null>(null);
   const [detailAgent, setDetailAgent] = useState<MossworkAgent | null>(null);
 
-  const refresh = useCallback(async () => {
-    setLoading(true);
-    try {
-      const data = await request<MossworkAgent[]>("/agents?scope=all");
-      setAgents(data);
-    } catch (err: unknown) {
-      message.error(
-        err instanceof Error ? err.message : t("adminUsers.loadFailed"),
-      );
-      setAgents([]);
-    } finally {
-      setLoading(false);
-    }
-  }, [t]);
+  const refresh = useCallback(
+    async (silent = false) => {
+      if (!silent) setLoading(true);
+      try {
+        const data = await request<MossworkAgent[]>("/agents?scope=all");
+        setAgents(data);
+      } catch (err: unknown) {
+        if (silent) return;
+        message.error(
+          err instanceof Error ? err.message : t("adminUsers.loadFailed"),
+        );
+        setAgents([]);
+      } finally {
+        if (!silent) setLoading(false);
+      }
+    },
+    [t],
+  );
 
   useEffect(() => {
     void refresh();
+    const timer = window.setInterval(() => {
+      if (!document.hidden) void refresh(true);
+    }, 15000);
+    return () => window.clearInterval(timer);
   }, [refresh]);
 
   const onViewChange = (value: string | number) => {
@@ -243,6 +251,15 @@ export default function MossworkAgentsPage() {
           <Space size={6}>
             <Tag color={STATE_COLORS[state] ?? "default"}>
               {t(`adminAgents.state.${state}`, state)}
+              {row.container_count != null && (
+                <>
+                  {" "}
+                  ·{" "}
+                  {t("resourceMonitoring.count", {
+                    count: row.container_count,
+                  })}
+                </>
+              )}
             </Tag>
             {row.last_error && (
               <Tooltip title={formatAgentError(row.last_error, t)}>

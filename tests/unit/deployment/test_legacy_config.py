@@ -203,14 +203,13 @@ def test_invalid_operator_edits_never_reach_control(host, edit, expected):
     assert host.effective.read_bytes() == host.issued.read_bytes()
 
 
-def test_missing_and_duplicate_fields_abort_before_request(host):
+def test_duplicate_fields_abort_and_omitted_container_limit_defaults_to_30(host):
     host.operator.write_bytes(host.original + b"DB_PASSWORD=repeated\n")
     with pytest.raises(SystemExit, match="重复字段 DB_PASSWORD"):
         host.run()
     host.operator.write_bytes(host.original.replace(b"SANDBOX_SLOTS=2\n", b""))
-    with pytest.raises(SystemExit, match="缺少字段 SANDBOX_SLOTS"):
-        host.run()
-    host.exchange.assert_not_called()
+    host.run()
+    assert host.exchange.call_args.args[3]["resources"]["sandbox_slots"] == 30
 
 
 def test_configure_uses_private_ca_from_grant_only_during_exchange(host):
@@ -229,7 +228,9 @@ def test_multi_worker_host_uses_conversion_order_after_incremental_install(host,
     (host.site / "installed.json").write_text('["control","two","one","communication"]')
     original = host.operator.read_bytes()
     assert b"WORKER_IDS=one,two" in original
-    host.operator.write_bytes(original + b"WORKER_2_SANDBOX_SLOTS=4\n")
+    host.operator.write_bytes(
+        original.replace(b"WORKER_2_SANDBOX_SLOTS=3", b"WORKER_2_SANDBOX_SLOTS=4")
+    )
     monkeypatch.setenv("LIVE_WORKERS", "one")
     host.run()
     assert host.exchange.call_count == 1

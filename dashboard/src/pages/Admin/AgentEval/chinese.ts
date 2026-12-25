@@ -191,6 +191,7 @@ function describe(name: string, args: Record<string, string>) {
 }
 
 export function stepText(step: Step) {
+  if (step.rejected) return tools[step.tool.split(".")[1]] ?? step.tool;
   const label = describe(step.tool.split(".")[1], step.args);
   if (step.deleted !== undefined)
     return label + (step.deleted ? " · 已从模拟数据中删除" : " · 未删除");

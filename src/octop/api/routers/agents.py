@@ -80,11 +80,20 @@ class AgentPatchBody(AgentRuntimeFields):
     mcp_servers: list[str] | None = None
 
 
-def _attach_unread_counts(
-    server: Any, user_id: int, payloads: list[dict[str, Any]]
+def _attach_list_metadata(
+    server: Any, user_id: int, payloads: list[dict[str, Any]], *, all_owners: bool = False
 ) -> list[dict[str, Any]]:
     agent_ids = [p["agent_id"] for p in payloads]
     totals = server.services.session_repo.unread_totals_by_agent(user_id, agent_ids)
+    if getattr(server, "role", None) == "control":
+        tracked = [
+            p for p in payloads if (p.get("is_owner") or all_owners) and not p.get("history_only")
+        ]
+        counts = server.services.execution_repo.agent_container_counts(
+            [p["agent_id"] for p in tracked]
+        )
+        for payload in tracked:
+            payload["container_count"] = counts.get(payload["agent_id"], 0)
     for payload in payloads:
         payload["unread_count"] = totals.get(payload["agent_id"], 0)
     return payloads
@@ -400,7 +409,7 @@ def _list_agents(
                     "last_error": None,
                 }
             )
-        return _attach_unread_counts(server, user.id, payloads)
+        return _attach_list_metadata(server, user.id, payloads)
     if scope == "all":
         rows = (
             server.services.agent_repo.list_by_user(owner_user_id)
@@ -423,7 +432,7 @@ def _list_agents(
             )
             for r in rows
         ]
-        return _attach_unread_counts(server, user.id, payloads)
+        return _attach_list_metadata(server, user.id, payloads, all_owners=True)
 
     owned = repo.list_by_user(user.id, include_disabled=False)
     shared = server.services.agent_repo.list_shared(exclude_user_id=user.id)
@@ -444,7 +453,7 @@ def _list_agents(
         owner = server.services.user_repo.get(row.user_id)
         if owner is not None:
             shared_owner_username_by_id[row.user_id] = owner.username
-    return _attach_unread_counts(
+    return _attach_list_metadata(
         server,
         user.id,
         [

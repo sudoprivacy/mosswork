@@ -365,6 +365,15 @@ export const AgentCard = memo(function AgentCard({
                   style={!meta.spin ? { background: meta.color } : undefined}
                 />
                 {formatAgentState(localState, t)}
+                {agent.container_count != null && (
+                  <>
+                    {" "}
+                    ·{" "}
+                    {t("resourceMonitoring.count", {
+                      count: agent.container_count,
+                    })}
+                  </>
+                )}
               </div>
               {memorySlimming && (
                 <Tag color="processing">{t("experts.memorySlimming")}</Tag>

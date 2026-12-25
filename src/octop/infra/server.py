@@ -585,11 +585,17 @@ class MossworkServer:
             raise ValueError(
                 "this database uses web/worker roles; stop the old monolith before cutover"
             )
+        if self.role == "monolith":
+            from octop.infra.backend.isolation import isolation_enabled
+
+            if isolation_enabled():
+                from octop.infra.backend.sandbox_cleanup import prepare_monolith_sandboxes
+
+                await asyncio.get_running_loop().run_in_executor(None, prepare_monolith_sandboxes)
         if self.role == "worker":
             from docker.client import DockerClient
 
             from octop.infra.backend.isolation import require_sandbox_memory_limits
-            from octop.infra.execution.profiles import profile
             from octop.infra.execution.service import ExecutionService
             from octop.infra.execution.stop_verifier import worker_identity
 
@@ -615,7 +621,6 @@ class MossworkServer:
                 role="worker",
                 conninfo=config.database.postgresql_conninfo(),
                 container_id=container_id,
-                capacity=int(os.environ.get("MOSSWORK_NODE_CAPACITY", profile().running)),
             )
             control_url = os.environ.get("MOSSWORK_CONTROL_URL")
             placed = self.services.settings_repo.get("execution.placement_cutoff") is not None
@@ -980,6 +985,11 @@ class MossworkServer:
             await self.runtime_shards.start()
             if central:
                 await registry.publish_existing_team_directory()
+        elif self.role == "monolith" and self.canonical_configuration is None:
+            from octop.infra.backend.isolation import isolation_enabled
+
+            if isolation_enabled():
+                registry.start_container_idle_sweep()
 
         # Resume Bridge links that opted into auto-reconnect (best-effort).
         async def _resume_bridges() -> None:

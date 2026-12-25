@@ -63,6 +63,47 @@ def host(tmp_path, monkeypatch):
     return configure
 
 
+@pytest.mark.parametrize(
+    "field,expected", [("", 30), ("SANDBOX_SLOTS=", 30), ("SANDBOX_SLOTS=10", 10)]
+)
+def test_worker_container_limit(host, field, expected):
+    text = f"APP_IP=10.0.1.158\nWORKER_ID=worker-a\n{field}\n"
+    _, services = host("all-in-one", text + BUSINESS + COMMUNICATION, join=True)
+    env = services["worker-a"]["environment"]
+    assert env["MOSSWORK_NODE_SANDBOX_SLOTS"] == str(expected)
+    assert env["MOSSWORK_NODE_CAPACITY"] == str(expected)
+
+
+@pytest.mark.parametrize(
+    "field,expected", [("", 30), ("SANDBOX_SLOTS=", 30), ("SANDBOX_SLOTS=20", 20)]
+)
+def test_upgrade_uses_operator_limit_over_generated_default(host, tmp_path, field, expected):
+    from unittest.mock import Mock
+
+    from upgrade_host import upgrade_capacity
+
+    text = "APP_IP=10.0.1.158\nWORKER_ID=worker-a\nSANDBOX_SLOTS=2\n"
+    settings, _ = host("all-in-one", text + BUSINESS + COMMUNICATION, join=True)
+    operator = tmp_path / "config/site.env"
+    operator.write_text(operator.read_text().replace("SANDBOX_SLOTS=2", field))
+    identity = tmp_path / "secrets/worker.json"
+    identity.write_text(json.dumps({"node": "worker-a", "resources": {"sandbox_slots": 2}}))
+    conn = Mock()
+    registration = {"digest": "registered", "desired": {"resources": {"sandbox_slots": 2}}}
+    conn.execute.return_value.fetchone.side_effect = [(json.dumps(registration),), ("batch",), (1,)]
+    output = tmp_path / "output"
+    upgrade_capacity(conn, "batch", settings, ["worker-a"], operator, tmp_path / ".env", output)
+    config = importlib.import_module("provisioning").config(output / "env")
+    assert config["WORKERS"]["worker-a"]["sandbox_slots"] == expected
+    assert (
+        json.loads((output / "worker.json").read_bytes())["resources"]["sandbox_slots"] == expected
+    )
+    assert (
+        json.loads(conn.execute.call_args.args[1][0])["desired"]["resources"]["sandbox_slots"]
+        == expected
+    )
+
+
 @pytest.mark.parametrize("role", ["all-in-one", "app,worker", "pg", "app", "worker"])
 def test_handbook_example_renders_local_services(host, role):
     guide = (OFFLINE / "README-运维.md").read_text()

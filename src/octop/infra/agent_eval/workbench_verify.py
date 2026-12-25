@@ -13,7 +13,7 @@ def serve() -> None:
     from src.evals.actions import convert_intermediate_step_to_function_call
     from src.evals.metrics import compute_metrics
     from src.tools.tool import tool_to_openai_schema
-    from src.tools.toolkits import all_tools
+    from src.tools.toolkits import all_tools, tools_with_side_effects
 
     tools = {tool.name: tool for tool in all_tools}
     actions: list[str] = []
@@ -24,7 +24,13 @@ def serve() -> None:
     send(
         {
             "time": str(HARDCODED_CURRENT_TIME),
-            "tools": [tool_to_openai_schema(tool)["function"] for tool in all_tools],
+            "tools": [
+                {
+                    **tool_to_openai_schema(tool)["function"],
+                    "writes": tool in tools_with_side_effects,
+                }
+                for tool in all_tools
+            ],
         }
     )
     for line in sys.stdin:
@@ -42,7 +48,7 @@ def serve() -> None:
                 AttributeError,
                 OverflowError,
             ) as exc:
-                send({"output": f"Invalid arguments: {exc}"})
+                send({"output": f"Invalid arguments: {exc}", "rejected": True})
                 continue
             actions.append(convert_intermediate_step_to_function_call(name, args))
             send({"output": value})

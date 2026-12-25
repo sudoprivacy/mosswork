@@ -149,7 +149,7 @@ sudo python3 multihost.py start worker /etc/mosswork-worker.env
 
 若 Worker 所在服务器报告 `SwapLimit=false`，本包的 `preflight` 和 `start worker` 会在启动服务前退出。直接用 Compose 启动本版本 Worker 时，应用在确认容器身份、注册和续租之前检查 Docker 能力，启动失败并记录 `Docker sandbox isolation requires MemoryLimit=true and SwapLimit=true`。该节点无法进入 `ready`，其本地工作区保持原位。A 单独运行 Web、Control、PostgreSQL 和通信服务时无需此能力。由宿主机运维启用内存与交换空间计量，重启后执行 `docker info --format 'MemoryLimit={{.MemoryLimit}} SwapLimit={{.SwapLimit}}'`，两项均为 `true` 后再重新运行预检和现场唤醒验收。
 
-`MOSSWORK_NODE_SANDBOX_SLOTS`、`MOSSWORK_NODE_TASKS_PER_SANDBOX` 和 `MOSSWORK_NODE_SANDBOX_MEMORY` 分别是本机的沙箱数量、每个沙箱的任务并发和单沙箱内存。`MOSSWORK_NODE_CAPACITY` 必须填写三者中的前两项乘积。各 Worker 可以按本机实际资源独立配置，旧环境未设置任务并发时按 1 兼容读取。可在原机用下列命令核对 token 摘要与 A 注册表中本节点的记录。
+`MOSSWORK_NODE_SANDBOX_SLOTS`、`MOSSWORK_NODE_TASKS_PER_SANDBOX` 和 `MOSSWORK_NODE_SANDBOX_MEMORY` 分别是本机的沙箱数量、每个沙箱的任务并发和单沙箱内存。每个 Worker 默认最多运行 30 个工作容器。单容器并发为 1 时只需要设置 `MOSSWORK_NODE_SANDBOX_SLOTS`，并发大于 1 时将 `MOSSWORK_NODE_CAPACITY` 设为前两项的乘积。各 Worker 可以按本机实际资源独立配置，旧环境未设置任务并发时按 1 兼容读取。可在原机用下列命令核对 token 摘要与 A 注册表中本节点的记录。
 
 ```sh
 sudo python3 -c 'import hashlib,pathlib; print(hashlib.sha256(pathlib.Path("/srv/mosswork/secrets/node.token").read_bytes().strip()).hexdigest())'

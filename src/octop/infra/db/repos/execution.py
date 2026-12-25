@@ -145,7 +145,35 @@ class ExecutionRepo:
             ).fetchone()
             return {key: int(value) for key, value in dict(row).items()}
 
-    def sandbox_capacity_snapshot(self) -> list[dict[str, Any]]:
+    def agent_container_counts(self, agent_ids: list[str]) -> dict[str, int]:
+        """Count all allocated containers, including temporary read-only ones."""
+        counts: dict[str, int] = {}
+        with self.db.connect() as conn:
+            for offset in range(0, len(agent_ids), 500):
+                batch = agent_ids[offset : offset + 500]
+                marks = ",".join("?" for _ in batch)
+                rows = conn.execute(
+                    "SELECT agent_id,COUNT(*) FROM execution_sandboxes "
+                    f"WHERE agent_id IN ({marks}) GROUP BY agent_id",
+                    batch,
+                ).fetchall()
+                counts.update({row[0]: row[1] for row in rows})
+        return counts
+
+    def sandbox_capacity_snapshot(self, *, include_experts: bool = False) -> list[dict[str, Any]]:
+        # Read details and totals in one statement so concurrent starts cannot skew them.
+        fields = (
+            ",s.agent_id,a.name AS agent_name,s.memory_bytes,s.container_name"
+            if include_experts
+            else ""
+        )
+        details = (
+            "LEFT JOIN execution_sandboxes s ON s.node_id=n.node_id "
+            "LEFT JOIN agents a ON a.agent_id=s.agent_id "
+            if include_experts
+            else ""
+        )
+        order = ",a.name,s.agent_id" if include_experts else ""
         with self.db.connect() as conn:
             rows = conn.execute(
                 "WITH reserved AS (SELECT node_id,COUNT(*) AS slots,SUM(memory_bytes) AS bytes "
@@ -156,10 +184,11 @@ class ExecutionRepo:
                 "EXISTS (SELECT 1 FROM settings WHERE key='execution.mode' AND value='distributed-v1') AS tracked,"
                 "EXISTS (SELECT 1 FROM settings WHERE key='execution.placement_cutoff') AS placements,"
                 "n.node_id,n.state,n.updated_at,n.lease_until,c.sandbox_slots,c.sandbox_memory_bytes,"
-                "COALESCE(r.slots,0) AS reserved_slots "
+                f"COALESCE(r.slots,0) AS reserved_slots{fields} "
                 "FROM execution_sandbox_budget b LEFT JOIN workers n ON 1=1 "
                 "LEFT JOIN execution_node_capacity c ON c.node_id=n.node_id "
-                "LEFT JOIN reserved r ON r.node_id=n.node_id WHERE b.id=1 ORDER BY n.node_id"
+                "LEFT JOIN reserved r ON r.node_id=n.node_id "
+                f"{details}WHERE b.id=1 ORDER BY n.node_id{order}"
             ).fetchall()
             return [dict(row) for row in rows]
 

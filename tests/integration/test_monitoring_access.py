@@ -130,6 +130,37 @@ async def test_resource_reads_are_available_without_prometheus_and_require_monit
     assert (await client.get(capacity, headers=headers)).status_code == 403
 
 
+async def test_only_admin_sees_slot_occupants(env_with_main_agent):
+    client, server, admin, agent_id = env_with_main_agent
+    await client.post(
+        "/api/users",
+        headers=admin,
+        json={
+            "username": "observer",
+            "password": TEST_PASSWORD,
+            "permissions": ["monitoring_view"],
+        },
+    )
+    observer = await auth_header(client, username="observer")
+    repo = server.services.execution_repo
+    memory = 256 * 1024**2
+    repo.configure_sandbox_budget(total=2 * memory, sandbox=memory)
+    server.services.settings_repo.set("execution.mode", "distributed-v1")
+    repo.register("worker", "boot", "worker")
+    assert repo.reserve_sandbox("worker", "boot", agent_id, "sandbox", memory)
+    path = "/api/monitoring/capacity"
+    public = (await client.get(path, headers=observer)).json()
+    assert public["nodes"][0]["occupants"] is None
+    assert public["nodes"][0]["reserved_slots"] == 1
+    private = (await client.get(path, headers=admin)).json()
+    (entry,) = private["nodes"][0]["occupants"]
+    assert entry["agent_id"] == agent_id
+    assert entry["memory_bytes"] == memory
+    assert entry["name"]
+    schema = client._mosswork_app.openapi()
+    assert "administrators" in schema["paths"][path]["get"]["description"]
+
+
 async def test_scrape_requires_the_independent_token_and_exports_bounded_labels(
     tmp_mosswork_home, monkeypatch
 ):

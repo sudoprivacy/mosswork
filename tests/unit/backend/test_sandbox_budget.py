@@ -66,6 +66,7 @@ def test_capacity_uses_each_worker_limit_and_committed_rejection_reason(budget):
     snapshot = capacity_snapshot(repo)
     assert snapshot.shared_budget.remaining_bytes == 2 * MEMORY
     assert [node.new_sandbox_estimate for node in snapshot.nodes] == [1, 1]
+    assert snapshot.additional_sandbox_limit == 1
 
     token = repo.reserve_sandbox("worker", "boot1", "", "first", MEMORY)
     assert token
@@ -81,8 +82,61 @@ def test_capacity_uses_each_worker_limit_and_committed_rejection_reason(budget):
     snapshot = capacity_snapshot(repo)
     assert snapshot.shared_budget.reserved_bytes == MEMORY
     assert [node.new_sandbox_estimate for node in snapshot.nodes] == [0, 0]
+    assert snapshot.additional_sandbox_limit == 0
     repo.release_sandbox("worker", "boot1", "first", token)
     assert repo.reserve_sandbox("worker2", "boot2", "", "second", 2 * MEMORY)
+
+
+def test_third_expert_needs_a_released_slot_even_with_spare_memory(tmp_path):
+    pool = SqlitePool(tmp_path / "slots.db")
+    try:
+        run_migrations(pool)
+        repo = ExecutionRepo(pool)
+        repo.configure_sandbox_budget(total=3 * MEMORY, sandbox=MEMORY)
+        SettingsRepo(pool).set("execution.mode", "distributed-v1")
+        repo.enable_placements()
+        repo.register("worker", "boot", "worker", sandbox_slots=2, tasks_per_sandbox=3)
+        first = repo.reserve_sandbox("worker", "boot", "a", "first", MEMORY)
+        assert first
+        assert repo.reserve_sandbox("worker", "boot", "a", "first", MEMORY) == first
+        assert repo.reserve_sandbox("worker", "boot", "b", "second", MEMORY)
+        assert repo.reserve_sandbox_with_reason("worker", "boot", "c", "third", MEMORY) == (
+            None,
+            "node_slots_full",
+        )
+        snapshot = capacity_snapshot(repo, include_experts=True)
+        assert snapshot.additional_sandbox_limit == 0
+        assert snapshot.shared_budget.remaining_bytes == MEMORY
+        assert [entry.agent_id for entry in snapshot.nodes[0].occupants] == ["a", "b"]
+        repo.release_sandbox("worker", "boot", "first", first)
+        assert repo.reserve_sandbox("worker", "boot", "c", "third", MEMORY)
+        snapshot = capacity_snapshot(repo, include_experts=True)
+        assert [entry.agent_id for entry in snapshot.nodes[0].occupants] == ["b", "c"]
+    finally:
+        pool.close()
+
+
+def test_capacity_counts_each_reservation_once_even_after_lease_expiry(budget):
+    pool, repo, _ = budget
+    SettingsRepo(pool).set("execution.mode", "distributed-v1")
+    assert reserve(repo, "one")
+    token = reserve(repo, "two")
+    assert token
+    with pool.transaction() as conn:
+        conn.execute("UPDATE execution_nodes SET lease_until=0 WHERE node_id='worker'")
+    snapshot = capacity_snapshot(repo, include_experts=True)
+    first, second = snapshot.nodes
+    assert first.state == "suspect"
+    assert first.new_sandbox_estimate is None
+    assert first.reserved_slots == len(first.occupants) == 2
+    assert [entry.name for entry in first.occupants] == ["Expert", "Expert"]
+    assert {entry.container_name for entry in first.occupants} == {"one", "two"}
+    assert repo.agent_container_counts(["expert"]) == {"expert": 2}
+    assert repo.agent_container_counts(["other"]) == {}
+    assert second.occupants == []
+    assert snapshot.additional_sandbox_limit == 0
+    repo.release_sandbox("worker", "boot1", "two", token)
+    assert capacity_snapshot(repo).additional_sandbox_limit == 1
 
 
 def test_expiry_never_releases_memory_and_cold_configuration_requires_stop(budget):
@@ -256,6 +310,37 @@ def backend(suffix=""):
         },
         managed_lifecycle=True,
     )
+
+
+def test_monolith_suspends_idle_container_and_wakes_same_handle(docker, monkeypatch):
+    from time import monotonic
+
+    isolation.clear_execution_tracking()
+    monkeypatch.setenv("MOSSWORK_SANDBOX_MEMORY", "256m")
+    docker.repo.sandbox_budget = Mock(return_value={"used_bytes": 2 * MEMORY})
+    handle = backend()
+    box = handle._container
+    box.top = Mock(return_value={"Processes": [["1", "sleep"]]})
+    assert not handle.suspend_idle(monotonic() - 300)
+    with handle._workspace_io():
+        assert not handle.suspend_idle(monotonic())
+    box.top.return_value["Processes"].append(["2", "python"])
+    assert not handle.suspend_idle(monotonic())
+    box.top.return_value["Processes"].pop()
+    assert handle.suspend_idle(monotonic())
+    assert not handle._closed and box.status == "exited"
+    assert not handle.suspend_idle(monotonic())
+    handle.download_files([])
+    assert box.status == "running" and handle._container is box
+    assert not handle.suspend_idle(monotonic() - 300)
+    handle.release()
+
+
+def test_worker_suspension_remains_owned_by_shards(docker):
+    handle = backend()
+    assert not handle.suspend_idle(float("inf"))
+    assert handle._container.status == "running"
+    handle.release()
 
 
 @pytest.mark.parametrize(

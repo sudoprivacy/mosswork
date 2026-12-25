@@ -29,6 +29,7 @@ import { formatServerDateTime } from "../../../utils/formatMessageTime";
 import { actionText, answerText, question, stepText } from "./chinese";
 import { plotPreview } from "./plot";
 import { brief } from "./brief";
+import { ToolCall, ToolEnvironment } from "./WorkBenchTools";
 import styles from "./WorkBench.module.less";
 
 function TaskBrief({ task }: { task: Task }) {
@@ -76,6 +77,8 @@ function Results({ report, id }: { report: Report; id: string }) {
   const { t } = useTranslation();
   const navigate = useNavigate();
   const [filter, setFilter] = useState("all");
+  const [tool, setTool] = useState<string>();
+  const [page, setPage] = useState(1);
   const [error, setError] = useState(false);
   const { planned, experts, tasks, state } = report;
   const profiles = new Map(experts.map((e) => [e.agent_id, e]));
@@ -87,6 +90,33 @@ function Results({ report, id }: { report: Report; id: string }) {
     groups.set(key, group);
   }
   const taskMap = new Map(tasks.map((task) => [task.task_id, task]));
+  const usage = new Map<string, number>();
+  const calls = new Map(
+    planned.map((a) => {
+      const names = a.steps?.length
+        ? a.steps.map((s) => s.tool)
+        : (a.actions ?? []).map((action) => action.split(".func(")[0]);
+      for (const name of names) usage.set(name, (usage.get(name) ?? 0) + 1);
+      return [a.attempt_id, names];
+    }),
+  );
+  const filtered = [...groups.entries()].filter(([, group]) => {
+    if (tool && !group.some((a) => calls.get(a.attempt_id)?.includes(tool)))
+      return false;
+    if (filter === "paired") return group.length === 2;
+    if (filter === "fail") return group.some((a) => a.status === "fail");
+    if (filter === "effects") return group.some((a) => a.unwanted_side_effects);
+    if (filter === "errors")
+      return group.some(
+        (a) =>
+          a.error || a.status === "agent_error" || a.status === "infra_error",
+      );
+    if (filter === "rejected")
+      return group.some((a) => a.steps?.some((step) => step.rejected));
+    return true;
+  });
+  const currentPage = Math.min(page, Math.ceil(filtered.length / 10) || 1);
+  const first = (currentPage - 1) * 10;
   const complete = planned.filter(
     (a) => a.status && !["running", "verifying"].includes(a.status),
   ).length;
@@ -97,6 +127,7 @@ function Results({ report, id }: { report: Report; id: string }) {
       : a.status ?? "queued";
   return (
     <>
+      <ToolEnvironment />
       <div className={styles.row}>
         <strong>
           {t("wb." + state)} · {complete} / {planned.length}
@@ -129,6 +160,13 @@ function Results({ report, id }: { report: Report; id: string }) {
               <small>
                 {t("wb.pass")} {passed}/{graded} · {t("wb.effects")}{" "}
                 {attempts.filter((a) => a.unwanted_side_effects).length}
+                {" · "}
+                {t("wb.callCount", {
+                  count: attempts.reduce<number>(
+                    (n, a) => n + (calls.get(a.attempt_id)?.length ?? 0),
+                    0,
+                  ),
+                })}
               </small>
             </div>
           );
@@ -138,19 +176,52 @@ function Results({ report, id }: { report: Report; id: string }) {
         <Select
           aria-label={t("wb.filter")}
           value={filter}
-          onChange={setFilter}
-          options={["all", "paired", "fail", "effects", "errors"].map(
-            (value) => ({ value, label: t("wb." + value) }),
-          )}
+          onChange={(value) => {
+            setFilter(value);
+            setPage(1);
+          }}
+          options={[
+            "all",
+            "paired",
+            "fail",
+            "effects",
+            "errors",
+            "rejected",
+          ].map((value) => ({ value, label: t("wb." + value) }))}
         />
+        <Select
+          allowClear
+          showSearch
+          optionFilterProp="label"
+          aria-label={t("wb.filterTool")}
+          placeholder={t("wb.filterTool")}
+          disabled={!usage.size}
+          value={tool}
+          onChange={(value) => {
+            setTool(value);
+            setPage(1);
+          }}
+          options={[...usage]
+            .sort((a, b) => b[1] - a[1])
+            .map(([name, count]) => ({
+              value: name,
+              label: name + " · " + count,
+            }))}
+        />
+        <small>{t("wb.groupCount", { count: filtered.length })}</small>
+        {filtered.length > 10 && (
+          <Pagination
+            size="small"
+            current={currentPage}
+            total={filtered.length}
+            pageSize={10}
+            showSizeChanger={false}
+            onChange={setPage}
+          />
+        )}
       </div>
-      {Array.from(groups, ([key, group]) => {
-        if (filter === "paired" && group.length !== 2) return null;
-        if (filter === "fail" && !group.some((a) => a.status === "fail"))
-          return null;
-        if (filter === "effects" && !group.some((a) => a.unwanted_side_effects))
-          return null;
-        if (filter === "errors" && !group.some((a) => a.error)) return null;
+      {!filtered.length && <p>{t("wb.noResults")}</p>}
+      {filtered.slice(first, first + 10).map(([key, group]) => {
         const task = taskMap.get(group[0].task_id)!;
         const criteria = brief(task)?.criteria;
         return (
@@ -226,15 +297,22 @@ function Results({ report, id }: { report: Report; id: string }) {
                       ))}
                     </details>
                   ) : null}
-                  {a.error && <p>{t("wb.errors")}</p>}
+                  {a.error && (
+                    <p>
+                      {t("wb.errors")} · <code>{a.error}</code>
+                    </p>
+                  )}
                   <div className={styles.answer}>
-                    <h4>{t("wb.actions")}</h4>
+                    <h4>
+                      {t("wb.actions")} · {calls.get(a.attempt_id)?.length}
+                    </h4>
                     {a.steps?.length ? (
                       <ol>
                         {a.steps.map((step, i) => (
                           <li key={i}>
-                            {stepText(step)}
-                            {step.tool === "analytics.create_plot" &&
+                            <ToolCall step={step} />
+                            {!step.rejected &&
+                              step.tool === "analytics.create_plot" &&
                               a.actions?.some(
                                 (action) =>
                                   actionText(action) === stepText(step),
@@ -250,36 +328,57 @@ function Results({ report, id }: { report: Report; id: string }) {
                     ) : a.actions?.length ? (
                       <ol>
                         {a.actions.map((action, i) => (
-                          <li key={i}>{actionText(action)}</li>
+                          <li key={i}>
+                            <details className={styles.trace}>
+                              <summary>{actionText(action)}</summary>
+                              <pre>{action}</pre>
+                            </details>
+                          </li>
                         ))}
                       </ol>
                     ) : status(a) === "running" ? (
-                      "等待专家调用工具…"
+                      t("wb.waiting")
+                    ) : status(a) === "queued" ? (
+                      t("wb.queued")
                     ) : (
                       t("wb.emptyActions")
                     )}
-                    {a.status === "verifying" && (
-                      <p>官方校验器正在重放操作，比对最终记录。</p>
-                    )}
+                    {a.status === "verifying" && <p>{t("wb.replay")}</p>}
                     {a.actions && (
                       <>
-                        <h4>官方校验</h4>
+                        <h4>{t("wb.verdict")}</h4>
                         <p>
-                          {a.status === "pass"
-                            ? "最终记录与预期一致。"
-                            : "未通过最终状态校验。"}{" "}
-                          {a.verify_seconds != null &&
-                            "校验耗时 " + a.verify_seconds + " 秒"}
+                          {t(
+                            a.status === "pass" ? "wb.matched" : "wb.mismatch",
+                          )}
+                          {a.exact_match != null && (
+                            <>
+                              {" "}
+                              · {t(a.exact_match ? "wb.exact" : "wb.different")}
+                            </>
+                          )}
                         </p>
                         <small>
-                          专家用时 {a.agent_seconds} 秒 · {a.tokens ?? "—"}{" "}
-                          个令牌
+                          {t("wb.timing", {
+                            agent: a.agent_seconds ?? "—",
+                            verify: a.verify_seconds ?? "—",
+                            tokens: a.tokens ?? "—",
+                          })}
                         </small>
+                      </>
+                    )}
+                    {(a.actions || a.response) && (
+                      <>
                         <h4>{t("wb.answer")}</h4>
-                        <p>
-                          {answerText(a) ||
-                            t(a.response ? "wb.translation" : "wb.empty")}
-                        </p>
+                        <p>{answerText(a) || a.response || t("wb.empty")}</p>
+                        {a.response &&
+                          answerText(a) &&
+                          a.response !== answerText(a) && (
+                            <details className={styles.calls}>
+                              <summary>{t("wb.original")}</summary>
+                              <p>{a.response}</p>
+                            </details>
+                          )}
                       </>
                     )}
                   </div>
@@ -362,7 +461,7 @@ export default function WorkBench() {
     (task) =>
       (!selectedOnly || !!selected[task.task_id]) &&
       (!categories.length || categories.includes(task.domain)) &&
-      [question(task), task.task_id].some((value) =>
+      [question(task), task.task, task.task_id].some((value) =>
         value.toLowerCase().includes(keyword),
       ),
   );
@@ -473,6 +572,7 @@ export default function WorkBench() {
   );
   return (
     <div ref={pageRoot} className={styles.page}>
+      {!id && revision && <ToolEnvironment revision={revision} />}
       <div className={id ? styles.reportNav : styles.toolbar}>
         {id && (
           <Button

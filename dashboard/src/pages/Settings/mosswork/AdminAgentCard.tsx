@@ -133,6 +133,15 @@ export const AdminAgentCard = memo(function AdminAgentCard({
             <div className={styles.agentCardMeta}>
               <Tag color={STATE_COLORS[agent.state] ?? "default"}>
                 {t(`adminAgents.state.${agent.state}`, agent.state)}
+                {agent.container_count != null && (
+                  <>
+                    {" "}
+                    ·{" "}
+                    {t("resourceMonitoring.count", {
+                      count: agent.container_count,
+                    })}
+                  </>
+                )}
               </Tag>
               {agent.owner_username ? (
                 <Tag icon={<User size={11} />} className={styles.ownerTag}>

@@ -11,7 +11,15 @@ from pathlib import Path
 
 from cryptography.exceptions import InvalidSignature
 from lifecycle_package import ordered_roles
-from provisioning import STATE, atomic, config, encode, material, normalize_worker
+from provisioning import (
+    DEFAULT_SANDBOX_SLOTS,
+    STATE,
+    atomic,
+    config,
+    encode,
+    material,
+    normalize_worker,
+)
 from upgrade_host import legacy_config
 from worker_join import EnrollmentError, exchange, require
 
@@ -77,6 +85,8 @@ def desired_quotas(settings, targets, materials, operator):
         values = quotas(workers[node])
         for name, parse in QUOTAS.items():
             key = prefix + name.upper()
+            if name == "sandbox_slots" and not actual.get(key):
+                actual[key] = DEFAULT_SANDBOX_SLOTS
             require(key not in expected or key in actual, f"config/site.env 缺少字段 {key}")
             expected.pop(key, None)
             if key in actual:

@@ -15,6 +15,7 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from customer_pg import connection
 from provisioning import (
+    DEFAULT_SANDBOX_SLOTS,
     NODE,
     ROLES,
     STATE,
@@ -231,7 +232,7 @@ def worker(fields):
             "id": name,
             "ip": private_ip(fields.get("WORKER_IP") or required(fields, "APP_IP")),
             "port": port(fields.get("WORKER_PORT", "19186"), "WORKER_PORT"),
-            "sandbox_slots": int(fields.get("SANDBOX_SLOTS", "2")),
+            "sandbox_slots": int(fields.get("SANDBOX_SLOTS", DEFAULT_SANDBOX_SLOTS)),
             "tasks_per_sandbox": int(fields.get("TASKS_PER_SANDBOX", "1")),
             "sandbox_memory": fields.get("SANDBOX_MEMORY", "256m"),
             "sandbox_cpus": float(fields.get("SANDBOX_CPUS", "1")),

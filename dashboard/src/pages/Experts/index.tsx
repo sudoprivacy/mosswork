@@ -111,6 +111,14 @@ export default function ExpertsPage() {
   const lang: "zh" | "en" = i18n.language?.startsWith("zh") ? "zh" : "en";
   const isMobile = useIsMobile();
   const { agents, refresh: refreshAgents } = useAgent();
+  const tracked = agents.some((agent) => agent.container_count != null);
+  useEffect(() => {
+    if (!tracked) return;
+    const timer = window.setInterval(() => {
+      if (!document.hidden) void refreshAgents({ silent: true });
+    }, 15000);
+    return () => window.clearInterval(timer);
+  }, [refreshAgents, tracked]);
   const currentUser = useCurrentUser();
 
   const canManagePublished = useCallback(

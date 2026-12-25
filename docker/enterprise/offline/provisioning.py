@@ -52,9 +52,14 @@ def memory_bytes(value):
     return int(match[1]) * {"": 1, "b": 1, "k": 1024, "m": 1024**2, "g": 1024**3}[match[2].lower()]
 
 
+DEFAULT_SANDBOX_SLOTS = 30
+
+
 def normalize_worker(item, resource_profile="4g"):
     require(isinstance(item, dict), "Invalid worker fields")
     item = dict(item)
+    if "slots" not in item:
+        item.setdefault("sandbox_slots", DEFAULT_SANDBOX_SLOTS)
     cpus = item.pop("sandbox_cpus", 1)
     nano_cpus, pids = sandbox_limits(cpus, item.pop("sandbox_pids_limit", DEFAULT_PIDS_LIMIT))
     legacy = set(item) == {"id", "ip", "port", "slots"}

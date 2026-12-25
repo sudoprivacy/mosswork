@@ -27,7 +27,7 @@ from octop.infra.agent_eval.online import (
     Outcome,
 )
 from octop.infra.agent_eval.transport import TestServer
-from octop.infra.agent_eval.workbench.adapter import Progress
+from octop.infra.agent_eval.workbench.adapter import Progress, ToolSpec
 from octop.infra.agent_eval.workbench.catalog import (
     DailyVisits,
     WorkBenchCatalog,
@@ -321,6 +321,23 @@ async def workbench_session(
     if display is None:
         raise MossworkError.localized(ErrorCode.NOT_FOUND)
     return display
+
+
+@workbench_router.get(
+    "/datasets/{revision}/tools",
+    summary="List simulated tools available to every WorkBench task",
+    description="Reads the WorkBench tool definitions without calling a model or running a task. "
+    "The model receives model_name. The simulation uses name. Writes affect simulated data only.",
+)
+async def workbench_tools(
+    revision: str, request: Request, user: Any = Depends(admin)
+) -> list[ToolSpec]:
+    if revision != _workbench_catalog(request).revision:
+        raise HTTPException(status_code=404, detail="WorkBench dataset revision not found")
+    try:
+        return await _workbench_evaluations(request).tools()
+    except (WorkBenchUnavailable, OSError, TimeoutError, ValueError) as exc:
+        raise HTTPException(status_code=503, detail="WorkBench tools unavailable") from exc
 
 
 @workbench_router.get(

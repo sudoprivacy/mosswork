@@ -363,6 +363,15 @@ export default function AgentExpertsTable({
                 style={{ marginInlineEnd: 0 }}
               >
                 {formatAgentState(state, t)}
+                {row.container_count != null && (
+                  <>
+                    {" "}
+                    ·{" "}
+                    {t("resourceMonitoring.count", {
+                      count: row.container_count,
+                    })}
+                  </>
+                )}
               </Tag>
               {isOwner && (
                 <Switch

@@ -16,6 +16,14 @@ class SharedBudget:
 
 
 @dataclass(frozen=True)
+class SandboxOccupant:
+    agent_id: str
+    name: str | None
+    memory_bytes: int
+    container_name: str
+
+
+@dataclass(frozen=True)
 class NodeCapacity:
     node_id: str
     state: str
@@ -27,6 +35,7 @@ class NodeCapacity:
     per_sandbox_bytes: int | None
     new_sandbox_estimate: int | None
     limit_reason: str | None
+    occupants: list[SandboxOccupant] | None
 
 
 @dataclass(frozen=True)
@@ -35,10 +44,23 @@ class CapacitySnapshot:
     tracking_state: Literal["active", "untracked", "uninitialized"]
     shared_budget: SharedBudget | None
     nodes: list[NodeCapacity]
+    additional_sandbox_limit: int | None = None
 
 
-def capacity_snapshot(repo: ExecutionRepo) -> CapacitySnapshot:
-    rows = repo.sandbox_capacity_snapshot()
+def _additional_limit(nodes: list[NodeCapacity], budget: SharedBudget) -> int:
+    """Upper bound ignoring placement affinity. All Workers draw from one budget."""
+    remaining = budget.remaining_bytes
+    count = 0
+    for node in sorted(nodes, key=lambda n: n.per_sandbox_bytes or 0):
+        if node.new_sandbox_estimate is not None and node.per_sandbox_bytes:
+            available = min(node.new_sandbox_estimate, remaining // node.per_sandbox_bytes)
+            remaining -= available * node.per_sandbox_bytes
+            count += available
+    return count
+
+
+def capacity_snapshot(repo: ExecutionRepo, *, include_experts: bool = False) -> CapacitySnapshot:
+    rows = repo.sandbox_capacity_snapshot(include_experts=include_experts)
     as_of = int(time())
     if not rows:
         return CapacitySnapshot(as_of, "uninitialized", None, [])
@@ -47,16 +69,33 @@ def capacity_snapshot(repo: ExecutionRepo) -> CapacitySnapshot:
         return CapacitySnapshot(as_of, "untracked", None, [])
     budget = None
     if row["limit_bytes"] and row["sandbox_bytes"]:
+        reserved_bytes = int(row["reserved_bytes"])
         budget = SharedBudget(
             row["limit_bytes"],
-            row["reserved_bytes"],
+            reserved_bytes,
             row["sandbox_bytes"],
-            max(0, row["limit_bytes"] - row["reserved_bytes"]),
+            max(0, row["limit_bytes"] - reserved_bytes),
         )
-    nodes = []
+    occupants: dict[str, list[SandboxOccupant]] = {}
+    nodes: list[NodeCapacity] = []
     for row in rows:
         if row["node_id"] is None:
             continue
+        if include_experts:
+            node_id = row["node_id"]
+            first = node_id not in occupants
+            entries = occupants.setdefault(node_id, [])
+            if row["memory_bytes"] is not None:
+                entries.append(
+                    SandboxOccupant(
+                        row["agent_id"],
+                        row["agent_name"],
+                        row["memory_bytes"],
+                        row["container_name"],
+                    )
+                )
+            if not first:
+                continue
         slots = row["sandbox_slots"] if row["placements"] else None
         free_slots = None if slots is None else max(0, slots - row["reserved_slots"])
         state = row["state"]
@@ -87,6 +126,13 @@ def capacity_snapshot(repo: ExecutionRepo) -> CapacitySnapshot:
                 memory,
                 estimate,
                 limit_reason,
+                occupants.get(row["node_id"]),
             )
         )
-    return CapacitySnapshot(as_of, "active" if budget else "uninitialized", budget, nodes)
+    return CapacitySnapshot(
+        as_of,
+        "active" if budget else "uninitialized",
+        budget,
+        nodes,
+        _additional_limit(nodes, budget) if budget else None,
+    )

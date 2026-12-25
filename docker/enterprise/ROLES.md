@@ -40,7 +40,7 @@ web 就绪检查同时核对自身启动代次、数据库租约和运行时主�
 
 | 配置项 | 作用 |
 | --- | --- |
-| `MOSSWORK_NODE_SANDBOX_SLOTS` | 本 Worker 同时持有的沙箱数量 |
+| `MOSSWORK_NODE_SANDBOX_SLOTS` | 每个 Worker 的工作容器上限，默认 30，按需启动 |
 | `MOSSWORK_NODE_TASKS_PER_SANDBOX` | 单个沙箱同时运行的任务数 |
 | `MOSSWORK_NODE_CAPACITY` | 必须等于前两项乘积，作为执行任务总容量 |
 | `MOSSWORK_NODE_SANDBOX_MEMORY` | 本 Worker 单个沙箱的 Docker 内存和交换内存上限 |

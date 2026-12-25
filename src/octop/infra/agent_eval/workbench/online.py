@@ -33,8 +33,8 @@ from octop.infra.history.projection import message_inputs
 from octop.infra.users.expert_access import ExpertAccess
 from octop.infra.utils.asyncio import offload
 
-from .adapter import Progress, sandbox
-from .catalog import WorkBenchCatalog, WorkBenchTask
+from .adapter import Progress, ToolSpec, sandbox
+from .catalog import WorkBenchCatalog, WorkBenchTask, WorkBenchUnavailable
 
 logger = logging.getLogger(__name__)
 
@@ -147,6 +147,19 @@ class WorkBenchOnlineEvaluations:
         self.catalog = catalog
         self.task: asyncio.Task[None] | None = None
         self.active: tuple[int, str] | None = None
+        self._tools: list[ToolSpec] | None = None
+        self._tools_lock = asyncio.Lock()
+
+    async def tools(self) -> list[ToolSpec]:
+        if self.catalog is None:
+            raise WorkBenchUnavailable("Missing catalog")
+        async with self._tools_lock:
+            if self._tools is None:
+                await offload(self.catalog.check_files)
+                async with asyncio.timeout(30), sandbox(self.catalog) as worker:
+                    setup = await worker.receive()
+                    self._tools = [ToolSpec.model_validate(spec) for spec in setup["tools"]]
+            return self._tools
 
     def _directory(self, owner: int, run_id: str) -> Path:
         return self.root / str(owner) / run_id
