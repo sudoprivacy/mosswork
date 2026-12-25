@@ -657,6 +657,11 @@ def build_app(
 
         install_agent_evaluation(app, server.paths.root)
 
+    elif getattr(server, "role", "monolith") == "worker" and canonical_identity is None:
+        from octop.api.routers.agent_eval import install_workbench
+
+        install_workbench(app, server.paths.root, worker=True)
+
     install_dashboard(app, cfg)
     return app
 

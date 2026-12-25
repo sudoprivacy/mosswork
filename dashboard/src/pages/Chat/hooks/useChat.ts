@@ -791,6 +791,7 @@ async function loadThreadHistory(
     normalizeThreadArtifacts,
   } = await import("../../../api/modules/mossworkThreads");
   const {
+    getSessionSnapshot,
     syncSessionArtifacts,
     syncSessionConversationMode,
     syncSessionHitlPolicy,
@@ -830,6 +831,11 @@ async function loadThreadHistory(
     ),
     history.hitl_pending,
   );
+  const session = getSessionSnapshot().sessions.find(s=>s.threadId===threadId);
+  if (session?.name.startsWith("WorkBench · ") || (!session && /^[a-f0-9]{32}$/.test(threadId))) {
+    const {localizeSession} = await import("../../Admin/AgentEval/session");
+    messages = await localizeSession(threadId,messages);
+  }
   if (Array.isArray(history.local_artifact_turns)) {
     chatStore.rememberLocalArtifactHistory(
       threadId,

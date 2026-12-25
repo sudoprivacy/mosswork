@@ -294,7 +294,7 @@ let _snapshot = {
   loadingMore: _loadingMore,
 };
 
-function getSessionSnapshot() {
+export function getSessionSnapshot() {
   return _snapshot;
 }
 

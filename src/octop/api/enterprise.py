@@ -227,6 +227,8 @@ def build_web_app(
             raise ExecutionConflict("executor_fenced")
         return selected, None
 
+    app.state.workbench_route = route
+
     @app.exception_handler(MossworkError)
     async def mosswork_error(_: Request, exc: MossworkError) -> JSONResponse:
         return JSONResponse(status_code=exc.status, content=exc.to_envelope())
