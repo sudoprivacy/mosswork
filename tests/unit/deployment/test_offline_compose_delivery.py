@@ -11,6 +11,7 @@ import os
 import runpy
 import shutil
 import subprocess
+import sys
 import tarfile
 import threading
 import zipfile
@@ -246,23 +247,28 @@ def test_packager_requires_runtime_helpers(tmp_path, helper):
     assert not list((tmp_path / "out").iterdir())
 
 
-def test_worker_build_uses_a_separate_release_and_base_desktop_clients(tmp_path, monkeypatch):
-    cache = tmp_path / "cache"
-    clients = cache / "desktop-clients"
-    clients.mkdir(parents=True)
-    for name in (DMG, EXE):
+def write_installers(clients, version, brand):
+    for template in (DMG, EXE):
+        name = template.replace(TAG[1:], version)
         payload = name.encode()
         (clients / name).write_bytes(payload)
         (clients / (name + ".brand.json")).write_text(
             json.dumps(
                 {
                     "installer": name,
-                    "brand": "mosswork",
-                    "version": TAG[1:],
+                    "brand": brand,
+                    "version": version,
                     "sha256": hashlib.sha256(payload).hexdigest(),
                 }
             )
         )
+
+
+def test_worker_build_uses_a_separate_release_and_base_desktop_clients(tmp_path, monkeypatch):
+    cache = tmp_path / "cache"
+    clients = cache / "desktop-clients"
+    clients.mkdir(parents=True)
+    write_installers(clients, TAG[1:], "mosswork")
     images = []
     for role in ("app", "im", "pg", "edge"):
         ref = f"moss-offline/{role}:1.2.3-worker.abcdef012345"
@@ -427,6 +433,30 @@ def test_release_builds_images_in_parallel_and_downloads_only_installers_for_bun
         stage.get("with", {}).get("pattern")
         == "{" + prefix + "client-installers-*," + prefix + "client-updates-*}"
         for stage in JOBS["prepare-release"]["steps"]
+    )
+
+
+def test_offline_delivery_runs_embedded_web_check(tmp_path):
+    from octop import __version__
+    from octop.branding import build_brand
+
+    smoke = step("bundle", "Check local client delivery in the offline image")
+    check = smoke["run"].split("<<'PY'\n", 1)[1].split("\nPY", 1)[0]
+    check = check.replace('"/data/.mosswork"', repr(str(tmp_path)))
+    clients = tmp_path / "clients"
+    clients.mkdir()
+    write_installers(clients, __version__, build_brand())
+    success(
+        run(
+            [sys.executable, "-B", "-c", check],
+            tmp_path,
+            RELEASE_VERSION=__version__,
+            PRERELEASE="false",
+            MOSSWORK_BUILD_BRAND=build_brand(),
+            MOSSWORK_ENTERPRISE_RELEASE_SOURCE=str(clients),
+            MOSSWORK_DESKTOP_UPDATE_SOURCE="local",
+            MOSSWORK_COMPANY_URL="https://offline.example.test",
+        )
     )
 
 
