@@ -894,14 +894,9 @@ export default function CompanyStructure({
                                     {t("employeeResources.catalogPending")}
                                   </span>
                                 );
-                              if (e.mode === "legacy")
-                                return (
-                                  <span className={styles.hint}>
-                                    {t("expertAccess.legacy")}
-                                  </span>
-                                );
                               const skills = effectiveSkills(
                                 data,
+                                e.mode,
                                 e.expert_ids,
                                 e.skill_ids ?? [],
                               );

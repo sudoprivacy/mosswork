@@ -55,25 +55,36 @@ export type EmployeeTab =
 
 export function effectiveSkills(
   data: ExpertAssignmentOverview,
+  mode: ExpertAssignment["mode"],
   expertIds: string[],
   extras: string[],
 ) {
-  const defaults = data.defaults ?? [];
+  const capabilities = new Set(
+    (data.skills ?? []).filter((s) => s.kind === "capability").map((s) => s.id),
+  );
+  const applicable = (id: string) =>
+    mode === "assigned_only" || capabilities.has(id);
+  const defaults = (data.defaults ?? []).filter(applicable);
+  const selected = extras.filter(applicable);
   const provided = [
     ...new Set(
       data.experts
-        .filter((e) => expertIds.includes(e.agent_id))
+        .filter(
+          (e) => mode === "assigned_only" && expertIds.includes(e.agent_id),
+        )
         .flatMap((e) => e.skill_ids ?? []),
     ),
   ].filter((id) => !defaults.includes(id));
-  const extra = extras.filter(
+  const extra = selected.filter(
     (id) => !defaults.includes(id) && !provided.includes(id),
   );
   return {
+    capabilities,
+    selected,
     defaults,
     provided,
     extra,
-    total: new Set([...defaults, ...provided, ...extras]).size,
+    total: defaults.length + provided.length + extra.length,
   };
 }
 
@@ -101,14 +112,7 @@ export default function EmployeeResourceDrawer({
   const { t } = useTranslation();
   const { message } = App.useApp();
   const [tab, setTab] = useState<EmployeeTab>(initialTab);
-  const [mode, setMode] = useState<ExpertAssignment["mode"]>(
-    initialTab === "basic" ||
-      initialTab === "knowledge" ||
-      initialTab === "models"
-      ? employee.mode
-      : "assigned_only",
-  );
-  const [modeEdited, setModeEdited] = useState(false);
+  const [mode, setMode] = useState(employee.mode);
   const [selected, setSelected] = useState(employee.expert_ids);
   const [skillIds, setSkillIds] = useState(employee.skill_ids ?? []);
   const [knowledgeIds, setKnowledgeIds] = useState<string[] | null>(null);
@@ -133,7 +137,9 @@ export default function EmployeeResourceDrawer({
     t("communication.unassigned");
   const pool = data.pools?.find((p) => p.scope_id === scopeId);
   const expertIds = pool?.expert_ids ?? [];
-  const skills = effectiveSkills(data, selected, skillIds);
+  const assigned = mode === "assigned_only";
+  const expertSelection = assigned ? selected : [];
+  const skills = effectiveSkills(data, mode, expertSelection, skillIds);
   const candidates = data.experts.filter(
     (e) =>
       expertIds.includes(e.agent_id) &&
@@ -141,21 +147,18 @@ export default function EmployeeResourceDrawer({
         .toLowerCase()
         .includes(search.toLowerCase()),
   );
-  const capabilityIds = new Set(
-    (data.skills ?? [])
-      .filter((skill) => skill.kind === "capability")
-      .map((skill) => skill.id),
-  );
+  const capabilityIds = skills.capabilities;
   const skillCandidates = (data.skills ?? []).filter(
     (skill) =>
-      capabilityIds.has(skill.id) || pool?.skill_ids.includes(skill.id),
+      capabilityIds.has(skill.id) ||
+      (assigned && pool?.skill_ids.includes(skill.id)),
   );
   const missing = selected.filter(
     (id) =>
       !expertIds.includes(id) ||
       !data.experts.some((e) => e.agent_id === id && e.available !== false),
   );
-  const missingSkills = skillIds.filter(
+  const missingSkills = skills.selected.filter(
     (id) => !skillCandidates.some((skill) => skill.id === id),
   );
   const basicChanged =
@@ -163,21 +166,15 @@ export default function EmployeeResourceDrawer({
     (departmentId !== (person.department_id ?? null) ||
       jobId !== (person.job_title_id ?? null));
   const selectionChanged =
-    JSON.stringify([...selected].sort()) !==
+    JSON.stringify([...expertSelection].sort()) !==
       JSON.stringify([...employee.expert_ids].sort()) ||
-    JSON.stringify([...skillIds].sort()) !==
+    JSON.stringify([...skills.selected].sort()) !==
       JSON.stringify([...(employee.skill_ids ?? [])].sort());
-  // Opening the expert tab proposes assigned-only mode for legacy accounts.
-  // Merely visiting Knowledge must not commit that implicit expert-mode change.
   const accessOnlyTab = tab === "knowledge" || tab === "models";
-  const effectiveMode =
-    accessOnlyTab && !modeEdited && !selectionChanged ? employee.mode : mode;
-  const resourceChanged = effectiveMode !== employee.mode || selectionChanged;
   const saveResourceSelection =
-    tab === "experts" ||
-    tab === "skills" ||
-    resourceChanged ||
-    (basicChanged && effectiveMode === "assigned_only");
+    mode !== employee.mode ||
+    selectionChanged ||
+    (assigned && (tab === "experts" || tab === "skills" || basicChanged));
   const disabled = saving || saved;
   const selectDepartment = (value: string | null) => {
     const target = data.pools?.find(
@@ -216,9 +213,9 @@ export default function EmployeeResourceDrawer({
           [
             {
               id: employee.id,
-              mode: effectiveMode,
-              expert_ids: effectiveMode === "assigned_only" ? selected : [],
-              skill_ids: effectiveMode === "assigned_only" ? skillIds : [],
+              mode,
+              expert_ids: expertSelection,
+              skill_ids: skills.selected,
               expected_revision: state.revision,
               scope_id: state.scope_id ?? scopeId,
               membership_revision:
@@ -292,12 +289,10 @@ export default function EmployeeResourceDrawer({
       <div className={styles.mode}>
         <span>{t("expertAccess.assignedOnly")}</span>
         <Switch
-          checked={mode === "assigned_only"}
+          aria-label={t("expertAccess.assignedOnly")}
+          checked={assigned}
           disabled={disabled}
-          onChange={(v) => {
-            setModeEdited(true);
-            setMode(v ? "assigned_only" : "legacy");
-          }}
+          onChange={(v) => setMode(v ? "assigned_only" : "legacy")}
         />
       </div>
       {mode === "legacy" ? (
@@ -424,7 +419,13 @@ export default function EmployeeResourceDrawer({
     <>
       <div className={styles.callout}>
         <Puzzle size={18} />
-        <span>{t("employeeResources.employeeSkillHint")}</span>
+        <span>
+          {t(
+            assigned
+              ? "employeeResources.employeeSkillHint"
+              : "employeeResources.legacySkillHint",
+          )}
+        </span>
       </div>
       <section className={styles.skillSection}>
         <div className={styles.skillSectionHead}>
@@ -446,34 +447,37 @@ export default function EmployeeResourceDrawer({
           <p className={styles.hint}>{t("employeeResources.noDefaults")}</p>
         )}
       </section>
-      <section className={styles.skillSection}>
-        <div className={styles.skillSectionHead}>
-          <strong>
-            <GraduationCap size={15} />
-            {t("employeeResources.expertProvided")}
-            <Tag>{skills.provided.length}</Tag>
-          </strong>
-          <small>{t("employeeResources.followExperts")}</small>
-        </div>
-        {skills.provided.map((id) => (
-          <div className={styles.providedSkill} key={id}>
-            <Check size={13} />
-            <span>{skillName(id)}</span>
-            <small>
-              {data.experts
-                .filter(
-                  (e) =>
-                    selected.includes(e.agent_id) && e.skill_ids?.includes(id),
-                )
-                .map((e) => e.name)
-                .join("、")}
-            </small>
+      {assigned && (
+        <section className={styles.skillSection}>
+          <div className={styles.skillSectionHead}>
+            <strong>
+              <GraduationCap size={15} />
+              {t("employeeResources.expertProvided")}
+              <Tag>{skills.provided.length}</Tag>
+            </strong>
+            <small>{t("employeeResources.followExperts")}</small>
           </div>
-        ))}
-        {!skills.provided.length && (
-          <p className={styles.hint}>{t("employeeResources.noProvided")}</p>
-        )}
-      </section>
+          {skills.provided.map((id) => (
+            <div className={styles.providedSkill} key={id}>
+              <Check size={13} />
+              <span>{skillName(id)}</span>
+              <small>
+                {data.experts
+                  .filter(
+                    (e) =>
+                      selected.includes(e.agent_id) &&
+                      e.skill_ids?.includes(id),
+                  )
+                  .map((e) => e.name)
+                  .join("、")}
+              </small>
+            </div>
+          ))}
+          {!skills.provided.length && (
+            <p className={styles.hint}>{t("employeeResources.noProvided")}</p>
+          )}
+        </section>
+      )}
       <section className={styles.skillSection}>
         <div className={styles.skillSectionHead}>
           <strong>
@@ -486,9 +490,11 @@ export default function EmployeeResourceDrawer({
             })}
           </small>
         </div>
-        <p className={styles.hint}>
-          {t("employeeResources.extraHint", { department: departmentName })}
-        </p>
+        {assigned && (
+          <p className={styles.hint}>
+            {t("employeeResources.extraHint", { department: departmentName })}
+          </p>
+        )}
         {missingSkills.map((id) => (
           <div key={id} className={styles.candidate}>
             <Tag>{t("expertAccess.unavailable")}</Tag>
@@ -505,15 +511,25 @@ export default function EmployeeResourceDrawer({
         ))}
         <SkillChoices
           skills={skillCandidates}
-          selected={skillIds}
-          setSelected={setSkillIds}
-          disabled={disabled || mode === "legacy"}
+          selected={skills.selected}
+          setSelected={(ids) =>
+            setSkillIds(
+              assigned
+                ? ids
+                : [...skillIds.filter((id) => !capabilityIds.has(id)), ...ids],
+            )
+          }
+          disabled={disabled}
           allowRemoveOnly={employee.disabled}
           searchable={false}
           exclude={[...skills.defaults, ...skills.provided]}
         />
-        <p className={styles.hint}>{t("employeeResources.deduplicateHint")}</p>
-        {onManagePool && (
+        {assigned && (
+          <p className={styles.hint}>
+            {t("employeeResources.deduplicateHint")}
+          </p>
+        )}
+        {assigned && onManagePool && (
           <Button
             type="link"
             style={{ padding: 0 }}
@@ -676,10 +692,11 @@ export default function EmployeeResourceDrawer({
               (tab === "knowledge" && knowledgeIds === null) ||
               (tab === "models" && modelSelection === null) ||
               (saveResourceSelection &&
-                ((effectiveMode === "assigned_only" &&
-                  (missing.length > 0 || missingSkills.length > 0)) ||
+                ((assigned && missing.length > 0) ||
+                  missingSkills.length > 0 ||
                   (employee.disabled &&
-                    (selected.length > 0 || skillIds.length > 0))))
+                    (expertSelection.length > 0 ||
+                      skills.selected.length > 0))))
             }
             onClick={() => void save()}
           >
@@ -718,7 +735,7 @@ export default function EmployeeResourceDrawer({
       {employee.disabled && (
         <Alert type="info" showIcon message={t("expertAccess.disabledHint")} />
       )}
-      {!data.source.source_user_id && tab !== "basic" && !accessOnlyTab && (
+      {!data.source.source_user_id && tab === "experts" && (
         <Alert
           type="info"
           message={t("expertAccess.selectSourceFirst")}

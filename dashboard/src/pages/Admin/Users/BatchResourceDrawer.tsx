@@ -40,6 +40,8 @@ export default function BatchResourceDrawer({
   const [error, setError] = useState("");
   const scope = employees[0]?.scope_id ?? "unassigned";
   const pool = data.pools?.find((p) => p.scope_id === scope);
+  const addCapabilities =
+    kind === "skills" && employees.some((e) => e.mode === "legacy");
   const capabilityIds = new Set(
     (data.skills ?? [])
       .filter((skill) => skill.kind === "capability")
@@ -48,6 +50,12 @@ export default function BatchResourceDrawer({
   const name =
     departments.find((d) => d.department_id === scope)?.name ??
     t("communication.unassigned");
+  function skillSelection(employee: ExpertAssignment) {
+    const current = employee.skill_ids ?? [];
+    if (kind !== "skills") return current;
+    if (addCapabilities) return [...new Set([...current, ...selected])];
+    return [...selected, ...current.filter((id) => capabilityIds.has(id))];
+  }
   const save = async () => {
     setSaving(true);
     setError("");
@@ -88,17 +96,9 @@ export default function BatchResourceDrawer({
         await expertAssignmentsApi.employees(
           employees.map((e) => ({
             id: e.id,
-            mode: "assigned_only",
+            mode: kind === "experts" ? "assigned_only" : e.mode,
             expert_ids: kind === "experts" ? selected : e.expert_ids,
-            skill_ids:
-              kind === "skills"
-                ? [
-                    ...selected,
-                    ...(e.skill_ids ?? []).filter((id) =>
-                      capabilityIds.has(id),
-                    ),
-                  ]
-                : e.skill_ids ?? [],
+            skill_ids: skillSelection(e),
             expected_revision: e.revision,
             scope_id: e.scope_id ?? scope,
             membership_revision: e.membership_revision ?? 0,
@@ -140,7 +140,11 @@ export default function BatchResourceDrawer({
             type="primary"
             onClick={() => void save()}
             loading={saving}
-            disabled={saved || (kind === "department" && !target)}
+            disabled={
+              saved ||
+              (kind === "department" && !target) ||
+              (addCapabilities && !selected.length)
+            }
           >
             {t("employeeResources.saveSettings")}
           </Button>
@@ -156,6 +160,8 @@ export default function BatchResourceDrawer({
         message={t(
           kind === "department"
             ? "employeeResources.batchMoveHint"
+            : addCapabilities
+            ? "employeeResources.batchCapabilityHint"
             : "employeeResources.batchReplaceHint",
         )}
         style={{ marginBottom: 20 }}
@@ -183,8 +189,10 @@ export default function BatchResourceDrawer({
         />
       ) : kind === "skills" ? (
         <SkillChoices
-          skills={(data.skills ?? []).filter(
-            (s) => !capabilityIds.has(s.id) && pool?.skill_ids.includes(s.id),
+          skills={(data.skills ?? []).filter((s) =>
+            addCapabilities
+              ? capabilityIds.has(s.id)
+              : !capabilityIds.has(s.id) && pool?.skill_ids.includes(s.id),
           )}
           selected={selected}
           setSelected={setSelected}

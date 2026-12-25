@@ -13,6 +13,7 @@ import {
   type ExpertAssignmentOverview,
 } from "../../../api/modules/expertAssignments";
 import { ExpertAssignmentDrawer } from "./ExpertAssignments";
+import BatchResourceDrawer from "./BatchResourceDrawer";
 
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
@@ -196,6 +197,160 @@ const skillData: ExpertAssignmentOverview = {
     },
   ],
 };
+
+const image = {
+  id: "capability:generate_image",
+  name: "Company image",
+  slug: "company-image-generation",
+  description: "Generate an image",
+  category: "company-capabilities",
+  kind: "capability",
+  source_name: "company",
+  expert_ids: [],
+};
+const legacy = {
+  ...data.employees[0],
+  mode: "legacy" as const,
+  expert_ids: [],
+  skill_ids: [] as string[],
+};
+const mixed = {
+  ...skillData,
+  skills: [...skillData.skills!, image],
+  pools: [{ ...skillData.pools![0], skill_ids: ["pdf", image.id] }],
+};
+
+it.each(["skills", "experts"] as const)(
+  "opens %s in the saved legacy mode and grants a company capability without switching modes",
+  async (initialTab) => {
+    render(
+      <App>
+        <ExpertAssignmentDrawer
+          employee={legacy}
+          data={mixed}
+          initialTab={initialTab}
+          close={vi.fn()}
+          onSaved={vi.fn()}
+        />
+      </App>,
+    );
+    fireEvent.click(
+      screen.getByRole("tab", { name: "employeeResources.tabs.experts" }),
+    );
+    expect(screen.getByRole("switch")).not.toBeChecked();
+    fireEvent.click(
+      screen.getByRole("tab", { name: "employeeResources.tabs.skills" }),
+    );
+    expect(screen.queryByText("Reading")).not.toBeInTheDocument();
+    expect(screen.queryByText("PDF extraction")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("checkbox", { name: image.name }));
+    fireEvent.click(
+      screen.getByRole("tab", { name: "employeeResources.tabs.basic" }),
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: "employeeResources.saveSettings" }),
+    );
+    await waitFor(() =>
+      expect(expertAssignmentsApi.employees).toHaveBeenCalledWith(
+        [
+          expect.objectContaining({
+            mode: "legacy",
+            expert_ids: [],
+            skill_ids: [image.id],
+            expected_revision: 7,
+          }),
+        ],
+        3,
+      ),
+    );
+  },
+);
+
+it("lets a legacy employee's direct grant be revoked, without a mode change", async () => {
+  mount(undefined, { ...legacy, skill_ids: [image.id] }, mixed);
+  fireEvent.click(
+    screen.getByRole("tab", { name: "employeeResources.tabs.skills" }),
+  );
+  const checkbox = screen.getByRole("checkbox", { name: image.name });
+  expect(checkbox).toBeChecked();
+  fireEvent.click(checkbox);
+  fireEvent.click(
+    screen.getByRole("button", { name: "employeeResources.saveSettings" }),
+  );
+  await waitFor(() =>
+    expect(expertAssignmentsApi.employees).toHaveBeenCalledWith(
+      [
+        expect.objectContaining({
+          mode: "legacy",
+          expert_ids: [],
+          skill_ids: [],
+        }),
+      ],
+      3,
+    ),
+  );
+});
+
+it("keeps company grants when explicitly switching back to personal experts", async () => {
+  mount(
+    undefined,
+    { ...data.employees[0], skill_ids: ["pdf", image.id] },
+    mixed,
+  );
+  fireEvent.click(screen.getByRole("switch"));
+  fireEvent.click(
+    screen.getByRole("button", { name: "employeeResources.saveSettings" }),
+  );
+  await waitFor(() =>
+    expect(expertAssignmentsApi.employees).toHaveBeenCalledWith(
+      [
+        expect.objectContaining({
+          mode: "legacy",
+          expert_ids: [],
+          skill_ids: [image.id],
+        }),
+      ],
+      3,
+    ),
+  );
+});
+
+it("preserves each expert mode and existing grants in a mixed batch", async () => {
+  render(
+    <BatchResourceDrawer
+      employees={[legacy, { ...data.employees[0], id: 3, skill_ids: ["pdf"] }]}
+      people={[]}
+      departments={[]}
+      data={mixed}
+      kind="skills"
+      close={vi.fn()}
+      onSaved={vi.fn()}
+    />,
+  );
+  fireEvent.click(screen.getByRole("checkbox", { name: image.name }));
+  fireEvent.click(
+    screen.getByRole("button", { name: "employeeResources.saveSettings" }),
+  );
+  await waitFor(() =>
+    expect(expertAssignmentsApi.employees).toHaveBeenCalledWith(
+      [
+        expect.objectContaining({
+          id: 2,
+          mode: "legacy",
+          expert_ids: [],
+          skill_ids: [image.id],
+        }),
+        expect.objectContaining({
+          id: 3,
+          mode: "assigned_only",
+          expert_ids: ["first"],
+          skill_ids: ["pdf", image.id],
+        }),
+      ],
+      3,
+    ),
+  );
+});
 
 it("shows all three settings tabs and updates expert-provided skills from the unsaved expert draft", async () => {
   mount(undefined, data.employees[0], skillData);

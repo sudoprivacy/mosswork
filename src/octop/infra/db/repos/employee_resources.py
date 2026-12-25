@@ -392,13 +392,14 @@ class EmployeeResourceRepo:
         source_revision: int,
         actor: str,
         unscoped_skills: Collection[str] = (),
-    ) -> None:
+    ) -> list[int]:
+        changed: list[int] = []
         with self.db.transaction() as conn:
             self._lock(conn, source_revision)
             for item in employees:
                 user_id = item["id"]
                 user = conn.execute(
-                    "SELECT role,disabled,expert_assignment_revision FROM users WHERE id=?",
+                    "SELECT role,disabled,expert_assignment_revision,expert_access_mode FROM users WHERE id=?",
                     (user_id,),
                 ).fetchone()
                 scope = conn.execute(
@@ -426,7 +427,10 @@ class EmployeeResourceRepo:
                     or not set(skills) <= (set(pool["skill_ids"]) | set(unscoped_skills))
                 ):
                     raise AssignmentConflict("resource_outside_department")
-                if item["mode"] == "legacy" and (experts or skills):
+                # Personal experts use account-level capabilities without a managed workspace.
+                if item["mode"] == "legacy" and (
+                    experts or not set(skills) <= set(unscoped_skills)
+                ):
                     raise AssignmentConflict("invalid_expert_assignment")
                 # Source validity is rechecked inside the same serialization window.
                 valid_experts = {
@@ -438,13 +442,18 @@ class EmployeeResourceRepo:
                 if not set(experts) <= valid_experts:
                     raise AssignmentConflict("resource_source_unavailable")
                 before = self._selection(conn, user_id)
-                if item["mode"] == "legacy":
-                    skills = [x for x in before[1] if x in unscoped_skills]
+                if (
+                    item["mode"] == user["expert_access_mode"]
+                    and set(experts) == set(before[0])
+                    and set(skills) == set(before[1])
+                ):
+                    continue
                 self._replace(conn, user_id, experts, skills)
                 conn.execute(
                     "UPDATE users SET expert_access_mode=? WHERE id=?", (item["mode"], user_id)
                 )
                 self._changed(conn, user_id)
+                changed.append(user_id)
                 ExpertAssignmentRepo._audit(
                     conn,
                     actor,
@@ -457,3 +466,4 @@ class EmployeeResourceRepo:
                         "mode": item["mode"],
                     },
                 )
+        return changed

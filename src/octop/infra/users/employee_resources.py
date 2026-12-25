@@ -941,14 +941,33 @@ class EmployeeResources:
         await self.cancel_streams([u.id for u in employees if u.role != "admin"])
         return {"skill_ids": body["skill_ids"]}
 
+    async def retained_skills(self, user_id: int, mode: str) -> list[str]:
+        """An expert-only edit keeps direct grants, even when returning to personal experts."""
+        skills: list[str] = await self._read(self.repo.skills, user_id)
+        if mode == "legacy":
+            return [skill for skill in skills if skill in PLATFORM_SKILLS]
+        return skills
+
     async def save_users(self, actor_id: int, body: dict[str, Any]) -> list[dict[str, Any]]:
         actor = await self._read(self.access.require_admin, actor_id)
-        catalog = await self.catalog()
         employees = body["employees"]
         if not employees or len({x["id"] for x in employees}) != len(employees):
             raise denied("invalid_expert_assignment", 422)
+        catalog = (
+            await self.catalog() if any(x["mode"] == "assigned_only" for x in employees) else None
+        )
         for item in employees:
-            self.validate(catalog, item["expert_ids"], item["skill_ids"])
+            if item["mode"] == "legacy":
+                skills = item["skill_ids"]
+                if (
+                    item["expert_ids"]
+                    or not PLATFORM_SKILLS.issuperset(skills)
+                    or len(set(skills)) != len(skills)
+                ):
+                    raise denied("invalid_expert_assignment", 422)
+            else:
+                assert catalog is not None
+                self.validate(catalog, item["expert_ids"], item["skill_ids"])
             membership = await self.synchronize(item["id"])
             if (
                 membership["revision"] != item["membership_revision"]
@@ -958,7 +977,7 @@ class EmployeeResources:
         if len({x["scope_id"] for x in employees}) != 1:
             raise denied("batch_same_department_required", 422)
         try:
-            await self._read(
+            changed = await self._read(
                 self.repo.save_users,
                 employees,
                 body["expected_source_revision"],
@@ -967,7 +986,8 @@ class EmployeeResources:
             )
         except AssignmentConflict as exc:
             raise denied(str(exc), 409) from exc
-        await self.cancel_streams([x["id"] for x in employees])
+        if changed:
+            await self.cancel_streams(changed)
         return [await self._read(self.state, x["id"]) for x in employees]
 
     async def basic(

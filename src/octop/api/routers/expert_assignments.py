@@ -279,6 +279,7 @@ async def save(
     resources = getattr(server, "employee_resources", None)
     if resources is not None:
         membership = await resources.synchronize(user_id)
+        skills = await resources.retained_skills(user_id, body.mode)
         state = (
             await resources.save_users(
                 actor.id,
@@ -289,9 +290,7 @@ async def save(
                             "id": user_id,
                             "mode": body.mode,
                             "expert_ids": body.expert_ids,
-                            "skill_ids": await offload(resources.repo.skills, user_id)
-                            if body.mode == "assigned_only"
-                            else [],
+                            "skill_ids": skills,
                             "expected_revision": body.expected_revision,
                             "scope_id": membership["scope_id"],
                             "membership_revision": membership["revision"],
@@ -346,7 +345,10 @@ class EmployeeSelection(BaseModel):
     id: int = Field(gt=0)
     mode: Literal["legacy", "assigned_only"] = "assigned_only"
     expert_ids: list[str] = Field(max_length=500)
-    skill_ids: list[str] = Field(max_length=1000)
+    skill_ids: list[str] = Field(
+        max_length=1000,
+        description="Replacement grants. Legacy mode accepts only company capabilities and no expert IDs.",
+    )
     expected_revision: int = Field(ge=0)
     scope_id: str = Field(min_length=1, max_length=200)
     membership_revision: int = Field(ge=0)
