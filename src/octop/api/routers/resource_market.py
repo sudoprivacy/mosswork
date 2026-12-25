@@ -8,8 +8,10 @@ from typing import Any, Literal
 from fastapi import APIRouter, Depends, Query, Request, Response
 from pydantic import BaseModel, Field
 
+from octop.api.common.agent import require_agent_owner_row
 from octop.api.deps import get_server, require_permission
 from octop.infra.market.packages import MAX_BYTES, MarketManifest, invalid
+from octop.infra.market.proposal import SkillProposal, propose_skill
 from octop.infra.market.service import ResourceMarket, example_package
 from octop.infra.users.identity import User
 from octop.infra.utils.asyncio import offload
@@ -91,6 +93,8 @@ class DigestBody(BaseModel):
 
 
 class ReviewBody(DigestBody):
+    reviewed_template: str | None = Field(default=None, max_length=80)
+    expected_version: str | None = Field(default=None, max_length=100)
     action: Literal["publish", "reject"]
     note: str = Field(
         default="", max_length=4000, description="Review decision; stored in the audit trail."
@@ -165,6 +169,36 @@ async def submit(draft_id: str, body: DigestBody, service: ResourceMarket = Depe
     return await offload(service.submit, draft_id, body.expected_sha256)
 
 
+@router.post("/agents/{agent_id}/skill-proposals", response_model=Draft)
+async def propose(
+    agent_id: str,
+    body: SkillProposal,
+    service: ResourceMarket = Depends(market),
+    server: Any = Depends(get_server),
+) -> Any:
+    row = require_agent_owner_row(agent_id, user=service.user, as_user=None, server=server)
+    if (
+        not row.template_name
+        or row.template_name != body.template
+        or row.user_id != service.user.id
+    ):
+        raise invalid("template_changed")
+    result = await server.app_runtime.agent_registry.manage_native_memory(
+        agent_id, service.user.id, {"op": "read", "id": body.id}
+    )
+    if result.get("kind") != "document" or result["revision"] != body.revision:
+        raise invalid("memory_changed")
+    # The native document and its identifiers do not enter the package or audit payload.
+    return await offload(propose_skill, service, body, result["content"])
+
+
+@router.get("/drafts/{draft_id}/skill-diff")
+async def skill_diff(
+    draft_id: str, service: ResourceMarket = Depends(market)
+) -> dict[str, str | None]:
+    return await offload(service.skill_diff, draft_id)
+
+
 @router.post(
     "/drafts/{draft_id}/review",
     response_model=Draft,
@@ -177,6 +211,8 @@ async def review(draft_id: str, body: ReviewBody, service: ResourceMarket = Depe
         draft_id,
         body.expected_sha256,
         publish=body.action == "publish",
+        reviewed_template=body.reviewed_template,
+        expected_version=body.expected_version,
         note=body.note,
     )
 

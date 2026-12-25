@@ -13,7 +13,7 @@ import threading
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import AsyncExitStack, asynccontextmanager, suppress
+from contextlib import AsyncExitStack, aclosing, asynccontextmanager, suppress
 from contextvars import copy_context
 from dataclasses import dataclass, field, fields, replace
 from functools import partial
@@ -29,6 +29,7 @@ from octop.i18n.domains.agents import (
     NO_MODELS_CONFIGURED,
     format_agent_start_error,
 )
+from octop.infra.agents.acp_chat import AcpChats, AcpSelection, DashboardPrompt
 from octop.infra.agents.execution_backend import (
     ChatAuthority,
     ChatOperation,
@@ -469,6 +470,7 @@ class AgentManager:
         config: MossworkConfig | None = None,
         expert_catalog: ExpertCatalog | None = None,
         plugin_manager: PluginManager | None = None,
+        acp_chats: AcpChats | None = None,
         managed_backend: ManagedExecutionBackend | None = None,
         local_chat_authority: ChatAuthority | None = None,
     ) -> None:
@@ -480,6 +482,10 @@ class AgentManager:
         self.device_manager: Any = None
         self.employee_resources: Any = None
         self.execution: Any = None
+        self._acp_chats = acp_chats
+        from octop.infra.native_host.hosted import HostedChats
+
+        self._hosted_chats = HostedChats(paths.root.absolute()) if acp_chats is not None else None
         self._managed_backend = managed_backend
         self._local_chat_authority = local_chat_authority
         self._managed_agent_ids = repos.agent_repo.managed_agent_ids()
@@ -564,6 +570,8 @@ class AgentManager:
 
     def replace_persistence(self, repos: RepoBundle, config: MossworkConfig) -> None:
         """Retarget repos/config and rebuild settings stores after control-plane rebind."""
+        if self._acp_chats is not None:
+            self._acp_chats.rebind(repos)
         self._managed_agent_ids = repos.agent_repo.managed_agent_ids()
         self._repos = repos
         self._config = config
@@ -685,6 +693,8 @@ class AgentManager:
             self._idle_sweep.cancel()
             await asyncio.gather(self._idle_sweep, return_exceptions=True)
             self._idle_sweep = None
+        if self._hosted_chats is not None:
+            await self._hosted_chats.close()
         if self._managed_backend is not None:
             self._managed_backend_started = False
             await _require_completion(self._managed_backend.aclose())
@@ -1126,6 +1136,8 @@ class AgentManager:
             raise MossworkError(ErrorCode.AGENT_NOT_FOUND, f"agent {agent_id!r} not found")
         from octop.infra.agents.teams import is_team_agent
 
+        if shared and self.is_private_acp(agent_id):
+            raise MossworkError.localized(ErrorCode.FORBIDDEN)
         if shared and is_team_agent(existing):
             raise MossworkError(ErrorCode.TEAM_NOT_SHAREABLE, "teams cannot be shared")
         self._repos.agent_repo.set_shared(agent_id, shared)
@@ -1395,6 +1407,8 @@ class AgentManager:
         only falls back to building a fresh backend from the row's spec when
         no live handle exists (agent stopped, failed, or harness not booted).
         """
+        if self.is_private_acp(agent_id):
+            return None
         row = self.get_row(agent_id)
         if row is None:
             return None
@@ -1410,6 +1424,9 @@ class AgentManager:
     async def source_workspace(self, agent_id: str) -> AsyncIterator[Any]:
         """Read one source workspace without retaining a harness or sandbox slot."""
         from octop.infra.backend.isolation import create_isolated_backend, isolation_enabled
+
+        if self.is_private_acp(agent_id):
+            raise self._unavailable_error(agent_id)
 
         if not isolation_enabled():
             yield self.get_agent(agent_id).workspace
@@ -1781,11 +1798,7 @@ class AgentManager:
             if ready is not None:
                 await ready.wait()
                 self.get_agent(agent_id)  # Translate failed creation into its public error.
-            if self._local_chat_authority is not None:
-                principal = await self._managed_effect_caller(agent_id, thread_id, admission)
-                await self.assert_chat_current(
-                    agent_id, thread_id, admission=principal, operation="submit"
-                )
+            await self._admit_scoped_local_execution(agent_id, thread_id, admission)
             ExpertAccess(self._repos).assert_owner_execution(agent_id)
             resources = getattr(self, "employee_resources", None)
             if resources is not None:
@@ -1793,6 +1806,62 @@ class AgentManager:
             yield
         finally:
             self._end_invocation(agent_id)
+
+    async def _admit_scoped_local_execution(
+        self, agent_id: str, thread_id: str, admission: CanonicalAuthenticatedRequest | None
+    ) -> None:
+        if self._local_chat_authority is not None:
+            principal = await self._managed_effect_caller(agent_id, thread_id, admission)
+            await self.assert_chat_current(
+                agent_id, thread_id, admission=principal, operation="submit"
+            )
+
+    def is_private_acp(self, agent_id: str) -> bool:
+        return self._acp_chats is not None and agent_id in self._acp_chats.placements
+
+    async def manage_native_memory(
+        self,
+        agent_id: str,
+        owner: int,
+        operation: dict[str, str],
+        *,
+        selection: AcpSelection | None = None,
+    ) -> dict[str, Any]:
+        if (
+            self._acp_chats is None
+            or self.chat_capabilities(agent_id).get("chat_engine") != "sudocode"
+        ):
+            raise MossworkError.localized(ErrorCode.AGENT_NOT_FOUND)
+        return await self._acp_chats.memory(agent_id, owner, operation, selection=selection)
+
+    def chat_capabilities(self, agent_id: str) -> dict[str, str]:
+        if self._acp_chats is None:
+            return {}
+        placement = self._acp_chats.placements.get(agent_id)
+        if placement:
+            return {
+                "chat_engine": placement.engine,
+                "chat_location": "nexus" if placement.nexus_binding else "local",
+                "chat_input": "text",
+            }
+        if self.uses_managed_backend_for(agent_id):
+            return {}
+        return {"chat_engine": "deepagent", "chat_location": "local", "chat_input": "rich"}
+
+    async def ensure_dashboard_runtime(self, agent_id: str, *, refresh: bool) -> None:
+        """Called on the execution side at first load or a configuration change."""
+        if self._harness_manager is None or self.uses_managed_backend_for(agent_id):
+            raise self._unavailable_error(agent_id)
+        sync_providers_to_harness(
+            self._harness_manager,
+            self._providers.build_harness_configs(),
+            shared_factory=self._harness_manager.shared_factory,
+        )
+        if self._mosswork_harness_or_none(agent_id) is None:
+            await self.start(agent_id)
+        elif refresh:
+            await self.reload(agent_id)
+        self.get_agent(agent_id)
 
     def uses_managed_backend_for(self, agent_id: str) -> bool:
         return agent_id in self._managed_agent_ids or (
@@ -1817,10 +1886,10 @@ class AgentManager:
         if authority is None:
             raise HostUnavailable("Selected chat authority is unavailable")
         await admission.revalidate()
-        if (
-            await authority(agent_id, thread_id, admission=admission, operation=operation)
-            is not None
-        ):
+        verdict: Awaitable[object] = authority(
+            agent_id, thread_id, admission=admission, operation=operation
+        )
+        if await verdict is not None:
             raise MossworkError.localized(ErrorCode.FORBIDDEN, status=403)
         await admission.revalidate()
 
@@ -1886,6 +1955,20 @@ class AgentManager:
         admission: CanonicalAuthenticatedRequest | None = None,
     ) -> AsyncIterator[Any]:
         """Stream harness chunks (Langfuse tracing handled inside moss-harness)."""
+        if self.is_private_acp(agent_id):
+            thread_id = str(request.get("thread_id") or "")
+            prompt = request.get("dashboard_prompt")
+            if type(prompt) is not DashboardPrompt or admission is not None or not thread_id:
+                raise MossworkError.localized(ErrorCode.FORBIDDEN)
+            assert self._acp_chats is not None
+            async with (
+                self._thread_execution_lock(agent_id, thread_id),
+                self._track_managed_invocation(agent_id),
+                aclosing(self._acp_chats.stream(agent_id, thread_id, prompt)) as frames,
+            ):
+                async for chunk in frames:
+                    yield chunk
+            return
         if self.execution is not None and self.execution.should_submit:
             async for chunk in self.execution.manager_stream(
                 agent_id, request, admission=admission
@@ -1907,6 +1990,19 @@ class AgentManager:
                     else backend.stream(agent_id, request)
                 )
                 async for chunk in stream:
+                    yield chunk
+            return
+        if self._hosted_chats is not None and str(request.get("source", "")).startswith(
+            "dashboard/"
+        ):
+            thread_id = str(request.get("thread_id") or "")
+            user = int(request["user"])
+            async with (
+                self._thread_execution_lock(agent_id, thread_id),
+                self._track_invocation(agent_id, thread_id, admission),
+                aclosing(self._hosted_chats.stream(agent_id, thread_id, user, request)) as turns,
+            ):
+                async for chunk in turns:
                     yield chunk
             return
         if self._harness_manager is None:
@@ -1953,6 +2049,8 @@ class AgentManager:
         admission: CanonicalAuthenticatedRequest | None = None,
     ) -> dict[str, Any]:
         """Non-streaming harness invocation (one-shot agent call)."""
+        if self.is_private_acp(agent_id):
+            raise MossworkError.localized(ErrorCode.FORBIDDEN)
         if self.execution is not None and self.execution.should_submit:
             async for chunk in self.execution.manager_stream(
                 agent_id, request, call=True, admission=admission
@@ -2004,6 +2102,8 @@ class AgentManager:
         admission: CanonicalAuthenticatedRequest | None = None,
     ) -> AsyncIterator[Any]:
         """Resume a paused HITL interrupt for *thread_id*."""
+        if self.is_private_acp(agent_id):
+            raise MossworkError.localized(ErrorCode.FORBIDDEN)
         if self.uses_managed_backend_for(agent_id):
             backend = self._require_managed_backend()
             decisions = copy.deepcopy(decisions)
@@ -2020,6 +2120,29 @@ class AgentManager:
                 async for chunk in stream:
                     yield chunk
             return
+        if self._hosted_chats is not None:
+            row = await asyncio.to_thread(self._repos.thread_repo.get, thread_id)
+            if row is None or row.agent_id != agent_id:
+                raise MossworkError.localized(ErrorCode.FORBIDDEN)
+            if row.channel_type == "dashboard":
+                if user_id != row.user_id:
+                    raise MossworkError.localized(ErrorCode.FORBIDDEN)
+                request = {
+                    "thread_id": thread_id,
+                    "agent_id": agent_id,
+                    "user": str(user_id),
+                    "decisions": decisions,
+                }
+                async with (
+                    self._thread_execution_lock(agent_id, thread_id),
+                    self._track_invocation(agent_id, thread_id, admission),
+                    aclosing(
+                        self._hosted_chats.stream(agent_id, thread_id, row.user_id, request)
+                    ) as turns,
+                ):
+                    async for chunk in turns:
+                        yield chunk
+                return
         from octop.infra.devices.tasks import resumed_device_task
 
         if self._harness_manager is None:
@@ -2064,14 +2187,22 @@ class AgentManager:
             self._apply_pending_bootstrap_graph_refresh(agent_id)
 
     def cancel_stream(self, agent_id: str, thread_id: str) -> None:
-        """Signal moss-harness to stop the active stream for *(agent_id, thread_id)*."""
+        """Signal the selected engine for this thread."""
+        if self.is_private_acp(agent_id):
+            assert self._acp_chats is not None
+            self._acp_chats.cancel(agent_id, thread_id)
+            return
         if self.uses_managed_backend_for(agent_id):
             self._require_managed_backend().request_cancel(agent_id, thread_id)
+            return
+        if self._hosted_chats is not None and self._hosted_chats.cancel(agent_id, thread_id):
             return
         if self._harness_manager is not None:
             self._harness_manager.cancel(agent_id, thread_id)
 
     def get_thread_model(self, agent_id: str, thread_id: str) -> str | None:
+        if self.is_private_acp(agent_id):
+            return None
         if self.uses_managed_backend_for(agent_id):
             return self._require_managed_backend().get_thread_model(agent_id, thread_id)
         if self._harness_manager is None:
@@ -2079,13 +2210,13 @@ class AgentManager:
         return self._harness_manager.get_thread_model(agent_id, thread_id)
 
     def set_thread_model(self, agent_id: str, thread_id: str, model: str) -> None:
-        if self.uses_managed_backend_for(agent_id):
+        if self.is_private_acp(agent_id) or self.uses_managed_backend_for(agent_id):
             raise HostUnavailable("Managed model changes require awaited current admission")
         if self._harness_manager is not None:
             self._harness_manager.set_thread_model(agent_id, thread_id, model)
 
     def clear_thread_model(self, agent_id: str, thread_id: str) -> None:
-        if self.uses_managed_backend_for(agent_id):
+        if self.is_private_acp(agent_id) or self.uses_managed_backend_for(agent_id):
             raise HostUnavailable("Managed model changes require awaited current admission")
         if self._harness_manager is not None:
             self._harness_manager.clear_thread_model(agent_id, thread_id)
@@ -3065,6 +3196,8 @@ class AgentManager:
 
     def sync_skill_package_dirs(self, agent_id: str) -> None:
         """Refresh skills after active invocations finish; keep the same Agent."""
+        if self._hosted_chats is not None:
+            self._hosted_chats.invalidate(agent_id)
         if self.runtime_shards is not None and self._repos.db.dialect == "postgresql":
             # The owner verifies the version before its next start. A live
             # Docker bind cannot be replaced by rewriting the harness config.
@@ -3429,6 +3562,8 @@ class AgentManager:
 
     def sync_skills_disabled(self, agent_id: str, disabled: set[str]) -> None:
         """Push ``skills_disabled`` to the running harness agent (hot update)."""
+        if self._hosted_chats is not None:
+            self._hosted_chats.invalidate(agent_id)
         self.get_agent(agent_id).set_skills_disabled(disabled)
 
     def sync_tools_disabled(self, agent_id: str, disabled: set[str]) -> None:
@@ -3437,6 +3572,8 @@ class AgentManager:
         No-op when the agent is not loaded — persisted config still applies on
         the next start via ``_build_harness_config``.
         """
+        if self._hosted_chats is not None:
+            self._hosted_chats.invalidate(agent_id)
         try:
             agent = self.get_agent(agent_id)
         except MossworkError:
@@ -3735,6 +3872,8 @@ class AgentManager:
         *,
         user_display: str = "User",
     ) -> None:
+        if self._hosted_chats is not None:
+            self._hosted_chats.invalidate(row.agent_id)
         from octop.infra.agents.teams import is_team_agent  # noqa: PLC0415
 
         team_host = is_team_agent(row)
@@ -3857,6 +3996,8 @@ class AgentManager:
         cfg: dict[str, Any] | None = None,
         workspace_dir: Path | None = None,
     ) -> Any:
+        if self.is_private_acp(row.agent_id):
+            raise self._unavailable_error(row.agent_id)
         if cfg is None:
             cfg = self._agent_config_dict(row)
         backend_spec = cfg.get("backend")

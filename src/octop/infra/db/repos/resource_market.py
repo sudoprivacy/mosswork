@@ -34,6 +34,27 @@ class ResourceMarketRepo:
             ).fetchall()
         return [dict(row) for row in rows]
 
+    def template_skills(self, template: str, version_id: str | None = None) -> list[dict[str, Any]]:
+        """Only the public, reviewed, recommended document for each subscription."""
+        field = (
+            "CAST(v.manifest_json AS jsonb)->>'target_template'"
+            if self.db.dialect == "postgresql"
+            else "json_extract(v.manifest_json, '$.target_template')"
+        )
+        with self.db.connect() as conn:
+            rows = conn.execute(
+                "SELECT r.slug, v.version_id, v.object_sha256, v.manifest_json "
+                "FROM market_versions v JOIN market_resources r "
+                "ON r.resource_id=v.resource_id AND r.recommended_version_id=v.version_id "
+                "WHERE r.kind='skill' AND r.listed=1 AND "
+                + field
+                + "=? "
+                + ("AND v.version_id=? " if version_id is not None else "")
+                + "ORDER BY r.slug",
+                (template, version_id) if version_id is not None else (template,),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
     def expert_catalog(self) -> list[dict[str, Any]]:
         return self.catalog("expert")
 
@@ -105,6 +126,11 @@ class ResourceMarketRepo:
             row = conn.execute(
                 "SELECT * FROM market_agent_installations WHERE agent_id=?", (agent_id,)
             ).fetchone()
+        return dict(row) if row else None
+
+    def by_slug(self, slug: str) -> dict[str, Any] | None:
+        with self.db.connect() as conn:
+            row = conn.execute("SELECT * FROM market_resources WHERE slug=?", (slug,)).fetchone()
         return dict(row) if row else None
 
     def resource(self, resource_id: str) -> dict[str, Any] | None:
@@ -317,6 +343,8 @@ class ResourceMarketRepo:
         version_id: str,
         note: str,
         dependencies: list[dict[str, str]],
+        reviewed_template: str | None = None,
+        expected_version: str | None = None,
     ) -> None:
         with self.db.transaction() as conn:
             draft = conn.execute(
@@ -348,10 +376,23 @@ class ResourceMarketRepo:
                     ),
                 ).rowcount:
                     raise MarketConflict("version_exists")
-                conn.execute(
-                    "UPDATE market_resources SET recommended_version_id=? WHERE resource_id=? AND recommended_version_id IS NULL",
-                    (version_id, draft["resource_id"]),
-                )
+                target = json.loads(draft["manifest_json"]).get("target_template")
+                if target != reviewed_template:
+                    raise MarketConflict("review_target_changed")
+                if target:
+                    changed = conn.execute(
+                        "UPDATE market_resources SET recommended_version_id=? WHERE resource_id=? "
+                        "AND (recommended_version_id=? OR (recommended_version_id IS NULL "
+                        "AND CAST(? AS TEXT) IS NULL))",
+                        (version_id, draft["resource_id"], expected_version, expected_version),
+                    )
+                    if not changed.rowcount:
+                        raise MarketConflict("recommendation_changed")
+                else:
+                    conn.execute(
+                        "UPDATE market_resources SET recommended_version_id=? WHERE resource_id=? AND recommended_version_id IS NULL",
+                        (version_id, draft["resource_id"]),
+                    )
             state = "published" if publish else "rejected"
             if not conn.execute(
                 "UPDATE market_drafts SET state=?,reviewed_by=?,review_note=?,reviewed_at=? "

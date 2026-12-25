@@ -223,6 +223,20 @@ async def test_model_preferences_use_selected_product_provider(manager, legacy_d
     backend.clear_thread_model.assert_awaited_once_with("expert", "one", admission=principal)
 
 
+async def test_model_change_rechecks_scoped_local_authority(manager, legacy_db, monkeypatch):
+    principal = await authenticate(_resolver(legacy_db, manager._repos.db), _token())
+    authority = AsyncMock(return_value=None)
+    registry = selected(manager, FixtureBackend(), local_chat_authority=authority)
+    setter = Mock()
+    monkeypatch.setattr(registry, "set_thread_model", setter)
+    with pytest.raises(CurrentAdmissionRequired):
+        await registry.update_thread_model("expert", "one", "another")
+    setter.assert_not_called()
+    await registry.update_thread_model("expert", "one", "another", admission=principal)
+    authority.assert_awaited_once_with("expert", "one", admission=principal, operation="submit")
+    setter.assert_called_once_with("expert", "one", "another")
+
+
 async def test_invalid_boot_completion_cannot_enable_managed_dispatch(manager):
     backend = FixtureBackend()
     backend.boot.return_value = False

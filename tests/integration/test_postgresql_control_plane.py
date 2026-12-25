@@ -20,6 +20,7 @@ from urllib.parse import urlparse
 import pytest
 
 from tests.support.postgresql import requires_postgresql
+from tests.support.product_schema import SCHEMA_HEAD
 
 
 def _conninfo() -> str:
@@ -111,7 +112,7 @@ def test_pg_migrate_and_user_roundtrip(monkeypatch: pytest.MonkeyPatch, history:
         migrate.run_migrations(pool)
         assert agents.managed_agent_ids() == {"existing", "new"}
         with pool.connect() as conn:
-            assert conn.execute("SELECT version FROM _schema_version").fetchone()[0] == 51
+            assert conn.execute("SELECT version FROM _schema_version").fetchone()[0] == SCHEMA_HEAD
             template = conn.execute(
                 "SELECT deleted_at, revision FROM credential_templates WHERE template_id = 'kept'"
             ).fetchone()
@@ -122,6 +123,31 @@ def test_pg_migrate_and_user_roundtrip(monkeypatch: pytest.MonkeyPatch, history:
                 ("existing-thread",),
             ).fetchone()
             assert original["durable_session_id"] == "original-native-session"
+
+        from octop.infra.db.repos.acp import AcpPlacement, AcpRepo
+
+        agents.create(
+            agent_id="scode",
+            name="SudoCode",
+            user_id=uid,
+            execution_backend="managed",
+            acp_placement=AcpPlacement("/test/profile"),
+        )
+        ThreadRepo(pool).insert(
+            thread_id="chat",
+            agent_id="scode",
+            user_id=uid,
+            channel_type="dashboard",
+            session_key="chat-key",
+        )
+        native = AcpRepo(pool)
+        assert native.resolve("scode", "chat", uid).session_id is None
+        native.bind("scode", "chat", uid, "first", placement=AcpPlacement("/test/profile"))
+        with pytest.raises(PermissionError):
+            native.bind(
+                "scode", "chat", uid, "replacement", placement=AcpPlacement("/test/profile")
+            )
+        assert native.resolve("scode", "chat", uid).session_id == "first"
     finally:
         pool.close()
 
@@ -495,5 +521,20 @@ def test_pg_knowledge_base_max_documents_schema_and_crud() -> None:
         fetched = repo.get_base(kb_custom.id)
         assert fetched is not None
         assert fetched.max_documents == 200
+    finally:
+        pool.close()
+
+
+@requires_postgresql
+@pytest.mark.postgresql
+@pytest.mark.parametrize("pilot", [49, 50, 51])
+def test_pg_acp_pilot_upgrade(monkeypatch, pilot):
+    from octop.infra.db.pool import PostgresPool
+    from tests.unit.db.test_acp_upgrade import check_pilot_upgrade
+
+    pool = PostgresPool(_conninfo())
+    try:
+        _reset_public_schema(pool)
+        check_pilot_upgrade(pool, monkeypatch, pilot)
     finally:
         pool.close()

@@ -8,6 +8,7 @@ from typing import Literal
 
 from octop.infra.db.pool import DatabasePool
 from octop.infra.db.repos._base import UNSET, DbRow, bool_int, map_rows, now_ts, optional_updates
+from octop.infra.db.repos.acp import AcpPlacement
 from octop.infra.db.repos.settings import SettingsRepo
 from octop.infra.db.retention import assert_agent_deletable
 
@@ -123,7 +124,12 @@ class AgentRepo:
         kind: str = "expert",
         creation_executor: tuple[str, str] | None = None,
         execution_backend: Literal["managed"] | None = None,
+        acp_placement: AcpPlacement | None = None,
     ) -> str:
+        if acp_placement is not None and (
+            not acp_placement.config_home or execution_backend != "managed"
+        ):
+            raise ValueError("ACP requires an explicit managed placement")
         if execution_backend is not None and (
             execution_backend != "managed" or user_id is None or kind != "expert"
         ):
@@ -178,6 +184,20 @@ class AgentRepo:
                 )
             if placement is not None and creation_executor is not None:
                 placement.bind_new_instance(conn, int(user_id or 0), agent_id, *creation_executor)
+            if acp_placement is not None:
+                placed = conn.execute(
+                    "INSERT INTO acp_agents(agent_row_id, config_home, nexus_binding, engine) "
+                    "SELECT id, ?, ?, ? FROM agents WHERE agent_id = ? "
+                    "ON CONFLICT DO NOTHING",
+                    (
+                        acp_placement.config_home,
+                        acp_placement.nexus_binding,
+                        acp_placement.engine,
+                        agent_id,
+                    ),
+                )
+                if placed.rowcount != 1:
+                    raise ValueError("ACP profile is already assigned")
         return agent_id
 
     def managed_agent_ids(self) -> frozenset[str]:

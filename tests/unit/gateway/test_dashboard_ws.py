@@ -577,6 +577,7 @@ async def test_global_processor_iter_turn_chunks_registers_hitl() -> None:
 
     agent_manager = MagicMock()
     agent_manager._repos.user_repo.get.return_value = SimpleNamespace(role="admin", disabled=False)
+    agent_manager.providers.get_model_reasoning_capability = AsyncMock(return_value=None)
     agent_manager.stream = _stream
     agent_manager.merge_turn_mcp_servers = MagicMock(return_value=None)
     agent_manager.prepare_chat_mcp = AsyncMock(return_value=[])
@@ -631,6 +632,7 @@ async def test_global_processor_iter_turn_chunks_expires_stale_hitl() -> None:
 
     agent_manager = MagicMock()
     agent_manager._repos.user_repo.get.return_value = SimpleNamespace(role="admin", disabled=False)
+    agent_manager.providers.get_model_reasoning_capability = AsyncMock(return_value=None)
     agent_manager.stream = _stream
     agent_manager.merge_turn_mcp_servers = MagicMock(return_value=None)
     agent_manager.prepare_chat_mcp = AsyncMock(return_value=[])
@@ -1038,3 +1040,32 @@ async def test_ws_channel_pure_text_stream_is_never_preempted() -> None:
     types = [f["type"] for f in frames]
     assert "steer.drained" in types
     assert types[-1] == "turn.ended"
+
+
+@pytest.mark.parametrize("action", ["unregister", "switch", "cancel"])
+async def test_only_live_original_socket_can_review_tool(action: str) -> None:
+    hub = WebSocketHub()
+    sent: list[dict[str, Any]] = []
+
+    async def send(frame: dict[str, Any]) -> None:
+        sent.append(frame)
+
+    hub.register("owner", send, tool_review=True)
+    hub.subscribe("thread", "owner")
+    pending = asyncio.create_task(hub.review_tool("owner", "thread", "agent", "Shell", "uname"))
+    await asyncio.sleep(0)
+    assert len(sent) == 1
+    assert not await hub.review_tool("owner", "thread", "agent", "Shell", "hostname")
+    if action == "cancel":
+        pending.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await pending
+        assert sent[-1]["type"] == "tool_review_closed"
+    else:
+        if action == "unregister":
+            hub.unregister("owner")
+        else:
+            hub.subscribe("other", "owner")
+        assert not await asyncio.wait_for(pending, 1)
+    hub.answer_review("owner", {**sent[0], "approved": True})
+    assert not hub._reviews

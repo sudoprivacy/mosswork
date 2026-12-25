@@ -78,8 +78,8 @@ def isolated_boot(monkeypatch, tmp_path):
             monkeypatch.delenv(key)
     # Installation and capability probing are outside this startup qualification.
     monkeypatch.setattr("octop.infra.server.ensure_mobile_capabilities_probed", load_config)
-    monkeypatch.setattr("octop.infra.server.PluginManager.seed_bundled", Mock())
-    monkeypatch.setattr("octop.infra.server.PluginManager.load_installed", Mock())
+    monkeypatch.setattr("octop.infra.agents.host.PluginManager.seed_bundled", Mock())
+    monkeypatch.setattr("octop.infra.agents.host.PluginManager.load_installed", Mock())
     return home
 
 

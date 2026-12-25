@@ -1,0 +1,15 @@
+{
+  "id": "sudoapi-ops",
+  "label": {"en": "SudoAPI Operations", "zh": "SudoAPI 运维"},
+  "description": {
+    "en": "Inspect the assigned MerlionToken node and verify approved changes.",
+    "zh": "巡检实例所在机器的 MerlionToken 服务并验证经批准的变更。"
+  },
+  "icon_name": "terminal",
+  "color": "#13766b",
+  "welcome_message": {
+    "en": "Which local service or account would you like to inspect?",
+    "zh": "需要检查本机的哪项服务或账号？"
+  },
+  "prompt_files": ["IDENTITY.md"]
+}

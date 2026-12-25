@@ -1,12 +1,11 @@
 """Per-agent memory dashboard router.
 
-Mounts at ``/api/agents/{agent_id}/memory/*`` and forwards each
-endpoint to a single JSON-RPC method on the agent's
-``moss_memory.Bridge``. The router itself contains no business
-logic — every handler is one ``call_memory_rpc(...)`` call.
+Routes under ``/api/agents/{agent_id}/memory/*`` use the agent's own
+memory provider. SudoCode document operations open the existing ACP session
+through the agent registry. Hosted Deep Agent endpoints delegate to
+``moss_memory.Bridge`` through ``call_memory_rpc``.
 
-Surface (mirrors the design doc §6.2):
-
+* ``POST .../documents``                        → native document operations
 * ``POST .../atoms/list``                       → ``list_atoms``
 * ``GET  .../atoms/{atom_id}``                  → ``memory_get`` (path projection)
 * ``POST .../atoms``                            → ``create_atom``
@@ -36,10 +35,10 @@ from __future__ import annotations
 
 import json
 import logging
-from typing import Any, cast
+from typing import Annotated, Any, Literal, cast
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from octop.api.common.agent import assert_agent_owner, require_agent_owner_row
 from octop.api.common.memory_client import call_memory_rpc
@@ -83,6 +82,52 @@ _MAX_AUX_TOKENS = 65536
 # ---------------------------------------------------------------------------
 # Request bodies
 # ---------------------------------------------------------------------------
+
+
+class _ListDocuments(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    op: Literal["list"]
+
+
+class _Document(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    id: str = Field(min_length=1, max_length=255, pattern=r"^[^.\/:][^\/:]*[.][mM][dD]$")
+
+
+class _ReadDocument(_Document):
+    op: Literal["read"]
+
+
+class _ChangeDocument(_Document):
+    revision: str = Field(pattern=r"^[a-f0-9]{64}$")
+
+
+class _DeleteDocument(_ChangeDocument):
+    op: Literal["delete"]
+
+
+class _ReplaceDocument(_ChangeDocument):
+    op: Literal["replace"]
+    content: str = Field(max_length=262144)
+
+
+@router.post("/agents/{agent_id}/memory/documents")
+async def manage_documents(
+    agent_id: str,
+    body: Annotated[
+        _ListDocuments | _ReadDocument | _ReplaceDocument | _DeleteDocument,
+        Body(discriminator="op"),
+    ],
+    user: Any = Depends(current_user),
+    server: Any = Depends(get_server),
+) -> dict[str, Any]:
+    row = require_agent_owner_row(agent_id, user=user, as_user=None, server=server)
+    if row.user_id != user.id:
+        raise MossworkError.localized(ErrorCode.FORBIDDEN)
+    result = await server.app_runtime.agent_registry.manage_native_memory(
+        agent_id, user.id, body.model_dump()
+    )
+    return cast(dict[str, Any], result)
 
 
 class _ListAtomsBody(BaseModel):

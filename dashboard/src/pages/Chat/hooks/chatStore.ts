@@ -1,3 +1,4 @@
+import { toolReviewForSocket } from "./toolReview";
 import { notifyCreditsChanged } from "@/utils/creditEvents";
 import {
   captureUiContext,
@@ -193,9 +194,11 @@ const pendingResumeBySession = new Map<
 >();
 
 /** Try to open the dashboard chat WebSocket; null if construction fails. */
-function tryOpenDashboardWs(agentId: string): WebSocket | null {
+function tryOpenDashboardWs(agentId: string, review = false): WebSocket | null {
   try {
-    return new WebSocket(buildDashboardChatWsUrl(agentId));
+    const url = new URL(buildDashboardChatWsUrl(agentId));
+    if (review) url.searchParams.set("tool_review", "1");
+    return new WebSocket(url.toString());
   } catch {
     return null;
   }
@@ -3390,12 +3393,13 @@ async function sendTurnWebSocket(
   }
 
   return new Promise((resolve) => {
-    const ws = tryOpenDashboardWs(agentId);
+    const ws = tryOpenDashboardWs(agentId, true);
     if (!ws) {
       resolve(false);
       return;
     }
 
+    const review = toolReviewForSocket(ws, resolvedThreadId);
     const live: LiveSocket = {
       ws,
       agentId,
@@ -3415,6 +3419,7 @@ async function sendTurnWebSocket(
 
     let openedForTurn = false;
     const onAbort = () => {
+      review.close();
       live.intentionalClose = true;
       live.userCancelled = true;
       sendCancelFrame(ws, resolvedThreadId, requestId);
@@ -3471,6 +3476,7 @@ async function sendTurnWebSocket(
         const data = JSON.parse(String(event.data)) as HarnessChunk;
         if (!data || typeof data !== "object") return;
         if (!frameBelongsToThread(data, live.threadId)) return;
+        if (review.receive(data as unknown as Record<string, unknown>)) return;
         if ((data as { type?: string }).type === "turn_status") return;
         if (
           !acceptExecutionFrame(
@@ -3551,6 +3557,7 @@ async function sendTurnWebSocket(
     };
 
     ws.onclose = () => {
+      review.close();
       const wasIntentional = live.intentionalClose;
       const userCancelled = live.userCancelled;
       // Capture before any finish() clears streaming flags.

@@ -61,6 +61,66 @@ def create(
     click.echo(_json.dumps({"agent_id": row.agent_id, "name": row.name}, indent=2))
 
 
+@agent.command("add-acp")
+@click.option("--engine", type=click.Choice(["sudocode", "deepagent"]), required=True)
+@click.argument("name")
+@click.option("--user", "username", required=True, help="Existing owner on this standalone server.")
+@click.option(
+    "--profile",
+    required=True,
+    type=click.Path(exists=True, file_okay=False),
+    help="Operator-controlled ACP deployment profile directory on the server.",
+)
+@click.option(
+    "--transport", type=click.Choice(["stdio", "nexus"]), default="stdio", show_default=True
+)
+@click.option("--template", help="Bundled role ID, resolved again on each SudoCode turn.")
+def add_acp(
+    name: str, username: str, profile: str, transport: str, engine: str, template: str | None
+) -> None:
+    """Register a private ACP agent offline. Restart the server to load it."""
+    from pathlib import Path
+    from typing import cast
+
+    from octop.cli.support.db import open_cli_services, resolve_username
+    from octop.infra.agents.acp_chat import register_acp_agent
+    from octop.infra.db.repos.acp import Engine
+
+    try:
+        with open_cli_services() as services:
+            owner = resolve_username(username, services)
+            aid = register_acp_agent(
+                services.repos,
+                owner,
+                name,
+                Path(profile),
+                engine=cast(Engine, engine),
+                transport=transport,
+                template=template,
+            )
+    except (ValueError, OSError, MossworkError) as exc:
+        raise click.ClickException(str(exc)) from None
+    click.echo(_json.dumps({"agent_id": aid, "name": name}, indent=2))
+
+
+@agent.command("bind-acp-template")
+@click.argument("agent_id")
+@click.option("--user", "username", required=True)
+@click.option("--template", required=True)
+def bind_acp_template_command(agent_id: str, username: str, template: str) -> None:
+    """Bind an existing ACP agent to a bundled role without recreating it."""
+    from octop.cli.support.db import open_cli_services, resolve_username
+    from octop.infra.agents.acp_chat import bind_acp_template
+
+    try:
+        with open_cli_services() as services:
+            owner = resolve_username(username, services)
+            bind_acp_template(services.repos, owner, agent_id, template)
+    except (ValueError, OSError, MossworkError) as exc:
+        raise click.ClickException(str(exc)) from None
+    click.echo(_json.dumps({"agent_id": agent_id, "template": template}))
+
+
 @agent.command("from-expert")
 @click.argument("expert_id")
 @click.option("--name", default=None)

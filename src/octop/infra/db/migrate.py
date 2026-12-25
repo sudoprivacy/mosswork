@@ -2204,8 +2204,26 @@ def _run_migrations(db: DatabasePool) -> None:
         replay_placements = version == current == 46 and not _table_exists(
             db, "managed_agent_placements"
         )
-        if version <= current and not (replay_vault or replay_placements):
+        # The ACP pilot advanced from 048 to 049–051 with agent bindings.
+        # Replay the missing canonical migration chain before installing 052.
+        replay_acp = (
+            version == 49
+            and 49 <= current <= 51
+            and (_table_exists(db, "acp_agents") or _table_exists(db, "sudocode_agents"))
+            and "new_user_expert_access_mode" not in _table_columns(db, "expert_assignment_source")
+        )
+        if version <= current and not (replay_vault or replay_placements or replay_acp):
             continue
+        if version == 52 and _table_exists(db, "sudocode_agents"):
+            # Keep the original registered agent and native session through an
+            # interrupted upgrade. Both renames are atomic, including on SQLite.
+            with db.transaction() as conn:
+                conn.execute("ALTER TABLE sudocode_agents RENAME TO acp_agents")
+                conn.execute("ALTER TABLE sudocode_sessions RENAME TO acp_sessions")
+                conn.execute(
+                    "ALTER TABLE acp_agents ADD COLUMN engine TEXT NOT NULL DEFAULT 'sudocode' "
+                    "CHECK (engine IN ('deepagent', 'sudocode'))"
+                )
         if version == 46 and not _table_exists(db, "retained_session_projections"):
             _ensure_canonical_product_projection_schema(db)
             _ensure_retained_session_projection_schema(db)

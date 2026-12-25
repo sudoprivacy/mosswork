@@ -127,6 +127,9 @@ class MarketManifest(Contract):
     name: str = Field(min_length=1, max_length=120)
     description: str = Field(min_length=1, max_length=4000)
     version: str = Field(pattern=SEMVER, max_length=40)
+    target_template: str | None = Field(
+        default=None, pattern=SLUG, max_length=80, exclude_if=lambda v: v is None
+    )
     changelog: str = Field(min_length=1, max_length=8000)
     resource_id: str | None = Field(default=None, max_length=100)
     dependencies: list[Dependency] = Field(default_factory=list, max_length=100)
@@ -288,6 +291,17 @@ def parse_package(payload: bytes) -> Package:
             "PROACTIVE.md",
         }
     )
+    if manifest.target_template is not None and (
+        manifest.kind != "skill"
+        or manifest.dependencies
+        or manifest.configuration
+        or manifest.required_capabilities
+        or manifest.network.scope != "none"
+        or set(files) != {"market.json", "SKILL.md"}
+        or len(files["SKILL.md"]) > 128 * 1024
+        or len(manifest.description) > 320
+    ):
+        raise invalid("skill_manifest", "market.json")
     original_layout = manifest.kind == "skill" and "skill/SKILL.md" in files
     directories = {"references", "assets", "examples", "tests"}
     if manifest.kind == "skill":

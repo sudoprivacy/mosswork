@@ -1217,7 +1217,7 @@ class GlobalProcessor:
                 thread_id=thread_id,
                 policies=self._hitl.session_policies,
                 resume=lambda next_decisions: self._agent_manager.resume_hitl(
-                    agent_id, thread_id, next_decisions
+                    agent_id, thread_id, next_decisions, user_id=user_id
                 ),
             ):
                 usage_tracker.observe(chunk)
@@ -1444,6 +1444,37 @@ class GlobalProcessor:
         meta: dict[str, Any],
     ) -> dict[str, Any]:
         from octop.infra.gateway.process.message_keys import COMPOSER_CTX_KEY  # noqa: PLC0415
+
+        if self._agent_manager.is_private_acp(agent_id) is True:
+            from octop.infra.agents.acp_chat import DashboardPrompt
+            from octop.infra.gateway.ws import WS_CHANNEL_ID
+
+            if (
+                msg.channel_id != WS_CHANNEL_ID
+                or msg.channel_type != "dashboard"
+                or msg.channel_subject is None
+                or msg.channel_subject.subject_id != str(user_id)
+                or not all(isinstance(part, TextContent) for part in msg.content)
+            ):
+                raise PermissionError("Require a dashboard text turn")
+            connection = str((msg.channel_subject.metadata or {}).get("ws_connection_id") or "")
+
+            async def review(tool: str, raw: str, choices: tuple[str, ...]) -> str | None:
+                if not connection or self._gateway is None:
+                    return None
+                row = self._agent_manager.get_row(agent_id)
+                if row is None or row.user_id != user_id:
+                    return None
+                choice = await self._gateway.ws_hub.review_tool(
+                    connection, thread_id, row.name, tool, raw, choices
+                )
+                return choice if isinstance(choice, str) and choice in choices else None
+
+            return {
+                "thread_id": thread_id,
+                "messages": [HumanMessage(content=msg.text)],
+                "dashboard_prompt": DashboardPrompt(user_id, msg.text, review),
+            }
 
         media_backend = media_backend_for_agent(self._agent_manager, agent_id)
         source = f"{msg.channel_type}/{msg.channel_id}"

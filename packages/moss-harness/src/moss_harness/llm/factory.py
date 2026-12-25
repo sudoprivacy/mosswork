@@ -75,12 +75,14 @@ class ChatModelFactory:
         *,
         agent_config: HarnessAgentConfig | None = None,
         get_protocol: Callable[[str | None], ChatProtocol] | None = None,
+        openai_clients: tuple[Any, Any] | None = None,
     ) -> None:
         # Build id→ProviderConfig index for O(1) lookups in get().
         self._providers: dict[str, ProviderConfig] = {p.id: p for p in providers}
         self._cache: dict[str | tuple[str, int], BaseChatModel] = {}
         self._agent_config = agent_config
         self._get_protocol = get_protocol
+        self._openai_clients = openai_clients
 
     def bind_runtime(
         self,
@@ -246,7 +248,7 @@ class ChatModelFactory:
 
     def _build(self, provider: ProviderConfig, model: ModelConfig, *, max_retries: int | None = None) -> BaseChatModel:
         if provider.protocol == "openai":
-            return _build_openai(provider, model, max_retries=max_retries)
+            return _build_openai(provider, model, max_retries=max_retries, http_clients=self._openai_clients)
         if provider.protocol == "anthropic":
             return _build_anthropic(provider, model, max_retries=max_retries)
         if provider.protocol == "bedrock":
@@ -280,7 +282,13 @@ def _is_codex_base_url(base_url: str | None) -> bool:
     )
 
 
-def _build_openai(provider: ProviderConfig, model: ModelConfig, *, max_retries: int | None = None) -> BaseChatModel:
+def _build_openai(
+    provider: ProviderConfig,
+    model: ModelConfig,
+    *,
+    max_retries: int | None = None,
+    http_clients: tuple[Any, Any] | None = None,
+) -> BaseChatModel:
     try:
         from langchain_openai import ChatOpenAI
     except ImportError as exc:  # pragma: no cover - covered by install path
@@ -322,7 +330,12 @@ def _build_openai(provider: ProviderConfig, model: ModelConfig, *, max_retries: 
     if provider.headers:
         kwargs["default_headers"] = dict(provider.headers)
     session_clients = None
-    if provider.session_header:
+    if http_clients is not None:
+        if provider.session_header:
+            raise ValueError("Cannot combine custom transport with session header clients")
+        kwargs["http_client"], kwargs["http_async_client"] = http_clients
+        kwargs["max_retries"] = 0  # Only the custom transport can judge ambiguous writes.
+    elif provider.session_header:
         # Dedicated clients so the hook is not installed on langchain's shared
         # default httpx client (which other providers reuse).
         session_clients = session_http_clients(provider.session_header)
@@ -885,7 +898,11 @@ def _build_anthropic(provider: ProviderConfig, model: ModelConfig, *, max_retrie
         kwargs["thinking"] = {"type": "adaptive"}
     hostname = urlsplit(provider.base_url).hostname
     sudorouter_hosts = {
-        "sudorouter.ai", "www.sudorouter.ai", "hk.sudorouter.ai", "napi.sudorouter.ai", "api.sudorouter.ai",
+        "sudorouter.ai",
+        "www.sudorouter.ai",
+        "hk.sudorouter.ai",
+        "napi.sudorouter.ai",
+        "api.sudorouter.ai",
     }
     if hostname in sudorouter_hosts and model.id.rsplit("/", 1)[-1].lower().startswith("claude-"):
         from moss_harness.llm.sudorouter import SudoRouterChatAnthropic

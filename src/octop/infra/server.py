@@ -15,10 +15,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from octop.config import MossworkConfig, load_config
-from octop.infra.agents.experts.catalog import ExpertCatalog, default_library_root
+from octop.infra.agents.host import AgentHost
 from octop.infra.agents.manager import AgentManager
-from octop.infra.agents.plugins.manager import PluginManager
-from octop.infra.agents.subagents.catalog import SubagentCatalog, default_package_root
 from octop.infra.cron.manager import CronManager
 from octop.infra.db.factory import open_database, should_defer_control_plane_db
 from octop.infra.db.migrate import run_migrations
@@ -31,16 +29,12 @@ from octop.infra.setup import password_file as _wizard_pw
 from octop.infra.setup.password_file import WIZARD_FILE_NAME
 from octop.infra.setup.wizard_tokens import WizardTokenStore
 from octop.infra.users.manager import UserManager
-from octop.infra.utils.paths import PathLayout
 
 if TYPE_CHECKING:
     from octop.infra.agents.execution_backend import ManagedExecutionBackend
     from octop.infra.auth.ldap.service import LdapAuthService
     from octop.infra.auth.ldap.throttle import LdapBindThrottle
     from octop.infra.auth.sso.service import SsoService
-    from octop.infra.communication.bridge import CommunicationBridge
-    from octop.infra.credentials.broker import CredentialBroker as CredentialBrokerT
-    from octop.infra.credentials.service import CredentialService as CredentialServiceT
     from octop.infra.db.services import SharedServices
     from octop.infra.devices.manager import DeviceManager
     from octop.infra.execution.composition import (
@@ -256,7 +250,7 @@ class AppRuntime:
             self.trajectory_service.replace_store(TrajectoryStore(services.trajectory_event_repo))
 
 
-class MossworkServer:
+class MossworkServer(AgentHost):
     def __init__(
         self,
         home: Path | None = None,
@@ -282,26 +276,17 @@ class MossworkServer:
         self.canonical: CanonicalProductServices | None = None
         self._canonical_boot_cleanup = AsyncExitStack()
         self.management_io = BoundedIO()
-        self.role = role
+        super().__init__(home, role)
         self.execution: Any = None
         self._managed_backend = managed_backend
         self.runtime_shards: Any = None
         from octop.infra.promos.assistant import PromoAssistantWorker
 
         self.promo_assistants = PromoAssistantWorker(self)
-        self._home = home or PathLayout.from_env().root
-        self.paths = PathLayout(self._home)
-        self.config: MossworkConfig | None = None
-        self.services: SharedServices | None = None
         self.app_runtime: AppRuntime | None = None
-        self.expert_catalog: ExpertCatalog | None = None
-        self.subagent_catalog: SubagentCatalog | None = None
-        self.plugin_manager: PluginManager | None = None
         self.wizard_tokens = WizardTokenStore(ttl_seconds=300)
-        self.communication: CommunicationBridge | None = None
-        self._credential_broker: CredentialBrokerT | None = None
-        self.employee_resources: Any = None
         self.devices: DeviceManager | None = None
+        self._acp_controller = None
         self._started = False
         self._knowledge_recovery: asyncio.Task[None] | None = None
         self._started_at: int | None = None
@@ -314,100 +299,6 @@ class MossworkServer:
     @property
     def user_manager(self) -> UserManager | None:
         return self.app_runtime.user_manager if self.app_runtime else None
-
-    @property
-    def credential_service(self) -> CredentialServiceT:
-        """Per-request credential orchestration (stateless; reads the live bridge)."""
-        from octop.infra.credentials.service import CredentialService  # noqa: PLC0415
-        from octop.infra.credentials.vault import LocalEncryptedAdapter  # noqa: PLC0415
-
-        services = self.services
-        assert services is not None
-        from octop.infra.credentials.declaration_guard import async_guard
-
-        service = CredentialService(
-            template_repo=services.credential_template_repo,
-            credential_repo=services.credential_repo,
-            binding_repo=services.credential_binding_repo,
-            vault=LocalEncryptedAdapter(services.db, services.secret_repo),
-            audit=services.audit_repo,
-            bridge=self.communication,
-        )
-        service.guard_template = lambda key: async_guard(
-            self.paths.skill_packages_dir, None, template=key
-        )
-        return service
-
-    @property
-    def credential_broker(self) -> CredentialBrokerT:
-        """Process-singleton broker (holds oauth2 states and token caches)."""
-        if self._credential_broker is None:
-            from octop.infra.credentials.broker import CredentialBroker  # noqa: PLC0415
-            from octop.infra.credentials.requirements import (  # noqa: PLC0415
-                skill_requirement_info,
-            )
-            from octop.infra.credentials.vault import LocalEncryptedAdapter  # noqa: PLC0415
-
-            services = self.services
-            assert services is not None
-
-            async def skill_metadata(agent_id: str, slug: str) -> Any:
-                from octop.infra.skills.documents import agent_skill_document
-
-                doc = await agent_skill_document(self, agent_id, slug)
-                if not doc or not doc["enabled"]:
-                    return None
-                return doc.get("service_metadata", doc["frontmatter"])
-
-            async def skill_digest(
-                agent_id: str, slug: str, requirement_id: str | None
-            ) -> tuple[str | None, str]:
-                from octop.infra.utils.asyncio import offload
-
-                meta = await skill_metadata(agent_id, slug)
-                template_ref, digest, _reqs = await offload(
-                    skill_requirement_info, meta, services.credential_template_repo, requirement_id
-                )
-                return template_ref, digest
-
-            from octop.infra.connectors.service import ConnectorService
-            from octop.infra.credentials.dialog import CredentialDialog
-
-            connectors = ConnectorService(
-                repo=services.repos.connector_repo,
-                secret_repo=services.secret_repo,
-                settings_repo=services.settings_repo,
-                config=services.config,
-                credential_store=self.credential_service,
-            )
-
-            self._credential_broker = CredentialBroker(
-                template_repo=services.credential_template_repo,
-                credential_repo=services.credential_repo,
-                binding_repo=services.credential_binding_repo,
-                vault=LocalEncryptedAdapter(services.db, services.secret_repo),
-                audit=services.audit_repo,
-                skill_digest=skill_digest,
-                skill_metadata=skill_metadata,
-                dialog=CredentialDialog(
-                    services, self.credential_service, skill_metadata, connectors
-                ),
-                public_origin=self._public_origin(),
-            )
-        return self._credential_broker
-
-    def _public_origin(self) -> str:
-        import os  # noqa: PLC0415
-
-        env_origin = os.environ.get("MOSSWORK_PUBLIC_ORIGIN", "").strip()
-        if env_origin:
-            return env_origin.rstrip("/")
-        config = self.config
-        if config is not None:
-            if config.tls.enabled and config.tls.domains:
-                return f"https://{config.tls.domains[0]}"
-            return f"http://{config.bind_host}:{config.port}"
-        return ""
 
     @property
     def sso_service(self) -> SsoService:
@@ -518,31 +409,7 @@ class MossworkServer:
         config = ensure_mobile_capabilities_probed(self.paths.config)
         self.config = config
 
-        self.expert_catalog = ExpertCatalog(
-            default_library_root(),
-            extra_roots=[self.paths.expert_market_dir],
-        )
-        self.expert_catalog.refresh()
-        self.subagent_catalog = SubagentCatalog(default_package_root())
-        self.subagent_catalog.refresh()
-
-        from octop.infra.agents.plugins.delivery import use_dependencies
-
-        managed_plugins = self.paths.root / "plugin-releases" / "current"
-        if self.role == "worker" and managed_plugins.is_symlink():
-            release = managed_plugins.resolve(strict=True)
-            use_dependencies(release)
-            self.plugin_manager = PluginManager(
-                plugins_dir=release / "plugins", config_path=release / "policy.json"
-            )
-        else:
-            self.plugin_manager = PluginManager(
-                plugins_dir=self.paths.plugins_dir,
-                config_path=self.paths.config,
-            )
-            if self.role == "monolith":
-                self.plugin_manager.seed_bundled()
-        self.plugin_manager.load_installed(install_deps=self.role == "monolith")
+        self.load_runtime_catalogs()
 
         import time  # noqa: PLC0415
 
@@ -723,7 +590,16 @@ class MossworkServer:
 
         configure_browser_idle_timeout(config.browser_idle_timeout_minutes)
 
+        from octop.infra.agents.acp_chat import AcpChats
+
+        acp_chats = None
+        if self.role == "monolith" and self.canonical is None and self._managed_backend is None:
+            acp_chats = AcpChats(
+                self.services.repos, self.paths.root.absolute() / "native", self.expert_catalog
+            )
+
         registry = AgentManager(
+            acp_chats=acp_chats,
             repos=self.services.repos,
             paths=self.paths,
             config=config,
@@ -839,11 +715,7 @@ class MossworkServer:
             install_credit_expiry_job(cron_mgr, server=self)
 
         registry.set_cron_manager(cron_mgr)
-        registry.set_credential_broker(self.credential_broker)
-        registry.set_team_processor(gateway.processor.teams)
-        hitl_session_store = gateway.processor.hitl_coordinator.session_policies
-        hitl_session_store.replace_repo(self.services.repos.thread_repo)
-        registry.set_hitl_session_store(hitl_session_store)
+        self.wire_agent_services(registry, gateway)
 
         care_service = ProactiveCareService(
             gateway=gateway,
@@ -991,6 +863,16 @@ class MossworkServer:
             if isolation_enabled():
                 registry.start_container_idle_sweep()
 
+        controller_dir = os.environ.get("MOSSWORK_ACP_DIRECTORY")
+        if controller_dir:
+            from octop.api.acp_controller import Controller
+
+            if acp_chats is None:
+                raise RuntimeError("ACP controller requires the private session registry")
+            controller = Controller(self, Path(controller_dir))
+            await controller.start()
+            self._acp_controller = controller
+
         # Resume Bridge links that opted into auto-reconnect (best-effort).
         async def _resume_bridges() -> None:
             with suppress(Exception):
@@ -1040,6 +922,9 @@ class MossworkServer:
         if not self._started:
             return
         try:
+            if self._acp_controller is not None:
+                await self._acp_controller.close()
+                self._acp_controller = None
             await self._stop_knowledge_recovery()
             await self.promo_assistants.stop()
             if self.runtime_shards is not None:

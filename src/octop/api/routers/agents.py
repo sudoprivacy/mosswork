@@ -147,6 +147,12 @@ def _agent_icon_url(row: Any, cfg: dict[str, Any]) -> str | None:
     return team_icon_url(stored)
 
 
+def _runtime_state(row: Any, registry: Any) -> str:
+    if registry is not None and registry.is_private_acp(row.agent_id) is True:
+        return "on_demand" if row.enabled else "stopped"
+    return row.last_state or "unknown"
+
+
 def _row_dict(
     row: Any,
     *,
@@ -176,6 +182,7 @@ def _row_dict(
             if isinstance(raw_packages, list)
             else []
         )
+    registry = getattr(getattr(server, "app_runtime", None), "agent_registry", None)
     payload: dict[str, Any] = {
         "id": row.id,
         "agent_id": row.agent_id,
@@ -185,7 +192,7 @@ def _row_dict(
         "persona_mbti": row.persona_mbti,
         "default_model": row.default_model,
         "system_prompt": row.system_prompt,
-        "state": row.last_state or "unknown",
+        "state": _runtime_state(row, registry),
         "last_error": row.last_error,
         "config": public_cfg,
         "icon": row.icon,
@@ -212,8 +219,13 @@ def _row_dict(
         "kind": getattr(row, "kind", None) or "expert",
         **agent_runtime_values(cfg),
     }
+    if registry is not None:
+        caps = registry.chat_capabilities(row.agent_id)
+        if isinstance(caps, dict):
+            payload.update(caps)
+        if registry.is_private_acp(row.agent_id) is True:
+            payload["can_edit"] = False
     if payload["kind"] == "team":
-        registry = getattr(getattr(server, "app_runtime", None), "agent_registry", None)
         teams = getattr(registry, "teams", None)
         if teams is not None:
             payload["member_ids"] = [member.agent_id for member in teams.visible_members(row)]
@@ -802,7 +814,7 @@ async def agent_status(
     channels = server.app_runtime.gateway.list_channels(agent_id)
     cron_jobs = server.app_runtime.cron_manager.list_by_agent(agent_id)
     return {
-        "state": row.last_state or "unknown",
+        "state": _runtime_state(row, server.app_runtime.agent_registry),
         "last_error": row.last_error,
         "channels": [{"id": c.channel_id, "kind": c.kind, "name": c.name} for c in channels],
         "cron_jobs": [

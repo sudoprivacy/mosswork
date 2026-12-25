@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import socket
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
@@ -48,12 +50,13 @@ def build_harness_manager_mock(
     *,
     fake_agent: Any | None = None,
     providers: list[Any] | None = None,
+    shared_entries: dict[str, Any] | None = None,
 ) -> MagicMock:
     """Return a MagicMock that quacks like HarnessAgentManager."""
     from moss_harness.manager import AgentEntry  # type: ignore[import]
 
     agent = fake_agent if fake_agent is not None else FakeHarnessAgent()
-    entries: dict[str, AgentEntry] = {}
+    entries: dict[str, AgentEntry] = {} if shared_entries is None else shared_entries
 
     def _create(config: Any, agent_id: str | None = None, **_kw: Any) -> AgentEntry:
         aid = agent_id or "fake"
@@ -175,19 +178,56 @@ def build_harness_manager_mock(
     return mock_manager
 
 
+async def _in_process_worker(*args: Any, **kwargs: Any) -> Any:
+    """Run the same ACP endpoint with patched providers, across a real socket."""
+    from octop.infra.native_host.hosted_worker import runtime
+
+    client, worker = socket.socketpair()
+    reader, writer = await asyncio.open_connection(sock=client, limit=kwargs["limit"])
+    incoming, outgoing = await asyncio.open_connection(sock=worker, limit=kwargs["limit"])
+
+    async def serve() -> None:
+        try:
+            async with runtime(Path(args[-1])) as agent:
+                await agent.serve(incoming, outgoing)
+        finally:
+            outgoing.close()
+
+    task = asyncio.create_task(serve())
+
+    class Process:
+        stdin = writer
+        stdout = reader
+        kill = task.cancel
+
+        @property
+        def returncode(self) -> int | None:
+            return 0 if task.done() else None
+
+        async def wait(self) -> int:
+            await task
+            return 0
+
+    return Process()
+
+
 @contextmanager
 def patch_harness(fake_agent: Any | None = None):
     """Patch the AgentManager harness layer so tests run without a real LLM."""
     agent = fake_agent if fake_agent is not None else FakeHarnessAgent()
 
+    # Share fake checkpoints and test observations across the socket.
+    entries: dict[str, Any] = {}
+
     def _constructor(**kw: Any) -> MagicMock:
         return build_harness_manager_mock(
             fake_agent=agent,
             providers=kw.get("providers"),
+            shared_entries=entries,
         )
 
-    with patch(
-        "octop.infra.agents.manager.HarnessAgentManager",
-        side_effect=_constructor,
+    with (
+        patch("octop.infra.agents.manager.HarnessAgentManager", side_effect=_constructor),
+        patch("octop.infra.native_host.hosted.create_subprocess_exec", _in_process_worker),
     ):
         yield agent
