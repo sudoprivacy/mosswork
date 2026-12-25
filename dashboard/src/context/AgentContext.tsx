@@ -7,6 +7,7 @@ import {
   useState,
 } from "react";
 import type { ReactNode } from "react";
+import { isAgentChatReady } from "../utils/agentError";
 import { setActiveAgentId } from "../api/request";
 import { agentApi as legacyAgentApi } from "../api/modules/agent";
 import {
@@ -30,6 +31,9 @@ export interface MossworkAgent {
   isolated?: boolean;
   requires_private_instance?: boolean;
   history_only?: boolean;
+  chat_engine?: "sudocode" | "deepagent";
+  chat_input?: "text" | "rich";
+  chat_location?: "local" | "nexus";
   /** Surrogate integer primary key from the database. */
   id: number;
   /** Public agent id used in API paths and ``X-mosswork-Agent-Id``. */
@@ -137,7 +141,7 @@ export function selectEnabledExperts(
 ): MossworkAgent[] {
   const { pinActive = false } = options;
   const enabled = agents.filter(
-    (a) => a.state === "running" || Boolean(a.bridge_disconnected),
+    (a) => isAgentChatReady(a.state, a) || Boolean(a.bridge_disconnected),
   );
   if (!pinActive || !resolvedAgentId) return enabled;
   if (enabled.some((a) => a.agent_id === resolvedAgentId)) return enabled;
@@ -164,6 +168,10 @@ export function agentsSnapshotEqual(
       return (
         a.agent_id === b.agent_id &&
         a.state === b.state &&
+        a.chat_engine === b.chat_engine &&
+        a.template_name === b.template_name &&
+        a.chat_input === b.chat_input &&
+        a.chat_location === b.chat_location &&
         a.unread_count === b.unread_count &&
         a.bootstrap_pending === b.bootstrap_pending &&
         a.name === b.name &&

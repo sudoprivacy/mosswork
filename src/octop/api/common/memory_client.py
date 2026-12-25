@@ -154,6 +154,8 @@ def call_memory_rpc(
 ) -> Any:
     require_agent_owner_row(agent_id, user=user, as_user=as_user, server=server)
     runtime = server.app_runtime
+    if runtime is not None and runtime.agent_registry.is_private_acp(agent_id) is True:
+        raise MossworkError.localized(ErrorCode.AGENT_NOT_FOUND)
     coordinator = runtime.agent_registry.memory_slim if runtime is not None else None
     if coordinator is not None:
         status = coordinator.status(agent_id)

@@ -97,7 +97,9 @@ async def dashboard_chat_ws(
                 return
             await send_frame(frame)
 
-    hub.register(connection_id, send_live_frame)
+    hub.register(
+        connection_id, send_live_frame, tool_review=websocket.query_params.get("tool_review") == "1"
+    )
     replay_task: asyncio.Task[None] | None = None
 
     async def replay_execution(run: dict[str, Any], after: int, index: int) -> None:
@@ -150,6 +152,10 @@ async def dashboard_chat_ws(
             msg_type = str(payload.get("type") or "user_turn")
             if msg_type == "ping":
                 await send_frame({"type": "pong"})
+                continue
+
+            if msg_type == "tool_review_decision":
+                hub.answer_review(connection_id, payload)
                 continue
 
             if msg_type == "subscribe":

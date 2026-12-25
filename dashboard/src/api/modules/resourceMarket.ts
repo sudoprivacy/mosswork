@@ -6,6 +6,7 @@ export type MarketManifest = {
   name: string;
   description: string;
   version: string;
+  target_template?: string;
   changelog: string;
   dependencies: { resource_id: string; version: string }[];
   runtime: {
@@ -20,6 +21,24 @@ export type MarketManifest = {
   >;
   license: string;
   author: string;
+};
+
+export type SkillProposal = {
+  id: string;
+  revision: string;
+  template: string;
+  slug: string;
+  version: string;
+  description: string;
+  procedure: string;
+  verification: string;
+};
+
+export type SkillDiff = {
+  target_template: string;
+  object_sha256: string;
+  expected_version: string | null;
+  diff: string;
 };
 
 export type MarketResource = {
@@ -89,13 +108,32 @@ export const resourceMarketApi = {
       method: "POST",
       body: JSON.stringify({ expected_sha256: draft.object_sha256 }),
     }),
-  review: (draft: MarketDraft, action: "publish" | "reject", note: string) =>
+  propose: (agentId: string, proposal: SkillProposal) =>
+    request<MarketDraft>(
+      `/market/agents/${encodeURIComponent(agentId)}/skill-proposals`,
+      {
+        method: "POST",
+        body: JSON.stringify(proposal),
+      },
+    ),
+  skillDiff: (draftId: string) =>
+    request<SkillDiff>(
+      `/market/drafts/${encodeURIComponent(draftId)}/skill-diff`,
+    ),
+  review: (
+    draft: MarketDraft,
+    action: "publish" | "reject",
+    note: string,
+    review?: SkillDiff,
+  ) =>
     request<MarketDraft>(`/market/drafts/${draft.draft_id}/review`, {
       method: "POST",
       body: JSON.stringify({
         expected_sha256: draft.object_sha256,
         action,
         note,
+        reviewed_template: review?.target_template,
+        expected_version: review?.expected_version,
       }),
     }),
   preview: (draftId: string, path: string) =>

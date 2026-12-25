@@ -20,6 +20,8 @@ import {
 import { useTranslation } from "react-i18next";
 import TabLabel from "../../../components/TabLabel";
 
+import { useAgent } from "../../../context/AgentContext";
+import NativeMemory from "./NativeMemory";
 import ConversationRecords from "./ConversationRecords";
 import Overview from "./Overview";
 import ProfileOverview from "./ProfileOverview";
@@ -120,7 +122,17 @@ export interface MemoryPanelProps {
   fill?: boolean;
 }
 
-export default function MemoryPanel({
+export default function MemoryPanel(props: MemoryPanelProps) {
+  const { agents } = useAgent();
+  const selected = agents.find((agent) => agent.agent_id === props.agentId);
+  if (props.agentId && !selected) return null;
+  if (selected?.chat_engine === "sudocode") {
+    return <NativeMemory key={selected.agent_id} agentId={selected.agent_id} template={selected.template_name} />;
+  }
+  return <HarnessMemoryPanel {...props} />;
+}
+
+function HarnessMemoryPanel({
   agentId,
   fill = true,
 }: MemoryPanelProps) {

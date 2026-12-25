@@ -3,8 +3,8 @@
 An *expert* is metadata in ``manifest.json`` plus files on disk under
 ``library/<id>/``. At seed time files (including a copy of ``manifest.json``)
 are written into the agent workspace under ``.mosswork/manifest.json``.
-``prompt_files`` in the manifest is metadata for the dashboard only — persona
-text is read from the workspace. ``task_examples`` is an optional locale-keyed
+``prompt_files`` in the manifest orders the dashboard preview and the bundled ACP role.
+Harness agents use persona text from their workspace. ``task_examples`` is an optional locale-keyed
 string array shown as empty-state cards on the tasks page.
 
 Templates are discovered at server start by :class:`ExpertCatalog`.
@@ -760,6 +760,25 @@ class ExpertCatalog:
     def is_bundled(self, expert_id: str) -> bool:
         """Return True when *expert_id* comes from the primary library root."""
         return expert_id in self._bundled_ids
+
+    def role_text(self, expert_id: str) -> str:
+        """Read only a bundled template's declared persona files, never a workspace."""
+        expert = self.get(expert_id)
+        if not self.is_bundled(expert_id) or not expert or not expert.prompt_files:
+            raise ValueError("Unknown or empty bundled role")
+        root = self.expert_dir(expert_id)
+        parts = []
+        for rel in expert.prompt_files:
+            if not _is_prompt_md_path(rel) or rel not in expert.files or Path(rel).name != rel:
+                raise ValueError("Unexpected role path")
+            path = root / rel
+            if path.is_symlink() or not path.is_file():
+                raise ValueError("Missing role file")
+            parts.append(path.read_text(encoding="utf-8").strip())
+        text = "\n\n".join(parts)
+        if not text.strip() or len(text.encode()) > 65536:
+            raise ValueError("Invalid role text")
+        return text
 
     def read_file_contents(
         self,

@@ -25,7 +25,7 @@ dependencies = [
     "moss-memory==0.0.19",
     "lark-oapi>=1.7.3",
     "moss-gateway==0.0.19",
-    "cryptography>=41",
+    "cryptography>=42",
     "scalar-fastapi>=1.0",
     "edge-tts>=6.1",
     "segno>=1.6",
@@ -57,6 +57,8 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+# Only the Deep Agent runtime on a managed Nexus node needs the VFS client.
+nexus-agent = ["grpcio>=1.68,<2", "protobuf>=5,<8", "cryptography>=44"]
 # PEP 621 extras — kept so `pip install -e ".[dev]"` keeps working for
 # legacy / CI flows. `uv sync` reads `[dependency-groups].dev` below.
 dev = [

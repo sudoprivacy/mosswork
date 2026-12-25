@@ -6,6 +6,7 @@ import threading
 from pathlib import Path
 
 import pytest
+from tests.support.product_schema import SCHEMA_HEAD
 
 from octop.infra.auth.phone_sms import PhoneSmsService
 from octop.infra.auth.sms_delivery import MockSmsSender
@@ -94,7 +95,7 @@ def test_schema_defaults_and_user_delete_is_restricted(tmp_path: Path) -> None:
         auto = conn.execute(
             "SELECT auto_redeem_on_claim FROM promo_campaigns WHERE slug = 'default-switch'"
         ).fetchone()[0]
-    assert version == 51
+    assert version == SCHEMA_HEAD
     assert auto == 1
     detail = _campaign(pool, admin)
     batch = PromoService(pool).issue_batch(

@@ -32,6 +32,14 @@ function agent(
 }
 
 describe("selectEnabledExperts", () => {
+  it("keeps on-demand SudoCode and notices an engine change", () => {
+    const local = agent("L", "on_demand", { chat_engine: "sudocode" });
+    expect(selectEnabledExperts([local, agent("S", "stopped")], null)).toEqual([
+      local,
+    ]);
+    expect(agentsSnapshotEqual([local], [agent("L", "on_demand")])).toBe(false);
+  });
+
   it("keeps only running experts when no resolved id is provided", () => {
     const agents = [
       agent("A", "running"),

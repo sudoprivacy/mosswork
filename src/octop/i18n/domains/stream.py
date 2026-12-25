@@ -257,6 +257,16 @@ def format_stream_error(exc: BaseException | str, locale: str | Locale = "en") -
     return tr(MODEL_CALL_FAILED.removeprefix(_PREFIX), locale)
 
 
+class PublicStreamFailure(Exception):
+    """A public failure category transported without provider text or stack frames."""
+
+    def __init__(self, key: object) -> None:
+        if not isinstance(key, str) or not re.fullmatch(r"stream_errors[.][a-z_]{1,64}", key):
+            key = "stream_errors.failed"
+        self.key = key
+        super().__init__(key)
+
+
 def public_stream_error(
     exc: BaseException,
     locale: str | Locale = "en",
@@ -265,6 +275,11 @@ def public_stream_error(
     model_context: bool = True,
 ) -> tuple[str, str]:
     """Select a public description from the exception chain without exporting provider text."""
+    if isinstance(exc, PublicStreamFailure):
+        key = exc.key
+        if output_started and key in ("stream_errors.disconnected", "stream_errors.timeout"):
+            key = key.replace("stream_errors.", "stream_errors.output_")
+        return tr(key, locale), key
     key = "stream_errors.failed"
     current: BaseException | None = exc
     seen: set[int] = set()

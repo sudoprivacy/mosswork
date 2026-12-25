@@ -78,6 +78,7 @@ export interface ChatInputHandle {
 
 interface ChatInputProps {
   folderPicker?: React.ReactNode;
+  textEngine?: string;
   onSend: (text: string, attachments?: ChatAttachment[]) => void;
   /** Queue a message while the current turn is still streaming. */
   onQueue?: (item: EnqueueChatItemInput) => "ok" | "empty" | "full";
@@ -155,6 +156,7 @@ const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
   function ChatInput(
     {
       onSend,
+      textEngine,
       onQueue,
       queuedItems = [],
       onRemoveQueued,
@@ -627,8 +629,10 @@ const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
     const submitMessage = useCallback(() => {
       const trimmed = text.trim();
       if ((!trimmed && attachments.length === 0) || disabled) return;
-      const wireText = materializeSkillSlashes(trimmed, skillTokenRefs).trim();
-      const slashItem = matchSlashCommand(wireText);
+      const wireText = textEngine
+        ? trimmed
+        : materializeSkillSlashes(trimmed, skillTokenRefs).trim();
+      const slashItem = textEngine ? undefined : matchSlashCommand(wireText);
       if (slashItem && slashItem.spec.client_action !== "none") {
         // Slash actions are never queued — run immediately or leave input alone.
         if (isStreaming || holdSend) return;
@@ -667,7 +671,9 @@ const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
     }, [
       text,
       attachments,
+      antMessage,
       onSend,
+      textEngine,
       onQueue,
       disabled,
       isStreaming,
@@ -747,6 +753,7 @@ const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
       },
       [
         onReclaimQueued,
+        modal,
         restoreAttachments,
         text,
         attachments.length,
@@ -871,10 +878,10 @@ const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
       <div
         ref={shellRef}
         className={`${styles.chatInput} ${dragOver ? styles.dropActive : ""}`}
-        onDragEnter={handleDragEnter}
-        onDragLeave={handleDragLeave}
-        onDragOver={handleDragOver}
-        onDrop={handleDrop}
+        onDragEnter={textEngine ? undefined : handleDragEnter}
+        onDragLeave={textEngine ? undefined : handleDragLeave}
+        onDragOver={textEngine ? undefined : handleDragOver}
+        onDrop={textEngine ? undefined : handleDrop}
       >
         {onRemoveQueued && onReclaimQueued && (
           <div className={styles.queuedMessagesDock}>
@@ -906,10 +913,11 @@ const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
               value={text}
               onChange={(e) => {
                 userHasEditedRef.current = true;
-                handleTextChange(e.target.value);
+                if (textEngine) setComposerText(e.target.value);
+                else handleTextChange(e.target.value);
               }}
               onKeyDown={handleKeyDown}
-              onPaste={handlePaste}
+              onPaste={textEngine ? undefined : handlePaste}
               placeholder={
                 isStreaming || holdSend
                   ? t(
@@ -1001,6 +1009,7 @@ const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
 
           <ChatInputActionsRow
             folderPicker={folderPicker}
+            textEngine={textEngine}
             isMobile={isMobile}
             isStreaming={isStreaming || holdSend}
             isTeam={isTeam}

@@ -66,7 +66,7 @@ export function isAgentChatReady(
   agent?: { bridge?: boolean; bridge_disconnected?: boolean } | null,
 ): boolean {
   if (agent?.bridge) return !agent.bridge_disconnected;
-  return state === "running";
+  return state === "running" || state === "on_demand";
 }
 
 /** Agent exists but harness runtime is not loaded (user stopped or never started). */

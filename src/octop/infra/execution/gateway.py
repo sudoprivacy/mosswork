@@ -12,9 +12,9 @@ from collections.abc import AsyncGenerator, AsyncIterator
 from dataclasses import asdict, replace
 from typing import Any
 
-from langchain_core.messages import BaseMessage, messages_from_dict, messages_to_dict
 from moss_gateway.models import InboundMessage, MessageEvent
 
+from octop.infra.agents.request_wire import encode_request, json_value, restore_messages
 from octop.infra.db.repos.execution import ExecutionConflict
 from octop.infra.execution import checkpoint_resume
 from octop.infra.execution.admission import CurrentAdmissionRequired
@@ -133,17 +133,7 @@ class GatewayExecution:
             raise ExecutionConflict("thread_not_owned")
         if admissions is None:
             await self.server.employee_resources.authorize(row.user_id, agent)
-        payload = dict(request)
-        message_indices = []
-        if isinstance(payload.get("messages"), list):
-            messages = []
-            for index, item in enumerate(payload["messages"]):
-                if isinstance(item, BaseMessage):
-                    message_indices.append(index)
-                    item = messages_to_dict([item])[0]
-                messages.append(item)
-            payload["messages"] = messages
-        payload = json.loads(json.dumps(payload, default=_json_value))
+        payload, message_indices = encode_request(request)
         key = str(payload.pop("client_request_id", None) or uuid.uuid4().hex)
         queued = {
             "mode": "call" if call else "harness",
@@ -478,9 +468,7 @@ class GatewayExecution:
                 "retry_after": 5,
             }
             return
-        for index in request.get("message_indices", []):
-            message = request["request"]["messages"][index]
-            request["request"]["messages"][index] = messages_from_dict([message])[0]
+        restore_messages(request.get("request", {}), request.get("message_indices", []))
         resumed_stream = None
         stream: Any
         turn = request.get("request", {})
@@ -579,7 +567,7 @@ class GatewayExecution:
             result = await registry.call(run["agent_id"], request["request"])
             yield {
                 "type": "execution.result",
-                "result": json.loads(json.dumps(result, default=_json_value)),
+                "result": json.loads(json.dumps(result, default=json_value)),
             }
             return
         elif request["mode"] == "harness":
@@ -613,7 +601,7 @@ class GatewayExecution:
                 else:
                     # Existing stream chunks use datetimes and LangChain values in
                     # metadata; normalize only objects exposing the public dump API.
-                    yield json.loads(json.dumps(frame, default=_json_value, ensure_ascii=False))
+                    yield json.loads(json.dumps(frame, default=json_value, ensure_ascii=False))
         finally:
             if resumed_stream is not None:
                 await resumed_stream.aclose()
@@ -701,11 +689,3 @@ class GatewayExecution:
                             yield frame
                     finally:
                         await stream.aclose()
-
-
-def _json_value(value: Any) -> Any:
-    if hasattr(value, "model_dump"):
-        return value.model_dump(mode="json")
-    if hasattr(value, "isoformat"):
-        return value.isoformat()
-    raise TypeError(f"unsupported execution event value: {type(value).__name__}")
