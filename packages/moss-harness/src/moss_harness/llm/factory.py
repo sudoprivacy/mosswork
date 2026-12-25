@@ -898,7 +898,11 @@ def _build_anthropic(provider: ProviderConfig, model: ModelConfig, *, max_retrie
         kwargs["thinking"] = {"type": "adaptive"}
     hostname = urlsplit(provider.base_url).hostname
     sudorouter_hosts = {
-        "sudorouter.ai", "www.sudorouter.ai", "hk.sudorouter.ai", "napi.sudorouter.ai", "api.sudorouter.ai",
+        "sudorouter.ai",
+        "www.sudorouter.ai",
+        "hk.sudorouter.ai",
+        "napi.sudorouter.ai",
+        "api.sudorouter.ai",
     }
     if hostname in sudorouter_hosts and model.id.rsplit("/", 1)[-1].lower().startswith("claude-"):
         from moss_harness.llm.sudorouter import SudoRouterChatAnthropic
