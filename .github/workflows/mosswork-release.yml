@@ -762,8 +762,9 @@ jobs:
           config = load_config(home / "config.json")
           assert __version__ == os.environ["RELEASE_VERSION"]
           assert build_brand() == os.environ["MOSSWORK_BUILD_BRAND"]
-          server = SimpleNamespace(_started=True, config=config, paths=SimpleNamespace(root=home),
-                                   services=SimpleNamespace(config=config))
+          paths = SimpleNamespace(root=home)
+          server = SimpleNamespace(_started=True, config=config, paths=paths,
+                                   services=SimpleNamespace(config=config, paths=paths))
 
           async def verify():
               app = build_web_app(server, "http://worker", control_url="http://control")

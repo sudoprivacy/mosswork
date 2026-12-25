@@ -9,7 +9,10 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+import yaml
 
+from octop import __version__
+from octop.branding import build_brand
 from octop.config import MossworkConfig
 from octop.infra.errors import MossworkError
 from octop.infra.setup import desktop_release, desktop_update
@@ -18,18 +21,45 @@ ROOT = Path(__file__).resolve().parents[3]
 VERSION = "1.2.3"
 
 
-def make_installer(directory: Path, platform: str, brand: str) -> Path:
-    path = directory / desktop_release.INSTALLER_FILENAMES[platform].format(version=VERSION)
+def make_installer(directory: Path, platform: str, brand: str, version: str = VERSION) -> Path:
+    path = directory / desktop_release.INSTALLER_FILENAMES[platform].format(version=version)
     data = (platform + brand).encode()
     path.write_bytes(data)
     record = {
         "brand": brand,
-        "version": VERSION,
+        "version": version,
         "installer": path.name,
         "sha256": hashlib.sha256(data).hexdigest(),
     }
     path.with_name(path.name + ".brand.json").write_text(json.dumps(record))
     return path
+
+
+def test_offline_image_client_delivery_script(tmp_path):
+    workflow = yaml.safe_load((ROOT / ".github/workflows/mosswork-release.yml").read_bytes())
+    steps = workflow["jobs"]["bundle"]["steps"]
+    name = "Check local client delivery in the offline image"
+    command = next(step["run"] for step in steps if step.get("name") == name)
+    script = command.split("<<'PY'\n", 1)[1].split("\nPY", 1)[0]
+    script = script.replace('Path("/data/.mosswork")', "Path.cwd()")
+    brand = build_brand()
+    for platform in ("macos", "windows"):
+        make_installer(tmp_path, platform, brand, __version__)
+    subprocess.run(
+        [sys.executable, "-B", "-c", script],
+        cwd=tmp_path,
+        env={
+            **os.environ,
+            "RELEASE_VERSION": __version__,
+            "PRERELEASE": "false",
+            "MOSSWORK_BUILD_BRAND": brand,
+            "MOSSWORK_ENTERPRISE_RELEASE_SOURCE": str(tmp_path),
+            "MOSSWORK_DESKTOP_UPDATE_SOURCE": "local",
+            "MOSSWORK_COMPANY_URL": "https://offline.example.test",
+        },
+        check=True,
+        timeout=30,
+    )
 
 
 @pytest.mark.parametrize("brand", ["mosswork", "shubao"])
