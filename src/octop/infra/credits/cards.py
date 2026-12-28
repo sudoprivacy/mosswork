@@ -662,6 +662,7 @@ class CardService:
                     details={"billing_issue": "cash_return_limit"},
                 )
             account_name = ""
+            refund_id = None
             if status == "frozen" and order_id is not None:
                 raise MossworkError(
                     ErrorCode.CARD_STATE_INVALID,
@@ -686,6 +687,37 @@ class CardService:
                         status=400,
                         details={"billing_issue": "payee_mismatch"},
                     )
+                # The card lock serializes retries. Reuse a pending request,
+                # but never report a rejected or completed one as pending.
+                key = f"card-return-{card_no}"
+                previous = conn.execute(
+                    """SELECT id, status, idempotency_key FROM credit_refunds
+                       WHERE order_id=? AND idempotency_key LIKE ?
+                       ORDER BY id DESC LIMIT 1""",
+                    (order_id, f"{key}%"),
+                ).fetchone()
+                if previous is not None:
+                    if previous["status"] == "requested":
+                        key = str(previous["idempotency_key"])
+                    else:
+                        key = f"{key}-{previous['id']}"
+                requested = self._recharge.request_refund(
+                    int(order_id),
+                    amount_micro=amount,
+                    reason=f"card return {card_no}",
+                    actor_id=actor_id,
+                    idempotency_key=key,
+                    payout_method="offline",
+                    identity_verified=True,
+                    payee_name=payee_name,
+                    now=ts,
+                    transaction=conn,
+                )
+                refund_id = int(requested["id"])
+                conn.execute(
+                    "UPDATE credit_refunds SET invoice_reversal = 1 WHERE id = ?",
+                    (refund_id,),
+                )
                 outcome = "refund_requested"
             else:
                 raise MossworkError(
@@ -707,27 +739,6 @@ class CardService:
                     "invoice_reversal": True,
                 },
             )
-        refund_id = None
-        if outcome == "refund_requested":
-            # Older clients send "original" for a same-name card return.
-            # A prepaid card has no online payment transaction to reverse.
-            requested = self._recharge.request_refund(
-                int(order_id),
-                amount_micro=amount,
-                reason=f"card return {card_no}",
-                actor_id=actor_id,
-                idempotency_key=f"card-return-{card_no}",
-                payout_method="offline",
-                identity_verified=True,
-                payee_name=payee_name,
-                now=ts,
-            )
-            refund_id = int(requested["id"])
-            with self._db.transaction() as conn:
-                conn.execute(
-                    "UPDATE credit_refunds SET invoice_reversal = 1 WHERE id = ?",
-                    (refund_id,),
-                )
         return {
             "card_no": card_no,
             "status": outcome,

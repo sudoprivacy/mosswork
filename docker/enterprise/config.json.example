@@ -6,6 +6,7 @@
     "private_key": "",
     "fuiou_public_key": "",
     "timeout_ms": 10000,
+    "refund_window_days": 90,
     "test_api_url": "https://hlwnets-test.fuioupay.com",
     "prod_api_url": "https://hlwnets.fuioupay.com",
     "test_refund_url": "https://refund-transfer-test.fuioupay.com",

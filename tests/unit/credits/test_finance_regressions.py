@@ -21,7 +21,7 @@ from octop.api.app import _install_exception_handlers
 from octop.api.deps import current_user, get_server
 from octop.api.routers import billing_admin
 from octop.config import FuiouConfig, MossworkConfig
-from octop.infra.credits.billing import wallet_summary
+from octop.infra.credits.billing import fefo_debit, wallet_summary
 from octop.infra.credits.cards import CardService
 from octop.infra.credits.finance import month_report
 from octop.infra.credits.recharge import RechargeService, shanghai_month_bounds
@@ -190,6 +190,147 @@ def test_direct_release_and_multiple_losses(ops_db: Any, reverse: bool) -> None:
         )
     cards.set_status(a, "active", actor_id=operator)
     assert wallet_summary(db, uid)["account_status"] == "frozen"
+
+
+@pytest.mark.parametrize("use_bonus", [False, True])
+def test_split_refund_and_offline_replay(
+    ops_db: Any, monkeypatch: pytest.MonkeyPatch, use_bonus: bool
+) -> None:
+    monkeypatch.setenv("MOSSWORK_CREDIT_REFUND_DEDUCT_USED_BONUS", "1" if use_bonus else "0")
+    db, creator, reviewer = ops_db
+    uid = UserRepo(db).create(username="payer", role="external_event_user")
+    service = RechargeService(db)
+    fields: dict[str, Any] = {
+        "user_id": uid,
+        "principal_micro": 100_000_000,
+        "paid_micro": 100_000_000,
+        "bonus_micro": 20_000_000,
+        "bonus_valid_days": 30,
+        "method": "bank_transfer",
+        "payment_ref": "transfer",
+        "payer_name": "payer",
+        "proof_file_ids": ["proof"],
+        "idempotency_key": "transfer",
+        "actor_id": creator,
+    }
+    oid = service.create_offline(**fields)["id"]
+    assert service.create_offline(**fields)["id"] == oid
+    for name in ("paid_micro", "bonus_micro", "bonus_valid_days"):
+        with pytest.raises(MossworkError) as conflict:
+            service.create_offline(**{**fields, name: fields[name] + 1})
+        assert conflict.value.status == 409
+    service.confirm_paid(oid, actor_id=reviewer)
+    if use_bonus:
+        with db.transaction() as conn:
+            fefo_debit(
+                conn,
+                user_id=uid,
+                amount=4_000_000,
+                kind="consume",
+                bucket="bonus",
+                now=int(time.time()),
+                dialect=db.dialect,
+            )
+    installment = 29_000_000 if use_bonus else 30_000_000
+    for i in range(4):
+        rid = service.request_refund(
+            oid,
+            amount_micro=25_000_000,
+            reason="partial refund",
+            actor_id=creator,
+            idempotency_key=f"refund-{i}",
+            identity_verified=True,
+            payee_name="payer",
+        )["id"]
+        service.approve_refund(rid, actor_id=reviewer)
+        assert wallet_summary(db, uid)["available_micro_cny"] == (3 - i) * installment
+        with db.connect() as conn:
+            claw = conn.execute(
+                "SELECT bonus_clawback_micro_cny FROM credit_refunds WHERE id=?", (rid,)
+            ).fetchone()
+            assert claw[0] == 5_000_000
+
+
+@pytest.mark.parametrize("price", [80_000_000, 79_000_000, 0])
+def test_card_credit_and_return(ops_db: Any, price: int) -> None:
+    db, creator, reviewer = ops_db
+    uid = UserRepo(db).create(username="recipient", role="external_event_user")
+    cards = CardService(db, pepper=b"test")
+    bid = cards.create_batch(
+        face_value_micro=100_000_000,
+        sale_price_micro=price,
+        quantity=1,
+        brand_code="0057",
+        sales_channel="direct" if price else "gift",
+        actor_id=creator,
+        bonus_micro=20_000_000,
+    )["id"]
+    pin = _export_cards(cards, bid, actor_id=creator)["pins"][0]
+    number = pin["card_no"]
+    cards.stock_out(
+        bid,
+        card_no_from=number,
+        card_no_to=number,
+        receiver="desk",
+        amount_received_micro=price,
+        actor_id=reviewer,
+        approver_id=None,
+    )
+    redeemed = cards.redeem(user_id=uid, **pin, client_ip="127.0.0.1")
+    assert wallet_summary(db, uid)["available_micro_cny"] == 120_000_000
+    service = RechargeService(db)
+    oid = service.resolve_order_id(redeemed["order_no"])
+
+    def request_return() -> int:
+        return int(
+            cards.register_return(
+                card_no=number,
+                actor_id=creator,
+                identity_verified=True,
+                payee_name="recipient",
+                payout_method="offline",
+            )["refund_id"]
+        )
+
+    if not price:
+        with pytest.raises(MossworkError):
+            request_return()
+        assert not service.list_refunds()
+        return
+    if price == 79_000_000:
+        for amount in (10_000_000, 19_000_000, 50_000_000):
+            rid = service.request_refund(
+                oid,
+                amount_micro=amount,
+                reason="partial return",
+                actor_id=creator,
+                idempotency_key=str(amount),
+                identity_verified=True,
+                payee_name="recipient",
+            )["id"]
+            service.approve_refund(rid, actor_id=reviewer)
+            service.mark_refund_paid(rid, payout_ref=str(amount), actor_id=reviewer)
+    else:
+        first = request_return()
+        assert request_return() == first
+        service.reject_refund(first, actor_id=reviewer)
+        second = request_return()
+        assert first != second and request_return() == second
+        assert [r["status"] for r in service.list_refunds()] == ["requested", "rejected"]
+        service.approve_refund(second, actor_id=reviewer)
+        service.mark_refund_paid(second, payout_ref="transfer", actor_id=reviewer)
+    assert wallet_summary(db, uid)["available_micro_cny"] == 0
+    assert service.list_orders(status="refunded")[0]["refunded_micro_cny"] == price
+    with pytest.raises(MossworkError):
+        service.request_refund(
+            oid,
+            amount_micro=20_000_000,
+            reason="extra refund",
+            actor_id=creator,
+            idempotency_key="extra",
+            identity_verified=True,
+            payee_name="recipient",
+        )
 
 
 def test_refund_validation_summary_and_pending_sibling(ops_db: Any) -> None:

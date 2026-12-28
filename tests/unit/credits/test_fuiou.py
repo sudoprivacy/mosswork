@@ -18,12 +18,12 @@ from tests.unit.credits.test_pr2_operations import ops_db as ops_db
 from octop.api.app import _install_exception_handlers
 from octop.api.deps import current_user, get_server
 from octop.api.routers import billing_admin, event_credits, payments_webhook
-from octop.config import MossworkConfig, PaymentUnavailable, load_config
+from octop.config import FuiouConfig, MossworkConfig, PaymentUnavailable, load_config
 from octop.infra.credits.recharge import RechargeService
 from octop.infra.db.repos.secrets import SecretRepo
 from octop.infra.db.repos.users import UserRepo
 from octop.infra.errors import MossworkError
-from octop.infra.payments.fuiou import CONFIG_KEY, METHODS, provider, start_payment_config
+from octop.infra.payments.fuiou import CONFIG_KEY, METHODS, Fuiou, provider, start_payment_config
 from octop.infra.payments.webhook import sweep_refunds
 from octop.infra.users.identity import User
 
@@ -133,6 +133,110 @@ class Gateway:
                 )
             result = {**self.refund, "refund_st": "5" if self.refunded else "0"}
         return httpx.Response(200, json=self.envelope(result))
+
+
+def test_refund_logs_both_gateway_errors_without_secrets(caplog: pytest.LogCaptureFixture) -> None:
+    gateway = Gateway()
+    order = {"order_no": "RC-test", "created_at": 1704067200, "refund_created_at": 1704153600}
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        query = "Query" in request.url.path
+        return httpx.Response(
+            503 if query else 200,
+            json={
+                "mchnt_cd": "wrong-merchant" if query else "QA001",
+                "resp_code": "TEST02" if query else "TEST01",
+                "resp_desc": "未找到退款单"
+                if query
+                else "余额不足\r\nQA001 token=secret-test 13812345678",
+                "message": "encrypted-payload",
+                "sign": "private-signature",
+                "private_key": "private-material",
+            },
+        )
+
+    channel = Fuiou("fuiou_wechat", FuiouConfig(**gateway.config()), httpx.MockTransport(respond))
+    with pytest.raises(MossworkError) as exc:
+        channel.refund(order, 1_000_000, "RF-test")
+    assert exc.value.status == 502
+    assert "TEST02" not in exc.value.localized_message("zh")
+    messages = [s for s in caplog.messages if "Fuiou refund failed" in s]
+    assert len(messages) == 2
+    submit, query = [json.loads(s[s.index("{") :]) for s in messages]
+    for entry in (submit, query):
+        assert entry["environment"] == "sandbox"
+        assert entry["pay_order_id"] == "RC-test" and entry["refund_order_id"] == "RF-test"
+        assert entry["pay_order_date"] == "20240101" and entry["refund_order_date"] == "20240102"
+        assert entry["refund_amt"] == "100"
+    assert submit["http_status"] == 200 and submit["envelope"]["merchant_match"] is True
+    assert submit["envelope"]["resp_code"] == "TEST01"
+    assert "余额不足" in submit["envelope"]["resp_desc"]
+    assert query["http_status"] == 503 and query["envelope"]["merchant_match"] is False
+    assert query["envelope"]["resp_code"] == "TEST02"
+    assert query["envelope"]["resp_desc"] == "未找到退款单"
+    for secret in (
+        "QA001",
+        "wrong-merchant",
+        "secret-test",
+        "13812345678",
+        "encrypted-payload",
+        "private-signature",
+        "private-material",
+    ):
+        assert secret not in caplog.text
+
+
+@pytest.mark.parametrize("case", ["failed", "mismatch", "timeout", "invalid_json", "no_code"])
+def test_refund_query_diagnostics(case: str, caplog: pytest.LogCaptureFixture) -> None:
+    gateway = Gateway()
+    order = {
+        "order_no": "RC-test",
+        "created_at": 1704067200,
+        "refund_created_at": 1704153600,
+        "refund_amount_micro_cny": 1_000_000,
+    }
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        if case == "timeout":
+            raise httpx.ReadTimeout("private upstream text")
+        if case == "invalid_json":
+            return httpx.Response(502, text="private upstream text")
+        if case == "no_code":
+            return httpx.Response(
+                200, json={"resp_msg": "缺少响应码", "message": "private upstream text"}
+            )
+        return httpx.Response(
+            200,
+            json=gateway.envelope(
+                {
+                    "pay_order_id": "RC-test",
+                    "pay_order_date": "20240101",
+                    "refund_order_id": "RF-test",
+                    "refund_order_date": "20240102",
+                    "refund_amt": "99" if case == "mismatch" else "100",
+                    "refund_st": "6",
+                    "fail_reason": "退款被拒",
+                    "card_no": "private upstream text",
+                }
+            ),
+        )
+
+    channel = Fuiou("fuiou_alipay", FuiouConfig(**gateway.config()), httpx.MockTransport(respond))
+    if case == "failed":
+        assert channel.query_refund(order, "RF-test", "RF-test") == "failed"
+        assert "退款被拒" in caplog.text and "refund_st" in caplog.text
+    else:
+        with pytest.raises(MossworkError) as exc:
+            channel.query_refund(order, "RF-test", "RF-test")
+        assert exc.value.status == 502
+        assert {
+            "mismatch": "mismatched_fields",
+            "timeout": "ReadTimeout",
+            "invalid_json": "JSONDecodeError",
+            "no_code": '"resp_code": null',
+        }[case] in caplog.text
+    assert "RC-test" in caplog.text and "RF-test" in caplog.text
+    assert "private upstream text" not in caplog.text
 
 
 @pytest.mark.asyncio

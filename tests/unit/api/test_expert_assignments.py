@@ -45,6 +45,8 @@ def assignment_api(tmp_path):
         get_row=services.agent_repo.get,
         list_agents=services.agent_repo.list_by_user,
         list_rows=services.agent_repo.list_all,
+        is_private_acp=lambda aid: False,
+        chat_capabilities=lambda aid: {},
         is_bootstrapped=lambda aid: True,
         is_bootstrapped_for_display=lambda aid: True,
         workspace_for_agent=lambda aid: source_ws,

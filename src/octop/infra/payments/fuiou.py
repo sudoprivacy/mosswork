@@ -26,6 +26,7 @@ from octop.config import (
 )
 from octop.infra.errors import ErrorCode, MossworkError
 from octop.infra.payments import PaymentIntent, PaymentStatus, RefundPending, WebhookEvent
+from octop.infra.utils.log_redaction import redact_diagnostic
 
 logger = logging.getLogger(__name__)
 METHODS = {"fuiou_wechat": "WECHAT", "fuiou_alipay": "ALIPAY"}
@@ -34,6 +35,46 @@ _HOSTS = {
     "sandbox": ("https://hlwnets-test.fuioupay.com", "https://refund-transfer-test.fuioupay.com"),
     "production": ("https://hlwnets.fuioupay.com", "https://refund-transfer.fuioupay.com"),
 }
+
+
+def _refund_response(data: Any, merchant: str) -> dict[str, Any]:
+    """Only retain diagnostic fields, never the encrypted message or full payment data."""
+    if not isinstance(data, dict):
+        return {"invalid_format": True}
+    details: dict[str, Any] = {}
+    if "mchnt_cd" in data:
+        details["merchant_match"] = data["mchnt_cd"] == merchant
+    for key in (
+        "resp_code",
+        "resp_desc",
+        "resp_msg",
+        "resp_message",
+        "resp_info",
+        "result_code",
+        "refund_st",
+        "refund_st_desc",
+        "refund_desc",
+        "refund_msg",
+        "refund_fail_reason",
+        "fail_reason",
+        "err_code",
+        "err_code_des",
+        "err_msg",
+        "error_code",
+        "error_msg",
+        "error_desc",
+    ):
+        value = data.get(key)
+        if isinstance(value, (str, int)):
+            text = redact_diagnostic(str(value)).replace(merchant, "[redacted]")
+            text = re.sub(
+                r"(?i)\b(?:sign|signature|private_key|mchnt_cd|message)\s*[:=]\s*\S+",
+                "[redacted]",
+                text,
+            )
+            text = re.sub(r"\d{11,}|[A-Za-z0-9+/=_-]{48,}", "[redacted]", text)
+            details[key] = " ".join(text.split())[:200]
+    return details
 
 
 def _invalid() -> MossworkError:
@@ -87,6 +128,7 @@ class Fuiou:
             )
             field = "environment"
             pay_host, refund_host = _HOSTS[settings.environment]
+            self.environment = settings.environment
             self.pay_host = settings.api_url or pay_host
             self.refund_host = settings.refund_url or refund_host
             field = "gateway URL"
@@ -146,7 +188,14 @@ class Fuiou:
             raise ValueError("invalid merchant response")
         return result
 
-    def _post(self, host: str, path: str, fields: dict[str, str]) -> dict[str, Any]:
+    def _post(
+        self,
+        host: str,
+        path: str,
+        fields: dict[str, str],
+        *,
+        refund_log: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
         raw = json.dumps(
             {"mchnt_cd": self.merchant, **fields}, ensure_ascii=False, separators=(",", ":")
         ).encode("gbk")
@@ -167,9 +216,22 @@ class Fuiou:
                         "message": base64.b64encode(cipher).decode("ascii"),
                     },
                 )
+            if refund_log is None:
+                response.raise_for_status()
+                return self._decode(response.json())
+            # A non-2xx response may still contain a Fuiou business error.
+            refund_log["http_status"] = response.status_code
+            envelope = response.json()
+            summary = _refund_response(envelope, self.merchant)
+            summary.setdefault("resp_code", None)
+            refund_log["envelope"] = summary
             response.raise_for_status()
-            return self._decode(response.json())
+            return self._decode(envelope)
         except (httpx.HTTPError, KeyError, ValueError, TypeError, AttributeError) as exc:
+            if refund_log is not None:
+                refund_log["exception"] = type(exc).__name__
+                logger.error("Fuiou refund failed %s", json.dumps(refund_log, ensure_ascii=False))
+                raise _gateway_error() from None
             logger.error(
                 "Fuiou %s %s failed for order %s (%s, HTTP %s)",
                 self.code,
@@ -277,9 +339,30 @@ class Fuiou:
             if query
             else "/refund_transfer/aggposRefund.fuiou"
         )
-        result = self._post(self.refund_host, path, fields if query else {**fields, **pay})
-        if any(str(result.get(k, "")) != v for k, v in {**pay, **fields}.items() if k != "ver"):
+        expected = {**pay, **fields}
+        refund_log: dict[str, Any] = {
+            "provider": self.code,
+            "environment": self.environment,
+            "path": path,
+            **expected,
+        }
+        result = self._post(
+            self.refund_host,
+            path,
+            fields if query else expected,
+            refund_log=refund_log,
+        )
+        refund_log["result"] = _refund_response(result, self.merchant)
+        mismatches = [k for k, v in expected.items() if k != "ver" and str(result.get(k, "")) != v]
+        if mismatches:
+            refund_log["mismatched_fields"] = mismatches
+            logger.error("Fuiou refund mismatch %s", json.dumps(refund_log, ensure_ascii=False))
             raise _gateway_error()
+        state = str(result.get("refund_st", ""))
+        if state == "6" or not state:
+            logger.error("Fuiou refund status %s", json.dumps(refund_log, ensure_ascii=False))
+        elif not query or state == "5":
+            logger.info("Fuiou refund response %s", json.dumps(refund_log, ensure_ascii=False))
         return result
 
     def refund(self, order: Any, amount_micro_cny: int, refund_no: str) -> str:

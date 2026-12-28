@@ -51,6 +51,18 @@ _OFFLINE_METHODS = {
 
 _SHANGHAI = ZoneInfo("Asia/Shanghai")
 
+# Card face value can exceed the cash received. Keep order and refund lists
+# on the same cash basis as approval, including for older pending requests.
+_REFUND_LIMIT_SQL = """CASE WHEN o.channel='card' AND o.paid_amount_micro_cny < o.principal_micro_cny
+    THEN o.paid_amount_micro_cny ELSE o.principal_micro_cny END"""
+
+
+def _refund_limit(order: Any) -> int:
+    principal = int(order["principal_micro_cny"])
+    if order["channel"] == "card":
+        return min(principal, int(order["paid_amount_micro_cny"]))
+    return principal
+
 
 def shanghai_month_bounds(month: str) -> tuple[int, int]:
     year, month_n = (int(part) for part in month.split("-"))
@@ -319,7 +331,12 @@ class RechargeService:
                 if not self._same(
                     prior,
                     user_id=user_id,
+                    channel="offline",
+                    method=method,
                     principal_micro_cny=principal_micro,
+                    paid_amount_micro_cny=paid_micro,
+                    bonus_micro_cny=bonus_micro,
+                    bonus_valid_days=bonus_valid_days,
                     payment_ref=payment_ref,
                 ):
                     raise MossworkError(
@@ -528,7 +545,7 @@ class RechargeService:
             )
         bonus = int(order["bonus_micro_cny"])
         if bonus > 0 or gift:
-            amount = bonus if not gift else int(order["principal_micro_cny"])
+            amount = bonus + (int(order["principal_micro_cny"]) if gift else 0)
             days = int(order["bonus_valid_days"] or 365)
             grant_credit(
                 conn,
@@ -623,10 +640,16 @@ class RechargeService:
         if grant is None:
             return 0
         remaining = int(grant["remaining_micro_cny"])
-        unrefunded = int(order["principal_micro_cny"]) - int(order["refunded_micro_cny"])
+        limit = _refund_limit(order)
+        refunded = int(order["refunded_micro_cny"])
+        face = int(grant["initial_micro_cny"])
+        if limit <= refunded or face <= 0:
+            return 0
         _available, _status, reserved, debt = spendable_micro(conn, int(order["user_id"]))
         room = remaining - reserved - debt
-        return max(0, min(unrefunded, remaining, room))
+        # Convert unused face value back to cash without rounding up.
+        returned_face = refunded * face // limit
+        return max(0, min(limit, (returned_face + room) * limit // face) - refunded)
 
     def refund_policy(self, order: Any, *, now: int | None = None) -> dict[str, Any]:
         if order["channel"] != "online":
@@ -822,8 +845,8 @@ class RechargeService:
     @staticmethod
     def _refresh_refund_status(conn: Any, order_id: int, ts: int) -> str:
         row = conn.execute(
-            """UPDATE recharge_orders SET status = CASE
-                   WHEN refunded_micro_cny >= principal_micro_cny THEN 'refunded'
+            f"""UPDATE recharge_orders AS o SET status = CASE
+                   WHEN refunded_micro_cny >= {_REFUND_LIMIT_SQL} THEN 'refunded'
                    WHEN EXISTS (SELECT 1 FROM credit_refunds WHERE order_id=? AND status='requested')
                        THEN 'refunding'
                    WHEN refunded_micro_cny > 0 THEN 'partially_refunded'
@@ -942,6 +965,25 @@ class RechargeService:
                     recharge_order_id=int(order["id"]),
                     dialect=self._db.dialect,
                     meta={"reason": "refund", "order_id": int(order["id"]), "refund_id": refund_id},
+                )
+            limit = _refund_limit(order)
+            face = int(order["principal_micro_cny"])
+            if face > limit:
+                # Only cash is a refund. Record the discount separately so that
+                # splitting a return cannot increase the value left in the wallet.
+                prior = int(order["refunded_micro_cny"])
+                discount = (prior + amount) * face // limit - prior * face // limit - amount
+                fefo_debit(
+                    conn,
+                    user_id=user_id,
+                    amount=discount,
+                    kind="adjust",
+                    now=ts,
+                    bucket="paid",
+                    refund_id=refund_id,
+                    recharge_order_id=int(order["id"]),
+                    dialect=self._db.dialect,
+                    meta={"reason": "refund_card_discount"},
                 )
             claw = _clawback_bonus(conn, order, amount, ts, self._db.dialect, refund_id)
             conn.execute(
@@ -1219,7 +1261,7 @@ class RechargeService:
         # A status filter depends on the payout priority. Otherwise rank refunds
         # only for the orders on this page, even for the global admin list.
         page_first = not status
-        candidates = f"""SELECT o.id,o.principal_micro_cny,o.refunded_micro_cny
+        candidates = f"""SELECT o.id,{_REFUND_LIMIT_SQL} AS refund_limit,o.refunded_micro_cny
             FROM recharge_orders o LEFT JOIN users u ON u.id=o.user_id WHERE {where}
             {"ORDER BY o.created_at DESC,o.id DESC " + pagination if page_first else ""}"""
         with self._db.connect() as conn:
@@ -1237,7 +1279,7 @@ class RechargeService:
                     FROM credit_refunds f JOIN candidates original ON original.id=f.order_id
                     WHERE f.status <> 'rejected'
                       AND (f.status <> 'requested' OR
-                           f.amount_micro_cny <= original.principal_micro_cny - original.refunded_micro_cny)
+                           f.amount_micro_cny <= original.refund_limit - original.refunded_micro_cny)
                 ), ranked AS (
                     SELECT *, ROW_NUMBER() OVER (PARTITION BY order_id ORDER BY
                         outstanding DESC, CASE WHEN outstanding=1 AND status='failed' THEN 0 ELSE 1 END, id DESC
@@ -1285,9 +1327,9 @@ class RechargeService:
     def list_refunds(self, *, limit: int = 50, offset: int = 0) -> list[dict[str, Any]]:
         with self._db.connect() as conn:
             rows = conn.execute(
-                """
+                f"""
                 SELECT r.*, u.username AS requester_name, owner.username, o.order_no,
-                    (r.status='requested' AND r.amount_micro_cny > o.principal_micro_cny-o.refunded_micro_cny) AS exceeds_principal,
+                    (r.status='requested' AND r.amount_micro_cny > {_REFUND_LIMIT_SQL}-o.refunded_micro_cny) AS exceeds_principal,
                     (SELECT payload FROM audit_log a WHERE a.action='credits.refund.red_invoice' AND a.target=r.refund_no LIMIT 1) AS red_record
                 FROM credit_refunds r
                 LEFT JOIN users u ON u.id = r.requested_by
@@ -1600,26 +1642,31 @@ def _clawback_bonus(
     conn: Any, order: Any, refund_amount: int, now: int, dialect: str, refund_id: int
 ) -> int:
     bonus = int(order["bonus_micro_cny"])
-    principal = int(order["principal_micro_cny"])
-    if bonus <= 0 or principal <= 0:
+    remaining_cash = _refund_limit(order) - int(order["refunded_micro_cny"])
+    if bonus <= 0 or remaining_cash <= 0:
         return 0
     grant = conn.execute(
         """
-        SELECT id, remaining_micro_cny, initial_micro_cny, campaign_id
+        SELECT id, remaining_micro_cny
         FROM credit_grants
-        WHERE recharge_order_id = ? AND bucket = 'bonus'
+        WHERE recharge_order_id = ? AND bucket = 'bonus' AND expired_at IS NULL AND expires_at > ?
         """,
-        (int(order["id"]),),
+        (int(order["id"]), now),
     ).fetchone()
     if grant is None:
         return 0
+    used_deduction = 0
     if deduct_used_bonus(conn):
-        used = int(grant["initial_micro_cny"]) - int(grant["remaining_micro_cny"])
-        deduct = min(refund_amount, used * refund_amount // principal)
-        return deduct
-    ratio_remaining = int(grant["remaining_micro_cny"]) * refund_amount // principal
+        # A previous refund is not consumption of the bonus.
+        used = conn.execute(
+            """SELECT COALESCE(SUM(-delta_micro_cny), 0) FROM credit_ledger
+               WHERE grant_id=? AND kind='consume'""",
+            (grant["id"],),
+        ).fetchone()[0]
+        used_deduction = min(refund_amount, int(used) * refund_amount // _refund_limit(order))
+    ratio_remaining = int(grant["remaining_micro_cny"]) * refund_amount // remaining_cash
     if ratio_remaining <= 0:
-        return 0
+        return used_deduction
     fefo_debit(
         conn,
         user_id=int(order["user_id"]),
@@ -1632,7 +1679,7 @@ def _clawback_bonus(
         dialect=dialect,
         meta={"reason": "refund_bonus_clawback", "order_id": int(order["id"])},
     )
-    return ratio_remaining
+    return ratio_remaining + used_deduction
 
 
 def auto_credit_enabled(db: DatabasePool) -> bool:
