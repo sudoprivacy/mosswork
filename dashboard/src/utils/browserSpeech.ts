@@ -156,7 +156,7 @@ export function stopBrowserSpeech(): number {
   rt.needsSpeakDelay = true;
   clearPending(rt);
   clearKeepAlive(rt);
-  window.speechSynthesis.cancel();
+  window.speechSynthesis?.cancel();
   return rt.session;
 }
 
@@ -182,6 +182,10 @@ export function speakBrowserText(
   text: string,
   callbacks: SpeakBrowserCallbacks,
 ): void {
+  if (!window.speechSynthesis || !window.SpeechSynthesisUtterance) {
+    callbacks.onNoVoice?.();
+    return;
+  }
   const rt = runtime();
   const session = rt.session;
   const chunks = chunkTextForSpeech(text);

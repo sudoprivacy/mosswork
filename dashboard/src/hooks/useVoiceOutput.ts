@@ -1,6 +1,6 @@
 import { useCallback, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { voiceApi } from "../api/modules/voice";
+import { voiceApi, type ActiveVoice } from "../api/modules/voice";
 import { cachedActiveVoice, fetchActiveVoice } from "./useVoiceConfig";
 import {
   ensureAudioUnlocked,
@@ -116,17 +116,15 @@ export function useVoiceOutput() {
   );
 
   const speakWithServer = useCallback(
-    async (plain: string, gen: number, provider?: string) => {
+    async (plain: string, gen: number, ttsProvider: string) => {
       // MiMo streams a live WAV — play it chunk-by-chunk for low latency.
       // Other providers stream MP3, which needs the buffered blob path.
-      const active = cachedActiveVoice();
-      const ttsProvider = provider ?? active?.tts;
       if (ttsProvider === "mimo-tts" || ttsProvider === "mimo") {
         if (await speakMimoStream(plain, gen)) return;
       }
 
       try {
-        const blob = await voiceApi.synthesize(plain, provider);
+        const blob = await voiceApi.synthesize(plain);
         if (playGenerationRef.current !== gen) return;
 
         const url = URL.createObjectURL(blob);
@@ -145,6 +143,8 @@ export function useVoiceOutput() {
           }
         };
 
+        // Mobile priming lowers the element volume for the silent sample.
+        audio.volume = 1;
         audio.src = url;
         audio.load();
 
@@ -175,15 +175,13 @@ export function useVoiceOutput() {
         },
         onNoVoice: () => {
           if (playGenerationRef.current !== gen) return;
-          if (!isMobileUserAgent()) {
-            antMessage.info(t("voice.browserNoChineseVoice"));
-          }
+          antMessage.info(t("voice.browserNoChineseVoice"));
           stopBrowserSpeech();
-          void speakWithServer(plain, gen, "edge");
+          finishSpeaking();
         },
       });
     },
-    [finishSpeaking, speakWithServer, t],
+    [finishSpeaking, t],
   );
 
   const beginPlayback = useCallback(
@@ -193,21 +191,13 @@ export function useVoiceOutput() {
       speakingIdRef.current = messageId;
       setSpeakingId(messageId);
 
-      // Mobile: browser speechSynthesis + async Edge fallback break the tap
-      // gesture chain on iOS/Android — use Edge TTS directly.
-      if (isMobileUserAgent()) {
-        stopBrowserSpeech();
-        void speakWithServer(plain, gen, "edge");
-        return;
-      }
-
       if (tts === "browser") {
         speakWithBrowser(plain, gen);
         return;
       }
 
       stopBrowserSpeech();
-      void speakWithServer(plain, gen);
+      void speakWithServer(plain, gen, tts);
     },
     [speakWithBrowser, speakWithServer],
   );
@@ -231,24 +221,22 @@ export function useVoiceOutput() {
       // Must run in the same synchronous turn as the tap (before any await).
       primeMobileAudio();
 
+      const start = (active: ActiveVoice) => {
+        if (playGenerationRef.current !== gen) return;
+        if (active.enabled === false || active.tts_allowed === false) {
+          antMessage.error(
+            t(
+              active.enabled === false ? "voice.disabled" : "voice.notAssigned",
+            ),
+          );
+          return;
+        }
+        beginPlayback(messageId, plain, gen, active.tts);
+      };
       const cached = cachedActiveVoice();
-      if (cached?.tts_allowed === false) {
-        antMessage.error(t("voice.notAssigned"));
-        return;
-      }
-      if (cached || isMobileUserAgent()) {
-        beginPlayback(messageId, plain, gen, cached?.tts ?? "browser");
-        return;
-      }
-
+      if (cached) return start(cached);
       void fetchActiveVoice()
-        .then((active) => {
-          if (active.tts_allowed === false) {
-            antMessage.error(t("voice.notAssigned"));
-            return;
-          }
-          beginPlayback(messageId, plain, gen, active.tts);
-        })
+        .then(start)
         .catch(() => {
           if (playGenerationRef.current !== gen) return;
           antMessage.error(t("voice.ttsFailed"));

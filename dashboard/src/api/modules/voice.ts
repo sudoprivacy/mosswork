@@ -27,6 +27,7 @@ export interface VoiceProviderRow {
 export interface ActiveVoice {
   stt: string;
   tts: string;
+  enabled?: boolean;
   stt_allowed?: boolean;
   tts_allowed?: boolean;
 }
@@ -57,7 +58,7 @@ export const voiceApi = {
   adminListProviders: () =>
     request<VoiceProviderRow[]>("/admin/voice/providers"),
   getActive: () => request<ActiveVoice>("/voice/active"),
-  setActive: (body: { stt?: string; tts?: string }) =>
+  setActive: (body: { stt?: string; tts?: string; enabled?: boolean }) =>
     request<ActiveVoice>("/voice/active", {
       method: "PUT",
       body: JSON.stringify(body),

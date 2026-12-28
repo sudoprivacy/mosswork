@@ -1,18 +1,39 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Button, Divider, Drawer, Form, Input, Select, Typography } from "antd";
+import {
+  Button,
+  Card,
+  Divider,
+  Drawer,
+  Form,
+  Input,
+  Popconfirm,
+  Select,
+  Switch,
+  Typography,
+} from "antd";
 import { message } from "@/utils/antdMessage";
 
-import { Activity, Mic2, Check, Settings2 } from "lucide-react";
+import {
+  Activity,
+  Mic2,
+  Check,
+  Settings2,
+  Plus,
+  RefreshCw,
+  Volume2,
+  Trash2,
+} from "lucide-react";
 import { useTranslation } from "react-i18next";
 import {
   voiceApi,
   type VoicePreset,
   type VoiceProviderInput,
+  type ActiveVoice,
   type VoiceProviderRow,
 } from "../../../api/modules/voice";
 import { customProviderLogo, getProviderLogo } from "../../../assets/providers";
 import { invalidateVoiceConfigCache } from "../../../hooks/useVoiceConfig";
-import { TabPanelHeader } from "../AdvancedSettings/TabPanelHeader";
+import routeStyles from "../MediaGeneration/index.module.less";
 import styles from "./index.module.less";
 import configStyles from "../../../components/ConfigurationDrawer.module.less";
 
@@ -25,6 +46,27 @@ function voiceLogoForKind(kind: string): string {
 interface ConfigureState {
   preset: VoicePreset;
   existing?: VoiceProviderRow;
+  creating?: boolean;
+}
+
+type Routes = Required<Pick<ActiveVoice, "stt" | "tts" | "enabled">>;
+
+const initialRoutes: Routes = { stt: "browser", tts: "browser", enabled: true };
+
+function modelName(row: VoiceProviderRow, kind: "stt" | "tts") {
+  const extra = row.extra ?? {};
+  if (row.kind === "openai") {
+    if (kind === "stt")
+      return String(extra.stt_model || extra.model || "whisper-1");
+    return String(
+      extra.tts_model ||
+        (extra.model !== "whisper-1" && extra.model) ||
+        "tts-1",
+    );
+  }
+  if (row.kind === "mimo")
+    return kind === "stt" ? "mimo-v2.5-asr" : "mimo-v2.5-tts";
+  return "";
 }
 
 /** Voice provider settings panel — embeddable in the Models page tab. */
@@ -32,9 +74,13 @@ export function VoiceSettingsPanel() {
   const { t } = useTranslation();
   const [builtins, setPresets] = useState<VoicePreset[]>([]);
   const [providers, setProviders] = useState<VoiceProviderRow[]>([]);
-  const [active, setActive] = useState({ stt: "browser", tts: "browser" });
+  const [active, setActive] = useState<Routes>(initialRoutes);
+  const [draft, setDraft] = useState<Routes>(initialRoutes);
+  const [savingRoutes, setSavingRoutes] = useState(false);
+  const [loadFailed, setLoadFailed] = useState(false);
   const [loading, setLoading] = useState(true);
   const [configure, setConfigure] = useState<ConfigureState | null>(null);
+  const [newName, setNewName] = useState("");
   const [apiKey, setApiKey] = useState("");
   const [openaiUrl, setOpenaiUrl] = useState("");
   const [sttModel, setSttModel] = useState("");
@@ -58,14 +104,20 @@ export function VoiceSettingsPanel() {
       ]);
       setPresets(presetList);
       setProviders(rows);
-      setActive(activeVoice);
-    } catch (err) {
-      message.error(t("voice.loadError"));
-      console.error(err);
+      const routes = {
+        stt: activeVoice.stt,
+        tts: activeVoice.tts,
+        enabled: activeVoice.enabled ?? true,
+      };
+      setActive(routes);
+      setDraft(routes);
+      setLoadFailed(false);
+    } catch {
+      setLoadFailed(true);
     } finally {
       setLoading(false);
     }
-  }, [t]);
+  }, []);
 
   useEffect(() => {
     void fetchAll();
@@ -104,32 +156,92 @@ export function VoiceSettingsPanel() {
   const findConfigured = (preset: VoicePreset) =>
     providers.find((p) => p.name === preset.id || p.name === preset.name);
 
-  const setActiveProvider = async (kind: "stt" | "tts", name: string) => {
+  const routeName = (preset: VoicePreset) =>
+    preset.requires_key ? findConfigured(preset)?.name ?? preset.id : preset.id;
+  const routeOptions = (kind: "stt" | "tts", choices: VoicePreset[]) =>
+    choices.flatMap((preset) => {
+      const row = findConfigured(preset);
+      if (
+        preset.requires_key &&
+        (!row?.enabled ||
+          (row.capability !== "both" && row.capability !== kind) ||
+          (!row.api_key &&
+            !(
+              row.kind === "tencent" &&
+              row.extra?.secret_id &&
+              row.extra?.secret_key
+            )))
+      )
+        return [];
+      const model = row && modelName(row, kind);
+      return [
+        {
+          value: routeName(preset),
+          label:
+            preset.kind === "browser"
+              ? preset.name + " · " + t("voice.free")
+              : model
+              ? preset.name + " · " + model
+              : preset.name,
+        },
+      ];
+    });
+  const routes = [
+    {
+      kind: "stt",
+      label: t("voice.defaultStt"),
+      icon: <Mic2 size={14} />,
+      options: routeOptions("stt", sttPresets),
+    },
+    {
+      kind: "tts",
+      label: t("voice.defaultTts"),
+      icon: <Volume2 size={14} />,
+      options: routeOptions("tts", ttsPresets),
+    },
+  ] as const;
+  const valid = routes.every(({ kind, options }) =>
+    options.some((option) => option.value === draft[kind]),
+  );
+  const dirty =
+    draft.stt !== active.stt ||
+    draft.tts !== active.tts ||
+    draft.enabled !== active.enabled;
+
+  const saveRoutes = async (update: Partial<Routes>) => {
+    setSavingRoutes(true);
     try {
-      const next = await voiceApi.setActive(
-        kind === "stt" ? { stt: name } : { tts: name },
-      );
-      setActive(next);
+      const next = await voiceApi.setActive(update);
+      const saved = {
+        stt: next.stt,
+        tts: next.tts,
+        enabled: next.enabled ?? true,
+      };
+      setActive(saved);
+      setDraft(saved);
       invalidateVoiceConfigCache();
       message.success(t("voice.activeUpdated"));
     } catch {
       message.error(t("voice.activeUpdateFailed"));
+    } finally {
+      setSavingRoutes(false);
     }
   };
 
-  const openConfigure = (preset: VoicePreset) => {
-    const existing = findConfigured(preset);
-    setConfigure({ preset, existing });
+  const openConfigure = (preset: VoicePreset, creating = false) => {
+    const existing = creating ? undefined : findConfigured(preset);
+    setConfigure({ preset, existing, creating });
+    setNewName("");
     setApiKey(existing?.api_key ?? "");
     const extra = existing?.extra ?? {};
-    setOpenaiUrl(existing?.base_url || "https://api.openai.com/v1");
-    setSttModel(String(extra.stt_model || extra.model || "whisper-1"));
+    setOpenaiUrl(
+      creating ? "" : existing?.base_url || "https://api.openai.com/v1",
+    );
+    setSttModel(
+      existing ? modelName(existing, "stt") : creating ? "" : "whisper-1",
+    );
     setTtsModel(
-      String(
-        extra.tts_model ||
-          (extra.model !== "whisper-1" && extra.model) ||
-          "tts-1",
-      ),
+      existing ? modelName(existing, "tts") : creating ? "" : "tts-1",
     );
     setSecretId(String(extra.secret_id ?? ""));
     setSecretKey(String(extra.secret_key ?? ""));
@@ -140,6 +252,21 @@ export function VoiceSettingsPanel() {
   const buildProviderPayload = (): VoiceProviderInput | null => {
     if (!configure) return null;
     const { preset } = configure;
+    const name = configure.creating
+      ? newName.trim()
+      : configure.existing?.name ?? preset.id;
+    if (
+      configure.creating &&
+      (!name ||
+        [
+          "mimo",
+          ...builtins.flatMap((p) => [p.id, p.name]),
+          ...providers.map((p) => p.name),
+        ].some((reserved) => reserved.toLowerCase() === name.toLowerCase()))
+    ) {
+      message.warning(t("voice.invalidName"));
+      return null;
+    }
     let extra: Record<string, unknown>;
     let baseUrl: string | null = null;
     if (preset.kind === "tencent") {
@@ -161,8 +288,19 @@ export function VoiceSettingsPanel() {
       };
     } else if (preset.kind === "openai") {
       baseUrl = openaiUrl.trim().replace(/\/+$/, "");
+      let endpoint: URL;
+      try {
+        endpoint = new URL(baseUrl);
+      } catch {
+        message.warning(t("voice.invalidEndpointOrModel"));
+        return null;
+      }
       if (
-        !baseUrl.startsWith("https://") ||
+        endpoint.protocol !== "https:" ||
+        endpoint.username ||
+        endpoint.password ||
+        endpoint.search ||
+        endpoint.hash ||
         (preset.capability !== "tts" && !sttModel.trim()) ||
         (preset.capability !== "stt" && !ttsModel.trim())
       ) {
@@ -174,6 +312,7 @@ export function VoiceSettingsPanel() {
         extra.stt_model = sttModel.trim();
         extra.tts_model = ttsModel.trim();
       } else {
+        delete extra[preset.capability + "_model"];
         extra.model = (
           preset.capability === "stt" ? sttModel : ttsModel
         ).trim();
@@ -182,7 +321,7 @@ export function VoiceSettingsPanel() {
       extra = {};
     }
     return {
-      name: preset.id,
+      name,
       kind: preset.kind,
       capability: preset.capability,
       base_url: baseUrl,
@@ -191,7 +330,7 @@ export function VoiceSettingsPanel() {
           ? secretId && secretKey
             ? `${secretId}:${secretKey}`
             : null
-          : apiKey || null,
+          : apiKey.trim() || null,
       extra_json: JSON.stringify(extra),
     };
   };
@@ -237,33 +376,16 @@ export function VoiceSettingsPanel() {
     if (!configure || !payload || !validateCredentials()) return;
     setSaving(true);
     try {
-      const { preset, existing } = configure;
-      if (existing) {
-        await voiceApi.patchProvider(existing.id, payload);
-      } else {
-        await voiceApi.createProvider(payload);
-      }
-      if (
-        preset.kind !== "browser" &&
-        (preset.capability === "stt" || preset.capability === "both") &&
-        active.stt === "browser"
-      ) {
-        const next = await voiceApi.setActive({ stt: preset.id });
-        setActive(next);
-        invalidateVoiceConfigCache();
-      }
-      if (
-        preset.kind !== "browser" &&
-        (preset.capability === "tts" || preset.capability === "both") &&
-        active.tts === "browser"
-      ) {
-        const next = await voiceApi.setActive({ tts: preset.id });
-        setActive(next);
-        invalidateVoiceConfigCache();
-      }
+      const { existing } = configure;
+      const row = existing
+        ? await voiceApi.patchProvider(existing.id, payload)
+        : await voiceApi.createProvider(payload);
+      setProviders((previous) => [
+        ...previous.filter((p) => p.id !== row.id),
+        row,
+      ]);
       message.success(t("voice.saved"));
       setConfigure(null);
-      await fetchAll();
     } catch {
       message.error(t("common.saveFailed"));
     } finally {
@@ -271,9 +393,25 @@ export function VoiceSettingsPanel() {
     }
   };
 
+  const removeProvider = async (row: VoiceProviderRow) => {
+    try {
+      await voiceApi.deleteProvider(row.id);
+      setProviders((previous) => previous.filter((p) => p.id !== row.id));
+      message.success(t("voice.removed"));
+    } catch {
+      message.error(t("voice.removeFailed"));
+    }
+  };
+
   const renderPresetCard = (preset: VoicePreset, kind: "stt" | "tts") => {
     const configured = findConfigured(preset);
-    const isActive = active[kind] === preset.id;
+    const name = routeName(preset);
+    const isActive = active.enabled && active[kind] === name;
+    const canUse = routes
+      .find((r) => r.kind === kind)
+      ?.options.some((o) => o.value === name);
+    const custom = !builtins.includes(preset);
+    const inUse = [active.stt, active.tts, draft.stt, draft.tts].includes(name);
     const needsSetup =
       preset.requires_key && !configured && preset.kind !== "browser";
     const logo = voiceLogoForKind(preset.kind);
@@ -326,14 +464,14 @@ export function VoiceSettingsPanel() {
                 {t("voice.active")}
               </span>
             )}
-            {preset.free && (
+            {preset.kind === "browser" && (
               <span className={`${styles.badge} ${styles.badgeFree}`}>
                 {t("voice.free")}
               </span>
             )}
-            {preset.limited_free && (
-              <span className={`${styles.badge} ${styles.badgeFree}`}>
-                {t("voice.limitedFree")}
+            {configured && !configured.enabled && (
+              <span className={`${styles.badge} ${styles.badgeSetup}`}>
+                {t("common.disabled")}
               </span>
             )}
             {needsSetup && (
@@ -344,7 +482,9 @@ export function VoiceSettingsPanel() {
           </div>
         </div>
 
-        <p className={styles.description}>{preset.description}</p>
+        <p className={styles.description}>
+          {(configured && modelName(configured, kind)) || preset.description}
+        </p>
 
         <div className={styles.actions}>
           {needsSetup ? (
@@ -364,10 +504,16 @@ export function VoiceSettingsPanel() {
               <Button
                 size="small"
                 type={isActive ? "default" : "primary"}
-                disabled={isActive}
+                disabled={
+                  isActive ||
+                  !canUse ||
+                  !active.enabled ||
+                  dirty ||
+                  savingRoutes
+                }
                 onClick={(e) => {
                   e.stopPropagation();
-                  void setActiveProvider(kind, preset.id);
+                  void saveRoutes({ [kind]: name });
                 }}
               >
                 {isActive ? t("voice.current") : t("voice.setActive")}
@@ -384,6 +530,21 @@ export function VoiceSettingsPanel() {
                   {t("common.edit")}
                 </Button>
               ) : null}
+              {custom && configured && !inUse && (
+                <Popconfirm
+                  title={t("voice.confirmRemove", { name })}
+                  onConfirm={() => removeProvider(configured)}
+                >
+                  <Button
+                    size="small"
+                    disabled={savingRoutes}
+                    danger
+                    icon={<Trash2 size={14} />}
+                    title={t("common.delete")}
+                    aria-label={t("common.delete")}
+                  />
+                </Popconfirm>
+              )}
             </>
           )}
         </div>
@@ -393,16 +554,118 @@ export function VoiceSettingsPanel() {
 
   return (
     <>
-      <TabPanelHeader
-        icon={<Mic2 size={22} />}
-        title={t("models.voiceModelsTab")}
-        description={t("voice.description")}
-      />
-
       {loading ? (
         <Text type="secondary">{t("voice.loading")}</Text>
+      ) : loadFailed ? (
+        <div className={routeStyles.providerSectionHeader}>
+          <Text type="danger">{t("voice.loadError")}</Text>
+          <Button
+            icon={<RefreshCw size={14} />}
+            onClick={() => void fetchAll()}
+          >
+            {t("common.refresh")}
+          </Button>
+        </div>
       ) : (
         <>
+          <Card className={routeStyles.routePanel}>
+            <div className={routeStyles.routeHeader}>
+              <div className={routeStyles.routeHeading}>
+                <span className={routeStyles.routeIcon}>
+                  <Mic2 size={19} />
+                </span>
+                <div>
+                  <h2 className={routeStyles.routeTitle}>
+                    {t("voice.routingTitle")}
+                  </h2>
+                  <p className={routeStyles.routeDescription}>
+                    {t("voice.billingHint")}
+                  </p>
+                </div>
+              </div>
+              <label className={routeStyles.globalToggle}>
+                <Switch
+                  size="small"
+                  aria-label={t("voice.enable")}
+                  checked={draft.enabled}
+                  disabled={savingRoutes}
+                  onChange={(enabled) => setDraft({ ...draft, enabled })}
+                />
+                <span>{t("voice.enable")}</span>
+              </label>
+            </div>
+            <div className={routeStyles.routeGrid}>
+              {routes.map(({ kind, label, icon, options }) => (
+                <div key={kind} className={routeStyles.routeField}>
+                  <div className={routeStyles.routeFieldLabel}>
+                    {icon}
+                    <span>{label}</span>
+                  </div>
+                  <Select
+                    aria-label={label}
+                    style={{ width: "100%" }}
+                    value={draft[kind]}
+                    options={options}
+                    disabled={!draft.enabled || savingRoutes}
+                    status={
+                      draft.enabled &&
+                      !options.some((o) => o.value === draft[kind])
+                        ? "error"
+                        : undefined
+                    }
+                    onChange={(value) => setDraft({ ...draft, [kind]: value })}
+                  />
+                </div>
+              ))}
+            </div>
+            {draft.enabled && !valid && (
+              <Text type="danger">{t("voice.routeUnavailable")}</Text>
+            )}
+            <div className={routeStyles.routeFooter}>
+              <Button
+                icon={<RefreshCw size={14} />}
+                disabled={savingRoutes}
+                onClick={() => void fetchAll()}
+              >
+                {t("common.refresh")}
+              </Button>
+              <Button
+                type="primary"
+                loading={savingRoutes}
+                disabled={!dirty || (draft.enabled && !valid)}
+                onClick={() =>
+                  void saveRoutes(valid ? draft : { enabled: false })
+                }
+              >
+                {t("mediaGeneration.saveRouting")}
+              </Button>
+            </div>
+          </Card>
+          <div className={routeStyles.providerSectionHeader}>
+            <h2 className={routeStyles.providerSectionTitle}>
+              {t("voice.providers")}
+            </h2>
+            <Button
+              icon={<Plus size={14} />}
+              disabled={savingRoutes}
+              onClick={() =>
+                openConfigure(
+                  {
+                    id: "",
+                    name: "",
+                    kind: "openai",
+                    capability: "both",
+                    requires_key: true,
+                    free: false,
+                    description: "",
+                  },
+                  true,
+                )
+              }
+            >
+              {t("mediaGeneration.addProvider")}
+            </Button>
+          </div>
           <section className={styles.section}>
             <h3 className={styles.sectionTitle}>{t("voice.sttSection")}</h3>
             <div className={styles.grid}>
@@ -423,22 +686,33 @@ export function VoiceSettingsPanel() {
 
       <Drawer
         rootClassName={configStyles.drawer}
-        title={t("voice.configureTitle", {
-          name: configure?.preset.name ?? "",
-        })}
+        title={
+          configure?.creating
+            ? t("voice.addCompatible")
+            : t("voice.configureTitle", {
+                name: configure?.preset.name ?? "",
+              })
+        }
         open={!!configure}
         onClose={() => setConfigure(null)}
+        closable={!saving && !probing}
+        maskClosable={!saving && !probing}
+        keyboard={!saving && !probing}
         width={440}
         placement="right"
         destroyOnHidden
         footer={
           <div className={configStyles.footer}>
-            <Button onClick={() => setConfigure(null)}>
+            <Button
+              disabled={saving || probing}
+              onClick={() => setConfigure(null)}
+            >
               {t("common.cancel")}
             </Button>
             <Button
               icon={<Activity size={14} />}
               loading={probing}
+              disabled={saving}
               onClick={() => void handleProbe()}
             >
               {t("voice.probe")}
@@ -446,6 +720,7 @@ export function VoiceSettingsPanel() {
             <Button
               type="primary"
               loading={saving}
+              disabled={probing}
               onClick={() => void handleSaveProvider()}
             >
               {t("common.save")}
@@ -457,7 +732,36 @@ export function VoiceSettingsPanel() {
           <h3 className={configStyles.sectionTitle}>
             {t("experts.basicInfo")}
           </h3>
-          <Form layout="vertical">
+          <Form layout="vertical" disabled={saving || probing}>
+            {configure?.creating && (
+              <>
+                <Form.Item label={t("voice.providerName")} required>
+                  <Input
+                    aria-label={t("voice.providerName")}
+                    maxLength={80}
+                    value={newName}
+                    onChange={(e) => setNewName(e.target.value)}
+                  />
+                </Form.Item>
+                <Form.Item label={t("voice.capability")} required>
+                  <Select
+                    aria-label={t("voice.capability")}
+                    value={configure.preset.capability}
+                    onChange={(capability) =>
+                      setConfigure({
+                        ...configure,
+                        preset: { ...configure.preset, capability },
+                      })
+                    }
+                    options={[
+                      { value: "both", label: t("voice.both") },
+                      { value: "stt", label: t("voice.sttSection") },
+                      { value: "tts", label: t("voice.ttsSection") },
+                    ]}
+                  />
+                </Form.Item>
+              </>
+            )}
             {configure?.preset.kind === "tencent" && (
               <>
                 <div className={configStyles.intro}>

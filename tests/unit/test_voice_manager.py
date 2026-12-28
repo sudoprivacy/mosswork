@@ -40,6 +40,25 @@ def test_edge_cannot_be_stt(voice_mgr: VoiceManager) -> None:
     assert exc.value.code == ErrorCode.VOICE_CAPABILITY_MISMATCH
 
 
+def test_disabled_voice_route_can_be_paused_and_replaced(voice_mgr: VoiceManager) -> None:
+    pid = voice_mgr._repo.create(name="speaker", kind="openai", capability="tts", api_key="mock")
+    voice_mgr.set_active(tts="speaker")
+    voice_mgr._repo.update(pid, enabled=False)
+    assert not voice_mgr.set_active(enabled=False)["enabled"]
+    with pytest.raises(MossworkError) as exc:
+        voice_mgr.set_active(enabled=True)
+    assert exc.value.code == ErrorCode.VOICE_PROVIDER_DISABLED
+    assert voice_mgr.routing() == {"enabled": False, "stt": "browser", "tts": "speaker"}
+    assert voice_mgr.set_active(enabled=True, tts="edge")["enabled"]
+
+
+def test_unconfigured_preset_cannot_replace_a_working_route(voice_mgr: VoiceManager) -> None:
+    voice_mgr.set_active(tts="edge")
+    with pytest.raises(MossworkError):
+        voice_mgr.set_active(stt="openai", tts="browser")
+    assert voice_mgr.get_active() == {"stt": "browser", "tts": "edge"}
+
+
 @pytest.mark.asyncio
 async def test_transcribe_browser_raises_browser_only(voice_mgr: VoiceManager) -> None:
     with pytest.raises(MossworkError) as exc:

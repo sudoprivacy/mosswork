@@ -21,6 +21,7 @@ from octop.infra.db.repos.credit_usage import is_external_event_user as is_exter
 from octop.infra.errors import ErrorCode, MossworkError
 from octop.infra.users.capabilities import CAPABILITIES
 from octop.infra.utils.asyncio import offload
+from octop.infra.voice.presets import VOICE_ENABLED_KEY
 
 EXTERNAL_EVENT_ROLE = "external_event_user"
 
@@ -185,12 +186,16 @@ def desktop_capabilities(
     with db.connect() as conn:
         modules = chat_module_permissions(conn, user_id)
         price_required = is_external_event_user(conn, user_id)
+        voice_disabled = conn.execute(
+            "SELECT 1 FROM settings WHERE key=? AND value='0'", (VOICE_ENABLED_KEY,)
+        ).fetchone()
         now = now_ts()
         return (
             {module: module in modules for module in _EVENT_TOOL_MODULES.values()}
             | {"terminal": "terminal" in modules}
             | {
                 item[0]: (granted is None or identity in granted)
+                and (not voice_disabled or item[0] not in {"speech_to_text", "text_to_speech"})
                 and (not price_required or plugin_is_open(conn, _PLUGIN_CAPABILITIES[item[0]], now))
                 for identity, item in CAPABILITIES.items()
             }

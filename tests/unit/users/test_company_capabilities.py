@@ -341,7 +341,7 @@ async def test_voice_controls_enforce_separate_stt_and_tts_grants(resources, mon
         voice,
         "_voice_manager",
         lambda server: SimpleNamespace(
-            get_active=lambda: {"stt": "configured", "tts": "configured"},
+            routing=lambda: {"stt": "configured", "tts": "configured", "enabled": True},
             transcribe=transcribe,
             synthesize=synthesize,
             media_type=lambda provider: "audio/mpeg",

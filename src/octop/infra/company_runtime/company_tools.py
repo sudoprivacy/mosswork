@@ -124,7 +124,7 @@ async def _synthesize(
         return dict(json.loads(old["result_json"]))
     manager = voice(svc)
     try:
-        media_type = manager.media_type(None)
+        media_type = await offload(manager.media_type, None)
         data = bytearray()
         async for chunk in manager.synthesize(
             body["text"], voice_id=body.get("voice_id"), speed=body.get("speed", 1)

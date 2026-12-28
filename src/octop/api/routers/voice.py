@@ -69,6 +69,15 @@ class VoiceProviderPatchBody(BaseModel):
 class ActiveVoiceBody(BaseModel):
     stt: str | None = None
     tts: str | None = None
+    enabled: bool | None = Field(None, description="Pause or resume voice without clearing routes.")
+
+
+class ActiveVoice(BaseModel):
+    stt: str
+    tts: str
+    enabled: bool
+    stt_allowed: bool | None = None
+    tts_allowed: bool | None = None
 
 
 class TTSBody(BaseModel):
@@ -101,26 +110,33 @@ async def list_voice_providers(
     return [_row_to_dict(r) for r in server.services.voice_provider_repo.list_all()]
 
 
-@router.get("/active")
+@router.get(
+    "/active", summary="Get voice routes and caller access", response_model_exclude_none=True
+)
 async def get_active_voice(
     user: Any = Depends(current_user),
     server: Any = Depends(get_server),
-) -> dict[str, Any]:
-    active: dict[str, Any] = _voice_manager(server).get_active()
+) -> ActiveVoice:
+    active = ActiveVoice(**await offload(_voice_manager(server).routing))
     resources = getattr(server, "employee_resources", None)
     if resources is not None:
         granted = await resources.granted_capabilities(user.id)
-        active.update(stt_allowed=STT_CAPABILITY in granted, tts_allowed=TTS_CAPABILITY in granted)
+        active.stt_allowed = active.enabled and STT_CAPABILITY in granted
+        active.tts_allowed = active.enabled and TTS_CAPABILITY in granted
     return active
 
 
-@router.put("/active")
-async def set_active_voice(
+@router.put(
+    "/active", summary="Save default voice routes together", response_model_exclude_none=True
+)
+def set_active_voice(
     body: ActiveVoiceBody,
     _: Any = Depends(require_permission("voice")),
     server: Any = Depends(get_server),
-) -> dict[str, str]:
-    return _voice_manager(server).set_active(stt=body.stt, tts=body.tts)
+) -> ActiveVoice:
+    return ActiveVoice(
+        **_voice_manager(server).set_active(stt=body.stt, tts=body.tts, enabled=body.enabled)
+    )
 
 
 @router.post("/stt")
@@ -184,7 +200,7 @@ async def synthesize_speech(
             yield chunk
 
     # Mimo streams a live WAV (24kHz PCM16LE); other providers stream MP3.
-    media_type = mgr.media_type(body.provider)
+    media_type = await offload(mgr.media_type, body.provider)
     if not await offload(uses_plugin_wallet, server.services.db, user.id):
         return StreamingResponse(_stream(), media_type=media_type)
 

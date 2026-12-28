@@ -27,6 +27,26 @@ class SettingsRepo:
                 (key, value),
             )
 
+    def get_many(self, keys: tuple[str, ...]) -> dict[str, str]:
+        if not keys:
+            return {}
+        placeholders = ",".join("?" for _ in keys)
+        with self._db.connect() as conn:
+            rows = conn.execute(
+                f"SELECT key,value FROM settings WHERE key IN ({placeholders})", keys
+            ).fetchall()
+        return {row["key"]: row["value"] for row in rows}
+
+    def set_many(self, values: dict[str, str]) -> None:
+        """Commit related settings together, leaving unspecified keys unchanged."""
+        with self._db.transaction() as conn:
+            for key, value in values.items():
+                conn.execute(
+                    "INSERT INTO settings(key,value) VALUES(?,?) "
+                    "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                    (key, value),
+                )
+
     def publish_plugin_set(self, previous: str | None, revision: str, bundle: str) -> bool:
         """Atomically publish one complete set unless a concurrent editor won."""
         with self._db.transaction() as conn:

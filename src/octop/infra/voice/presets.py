@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any, Literal
 
 VoiceCapability = Literal["stt", "tts", "both"]
+VOICE_ENABLED_KEY = "voice_enabled"
 
 _BUILTIN_PRESET_IDS = frozenset({"browser", "edge", "tencent", "openai", "mimo"})
 

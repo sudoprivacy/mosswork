@@ -270,8 +270,10 @@ export function useVoiceInput(onText: (text: string) => void) {
     setTranscribing(true);
     try {
       const active = await fetchActiveVoice();
-      if (active.stt_allowed === false) {
-        antMessage.error(t("voice.notAssigned"));
+      if (active.enabled === false || active.stt_allowed === false) {
+        antMessage.error(
+          t(active.enabled === false ? "voice.disabled" : "voice.notAssigned"),
+        );
         return;
       }
       // SpeechRecognition cannot consume a recorded blob. If STT is still
@@ -300,13 +302,25 @@ export function useVoiceInput(onText: (text: string) => void) {
 
   const startRecording = useCallback(async () => {
     // Read cached config synchronously to stay in the user-gesture stack.
-    const active: ActiveVoice | null = cachedActiveVoice();
-    if (active?.stt_allowed === false) {
-      antMessage.error(t("voice.notAssigned"));
+    let active: ActiveVoice;
+    try {
+      active = cachedActiveVoice() ?? (await fetchActiveVoice());
+    } catch {
+      antMessage.error(t("voice.loadError"));
+      return;
+    }
+    if (active.enabled === false || active.stt_allowed === false) {
+      antMessage.error(
+        t(active.enabled === false ? "voice.disabled" : "voice.notAssigned"),
+      );
       return;
     }
 
-    if ((active?.stt ?? "browser") === "browser" && browserSttAvailable()) {
+    if (active.stt === "browser") {
+      if (!browserSttAvailable()) {
+        antMessage.error(t("voice.sttProviderRequired"));
+        return;
+      }
       // Browser STT: use the native SpeechRecognition API directly.
       setTranscribing(true);
       try {

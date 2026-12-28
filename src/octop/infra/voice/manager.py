@@ -4,13 +4,20 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, TypedDict
 
 from octop.infra.db.repos.settings import SettingsRepo
 from octop.infra.db.repos.voice_providers import VoiceProviderRepo, VoiceProviderRow
 from octop.infra.errors import ErrorCode, MossworkError
+from octop.infra.utils.asyncio import offload
 from octop.infra.voice import adapters
-from octop.infra.voice.presets import is_builtin_preset
+from octop.infra.voice.presets import VOICE_ENABLED_KEY, is_builtin_preset
+
+
+class VoiceRoutes(TypedDict):
+    stt: str
+    tts: str
+    enabled: bool
 
 
 @dataclass(frozen=True)
@@ -31,62 +38,82 @@ class VoiceManager:
         self._settings = settings_repo
         self._repo = voice_provider_repo
 
-    def get_active(self) -> dict[str, str]:
-        stt = self._settings.get(self._KEY_STT) or self._DEFAULT
-        tts = self._settings.get(self._KEY_TTS) or self._DEFAULT
-        return {"stt": stt, "tts": tts}
+    def routing(self) -> VoiceRoutes:
+        values = self._settings.get_many((self._KEY_STT, self._KEY_TTS, VOICE_ENABLED_KEY))
+        return {
+            "stt": values.get(self._KEY_STT) or self._DEFAULT,
+            "tts": values.get(self._KEY_TTS) or self._DEFAULT,
+            "enabled": values.get(VOICE_ENABLED_KEY) != "0",
+        }
 
-    def set_active(self, *, stt: str | None = None, tts: str | None = None) -> dict[str, str]:
-        current = self.get_active()
+    def get_active(self) -> dict[str, str]:
+        routes = self.routing()
+        return {"stt": routes["stt"], "tts": routes["tts"]}
+
+    def set_active(
+        self, *, stt: str | None = None, tts: str | None = None, enabled: bool | None = None
+    ) -> VoiceRoutes:
+        updates = {}
+        if enabled and (stt is None or tts is None):
+            current = self.routing()
+            if stt is None:
+                self._validate_provider_name(current["stt"], capability="stt")
+            if tts is None:
+                self._validate_provider_name(current["tts"], capability="tts")
         if stt is not None:
             self._validate_provider_name(stt, capability="stt")
-            self._settings.set(self._KEY_STT, stt)
-            current = {**current, "stt": stt}
+            updates[self._KEY_STT] = stt
         if tts is not None:
             self._validate_provider_name(tts, capability="tts")
-            self._settings.set(self._KEY_TTS, tts)
-            current = {**current, "tts": tts}
-        return current
+            updates[self._KEY_TTS] = tts
+        if enabled is not None:
+            updates[VOICE_ENABLED_KEY] = "1" if enabled else "0"
+        if updates:
+            self._settings.set_many(updates)
+        return self.routing()
 
     def _validate_provider_name(self, name: str, *, capability: str) -> None:
-        if is_builtin_preset(name):
-            if name == "edge" and capability == "stt":
-                raise MossworkError(
-                    ErrorCode.VOICE_CAPABILITY_MISMATCH, "Edge TTS does not support STT"
-                )
-            if name == "browser":
-                return
+        resolved = self.resolve(name)
+        if resolved.kind == "edge" and capability == "stt":
+            raise MossworkError.localized(ErrorCode.VOICE_CAPABILITY_MISMATCH)
+        if name in {"browser", "edge"}:
             return
-        row = self._repo.get_by_name(name)
+        row = resolved.row
         if row is None:
             raise MossworkError(ErrorCode.NOT_FOUND, f"voice provider {name!r} not found")
-        if not row.enabled:
-            raise MossworkError(
-                ErrorCode.VOICE_PROVIDER_DISABLED, f"voice provider {name!r} is disabled"
-            )
-        cap = row.capability
-        if cap != "both" and cap != capability:
+        if row.capability not in {"both", capability}:
             raise MossworkError(
                 ErrorCode.VOICE_CAPABILITY_MISMATCH,
                 f"provider {name!r} does not support {capability.upper()}",
             )
+        if row.kind != resolved.kind or row.kind not in {"openai", "tencent", "mimo", "edge"}:
+            raise MossworkError.localized(ErrorCode.VOICE_KIND_UNSUPPORTED)
+        if adapters._missing_credentials(row, row.kind):
+            raise MossworkError.localized(ErrorCode.VOICE_PROVIDER_DISABLED)
 
     def resolve(self, name: str) -> ResolvedVoiceProvider:
-        if is_builtin_preset(name):
-            return ResolvedVoiceProvider(name=name, kind=name, row=self._repo.get_by_name(name))
         row = self._repo.get_by_name(name)
+        if row is not None and not row.enabled:
+            raise MossworkError.localized(ErrorCode.VOICE_PROVIDER_DISABLED)
+        if is_builtin_preset(name):
+            return ResolvedVoiceProvider(name=name, kind=name, row=row)
         if row is None:
             raise MossworkError(ErrorCode.NOT_FOUND, f"voice provider {name!r} not found")
-        if not row.enabled:
-            raise MossworkError(
-                ErrorCode.VOICE_PROVIDER_DISABLED, f"voice provider {name!r} is disabled"
-            )
         return ResolvedVoiceProvider(name=row.name, kind=row.kind, row=row)
+
+    def _route(self, capability: str, provider_name: str | None) -> ResolvedVoiceProvider:
+        routes = self.routing()
+        if not routes["enabled"]:
+            raise MossworkError.localized(ErrorCode.VOICE_PROVIDER_DISABLED)
+        name = provider_name or (routes["stt"] if capability == "stt" else routes["tts"])
+        resolved = self.resolve(name)
+        if resolved.row and resolved.row.capability not in {capability, "both"}:
+            raise MossworkError.localized(ErrorCode.VOICE_CAPABILITY_MISMATCH)
+        return resolved
 
     def media_type(self, provider_name: str | None) -> str:
         """HTTP content type of the synthesize() stream for the given provider."""
-        name = provider_name or self.get_active()["tts"]
-        kind = self.resolve(name).kind
+        kind = self._route("tts", provider_name).kind
         return "audio/wav" if kind == "mimo" else "audio/mpeg"
 
     async def transcribe(
@@ -97,8 +124,8 @@ class VoiceManager:
         language: str = "zh-CN",
         provider_name: str | None = None,
     ) -> adapters.STTResult:
-        name = provider_name or self.get_active()["stt"]
-        resolved = self.resolve(name)
+        resolved = await offload(self._route, "stt", provider_name)
+        name = resolved.name
         kind = resolved.kind
         if kind == "browser":
             raise MossworkError(
@@ -129,8 +156,8 @@ class VoiceManager:
         speed: float = 1.0,
         provider_name: str | None = None,
     ) -> AsyncIterator[bytes]:
-        name = provider_name or self.get_active()["tts"]
-        resolved = self.resolve(name)
+        resolved = await offload(self._route, "tts", provider_name)
+        name = resolved.name
         kind = resolved.kind
         if kind == "browser":
             raise MossworkError(
