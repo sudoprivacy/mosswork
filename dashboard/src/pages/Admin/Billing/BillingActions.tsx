@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
+  Alert,
   Button,
   Descriptions,
   Form,
@@ -14,6 +15,10 @@ import {
 } from "antd";
 import { ChevronLeft, ChevronRight, RefreshCw, Search } from "lucide-react";
 import { request } from "../../../api/request";
+import {
+  RefundReview,
+  type RefundInfo,
+} from "../../../components/RefundStatus";
 import { message } from "../../../utils/antdMessage";
 import { apiErrorMessage } from "../../../utils/apiError";
 import { useServerTimezone } from "../../../hooks/useServerTimezone";
@@ -53,7 +58,18 @@ export function Action({
             body: body ? JSON.stringify(body) : undefined,
           });
           done(res);
-          if (res.retried === 0) message.warning(t("opsUI.retryFailed"));
+          if (res.review_reason)
+            message.warning(
+              t("billingOps.refundReview." + String(res.review_reason)),
+            );
+          else if (
+            path.includes("/pay-original") &&
+            res.status === "processing"
+          )
+            message.info(t("billingOps.refundStatus.processing"));
+          else if (path.includes("/pay-original") && res.status === "failed")
+            message.error(t("billingOps.refundStatus.failed"));
+          else if (res.retried === 0) message.warning(t("opsUI.retryFailed"));
           else message.success(t("opsUI.recovered"));
         } catch (e) {
           message.error(apiErrorMessage(e, t("billingOps.error"), t));
@@ -198,10 +214,11 @@ export function OrderActions({
   row,
   reload,
 }: {
-  row: Row;
+  row: Row & { refund?: RefundInfo };
   reload: () => void;
 }) {
   const { t } = useTranslation();
+  const zone = useServerTimezone();
   const [detail, setDetail] = useState<Row>();
   const path = "recharge-orders/" + row.id;
   return (
@@ -237,6 +254,23 @@ export function OrderActions({
           footer={null}
           onCancel={() => setDetail(undefined)}
         >
+          {row.refund?.review_reason ? (
+            <Alert
+              type="warning"
+              showIcon
+              message={t("billingOps.refundReview." + row.refund.review_reason)}
+              description={<RefundReview refund={row.refund} />}
+              style={{ marginBottom: 16 }}
+            />
+          ) : String(detail.method).startsWith("fuiou_") &&
+            detail.paid_at != null ? (
+            <Alert
+              type="info"
+              showIcon
+              message={t("billingOps.fuiouTiming")}
+              style={{ marginBottom: 16 }}
+            />
+          ) : null}
           <Descriptions size="small" column={{ xs: 1, sm: 2 }}>
             {[
               [t("walletUi.walletUser"), detail.username],
@@ -249,8 +283,14 @@ export function OrderActions({
                 }),
               ],
               [t("opsUI.paid"), yuan(detail.paid_amount_micro_cny)],
+              [
+                t("billingOps.fuiouPaidAt"),
+                detail.paid_at
+                  ? formatServerDateTime(Number(detail.paid_at), zone)
+                  : null,
+              ],
               [t("opsUI.bonus"), yuan(detail.bonus_micro_cny)],
-              [t("opsUI.returned"), yuan(detail.refunded_micro_cny)],
+              [t("billingOps.walletDebited"), yuan(detail.refunded_micro_cny)],
               [t("billingOps.ref"), detail.payment_ref],
               [t("opsUI.payer"), detail.payer_name],
               [t("opsUI.note"), detail.note],

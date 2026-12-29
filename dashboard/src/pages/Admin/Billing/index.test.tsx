@@ -127,6 +127,24 @@ describe("billing pages", () => {
         requested_by: 2,
         exceeds_principal: true,
       },
+      {
+        status: "processing",
+        payout_method: "original",
+        requested_by: 1,
+        review_reason: "5019",
+        review_responses: {
+          submit: {
+            code: "5019",
+            description: "余额不足",
+            merchant_match: false,
+          },
+          query: {
+            code: "1013",
+            description: "未查询到原交易！",
+            merchant_match: true,
+          },
+        },
+      },
     ].map((row, i) => ({
       ...row,
       id: i + 1,
@@ -187,6 +205,20 @@ describe("billing pages", () => {
     expect(other.getByRole("button", { name: /批\s*准/ })).toBeEnabled();
     expect(screen.getByText("refunded")).toBeInTheDocument();
     const stale = within(screen.getByText("RF4").closest("tr")!);
+    const review = within(screen.getByText("RF5").closest("tr")!);
+    expect(
+      review.getByText("billingOps.refundReview.5019"),
+    ).toBeInTheDocument();
+    expect(
+      review.getByRole("button", { name: "billingOps.checkRefund" }),
+    ).toBeEnabled();
+    expect(review.queryByText("opsUI.original")).not.toBeInTheDocument();
+    await user.hover(review.getByText("billingOps.refundReview.5019"));
+    expect(await screen.findByText(/5019 · 余额不足/)).toBeInTheDocument();
+    expect(screen.getByText(/1013 · 未查询到原交易/)).toBeInTheDocument();
+    expect(screen.getByText("billingOps.fuiouUnverified")).toBeInTheDocument();
+    await user.unhover(review.getByText("billingOps.refundReview.5019"));
+    await waitFor(() => expect(screen.queryByRole("tooltip")).toBeNull());
     expect(stale.getByText("billingOps.exceedsPrincipal")).toBeInTheDocument();
     expect(
       stale.queryByRole("button", { name: /批\s*准/ }),
@@ -201,8 +233,27 @@ describe("billing pages", () => {
     ).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "申请退款" }));
     expect(
+      await screen.findByText("billingOps.fuiouTiming"),
+    ).toBeInTheDocument();
+    expect(
       await screen.findByText("billingOps.refundApprovalHint"),
     ).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: /取\s*消/ }));
+    await user.click(review.getByText("billingOps.checkRefund"));
+    const confirm = (
+      await screen.findByText("billingOps.checkRefundConfirm")
+    ).closest(".ant-popconfirm")!;
+    await user.click(
+      within(confirm as HTMLElement).getByRole("button", {
+        name: /OK|确\s*定/i,
+      }),
+    );
+    await waitFor(() =>
+      expect(request).toHaveBeenCalledWith(
+        "/admin/refunds/6/pay-original?query_only=true",
+        expect.objectContaining({ method: "POST" }),
+      ),
+    );
   });
 
   it("scrolls billing tabs inside the shell and opens the card modal", async () => {

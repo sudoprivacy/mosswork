@@ -26,6 +26,7 @@ from octop.infra.payments import (
     with_checkout,
 )
 from octop.infra.payments.fuiou import METHODS as FUIOU_METHODS
+from octop.infra.payments.fuiou import FuiouRefundError
 
 logger = logging.getLogger(__name__)
 
@@ -395,11 +396,57 @@ def cancel_online(
     return {"order_no": order_no, "status": "closed"}
 
 
+def _hold_for_review(
+    conn: Any, order: Any, refund: Any, error: FuiouRefundError, ts: int
+) -> dict[str, Any]:
+    # The merchant reference is also the query key. Never infer a final outcome
+    # from a duplicate submission or an unsuccessful lookup.
+    number = refund["refund_no"]
+    conn.execute(
+        "UPDATE credit_refunds SET status='processing',payout_ref=? WHERE id=?",
+        (number, refund["id"]),
+    )
+    row = conn.execute(
+        """INSERT INTO payment_transactions(
+               order_id,provider,provider_txn_id,kind,amount_minor,currency,status,channel_status,raw_json,created_at,updated_at)
+           VALUES(?,?,?,'refund',?,'CNY','review',?,?,?,?)
+           ON CONFLICT(provider,provider_txn_id,kind) DO UPDATE SET
+               updated_at=excluded.updated_at, status='review',
+               raw_json=CASE WHEN payment_transactions.status='review'
+                   THEN payment_transactions.raw_json ELSE excluded.raw_json END,
+               channel_status=CASE WHEN payment_transactions.status='review'
+                   THEN payment_transactions.channel_status ELSE excluded.channel_status END
+           WHERE payment_transactions.order_id=excluded.order_id
+             AND payment_transactions.status IN ('review','processing')
+           RETURNING channel_status,raw_json""",
+        (
+            order["id"],
+            order["method"],
+            number,
+            refund["amount_micro_cny"],
+            error.reason,
+            json.dumps(error.responses, ensure_ascii=False),
+            ts,
+            ts,
+        ),
+    ).fetchone()
+    if row is None:
+        raise MossworkError.localized(ErrorCode.RECHARGE_STATE_INVALID, status=409)
+    return {
+        "id": refund["id"],
+        "status": "processing",
+        "payout_ref": number,
+        "review_reason": row["channel_status"],
+        "review_responses": json.loads(row["raw_json"]),
+    }
+
+
 def pay_original_refund(
     db: DatabasePool,
     refund_id: int,
     actor_id: int,
     *,
+    query_only: bool = False,
     secret_repo: Any | None = None,
     fuiou_config: FuiouSettings = None,
 ) -> dict[str, Any]:
@@ -417,11 +464,14 @@ def pay_original_refund(
         ).fetchone()
         if (
             refund["status"] not in {"approved", "processing"}
+            or (query_only and refund["status"] != "processing")
             or refund["payout_method"] != "original"
             or order["channel"] != "online"
         ):
             raise MossworkError(
-                ErrorCode.RECHARGE_STATE_INVALID, "original payout unavailable", status=409,
+                ErrorCode.RECHARGE_STATE_INVALID,
+                "original payout unavailable",
+                status=409,
                 details={"billing_issue": "original_payout_unavailable"},
             )
         order = {
@@ -431,29 +481,54 @@ def pay_original_refund(
         }
         provider = provider_for(order["method"], db, secret_repo, fuiou_config=fuiou_config)
         receipt = refund["payout_ref"]
-        if receipt and refund["status"] == "processing":
-            state = provider.query_refund(order, str(refund["refund_no"]), str(receipt))
+        if refund["status"] == "processing":
+            if not receipt:
+                raise MossworkError.localized(ErrorCode.RECHARGE_STATE_INVALID, status=409)
+            try:
+                state = provider.query_refund(order, str(refund["refund_no"]), str(receipt))
+            except FuiouRefundError as exc:
+                if exc.reason == "unknown":
+                    raise
+                return _hold_for_review(conn, order, refund, exc, ts)
+            updated = conn.execute(
+                """UPDATE payment_transactions SET status=?,channel_status=?,updated_at=?
+                   WHERE order_id=? AND provider=? AND provider_txn_id=? AND kind='refund'
+                     AND status IN ('review','processing')""",
+                (state, state, ts, order["id"], order["method"], receipt),
+            )
             if state != "paid":
                 if state == "failed":
                     RechargeService(db).fail_original_refund(conn, refund, actor_id, ts)
                 return {"id": refund_id, "status": state, "payout_ref": receipt}
             reference = str(receipt)
+            recorded = updated.rowcount == 1
         else:
+            recorded = False
+            pending_ref = None
             try:
                 reference = provider.refund(
                     order, int(refund["amount_micro_cny"]), str(refund["refund_no"])
                 )
+            except FuiouRefundError as exc:
+                if exc.reason != "unknown":
+                    return _hold_for_review(conn, order, refund, exc, ts)
+                # A timeout may hide a successful submission. Only poll this
+                # reference from now on, including after a process restart.
+                pending_ref = str(refund["refund_no"])
             except RefundPending as pending:
+                pending_ref = pending.receipt
+            if pending_ref is not None:
                 conn.execute(
                     "UPDATE credit_refunds SET status='processing',payout_ref=? WHERE id=?",
-                    (pending.receipt, refund_id),
+                    (pending_ref, refund_id),
                 )
-                return {"id": refund_id, "status": "processing", "payout_ref": pending.receipt}
-        conn.execute(
-            """INSERT INTO payment_transactions(order_id,provider,provider_txn_id,kind,amount_minor,currency,status,channel_status,created_at,updated_at)
-                        VALUES(?,?,?,'refund',?,'CNY','paid','paid',?,?)""",
-            (order["id"], order["method"], reference, refund["amount_micro_cny"], ts, ts),
-        )
+                return {"id": refund_id, "status": "processing", "payout_ref": pending_ref}
+        if not recorded:
+            conn.execute(
+                """INSERT INTO payment_transactions(order_id,provider,provider_txn_id,kind,amount_minor,currency,status,channel_status,created_at,updated_at)
+                            VALUES(?,?,?,'refund',?,'CNY','paid','paid',?,?)""",
+                (order["id"], order["method"], reference, refund["amount_micro_cny"], ts, ts),
+            )
         conn.execute(
             "UPDATE credit_refunds SET status='paid',payout_ref=?,paid_at=? WHERE id=?",
             (reference, ts, refund_id),
@@ -509,7 +584,11 @@ def sweep_refunds(
 ) -> int:
     with db.connect() as conn:
         pending = conn.execute("""SELECT r.id,r.approved_by,r.requested_by FROM credit_refunds r JOIN recharge_orders o ON o.id=r.order_id
-                WHERE o.channel='online' AND r.payout_method='original' AND r.status IN ('approved','processing') ORDER BY r.id LIMIT 100""").fetchall()
+                WHERE o.channel='online' AND r.payout_method='original' AND r.status IN ('approved','processing')
+                  AND NOT EXISTS (SELECT 1 FROM payment_transactions t
+                    WHERE t.provider=o.method AND t.provider_txn_id=r.refund_no AND t.kind='refund'
+                      AND t.status='review')
+                ORDER BY r.id LIMIT 100""").fetchall()
     settled = 0
     for row in pending:
         try:
@@ -544,8 +623,13 @@ def import_statement(
     required = {"provider_txn_id", "kind", "amount_cny", "currency"}
     if not required.issubset(source.fieldnames or []):
         raise MossworkError(
-            ErrorCode.RECHARGE_STATE_INVALID, "missing statement columns", status=422,
-            details={"billing_issue": "statement_columns", "columns": ", ".join(sorted(required.difference(source.fieldnames or [])))},
+            ErrorCode.RECHARGE_STATE_INVALID,
+            "missing statement columns",
+            status=422,
+            details={
+                "billing_issue": "statement_columns",
+                "columns": ", ".join(sorted(required.difference(source.fieldnames or []))),
+            },
         )
     received: dict[tuple[str, str], int] = {}
     for idx, line in enumerate(source, 2):

@@ -19,12 +19,13 @@ from octop.api.app import _install_exception_handlers
 from octop.api.deps import current_user, get_server
 from octop.api.routers import billing_admin, event_credits, payments_webhook
 from octop.config import FuiouConfig, MossworkConfig, PaymentUnavailable, load_config
+from octop.infra.credits.billing import wallet_summary
 from octop.infra.credits.recharge import RechargeService
 from octop.infra.db.repos.secrets import SecretRepo
 from octop.infra.db.repos.users import UserRepo
 from octop.infra.errors import MossworkError
 from octop.infra.payments.fuiou import CONFIG_KEY, METHODS, Fuiou, provider, start_payment_config
-from octop.infra.payments.webhook import sweep_refunds
+from octop.infra.payments.webhook import pay_original_refund, sweep_refunds
 from octop.infra.users.identity import User
 
 
@@ -237,6 +238,135 @@ def test_refund_query_diagnostics(case: str, caplog: pytest.LogCaptureFixture) -
         }[case] in caplog.text
     assert "RC-test" in caplog.text and "RF-test" in caplog.text
     assert "private upstream text" not in caplog.text
+
+
+@pytest.mark.parametrize(
+    "submit_code,final_state",
+    [("5019", "6"), ("1006", "5"), ("timeout", "5"), ("mismatch", "6")],
+)
+def test_original_refund_review_queries_only(
+    ops_db: Any, monkeypatch: pytest.MonkeyPatch, submit_code: str, final_state: str
+) -> None:
+    db, requester, reviewer = ops_db
+    uid = UserRepo(db).create(username="refund-review", role="external_event_user")
+    gateway = Gateway()
+    gateway.order_cents = gateway.refund_cents = "20"
+    monkeypatch.setenv("MOSSWORK_CREDIT_ONLINE_MIN_MICRO", "10000")
+    repo = SecretRepo(db)
+    repo.put(CONFIG_KEY, json.dumps(gateway.config()).encode())
+    service = RechargeService(db, repo)
+    confirmed = False
+
+    def respond(_transport: Any, request: httpx.Request) -> httpx.Response:
+        response = gateway.handle(request)
+        if request.url.path.endswith("/aggposRefund.fuiou"):
+            if submit_code == "timeout":
+                raise httpx.ReadTimeout("timeout")
+            if submit_code == "mismatch":
+                return response
+            return httpx.Response(
+                200,
+                json={
+                    "mchnt_cd": "",
+                    "resp_code": submit_code,
+                    "message": "do-not-store",
+                    "resp_desc": "余额不足"
+                    if submit_code == "5019"
+                    else "同一退款流水不能重复退款！",
+                },
+            )
+        if request.url.path.endswith("/aggposRefundQuery.fuiou"):
+            if confirmed:
+                return httpx.Response(
+                    200, json=gateway.envelope({**gateway.refund, "refund_st": final_state})
+                )
+            if submit_code == "mismatch":
+                return httpx.Response(
+                    200,
+                    json=gateway.envelope(
+                        {**gateway.refund, "pay_order_id": "other", "refund_st": "5"}
+                    ),
+                )
+            return httpx.Response(
+                200,
+                json={"mchnt_cd": "QA001", "resp_code": "1013", "resp_desc": "未查询到原交易！"},
+            )
+        return response
+
+    monkeypatch.setattr(httpx.HTTPTransport, "handle_request", respond)
+    order = service.create_online(
+        user_id=uid,
+        amount_micro=200_000,
+        provider="fuiou_wechat",
+        idempotency_key="topup",
+        now=1798452180,
+    )
+    gateway.paid = True
+    service.get_user_order(uid, order["order_no"], query=True)
+    refund = service.request_refund(
+        order["id"],
+        amount_micro=200_000,
+        reason="next day refund",
+        actor_id=requester,
+        idempotency_key="return",
+        now=1798534315,
+    )
+    rid = refund["id"]
+    service.approve_refund(rid, actor_id=reviewer, now=1798534316)
+    assert sweep_refunds(db, repo) == 0
+    if submit_code == "mismatch":
+        assert sweep_refunds(db, repo) == 0
+    assert gateway.refund["pay_order_date"] == "20261228"
+    assert gateway.refund["refund_order_date"] == "20261229"
+    assert gateway.refund["refund_order_id"] == refund["refund_no"]
+    reason = "1013" if submit_code == "timeout" else submit_code
+    assert service.list_refunds()[0]["review_reason"] == reason
+    assert service.list_orders()[0]["refund"]["review_reason"] == reason
+    assert "review_reason" not in service.list_user_orders(uid)[0]["refund"]
+    assert "review_responses" not in service.list_user_orders(uid)[0]["refund"]
+    if submit_code == "5019":
+        evidence = service.list_refunds()[0]["review_responses"]
+        assert evidence == {
+            "submit": {"code": "5019", "description": "余额不足", "merchant_match": False},
+            "query": {"code": "1013", "description": "未查询到原交易！", "merchant_match": True},
+        }
+        assert service.list_orders()[0]["refund"]["review_responses"] == evidence
+    assert wallet_summary(db, uid)["available_micro_cny"] == 0
+    paths = gateway.paths.copy()
+    assert sweep_refunds(db, repo) == 0 and gateway.paths == paths
+    retry = pay_original_refund(db, rid, reviewer, secret_repo=repo, query_only=True)
+    assert retry["review_reason"] == reason
+    if submit_code == "5019":
+        assert retry["review_responses"] == evidence
+    confirmed = True
+    result = pay_original_refund(db, rid, reviewer, secret_repo=repo)
+    assert result["status"] == ("failed" if final_state == "6" else "paid")
+    assert sweep_refunds(db, repo) == 0
+    assert service.list_refunds()[0]["review_reason"] is None
+    assert wallet_summary(db, uid)["available_micro_cny"] == (200_000 if final_state == "6" else 0)
+    assert gateway.paths.count("/refund_transfer/aggposRefund.fuiou") == 1
+    with db.connect() as conn:
+        rows = conn.execute(
+            "SELECT status FROM payment_transactions WHERE kind='refund'"
+        ).fetchall()
+        assert [r["status"] for r in rows] == [result["status"]]
+
+
+def test_fuiou_over_24_hours_uses_confirmed_result() -> None:
+    gateway = Gateway()
+    gateway.order = {"order_id": "RC-test", "order_date": "20261228"}
+    gateway.refund_cents = "20"
+    gateway.refunded = True
+    channel = Fuiou(
+        "fuiou_wechat", FuiouConfig(**gateway.config()), httpx.MockTransport(gateway.handle)
+    )
+    order = {
+        "order_no": "RC-test",
+        "created_at": 1798452180,
+        "refund_created_at": 1798452180 + 86401,
+    }
+    assert channel.refund(order, 200_000, "RF-test") == "RF-test"
+    assert gateway.paths == ["/refund_transfer/aggposRefund.fuiou"]
 
 
 @pytest.mark.asyncio
@@ -496,9 +626,12 @@ def test_fuiou_wallet_http_flow(
         actor = User(reviewer, "reviewer", "admin", None)
         assert c.post(approve).status_code == 200
         assert progress() == "approved"
+        pay = f"/api/admin/refunds/{refund_id}/pay-original"
+        assert c.post(pay + "?query_only=true").status_code == 409
+        assert not gateway.refund
         assert sweep() == 0
         assert progress() == "processing"
-        pay = f"/api/admin/refunds/{refund_id}/pay-original"
+        assert c.post(pay + "?query_only=true").json()["status"] == "processing"
         assert c.post(pay).json()["status"] == "processing"
         gateway.refunded = True
         assert sweep() == 1

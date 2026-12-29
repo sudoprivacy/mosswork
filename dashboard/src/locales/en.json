@@ -315,6 +315,23 @@
     "confirmRefund": "Approve the ¥{{amount}} refund for {{order}} ({{method}})?",
     "refundSubmitted": "{{refund}} requested ({{method}}). Awaiting another finance operator’s approval.",
     "awaitingOriginal": "Approved, awaiting original-method refund",
+    "checkRefund": "Check refund status",
+    "fuiouTiming": "This merchant recommends requesting an original-method refund within 24 hours of payment. After that, contact Finance for an offline refund. Fuiou confirms whether the request is accepted.",
+    "fuiouPaidAt": "Payment time",
+    "walletDebited": "Debited from wallet",
+    "fuiouSubmit": "Fuiou refund request",
+    "fuiouQuery": "Fuiou refund lookup",
+    "fuiouUnverified": "The merchant ID does not match. Verify the merchant and refund reference.",
+    "fuiouNoResponse": "No valid response received",
+    "reviewFundsHint": "Ask Finance to check the merchant’s available refund balance with Fuiou. This response does not confirm settlement or a failed payout.",
+    "checkRefundConfirm": "Check the existing refund with Fuiou without submitting another payout?",
+    "reviewRefundHint": "Automatic retries are paused. Verify the payout with Fuiou using the refund number before making any other payment.",
+    "refundReview": {
+      "5019": "Insufficient Fuiou refund balance (5019)",
+      "1006": "Duplicate Fuiou refund reference (1006)",
+      "1013": "Fuiou refund not found (1013)",
+      "mismatch": "Fuiou refund details do not match"
+    },
     "awaitingOffline": "Approved, awaiting offline payout",
     "refundStatus": {
       "requested": "Refund awaiting approval",

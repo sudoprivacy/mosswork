@@ -1086,6 +1086,9 @@ def original_refund(
     refund_id: int,
     user: User = Depends(require_permission("billing.finance")),
     server: Any = Depends(get_server),
+    query_only: bool = Query(
+        False, description="Check an existing payout without submitting a refund."
+    ),
 ) -> dict[str, Any]:
     from octop.infra.payments.webhook import pay_original_refund
 
@@ -1093,6 +1096,7 @@ def original_refund(
         server.services.db,
         refund_id,
         user.id,
+        query_only=query_only,
         secret_repo=server.services.secret_repo,
         fuiou_config=server.services.config.fuiou,
     )

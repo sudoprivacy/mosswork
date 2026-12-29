@@ -87,6 +87,22 @@ def _gateway_error() -> MossworkError:
     return MossworkError.localized(ErrorCode.PAYMENT_FAILED, status=502)
 
 
+class FuiouRefundError(MossworkError):
+    """Unconfirmed payout. A business code alone is not proof of a failed refund."""
+
+    def __init__(self, reason: str, *, query: bool, envelope: dict[str, Any]) -> None:
+        super().__init__(ErrorCode.PAYMENT_FAILED, _gateway_error().message, status=502)
+        self.reason = reason
+        # Only the redacted response fields used by finance, never the wire message.
+        self.responses = {
+            "query" if query else "submit": {
+                "code": envelope.get("resp_code"),
+                "description": envelope.get("resp_desc") or envelope.get("resp_msg"),
+                "merchant_match": envelope.get("merchant_match"),
+            }
+        }
+
+
 def _date(timestamp: int) -> str:
     return datetime.fromtimestamp(timestamp, UTC).strftime("%Y%m%d")
 
@@ -231,7 +247,13 @@ class Fuiou:
             if refund_log is not None:
                 refund_log["exception"] = type(exc).__name__
                 logger.error("Fuiou refund failed %s", json.dumps(refund_log, ensure_ascii=False))
-                raise _gateway_error() from None
+                summary = refund_log.get("envelope", {})
+                code = summary.get("resp_code")
+                # Never expose arbitrary text from an unverified envelope.
+                reason = code if code in ("5019", "1006", "1013") else "unknown"
+                raise FuiouRefundError(
+                    reason, query="pay_order_id" not in fields, envelope=summary
+                ) from None
             logger.error(
                 "Fuiou %s %s failed for order %s (%s, HTTP %s)",
                 self.code,
@@ -357,7 +379,7 @@ class Fuiou:
         if mismatches:
             refund_log["mismatched_fields"] = mismatches
             logger.error("Fuiou refund mismatch %s", json.dumps(refund_log, ensure_ascii=False))
-            raise _gateway_error()
+            raise FuiouRefundError("mismatch", query=query, envelope=refund_log["envelope"])
         state = str(result.get("refund_st", ""))
         if state == "6" or not state:
             logger.error("Fuiou refund status %s", json.dumps(refund_log, ensure_ascii=False))
@@ -368,9 +390,15 @@ class Fuiou:
     def refund(self, order: Any, amount_micro_cny: int, refund_no: str) -> str:
         try:
             result = self._refund(order, refund_no, amount_micro_cny, query=False)
-        except MossworkError:
+        except FuiouRefundError as submission:
             # An accepted refund can lose its HTTP response; recover the original id.
-            result = self._refund(order, refund_no, amount_micro_cny, query=True)
+            try:
+                result = self._refund(order, refund_no, amount_micro_cny, query=True)
+            except FuiouRefundError as query_error:
+                submission.responses.update(query_error.responses)
+                if submission.reason == "unknown":
+                    submission.reason = query_error.reason
+                raise submission from query_error
         # Record the merchant reference also for non-final responses. Poll the same refund.
         if str(result.get("refund_st")) != "5":
             raise RefundPending(refund_no)

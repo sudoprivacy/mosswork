@@ -1285,10 +1285,13 @@ class RechargeService:
                         outstanding DESC, CASE WHEN outstanding=1 AND status='failed' THEN 0 ELSE 1 END, id DESC
                     ) AS priority FROM refunds
                 )
-                SELECT o.*,u.username,r.status AS refund_status,r.payout_method,r.refund_no,r.outstanding
+                SELECT o.*,u.username,r.status AS refund_status,r.payout_method,r.refund_no,r.outstanding,
+                       t.channel_status AS review_reason, t.raw_json AS review_responses
                 FROM candidates c JOIN recharge_orders o ON o.id=c.id
                 LEFT JOIN users u ON u.id=o.user_id
                 LEFT JOIN ranked r ON r.order_id=o.id AND r.priority=1
+                LEFT JOIN payment_transactions t ON t.order_id=o.id AND t.provider=o.method
+                    AND t.provider_txn_id=r.refund_no AND t.kind='refund' AND t.status='review'
                 {status_filter}
                 ORDER BY o.created_at DESC,o.id DESC {"" if page_first else pagination}""",
                 tuple(params),
@@ -1306,6 +1309,9 @@ class RechargeService:
                     "payout_method": row["payout_method"],
                     "refund_no": row["refund_no"],
                 }
+                if user_id is None and row["review_reason"]:
+                    order["refund"]["review_reason"] = row["review_reason"]
+                    order["refund"]["review_responses"] = json.loads(row["review_responses"])
             order["refund_policy"] = self.refund_policy(row)
             orders.append(order)
         return orders
@@ -1329,11 +1335,15 @@ class RechargeService:
             rows = conn.execute(
                 f"""
                 SELECT r.*, u.username AS requester_name, owner.username, o.order_no,
+                    t.channel_status AS review_reason, t.raw_json AS review_responses,
+                    o.method AS payment_provider,
                     (r.status='requested' AND r.amount_micro_cny > {_REFUND_LIMIT_SQL}-o.refunded_micro_cny) AS exceeds_principal,
                     (SELECT payload FROM audit_log a WHERE a.action='credits.refund.red_invoice' AND a.target=r.refund_no LIMIT 1) AS red_record
                 FROM credit_refunds r
                 LEFT JOIN users u ON u.id = r.requested_by
                 LEFT JOIN recharge_orders o ON o.id = r.order_id
+                LEFT JOIN payment_transactions t ON t.order_id=o.id AND t.provider=o.method
+                    AND t.provider_txn_id=r.refund_no AND t.kind='refund' AND t.status='review'
                 LEFT JOIN users owner ON owner.id = o.user_id
                 ORDER BY r.created_at DESC, r.id DESC
                 LIMIT ? OFFSET ?
@@ -1346,6 +1356,9 @@ class RechargeService:
                 "order_id": int(row["order_id"]),
                 "order_no": row["order_no"],
                 "exceeds_principal": bool(row["exceeds_principal"]),
+                "review_reason": row["review_reason"],
+                "review_responses": json.loads(row["review_responses"] or "{}"),
+                "payment_provider": row["payment_provider"],
                 "refund_no": str(row["refund_no"]),
                 "username": row["username"],
                 "requester_name": row["requester_name"],

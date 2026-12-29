@@ -20,6 +20,7 @@ import {
 import { Clock, CreditCard, Receipt, Scale, Wallet } from "lucide-react";
 import PageShell from "../../../layouts/PageShell";
 import RefundStatus, {
+  RefundReview,
   type RefundInfo,
 } from "../../../components/RefundStatus";
 import TabBar, { type TabBarItem } from "../../../components/TabLabel/TabBar";
@@ -298,10 +299,21 @@ export default function AdminBillingPage() {
   const [adjustOpen, setAdjustOpen] = useState(false);
   const [orderOpen, setOrderOpen] = useState(false);
   const [refundOpen, setRefundOpen] = useState(false);
+  const [priorRefund, setPriorRefund] = useState<RefundInfo>();
+  const refundLookup = useRef(0);
   const [refundPolicy, setRefundPolicy] = useState<Record<
     string,
     unknown
   > | null>(null);
+  function resetRefundLookup() {
+    refundLookup.current++;
+    setPriorRefund(undefined);
+    setRefundPolicy(null);
+  }
+  function closeRefund() {
+    setRefundOpen(false);
+    resetRefundLookup();
+  }
   const [reverseOpen, setReverseOpen] = useState(false);
   const [issueOpen, setIssueOpen] = useState(false);
   const [stockOpen, setStockOpen] = useState(false);
@@ -743,6 +755,16 @@ export default function AdminBillingPage() {
                             amount: row.amount_cny,
                             method: t("billingOps.payout." + row.payout_method),
                           })}
+                          description={
+                            row.payout_method === "original" &&
+                            String(row.payment_provider).startsWith(
+                              "fuiou_",
+                            ) ? (
+                              <div style={{ maxWidth: 320 }}>
+                                {t("billingOps.fuiouTiming")}
+                              </div>
+                            ) : undefined
+                          }
                           onConfirm={() => {
                             void request(
                               `/admin/refunds/${String(row.id)}/approve`,
@@ -759,6 +781,21 @@ export default function AdminBillingPage() {
                         >
                           <Button>批准</Button>
                         </Popconfirm>
+                      )}
+                    {finance &&
+                      row.status === "processing" &&
+                      row.review_reason &&
+                      row.payout_method === "original" && (
+                        <Action
+                          path={
+                            "refunds/" +
+                            row.id +
+                            "/pay-original?query_only=true"
+                          }
+                          done={() => loadOrders()}
+                          title={t("billingOps.checkRefund")}
+                          confirm={t("billingOps.checkRefundConfirm")}
+                        />
                       )}
                     {finance &&
                       row.status === "approved" &&
@@ -1347,10 +1384,7 @@ export default function AdminBillingPage() {
       <Modal
         title="申请退款"
         open={refundOpen}
-        onCancel={() => {
-          setRefundOpen(false);
-          setRefundPolicy(null);
-        }}
+        onCancel={closeRefund}
         footer={null}
         destroyOnClose
       >
@@ -1390,8 +1424,7 @@ export default function AdminBillingPage() {
                   method: t("billingOps.payout." + result.payout_method),
                 }),
               );
-              setRefundOpen(false);
-              setRefundPolicy(null);
+              closeRefund();
               loadOrders();
             } catch (exc) {
               message.error(apiErrorMessage(exc, "申请失败"));
@@ -1406,7 +1439,9 @@ export default function AdminBillingPage() {
             ]}
           >
             <Input
+              onChange={resetRefundLookup}
               onBlur={async (event) => {
+                const seq = ++refundLookup.current;
                 const reference = event.target.value.trim();
                 if (!reference) {
                   setRefundPolicy(null);
@@ -1414,22 +1449,42 @@ export default function AdminBillingPage() {
                 }
                 try {
                   const result = await request<{
-                    items: Array<Record<string, unknown>>;
+                    items: Array<{
+                      order_no: string;
+                      id: number;
+                      refund?: RefundInfo;
+                      refund_policy?: Record<string, unknown>;
+                    }>;
                   }>(
                     "/admin/recharge-orders?q=" + encodeURIComponent(reference),
                   );
-                  setRefundPolicy(
-                    (result.items[0]?.refund_policy as
-                      | Record<string, unknown>
-                      | undefined) ?? null,
+                  if (seq !== refundLookup.current) return;
+                  const match = result.items.find(
+                    (order) =>
+                      order.order_no === reference ||
+                      String(order.id) === reference,
                   );
+                  setPriorRefund(match?.refund);
+                  setRefundPolicy(match?.refund_policy ?? null);
                 } catch {
+                  if (seq !== refundLookup.current) return;
                   setRefundPolicy(null);
                 }
               }}
             />
           </Form.Item>
-          {refundPolicy && refundPolicy.original_available === false && (
+          {priorRefund?.review_reason ? (
+            <Alert
+              type="warning"
+              showIcon
+              message={t(
+                "billingOps.refundReview." + priorRefund.review_reason,
+              )}
+              description={<RefundReview refund={priorRefund} />}
+            />
+          ) : refundPolicy?.reason ===
+            "refund_channel" ? null : refundPolicy?.original_available ===
+            false ? (
             <Alert
               type="warning"
               showIcon
@@ -1438,6 +1493,8 @@ export default function AdminBillingPage() {
               })}
               description={t("billingOps.refundWindowUseOffline")}
             />
+          ) : (
+            <Alert showIcon type="info" message={t("billingOps.fuiouTiming")} />
           )}
           <Form.Item
             name="amount_cny"
@@ -1526,7 +1583,7 @@ export default function AdminBillingPage() {
               )
             }
           </Form.Item>
-          <Button onClick={() => setRefundOpen(false)}>取消</Button>
+          <Button onClick={closeRefund}>取消</Button>
           <Button htmlType="submit" type="primary" style={{ marginLeft: 8 }}>
             确定
           </Button>

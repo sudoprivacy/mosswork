@@ -315,6 +315,23 @@
     "confirmRefund": "确认批准 {{order}} 的 {{amount}} 元退款申请（{{method}}）？",
     "refundSubmitted": "{{refund}} 已申请{{method}}，待另一位财务人员审批。",
     "awaitingOriginal": "已批准，待原路退款",
+    "checkRefund": "查询退款结果",
+    "fuiouTiming": "本商户建议在支付成功后 24 小时内申请原路退款，超过后请联系财务办理线下退款。实际受理情况以富友回执为准。",
+    "fuiouPaidAt": "支付成功时间",
+    "walletDebited": "钱包已扣回",
+    "fuiouSubmit": "富友退款申请",
+    "fuiouQuery": "富友退款查询",
+    "fuiouUnverified": "回执商户号不匹配，请核对商户及退款流水。",
+    "fuiouNoResponse": "未取得有效回执",
+    "checkRefundConfirm": "仅向富友查询这笔退款的结果，不会再次提交退款。",
+    "reviewRefundHint": "已暂停自动重试。请财务按退款单号向富友核实是否出款，确认前请勿重复退款或线下打款。",
+    "reviewFundsHint": "请财务核对富友商户可退款余额。该提示不代表已结算或退款已失败。",
+    "refundReview": {
+      "5019": "富友退款余额不足（5019）",
+      "1006": "富友提示退款流水重复（1006）",
+      "1013": "富友未查到退款（1013）",
+      "mismatch": "富友退款回执不匹配"
+    },
     "awaitingOffline": "已批准，待线下打款",
     "refundStatus": {
       "requested": "退款待审批",
