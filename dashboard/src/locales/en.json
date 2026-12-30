@@ -1972,6 +1972,15 @@
     "openTrajectory": "Trajectory",
     "openPhone": "Open remote phone",
     "openWorkspace": "Workspace",
+    "projectFolder": {
+      "label": "Conversation folder",
+      "auto": "Auto",
+      "autoOption": "Auto (a random folder per conversation)",
+      "choose": "Link folder",
+      "recent": "Recent folders",
+      "missing": "Folder unavailable. Link it again.",
+      "error": "Could not link the folder. Please try again."
+    },
     "threadDirectory": {
       "expand": "Expand workspace",
       "collapse": "Collapse workspace",

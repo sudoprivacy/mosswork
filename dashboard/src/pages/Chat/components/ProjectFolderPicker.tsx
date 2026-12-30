@@ -107,7 +107,11 @@ export default function ProjectFolderPicker({
             selectable: true,
             selectedKeys: [selected?.id ?? "auto"],
             items: [
-              { key: "auto", icon: <Folder size={15} />, label: auto },
+              {
+                key: "auto",
+                icon: <Folder size={15} />,
+                label: t("chat.projectFolder.autoOption"),
+              },
               {
                 key: "choose",
                 icon: <FolderOpen size={15} />,
