@@ -15,7 +15,7 @@ description: 开源、自托管的企业 AI 工作与协作平台。
       <a href="/download">下载 mosswork</a>
       <a href="#explore">看一次任务怎么做 <span aria-hidden="true">↓</span></a>
     </div>
-    <p class="rspress-home-release">当前稳定版本 v0.0.19 · macOS ARM64 · Windows x64 · 服务端 Linux amd64</p>
+    <p class="rspress-home-release">当前稳定版本 v0.0.20 · macOS ARM64 · Windows x64 · 服务端 Linux amd64</p>
   </div>
 
   <section class="rspress-boundary-map" aria-labelledby="boundary-title">

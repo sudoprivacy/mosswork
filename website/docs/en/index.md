@@ -15,7 +15,7 @@ description: An open-source, self-hosted AI work and collaboration platform for 
       <a href="/en/download">Download mosswork</a>
       <a href="#explore">See a task in action <span aria-hidden="true">↓</span></a>
     </div>
-    <p class="rspress-home-release">Stable release v0.0.19 · macOS ARM64 · Windows x64 · server Linux amd64</p>
+    <p class="rspress-home-release">Stable release v0.0.20 · macOS ARM64 · Windows x64 · server Linux amd64</p>
   </div>
 
   <section class="rspress-boundary-map" aria-labelledby="boundary-title">
