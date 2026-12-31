@@ -3583,7 +3583,13 @@ class AgentManager:
             from octop.infra.backend.isolation import HOST_TOOLS, isolation_enabled
 
             if isolation_enabled():
-                disabled = set(disabled) | HOST_TOOLS
+                config = getattr(agent, "config", None)
+                isolated = isinstance(config, HarnessAgentConfig) and bool(
+                    config.isolated_web_tools
+                )
+                disabled = set(disabled) | (
+                    HOST_TOOLS - {"browser_use"} if isolated else HOST_TOOLS
+                )
             setter(disabled)
 
     def strip_team_host_runtime_tools(self, agent_id: str) -> None:
@@ -4663,7 +4669,7 @@ class AgentManager:
         from octop.infra.agents.middleware.workspace_image import (
             WorkspaceImageMaterializeMiddleware,
         )
-        from octop.infra.backend.isolation import ManagedWorkspaceSandbox
+        from octop.infra.backend.isolation import ManagedWorkspaceSandbox, isolation_enabled
         from octop.infra.db.repos.devices import DeviceRepo
         from octop.infra.knowledge.hint import KnowledgeSearchHintMiddleware
 
@@ -4702,7 +4708,7 @@ class AgentManager:
             device_policy,
             HistoryRolesMiddleware(),
             KnowledgeSearchHintMiddleware(),
-            BrowserProfileMiddleware(self._paths.root),
+            *([] if isolation_enabled() else [BrowserProfileMiddleware(self._paths.root)]),
             BinaryReadGuardMiddleware(),
             WorkspaceImageMaterializeMiddleware(workspace=ws),
             ThreadArtifactsMiddleware(
@@ -4921,11 +4927,18 @@ class AgentManager:
                 disabled = set(disabled) | {"ask_agent", "agent_list", "task"}
             if team_host:
                 disabled = set(host_tools_disabled(disabled))
-            from octop.infra.backend.isolation import HOST_TOOLS, host_mcp, isolation_enabled
+            from octop.infra.backend.isolation import HOST_TOOLS, host_mcp
 
             owner = self._repos.user_repo.get(row.user_id) if row.user_id is not None else None
             if isolation_enabled():
-                disabled = set(disabled) | HOST_TOOLS
+                from octop.infra.browser.public_tools import build_isolated_web_tools
+
+                harness_cfg.isolated_web_tools = build_isolated_web_tools(
+                    lambda: self.get_agent(row.agent_id).config.tools_disabled,
+                    ws,
+                    self._config.default_timezone,
+                )
+                disabled = set(disabled) | (HOST_TOOLS - {"browser_use"})
                 harness_cfg.acp_runners = {}
                 harness_cfg.acp_delegate_enabled = False
             if isolation_enabled() or owner is None or owner.role != "admin" or row.is_shared:

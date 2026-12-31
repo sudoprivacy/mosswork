@@ -9,9 +9,13 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from langchain_core.messages import AIMessage, HumanMessage
+from moss_harness.messages import is_model_retry_failure_text
 
 from octop.i18n import tr
+from octop.infra.backend.isolation import isolation_enabled
+from octop.infra.browser.public_tools import scheduled_reads
 from octop.infra.cron.task_type import CronTaskType, normalize_cron_task_type
+from octop.infra.cron.web_report import WebReport
 from octop.infra.gateway.process import build_harness_request
 from octop.infra.gateway.process.message_keys import COMPOSER_CTX_KEY, build_composer_context
 from octop.infra.gateway.process.usage_record import UsageTracker, record_turn_usage
@@ -184,6 +188,22 @@ class CronDeliveryService:
         interaction_required = False
         saw_tool_call = False
         emitted_tool_error_ids: set[str] = set()
+        report = WebReport()
+        isolated = isolation_enabled()
+        if isolated:
+            request["configurable"]["mosswork_public_report_days"] = report.days(command.prompt)
+        token = scheduled_reads.set(report.reads if isolated else None)
+        locale = request["configurable"]["locale"]
+        failure = ""
+
+        async def notify_owner(code: str) -> None:
+            reason = tr("public_web." + code, locale)
+            notice = tr("public_web.notice", locale, name=command.cron_name, reason=reason)
+            try:
+                await self._gateway.notify_dashboard_push(session, command.agent_id, notice)
+            except Exception:
+                logger.warning("cron=%s owner notification failed", command.cron_id)
+
         try:
             from octop.infra.connectors.gateway.adapters.agently_cli import write_scope
 
@@ -191,6 +211,8 @@ class CronDeliveryService:
                 async for chunk in self._agent_manager.stream(command.agent_id, request):
                     tracker.observe(chunk)
                     usage.observe(chunk)
+                    if isolated:
+                        report.observe(chunk)
                     kind = chunk.get("type")
                     if kind == "tool_call_chunk":
                         saw_tool_call = True
@@ -214,10 +236,27 @@ class CronDeliveryService:
                 raise MossworkError.localized(auth.failure)
             if interaction_required:
                 raise RuntimeError("cron agent run requires user interaction")
-            outbound = strip_thinking("".join(parts)).strip()
+            raw = "".join(parts)
+            outbound = strip_thinking(raw).strip()
+            if is_model_retry_failure_text(raw):
+                failure = "model_failed"
+            elif isolated:
+                failure = report.failure(command.prompt)
+            if failure:
+                raise RuntimeError(tr("public_web." + failure, locale))
             if not outbound:
                 raise RuntimeError("cron agent run produced no visible response")
+        except Exception:
+            logger.warning(
+                "cron=%s read=%s generation=%s delivery=skipped",
+                command.cron_id,
+                failure if failure and failure != "model_failed" else "unknown",
+                "discarded" if failure and failure != "model_failed" else "failed",
+            )
+            await notify_owner(failure or "generation_failed")
+            raise
         finally:
+            scheduled_reads.reset(token)
             # ``fresh_thread`` already put an empty thread on the session, so a run
             # that raised before this left a conversation with no rows at all.
             self._project_best_effort(session.thread_id, tracker.inputs)
@@ -230,10 +269,20 @@ class CronDeliveryService:
                     calls=usage.billing_calls,
                     source="cron",
                 )
-        await self._gateway.push_session_text(
-            session,
-            outbound,
-            title_source=command.prompt,
+        try:
+            await self._gateway.push_session_text(session, outbound, title_source=command.prompt)
+        except Exception:
+            logger.warning(
+                "cron=%s read=%s generation=ok delivery=failed",
+                command.cron_id,
+                "ok" if report.reads else "none",
+            )
+            await notify_owner("delivery_failed")
+            raise
+        logger.info(
+            "cron=%s read=%s generation=ok delivery=ok",
+            command.cron_id,
+            "ok" if report.reads else "none",
         )
         await self._notify_best_effort(session, command.agent_id, outbound)
 

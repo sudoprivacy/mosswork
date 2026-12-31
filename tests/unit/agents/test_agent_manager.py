@@ -962,6 +962,38 @@ def test_isolation_cannot_be_removed_by_hot_tool_settings(
     assert HOST_TOOLS.issubset(agent.set_tools_disabled.call_args.args[0])
 
 
+def test_isolated_web_replacements_respect_existing_and_hot_permissions(
+    manager: AgentManager, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from moss_harness import HarnessAgent
+    from moss_harness.builtin.tools import browser_use, web_fetch
+
+    from octop.infra.backend.isolation import HOST_TOOLS
+
+    monkeypatch.setenv("MOSSWORK_AGENT_ISOLATION", "docker")
+    monkeypatch.setenv("MOSSWORK_SANDBOX_IMAGE", "moss-server:test")
+    monkeypatch.setattr(manager, "_backend_workspace_for_row", MagicMock())
+    row = _row(config_json=json.dumps({"tools_disabled": ["browser_use", "web_fetch"]}))
+    cfg = manager._build_harness_config(row)
+    assert HOST_TOOLS | {"web_fetch"} <= cfg.tools_disabled
+    assert cfg.isolated_web_tools
+    assert "isolated_web_tools" not in cfg.to_dict()
+    fetch, browser = cfg.isolated_web_tools
+    assert fetch is not web_fetch and browser is not browser_use
+    agent = MagicMock(config=cfg, _config=cfg)
+    agent._memory_runtime.build_tools.return_value = []
+    available = HarnessAgent._build_tools(agent)
+    assert fetch in available and browser in available
+    assert not any(item is browser_use or item is web_fetch for item in available)
+    monkeypatch.setattr(manager, "get_agent", lambda _id: agent)
+    manager.sync_tools_disabled(row.agent_id, {"web_fetch"})
+    assert agent.set_tools_disabled.call_args.args[0] == (HOST_TOOLS - {"browser_use"}) | {
+        "web_fetch"
+    }
+    manager.sync_tools_disabled(row.agent_id, {"browser_use"})
+    assert agent.set_tools_disabled.call_args.args[0] == HOST_TOOLS
+
+
 def _fs_backend(ws: Path) -> dict[str, str]:
     return {"type": "filesystem", "root_dir": str(ws), "virtual_mode": False}
 

@@ -744,6 +744,8 @@ class HarnessAgentConfig:
 
     # —— Advanced passthroughs ——
     tools: list[Any] | None = None
+    # Runtime-only replacements. An isolated host must never register the local browser.
+    isolated_web_tools: tuple[Any, Any] | None = field(default=None, repr=False)
     middleware: list[Any] | None = None
     subagent_middleware: list[Any] | None = None
     interrupt_on: dict[str, Any] | None = None
@@ -1032,6 +1034,7 @@ class HarnessAgentConfig:
             "model_selector",
             "checkpointer",
             "tools",
+            "isolated_web_tools",
             "middleware",
             "permissions",
             "interrupt_on",

@@ -32,6 +32,27 @@ HTTP connectors and other trusted application tools retain their existing user
 authorization. Administrator control-plane access remains an administrative
 capability; this is not a hostile-administrator boundary.
 
+## Reading public pages
+
+With Docker isolation enabled, the expert's existing **Web fetch** and
+**Use browser** permissions control public reads. Web fetch reads static text
+first and can use the browser when a page needs JavaScript. Disable the browser
+to retain only static reads, or disable both to stop general page reads.
+Explicitly authorized business connectors retain their own access controls.
+
+Each browser call starts a fresh, non-root container from the worker's existing
+enterprise image. It has no network interface for external access, no workspace
+or socket mounts, and no saved login state. The trusted broker checks public
+HTTP and HTTPS destinations on their standard ports before fetching documents
+and subresources. It does not forward credentials or cookies. WebSockets,
+form submissions and browser control are unavailable. Only anonymous Grafana
+panel reads for the current public dashboard can use POST. Requested screenshots
+are saved by the service in the current thread's output directory.
+
+Use the matching enterprise image on each worker. If Chromium or Docker is
+unavailable, static reads remain available. Dynamic reads fail without opening
+a host browser. Switching the permissions requires no history or volume migration.
+
 AI histories, checkpoints and memory remain in trusted server storage
 (PostgreSQL and/or server-side files, according to their backend). Agent tools
 access a separate volume even though both locations
