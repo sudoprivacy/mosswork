@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { useMemoizedFn } from "ahooks";
 import { useSearchParams } from "react-router-dom";
 import CampaignReconciliation from "./CampaignReconciliation";
 import { useTranslation } from "react-i18next";
@@ -9,15 +10,17 @@ import {
   Checkbox,
   Descriptions,
   Form,
+  Grid,
   Input,
   Modal,
   Popconfirm,
   Segmented,
   Select,
+  Space,
   Table,
   Typography,
 } from "antd";
-import { Clock, CreditCard, Receipt, Scale, Wallet } from "lucide-react";
+import { CreditCard, Receipt, Scale, Wallet } from "lucide-react";
 import PageShell from "../../../layouts/PageShell";
 import RefundStatus, {
   RefundReview,
@@ -36,7 +39,9 @@ import BillingTermLabel from "../../../components/BillingTermLabel";
 import {
   Action,
   CardActions,
+  type FailedHold,
   FinanceReference,
+  HoldWriteoff,
   OrderActions,
   OrderSearch,
 } from "./BillingActions";
@@ -44,19 +49,12 @@ import { WalletTools, type Profile } from "./BillingTools";
 import CardIssueModal from "./CardIssueModal";
 import FinanceOperations from "./FinanceOperations";
 
-type BillingTab =
-  | "finance"
-  | "wallets"
-  | "orders"
-  | "cards"
-  | "holds"
-  | "reconcile";
+type BillingTab = "finance" | "wallets" | "orders" | "cards" | "reconcile";
 
 const TABS: TabBarItem<BillingTab>[] = [
   { key: "wallets", labelKey: "billingAdmin.tabs.wallets", icon: Wallet },
   { key: "orders", labelKey: "billingAdmin.tabs.orders", icon: Receipt },
   { key: "cards", labelKey: "billingAdmin.tabs.cards", icon: CreditCard },
-  { key: "holds", labelKey: "billingAdmin.tabs.holds", icon: Clock },
   { key: "finance", labelKey: "billingOps.title", icon: Receipt },
   { key: "reconcile", labelKey: "billingAdmin.tabs.reconcile", icon: Scale },
 ];
@@ -253,6 +251,7 @@ function useBillingList<T extends Record<string, unknown>>(
 
 export default function AdminBillingPage() {
   const { t } = useTranslation();
+  const compact = Grid.useBreakpoint().xs;
   const user = useCurrentUser();
   const finance = userCan(user, "billing.finance");
   const [params, setParams] = useSearchParams();
@@ -278,10 +277,7 @@ export default function AdminBillingPage() {
     (Record<string, unknown> & { refund?: RefundInfo })[]
   >([]);
   const cards = useBillingList<Record<string, unknown>>("cards", 20);
-  const holds = useBillingList<Record<string, unknown>>(
-    "finance/unsettled-usage",
-    20,
-  );
+  const holds = useBillingList<FailedHold>("finance/unsettled-usage", 20);
   const refunds = useBillingList<Record<string, unknown> & RefundInfo>(
     "refunds",
     10,
@@ -322,7 +318,6 @@ export default function AdminBillingPage() {
     null,
   );
   const [returnCard, setReturnCard] = useState<string | null>(null);
-  const [writeoffOpen, setWriteoffOpen] = useState(false);
 
   function loadWallet(id: number) {
     const seq = ++walletRequest.current;
@@ -403,19 +398,16 @@ export default function AdminBillingPage() {
   function loadCards(q = cardQuery) {
     void cards.load(1, "q=" + encodeURIComponent(q.trim()));
   }
-  function loadHolds() {
-    void holds.load();
-  }
-
-  function loadReconcile() {
+  const loadReconcile = useMemoizedFn(() => {
+    if (finance) void holds.load(holds.props.pagination.current);
     void request<ReconcileReport>("/admin/finance/reconciliation")
       .then((payload) => setReconcile(payload))
       .catch((exc: unknown) => message.error(apiErrorMessage(exc, "对账失败")));
-  }
+  });
 
   useEffect(() => {
     if (tab === "reconcile" && !campaigns) loadReconcile();
-  }, [tab, campaigns]);
+  }, [tab, campaigns, finance, loadReconcile]);
 
   function selectTab(key: BillingTab) {
     if (key === "reconcile") {
@@ -426,7 +418,6 @@ export default function AdminBillingPage() {
     setTab(key);
     if (key === "orders") loadOrders(1, "");
     if (key === "cards") loadCards();
-    if (key === "holds") loadHolds();
   }
 
   const statusColumn = {
@@ -1013,41 +1004,6 @@ export default function AdminBillingPage() {
       ),
     },
     {
-      key: "holds",
-      label: "未结算",
-      children: (
-        <Card>
-          <Button type="primary" onClick={() => setWriteoffOpen(true)}>
-            人工核销
-          </Button>
-          <Table
-            style={{ marginTop: 16 }}
-            rowKey={(row) => String(row.id)}
-            {...holds.props}
-            columns={[
-              { title: "Hold", dataIndex: "id" },
-              usernameColumn,
-              { title: "模型", dataIndex: "model_ref" },
-              { title: t("walletUi.amountLabel"), dataIndex: "amount_cny" },
-              { title: t("opsUI.attempts"), dataIndex: "retry_count" },
-              { title: "错误", dataIndex: "last_error" },
-              {
-                title: t("opsUI.retry"),
-                render: (_, row) => (
-                  <Action
-                    path="finance/unsettled-usage/retry"
-                    body={{ hold_ids: [row.id] }}
-                    done={() => loadHolds()}
-                    title={t("opsUI.retry")}
-                  />
-                ),
-              },
-            ]}
-          />
-        </Card>
-      ),
-    },
-    {
       key: "reconcile",
       label: "对账",
       children: (
@@ -1120,6 +1076,81 @@ export default function AdminBillingPage() {
               >
                 下载 CSV
               </Button>
+              {finance && holds.props.dataSource.length > 0 && (
+                <>
+                  <Typography.Title level={5} style={{ marginTop: 20 }}>
+                    {t("billingAdmin.settlementIssues")}
+                  </Typography.Title>
+                  <Table<FailedHold>
+                    rowKey="id"
+                    size="small"
+                    scroll={compact ? undefined : { x: 920 }}
+                    {...holds.props}
+                    columns={[
+                      {
+                        title: t("walletUi.walletUser"),
+                        hidden: !compact,
+                        render: (_, row) => (
+                          <div style={{ overflowWrap: "anywhere" }}>
+                            <strong>
+                              {row.username || "—"} · ¥{row.amount_cny}
+                            </strong>
+                            <div>
+                              #{row.id} · {row.model_ref}
+                            </div>
+                            <Typography.Text type="secondary">
+                              {t("opsUI.attempts")} {row.retry_count} ·{" "}
+                              {row.last_error}
+                            </Typography.Text>
+                          </div>
+                        ),
+                      },
+                      {
+                        title: t("billingAdmin.holdNumber"),
+                        dataIndex: "id",
+                        hidden: compact,
+                      },
+                      { ...usernameColumn, hidden: compact },
+                      {
+                        title: t("opsUI.model"),
+                        dataIndex: "model_ref",
+                        hidden: compact,
+                      },
+                      {
+                        title: t("billingAdmin.heldAmount"),
+                        dataIndex: "amount_cny",
+                        hidden: compact,
+                      },
+                      {
+                        title: t("opsUI.attempts"),
+                        dataIndex: "retry_count",
+                        hidden: compact,
+                      },
+                      {
+                        title: t("billingAdmin.holdError"),
+                        dataIndex: "last_error",
+                        hidden: compact,
+                      },
+                      {
+                        title: t("common.actions"),
+                        fixed: compact ? undefined : "right",
+                        width: compact ? 105 : 200,
+                        render: (_, row) => (
+                          <Space wrap>
+                            <Action
+                              path="finance/unsettled-usage/retry"
+                              body={{ hold_ids: [row.id] }}
+                              done={loadReconcile}
+                              title={t("opsUI.retry")}
+                            />
+                            <HoldWriteoff hold={row} done={loadReconcile} />
+                          </Space>
+                        ),
+                      },
+                    ]}
+                  />
+                </>
+              )}
               <Descriptions style={{ marginTop: 16 }} size="small" column={2}>
                 <Descriptions.Item label="守恒">
                   {reconcile
@@ -1946,53 +1977,6 @@ export default function AdminBillingPage() {
             <Input />
           </Form.Item>
           <Button onClick={() => setAdjustOpen(false)}>取消</Button>
-          <Button htmlType="submit" type="primary" style={{ marginLeft: 8 }}>
-            确定
-          </Button>
-        </Form>
-      </Modal>
-      <Modal
-        title="人工核销"
-        open={writeoffOpen}
-        onCancel={() => setWriteoffOpen(false)}
-        footer={null}
-        destroyOnClose
-      >
-        <Form
-          layout="vertical"
-          onFinish={(values: { hold_id: string; reason: string }) => {
-            Modal.confirm({
-              title: "确认核销这笔预占？",
-              content: `Hold ${values.hold_id}`,
-              onOk: () =>
-                request(`/admin/finance/holds/${values.hold_id}/writeoff`, {
-                  method: "POST",
-                  body: JSON.stringify({ reason: values.reason }),
-                }).then(() => {
-                  message.success("已核销");
-                  setWriteoffOpen(false);
-                  loadHolds();
-                }),
-            });
-          }}
-        >
-          <Form.Item
-            name="hold_id"
-            label="Hold ID"
-            rules={[{ required: true, message: "请填写 Hold ID" }]}
-          >
-            <Input />
-          </Form.Item>
-          <Form.Item
-            name="reason"
-            label="核销原因"
-            rules={[
-              { required: true, min: 5, message: "请填写至少 5 个字的原因" },
-            ]}
-          >
-            <Input />
-          </Form.Item>
-          <Button onClick={() => setWriteoffOpen(false)}>取消</Button>
           <Button htmlType="submit" type="primary" style={{ marginLeft: 8 }}>
             确定
           </Button>

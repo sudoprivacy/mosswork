@@ -85,6 +85,106 @@ export function Action({
   );
 }
 
+export type FailedHold = {
+  id: number;
+  username: string | null;
+  model_ref: string;
+  amount_cny: string;
+  retry_count: number;
+  last_error: string | null;
+};
+
+export function HoldWriteoff({
+  hold,
+  done,
+}: {
+  hold: FailedHold;
+  done: () => void;
+}) {
+  const { t } = useTranslation();
+  const [open, setOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
+  async function submit({ reason }: { reason: string }) {
+    if (busy) return;
+    setBusy(true);
+    try {
+      const result = await request<{ settled_micro_cny: number }>(
+        `/admin/finance/holds/${hold.id}/writeoff`,
+        { method: "POST", body: JSON.stringify({ reason: reason.trim() }) },
+      );
+      if (result.settled_micro_cny === 0)
+        message.success(t("billingAdmin.writeoffDone"));
+      else message.warning(t("billingAdmin.alreadySettled"));
+      setOpen(false);
+      done();
+    } catch (error) {
+      message.error(apiErrorMessage(error, t("billingOps.error"), t));
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <>
+      <Button size="small" danger onClick={() => setOpen(true)}>
+        {t("billingAdmin.writeoff")}
+      </Button>
+      {open && (
+        <Modal
+          open
+          title={t("billingAdmin.writeoff")}
+          onCancel={() => !busy && setOpen(false)}
+          closable={!busy}
+          footer={null}
+        >
+          <Descriptions size="small" column={1}>
+            <Descriptions.Item label={t("billingAdmin.holdNumber")}>
+              {hold.id}
+            </Descriptions.Item>
+            <Descriptions.Item label={t("walletUi.walletUser")}>
+              {hold.username || "—"}
+            </Descriptions.Item>
+            <Descriptions.Item label={t("opsUI.model")}>
+              {hold.model_ref}
+            </Descriptions.Item>
+            <Descriptions.Item label={t("billingAdmin.heldAmount")}>
+              ¥{hold.amount_cny}
+            </Descriptions.Item>
+          </Descriptions>
+          <Alert
+            type="warning"
+            showIcon
+            message={t("billingAdmin.writeoffHint")}
+          />
+          <Form layout="vertical" onFinish={submit} style={{ marginTop: 16 }}>
+            <Form.Item
+              name="reason"
+              label={t("billingAdmin.writeoffReason")}
+              rules={[
+                {
+                  required: true,
+                  min: 5,
+                  transform: (value?: string) => value?.trim(),
+                  message: t("billingAdmin.writeoffReasonRequired"),
+                },
+              ]}
+            >
+              <Input.TextArea rows={3} maxLength={500} disabled={busy} />
+            </Form.Item>
+            <Space style={{ display: "flex", justifyContent: "flex-end" }}>
+              <Button disabled={busy} onClick={() => setOpen(false)}>
+                {t("common.cancel")}
+              </Button>
+              <Button htmlType="submit" type="primary" danger loading={busy}>
+                {t("billingAdmin.confirmWriteoff")}
+              </Button>
+            </Space>
+          </Form>
+        </Modal>
+      )}
+    </>
+  );
+}
+
 export function OrderSearch({
   load,
   page,

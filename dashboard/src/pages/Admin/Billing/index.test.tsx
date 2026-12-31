@@ -497,5 +497,98 @@ describe("billing pages", () => {
     expect(screen.getByText("¥1.50")).toBeInTheDocument();
     expect(screen.getByText("¥0.80")).toBeInTheDocument();
     expect(screen.getByText("¥0.00")).toBeInTheDocument();
+    expect(screen.queryByText("billingAdmin.writeoff")).not.toBeInTheDocument();
+    expect(
+      vi
+        .mocked(request)
+        .mock.calls.some(([url]) => url.includes("unsettled-usage")),
+    ).toBe(false);
+  });
+
+  it("writes off only the selected failed hold and refreshes the wallet ledger", async () => {
+    const user = userEvent.setup();
+    const first = {
+      id: 41,
+      username: "alice",
+      model_ref: "model-a",
+      amount_cny: "0.20",
+    };
+    const second = {
+      id: 73,
+      username: "bob",
+      model_ref: "model-b",
+      amount_cny: "1.50",
+    };
+    vi.mocked(request).mockResolvedValueOnce({ items: [first, second] });
+    render(
+      <CurrentUserProvider
+        user={{
+          id: 1,
+          role: "admin",
+          username: "admin",
+          display_name: null,
+          locale: "zh",
+        }}
+        setUser={vi.fn()}
+      >
+        <MemoryRouter>
+          <AdminBillingPage />
+        </MemoryRouter>
+      </CurrentUserProvider>,
+    );
+    expect(
+      screen.queryByRole("tab", { name: "billingAdmin.tabs.holds" }),
+    ).not.toBeInTheDocument();
+    await user.click(
+      screen.getByRole("tab", { name: "billingAdmin.tabs.reconcile" }),
+    );
+    const alice = within((await screen.findByText("alice")).closest("tr")!);
+    const bob = within(screen.getByText("bob").closest("tr")!);
+    expect(bob.getByText("opsUI.retry")).toBeVisible();
+    await user.click(alice.getByText("billingAdmin.writeoff"));
+    await user.click(
+      within(await screen.findByRole("dialog")).getByText("common.cancel"),
+    );
+    await user.click(bob.getByText("billingAdmin.writeoff"));
+    const dialog = within(await screen.findByRole("dialog"));
+    await waitFor(() => expect(dialog.getByText("73")).toBeVisible());
+    expect(dialog.getByText("bob")).toBeVisible();
+    expect(dialog.getByText("model-b")).toBeVisible();
+    expect(dialog.getByText("¥1.50")).toBeVisible();
+    expect(dialog.getAllByRole("textbox")).toHaveLength(1);
+    const reason = dialog.getByLabelText("billingAdmin.writeoffReason");
+    fireEvent.change(reason, { target: { value: "    x   " } });
+    await user.click(dialog.getByText("billingAdmin.confirmWriteoff"));
+    expect(
+      await dialog.findByText("billingAdmin.writeoffReasonRequired"),
+    ).toBeVisible();
+    expect(
+      vi.mocked(request).mock.calls.some(([url]) => url.endsWith("/writeoff")),
+    ).toBe(false);
+    vi.mocked(request)
+      .mockResolvedValueOnce({ settled_micro_cny: 0 })
+      .mockResolvedValueOnce({ items: [first] });
+    fireEvent.change(reason, { target: { value: "  无法恢复用量  " } });
+    await user.click(dialog.getByText("billingAdmin.confirmWriteoff"));
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument(),
+    );
+    expect(
+      vi
+        .mocked(request)
+        .mock.calls.filter(([url]) => url.endsWith("/writeoff")),
+    ).toEqual([
+      [
+        "/admin/finance/holds/73/writeoff",
+        { method: "POST", body: JSON.stringify({ reason: "无法恢复用量" }) },
+      ],
+    ]);
+    expect(screen.queryByText("bob")).not.toBeInTheDocument();
+    expect(screen.getByText("alice")).toBeVisible();
+    expect(
+      vi
+        .mocked(request)
+        .mock.calls.filter(([url]) => url === "/admin/finance/reconciliation"),
+    ).toHaveLength(2);
   });
 });
