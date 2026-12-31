@@ -107,6 +107,9 @@ def validate(role: str, model: dict) -> None:
     if bind.is_unspecified or bind.is_loopback or bind.is_multicast or bind.is_global:
         raise ValueError("Use a private host IP for cluster services")
     if role == "worker":
+        network = env.get("MOSSWORK_SANDBOX_NETWORK", "").strip().lower() or "none"
+        if network not in {"none", "bridge"}:
+            raise ValueError("MOSSWORK_SANDBOX_NETWORK must be none or bridge")
         origin(env["MOSSWORK_CONTROL_URL"], tls=True)
         if not NODE_ID.fullmatch(env["MOSSWORK_NODE_ID"]):
             raise ValueError("Invalid worker node ID")

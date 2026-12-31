@@ -5,9 +5,43 @@ from types import SimpleNamespace
 import pytest
 
 from octop.api.common.agent import assert_agent_access_row
-from octop.infra.backend.isolation import host_mcp, isolated_config, isolated_spec
+from octop.infra.backend.isolation import (
+    deployment_sandbox_network,
+    host_mcp,
+    isolated_config,
+    isolated_spec,
+)
 from octop.infra.errors import MossworkError
 from octop.infra.utils.paths import PathLayout
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        (None, "none"),
+        ("", "none"),
+        (" \t", "none"),
+        (" NoNe ", "none"),
+        (" BrIDge ", "bridge"),
+    ],
+)
+def test_deployment_network(monkeypatch, raw, expected):
+    monkeypatch.setenv("MOSSWORK_AGENT_ISOLATION", "docker")
+    if raw is None:
+        monkeypatch.delenv("MOSSWORK_SANDBOX_NETWORK", raising=False)
+    else:
+        monkeypatch.setenv("MOSSWORK_SANDBOX_NETWORK", raw)
+    assert deployment_sandbox_network() == expected
+
+
+@pytest.mark.parametrize("invalid", ["host", "default", "internal", "true", "container:abc"])
+def test_only_docker_isolation_validates_network(monkeypatch, invalid):
+    monkeypatch.setenv("MOSSWORK_SANDBOX_NETWORK", invalid)
+    monkeypatch.setenv("MOSSWORK_AGENT_ISOLATION", "none")
+    assert deployment_sandbox_network() == "none"
+    monkeypatch.setenv("MOSSWORK_AGENT_ISOLATION", "docker")
+    with pytest.raises(ValueError, match="MOSSWORK_SANDBOX_NETWORK must be none or bridge"):
+        deployment_sandbox_network()
 
 
 def test_cannot_select_host_paths_or_credentials(monkeypatch):

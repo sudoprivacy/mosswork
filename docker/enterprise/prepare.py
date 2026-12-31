@@ -41,6 +41,7 @@ def prepare(data: Path, env_file: Path, socket: Path) -> None:
         "IM_APP_PASSWORD": secrets.token_hex(32),
         "MOSSWORK_BASE_IMAGE": "moss-server-base:source",
         "MOSSWORK_APP_IMAGE": "moss-server:source",
+        "MOSSWORK_SANDBOX_NETWORK": "none",
         "MOSSWORK_IM_IMAGE": "moss-server-im:source",
         "MOSSWORK_ENTERPRISE_IMAGE": "moss-enterprise:source",
         "MOSSWORK_ENTERPRISE_SESSION_SECRET": secrets.token_hex(32),

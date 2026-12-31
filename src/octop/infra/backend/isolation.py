@@ -46,7 +46,24 @@ def isolation_enabled() -> bool:
     return os.environ.get("MOSSWORK_AGENT_ISOLATION", "").strip().lower() == "docker"
 
 
+def parse_sandbox_network(raw: str | None) -> str:
+    mode = (raw or "").strip().lower() or "none"
+    if mode not in {"none", "bridge"}:
+        raise ValueError("MOSSWORK_SANDBOX_NETWORK must be none or bridge")
+    return mode
+
+
+def deployment_sandbox_network() -> str:
+    if not isolation_enabled():
+        return "none"
+    return parse_sandbox_network(os.environ.get("MOSSWORK_SANDBOX_NETWORK"))
+
+
 class SandboxStartUnconfirmed(RuntimeError):
+    pass
+
+
+class SandboxNetworkMismatch(RuntimeError):
     pass
 
 
@@ -95,7 +112,12 @@ def workspace_volume_name(workspace: Path, instance_key: str) -> str:
 
 
 def isolated_spec(
-    paths: PathLayout, agent_id: str, workspace: Path, *, instance_key: str = ""
+    paths: PathLayout,
+    agent_id: str,
+    workspace: Path,
+    *,
+    instance_key: str = "",
+    network_mode: str = "none",
 ) -> dict[str, Any]:
     expected = paths.agents_dir / agent_id
     # Check before resolving so a symlinked workspace cannot select a sibling.
@@ -112,6 +134,7 @@ def isolated_spec(
     return {
         "type": "docker",
         "_mosswork_isolated": True,
+        "network_mode": parse_sandbox_network(network_mode),
         "image": image,
         "agent_id": agent_id,
         "workspace_path": str(expected.absolute()),
@@ -130,6 +153,7 @@ def create_isolated_backend(
     *,
     package_mounts: dict[str, str] | None = None,
     managed_lifecycle: bool = False,
+    deployment_network: str | None = None,
 ) -> Any:
     """Build an isolated backend; managed handles are borrowed by harness runtimes.
 
@@ -148,11 +172,36 @@ def create_isolated_backend(
     from octop.infra.db.repos.execution import ExecutionConflict
 
     tracking = _execution_tracking
+    allowed = (
+        deployment_sandbox_network()
+        if deployment_network is None
+        else parse_sandbox_network(deployment_network)
+    )
+    read_only = bool(spec.get("read_only_workspace"))
+    network = "none" if read_only else parse_sandbox_network(spec.get("network_mode"))
+    if network == "bridge" and (allowed != "bridge" or not isolation_enabled()):
+        raise ValueError("MOSSWORK_SANDBOX_NETWORK does not permit bridge")
 
     def stopped(container: Any) -> bool:
         container.reload()
         state = container.attrs.get("State", {})
         return all(state.get(key) is False for key in ("Running", "Paused", "Restarting"))
+
+    def verify_network(container: Any, expected: str, operation: str) -> None:
+        attrs = container.attrs
+        host_mode = attrs.get("HostConfig", {}).get("NetworkMode")
+        running = attrs.get("State", {}).get("Running")
+        networks = (attrs.get("NetworkSettings") or {}).get("Networks") or {}
+        if host_mode != expected or running is None or (running and set(networks) != {expected}):
+            logging.getLogger(__name__).error(
+                "sandbox network mismatch operation=%s container=%s expected=%s actual=%s networks=%s",
+                operation,
+                container.id,
+                expected,
+                host_mode,
+                sorted(networks),
+            )
+            raise SandboxNetworkMismatch("refusing a sandbox with a different network policy")
 
     def verify_limits(container: Any, limit: int, pids: int) -> None:
         host = container.attrs.get("HostConfig", {})
@@ -294,6 +343,47 @@ def create_isolated_backend(
                 repo, node, incarnation = tracking
                 repo.track_workspace(node, incarnation, spec["agent_id"], container.id)
 
+        def _check_writers(self, current: Any = None) -> None:
+            if read_only:
+                return
+            pending: set[str] = set()
+            if tracking is not None:
+                repo, node, incarnation = tracking
+                pending = {
+                    row["container_name"]
+                    for row in repo.sandboxes(node, incarnation)
+                    if row["agent_id"] == spec["agent_id"] and row["container_name"] != name
+                }
+            # A policy change changes the name, but must never create a second writer.
+            for other in self._client.api.containers(all=True, filters={"volume": spec["volume"]}):
+                if current is not None and other["Id"] == current.id:
+                    continue
+                matches = [m for m in other["Mounts"] if m.get("Name") == spec["volume"]]
+                if matches and all(m.get("RW") is False for m in matches):
+                    pending.difference_update(n.lstrip("/") for n in other.get("Names", []))
+                elif other.get("State") != "exited":
+                    raise ExecutionConflict("workspace_stop_unconfirmed")
+            for reserved in pending:
+                # A lost response can leave an invisible writer. Only a confirmed
+                # different volume (e.g. a recreated agent ID) is independent.
+                try:
+                    other = self._client.api.inspect_container(reserved)
+                except self._docker.errors.NotFound:
+                    raise ExecutionConflict("workspace_stop_unconfirmed") from None
+                volumes = {m["Name"] for m in other.get("Mounts", []) if m.get("Type") == "volume"}
+                if not volumes or spec["volume"] in volumes:
+                    raise ExecutionConflict("workspace_stop_unconfirmed")
+
+        def _rebind_if_missing(self) -> None:
+            # The harness fast path otherwise trusts running and uninspectable containers.
+            with self._lock, container_lock:
+                if self._closed:
+                    raise RuntimeError("sandbox handle is closed")
+                self._container.reload()
+                verify_network(self._container, network, "cached")
+                if self._container.status != "running":
+                    self._ensure_running(self._container)
+
         def _acquire_container(self) -> Any:
             # Override harness orphan/recreate fallback: an uncertain start must
             # never create another container against the same reservation.
@@ -304,10 +394,12 @@ def create_isolated_backend(
                 result, reason = "error", "runtime_error"
                 try:
                     require_sandbox_memory_limits(self._client)
+                    self._acquire_operation = "lookup"
                     existing = self._get_named_container(name)
                     self._reused = existing is not None
                     if existing is None:
                         self._acquire_operation = "create"
+                        self._check_writers()
                         self._reserve()
                         container = self._create_container()
                     else:
@@ -315,7 +407,7 @@ def create_isolated_backend(
                         container = existing
                     result, reason = "success", "none"
                     return container
-                except (Timeout, SandboxStartUnconfirmed):
+                except (Timeout, TimeoutError, DockerConnectionError, SandboxStartUnconfirmed):
                     result, reason = "unknown", "docker_unconfirmed"
                     raise
                 except ExecutionConflict:
@@ -323,6 +415,15 @@ def create_isolated_backend(
                         result, reason = "rejected", self._rejection_reason
                     raise
                 finally:
+                    if result != "success":
+                        logging.getLogger(__name__).warning(
+                            "sandbox acquisition operation=%s name=%s expected=%s result=%s reason=%s",
+                            self._acquire_operation,
+                            name,
+                            network,
+                            result,
+                            reason,
+                        )
                     SANDBOX_ACQUIRE.labels(self._acquire_operation, result, reason).inc()
                     SANDBOX_ACQUIRE_DURATION.labels(self._acquire_operation).observe(
                         monotonic() - started
@@ -334,12 +435,15 @@ def create_isolated_backend(
                 state = container.attrs.get("State", {})
                 if acquisition:
                     self._acquire_operation = "reuse" if state.get("Running") is True else "wake"
+                verify_network(container, network, "reuse" if state.get("Running") else "wake")
                 verify_limits(container, memory, pids_limit)
+                self._check_writers(container)
                 self._reserve()
                 self._track(container)
                 if state.get("Running") is not True:
                     start_container(container, "runtime")
                     container.reload()
+                    verify_network(container, network, "started")
                     verify_limits(container, memory, pids_limit)
                     state = container.attrs.get("State", {})
                 if not state.get("Running") or state.get("Paused") or state.get("Restarting"):
@@ -355,6 +459,7 @@ def create_isolated_backend(
             labels = helper.attrs.get("Config", {}).get("Labels", {}) or {}
             if any(labels.get(key) != value for key, value in init_options["labels"].items()):
                 raise RuntimeError("refusing an unmanaged sandbox initializer")
+            verify_network(helper, "none", "init")
             return helper
 
         def _map_path(self, path: str) -> str:
@@ -373,7 +478,9 @@ def create_isolated_backend(
             try:
                 volume = self._client.volumes.get(spec["volume"])
             except self._docker.errors.NotFound:
-                if tracking is not None and tracking[0].requires_restored_volume(spec["agent_id"]):
+                if read_only or (
+                    tracking is not None and tracking[0].requires_restored_volume(spec["agent_id"])
+                ):
                     raise ExecutionConflict("workspace_volume_missing") from None
                 volume = self._client.volumes.create(
                     name=spec["volume"], labels={"mosswork.agent.id": spec["agent_id"]}
@@ -387,17 +494,21 @@ def create_isolated_backend(
                 repo.record_volume(spec["agent_id"], spec["volume"], node, incarnation)
             # The initializer and private container share one reservation and
             # never run together. Keep its stopped identity for crash recovery.
-            helper = self._init_container()
-            if helper is None:
-                helper = self._client.containers.create(**init_options)
-            self._track(helper)
-            helper.reload()
-            verify_limits(helper, init_memory, init_options["pids_limit"])
-            if helper.status == "created":
-                start_container(helper, "init")
-            result = helper.wait(timeout=120)
-            if result.get("StatusCode") != 0 or not stopped(helper):
-                raise RuntimeError("sandbox initialization failed")
+            if not read_only:
+                helper = self._init_container()
+                if helper is None:
+                    helper = self._client.containers.create(**init_options)
+                self._track(helper)
+                helper.reload()
+                verify_network(helper, "none", "init")
+                verify_limits(helper, init_memory, init_options["pids_limit"])
+                if helper.status == "created":
+                    start_container(helper, "init")
+                    helper.reload()
+                    verify_network(helper, "none", "init-started")
+                result = helper.wait(timeout=120)
+                if result.get("StatusCode") != 0 or not stopped(helper):
+                    raise RuntimeError("sandbox initialization failed")
             try:
                 container = self._client.containers.create(**self._mosswork_run_options)
             except self._docker.errors.APIError as exc:
@@ -409,7 +520,16 @@ def create_isolated_backend(
                 if existing is None or not self._ensure_running(existing):
                     raise
                 return existing
-            self._ensure_running(container)
+            try:
+                self._ensure_running(container)
+            except SandboxNetworkMismatch:
+                # Only stop a proven new, running instance. Keep uncertain reservations.
+                if container.attrs.get("State", {}).get("Running") is True:
+                    container.stop(timeout=0)
+                    if stopped(container) and tracking is not None and self._budget_token:
+                        repo, node, incarnation = tracking
+                        repo.release_sandbox(node, incarnation, name, self._budget_token)
+                raise
             return container
 
         def _put_file(self, container_path: str, data: bytes) -> None:
@@ -433,11 +553,11 @@ def create_isolated_backend(
             actual = existing.attrs
             host = actual.get("HostConfig", {})
             config = actual.get("Config", {})
+            verify_network(existing, network, "lookup")
             if (
-                config.get("Labels", {}).get("mosswork.isolation.policy") != fingerprint
+                any((config.get("Labels") or {}).get(k) != v for k, v in options["labels"].items())
                 or host.get("Privileged")
                 or not host.get("ReadonlyRootfs")
-                or host.get("NetworkMode") != "none"
                 or config.get("User") != "1000:1000"
                 or "ALL" not in host.get("CapDrop", [])
                 or "no-new-privileges:true" not in host.get("SecurityOpt", [])
@@ -462,7 +582,7 @@ def create_isolated_backend(
                 "MOSSWORK_AGENT_ID": spec["agent_id"],
             }
 
-    mode = "ro,nocopy" if spec.get("read_only_workspace") else "rw,nocopy"
+    mode = "ro,nocopy" if read_only else "rw,nocopy"
     mounts = {spec["volume"]: {"bind": spec["workspace_path"], "mode": mode}}
     for host, target in (package_mounts or {}).items():
         mounts[host] = {"bind": target, "mode": "ro"}
@@ -501,9 +621,11 @@ def create_isolated_backend(
         execution_labels = owner_labels()
     if execution_labels:
         policy["execution"] = execution_labels
+    if network == "bridge":
+        policy["network_mode"] = network
     fingerprint = hashlib.sha256(json.dumps(policy, sort_keys=True).encode()).hexdigest()
     name = f"mosswork_private_{fingerprint[:24]}"
-    container_lock = _container_locks[int(fingerprint[:8], 16) % len(_container_locks)]
+    container_lock = _container_locks[hash(spec["volume"]) % len(_container_locks)]
     options = {
         "image": spec["image"],
         "command": ["sleep", "infinity"],
@@ -515,7 +637,8 @@ def create_isolated_backend(
         "read_only": True,
         "cap_drop": ["ALL"],
         "security_opt": ["no-new-privileges:true"],
-        "network_mode": "none",
+        "network_mode": network,
+        "use_config_proxy": False,
         "pids_limit": pids_limit,
         "mem_limit": memory,
         "memswap_limit": memory,
@@ -534,6 +657,7 @@ def create_isolated_backend(
     init_memory = min(memory, 128 * 1024**2)
     init_options = {
         **options,
+        "network_mode": "none",
         "name": name + "_init",
         "command": [
             "python3",
@@ -559,7 +683,7 @@ def create_isolated_backend(
         container_name=name,
         agent_id=spec["agent_id"],
         auto_remove=False,
-        allow_network=False,
+        allow_network=network == "bridge",
         environment={},
     )
     return backend

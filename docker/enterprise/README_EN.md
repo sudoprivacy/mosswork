@@ -147,6 +147,7 @@ The table lists both Compose inputs and in-container process configuration. The 
 | `MOSSWORK_DEVICE_CHANNEL_ENABLED` | Fixed to true by Compose; enables the native device channel |
 | `MOSSWORK_COMPANY_RUNTIME_ENABLED` | Fixed to true by Compose; enables enterprise local execution and depends on the device channel |
 | `MOSSWORK_AGENT_ISOLATION=docker` | Fixed by Compose; forces isolation of employee server workspaces |
+| `MOSSWORK_SANDBOX_NETWORK` | Defaults to `none`. Set `bridge` on every executor for ordinary Docker expert commands, including skills and scheduled tasks. The default bridge may reach internal services, host services, cloud metadata and other containers. Code can send readable files and secrets outside the workspace. Drain and stop all executors and their sandboxes, verify volume ownership, then recreate executors and check actual sandbox networks before resuming. Repeat with `none` to revert. |
 | `MOSSWORK_SANDBOX_IMAGE` | Derived from `MOSSWORK_APP_IMAGE` and cannot be overridden; the enterprise image from the same build; pin a unique tag/digest after release |
 | `MOSSWORK_SANDBOX_HOST_DATA_DIR` | Derived from `MOSSWORK_DATA_ROOT` and cannot be overridden; host app directory used for read-only skill package mounts |
 | `MOSSWORK_DOCKER_SOCKET` / `MOSSWORK_DOCKER_GID` | May be overridden by the environment file; Docker Engine socket path and actual group ID |

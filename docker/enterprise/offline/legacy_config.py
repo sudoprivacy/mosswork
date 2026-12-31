@@ -19,6 +19,7 @@ from provisioning import (
     encode,
     material,
     normalize_worker,
+    sandbox_network,
     web_endpoints,
 )
 from upgrade_host import legacy_config
@@ -78,6 +79,9 @@ def effective_worker(settings, node, entry):
 def desired_quotas(settings, targets, materials, operator):
     expected = fields(legacy_config(settings, targets, list(materials.values())))
     actual = fields(operator.read_bytes())
+    expected.pop("MOSSWORK_SANDBOX_NETWORK", None)
+    sandbox_network(actual)
+    actual.pop("MOSSWORK_SANDBOX_NETWORK", None)
     if "edge" in targets and "WEB_ENDPOINTS" in actual:
         web_endpoints({**settings, "WEB_ENDPOINTS": actual.pop("WEB_ENDPOINTS")})
     workers = settings["WORKERS"]
@@ -179,6 +183,21 @@ def apply(site, operator, live, *, validate_only=False):
     if overrides:
         content += b"\nWORKER_OVERRIDES='" + encode(overrides) + b"'\n"
     current = config(effective) if effective.exists() else settings
+    if desired:
+        network = sandbox_network(fields(operator.read_bytes()))
+        require(
+            not live.intersection(desired) or sandbox_network(current) == network,
+            "请先停止本机 Worker 再修改 MOSSWORK_SANDBOX_NETWORK",
+        )
+        if network != sandbox_network(settings):
+            content = b"".join(
+                line
+                for line in content.splitlines(keepends=True)
+                if not line.startswith(b"MOSSWORK_SANDBOX_NETWORK=")
+            )
+            content = (
+                content.rstrip(b"\n") + b"\nMOSSWORK_SANDBOX_NETWORK=" + network.encode() + b"\n"
+            )
     changes = {
         node
         for node, limits in desired.items()

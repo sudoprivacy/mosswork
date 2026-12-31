@@ -216,10 +216,11 @@ class Container:
         self.status = "created"
         self.attrs = {
             "Id": self.id,
+            "Mounts": [{"Name": volume, "Type": "volume"} for volume in options["volumes"]],
             "Config": {"Labels": options["labels"], "User": options["user"]},
             "HostConfig": {
                 "ReadonlyRootfs": True,
-                "NetworkMode": "none",
+                "NetworkMode": options["network_mode"],
                 "Memory": options["mem_limit"],
                 "MemorySwap": options["memswap_limit"],
                 "NanoCpus": options["nano_cpus"],
@@ -247,6 +248,7 @@ class Container:
         if self.docker.fail_start == "unknown" and not self.name.endswith("_init"):
             raise TimeoutError("start response lost")
         self.status = "running"
+        self.attrs["NetworkSettings"] = {"Networks": {self.options["network_mode"]: {}}}
         self.attrs["State"].update(Running=True, Status="running")
         running = sum(
             c.options["mem_limit"] for c in self.docker.items.values() if c.status == "running"
@@ -290,8 +292,26 @@ def docker(budget, monkeypatch):
     fake.volumes = SimpleNamespace(
         get=lambda _: SimpleNamespace(attrs={"Labels": {"mosswork.agent.id": "expert"}})
     )
+
+    def containers(*, filters, **kwargs):
+        if "volume" not in filters:
+            return []
+        volume = filters["volume"]
+        return [
+            {
+                "Id": c.id,
+                "Names": ["/" + c.name],
+                "State": c.status,
+                "Mounts": [
+                    {"Name": volume, "RW": c.options["volumes"][volume]["mode"].startswith("rw")}
+                ],
+            }
+            for c in fake.items.values()
+            if volume in c.options["volumes"]
+        ]
+
     fake.api = SimpleNamespace(
-        inspect_container=lambda name: get(name).attrs, containers=lambda **kwargs: []
+        inspect_container=lambda name: get(name).attrs, containers=containers
     )
     monkeypatch.setattr("docker.from_env", Mock(return_value=fake))
     monkeypatch.setattr(
@@ -301,25 +321,29 @@ def docker(budget, monkeypatch):
     return fake
 
 
-def backend(suffix=""):
+def backend(suffix="", **spec):
     return isolation.create_isolated_backend(
         {
             "image": "test:image",
             "agent_id": "expert",
             "workspace_path": "/workspace",
             "volume": "volume" + suffix,
+            **spec,
         },
         managed_lifecycle=True,
     )
 
 
-def test_monolith_suspends_idle_container_and_wakes_same_handle(docker, monkeypatch):
+@pytest.mark.parametrize("mode", ["none", "bridge"])
+def test_monolith_suspends_idle_container_and_wakes_same_handle(docker, monkeypatch, mode):
     from time import monotonic
 
     isolation.clear_execution_tracking()
     monkeypatch.setenv("MOSSWORK_SANDBOX_MEMORY", "256m")
     docker.repo.sandbox_budget = Mock(return_value={"used_bytes": 2 * MEMORY})
-    handle = backend()
+    monkeypatch.setenv("MOSSWORK_AGENT_ISOLATION", "docker")
+    monkeypatch.setenv("MOSSWORK_SANDBOX_NETWORK", mode)
+    handle = backend(network_mode=mode)
     box = handle._container
     box.top = Mock(return_value={"Processes": [["1", "sleep"]]})
     assert not handle.suspend_idle(monotonic() - 300)
@@ -333,6 +357,7 @@ def test_monolith_suspends_idle_container_and_wakes_same_handle(docker, monkeypa
     assert not handle.suspend_idle(monotonic())
     handle.download_files([])
     assert box.status == "running" and handle._container is box
+    assert set(box.attrs["NetworkSettings"]["Networks"]) == {mode}
     assert not handle.suspend_idle(monotonic() - 300)
     handle.release()
 
@@ -342,6 +367,111 @@ def test_worker_suspension_remains_owned_by_shards(docker):
     assert not handle.suspend_idle(float("inf"))
     assert handle._container.status == "running"
     handle.release()
+
+
+def test_network_policy_transition_and_readonly(docker, monkeypatch):
+    monkeypatch.setenv("MOSSWORK_AGENT_ISOLATION", "docker")
+    monkeypatch.setenv("MOSSWORK_SANDBOX_NETWORK", " BrIdGe ")
+    offline = backend()
+    assert not offline._allow_network
+    old = offline._container
+    assert old.options["network_mode"] == "none"
+    offline._workspace_dotenv = Mock(return_value={"MOSSWORK_SANDBOX_NETWORK": "bridge"})
+    offline._resolve_execute_env()
+    assert not offline._allow_network and old.attrs["HostConfig"]["NetworkMode"] == "none"
+    with pytest.raises(ExecutionConflict, match="workspace_stop_unconfirmed"):
+        backend(network_mode="bridge")
+    assert docker.repo.sandbox_budget()["used_bytes"] == MEMORY
+    offline.release()
+    online = backend(network_mode="bridge")
+    box = online._container
+    assert online._allow_network and box is not old
+    assert box.options["volumes"] == old.options["volumes"]
+    assert box.options["network_mode"] == "bridge"
+    assert box.options["user"] == "1000:1000"
+    assert box.options["read_only"] and box.options["cap_drop"] == ["ALL"]
+    assert box.options["security_opt"] == ["no-new-privileges:true"]
+    assert not box.options["use_config_proxy"]
+    init = docker.items[box.name + "_init"]
+    assert init.options["network_mode"] == "none" and not init.options["use_config_proxy"]
+    reader = backend(network_mode="bridge", read_only_workspace=True)
+    assert not reader._allow_network
+    assert reader._container.options["network_mode"] == "none"
+    assert reader._container.name + "_init" not in docker.items
+    online.release()
+    restored = backend(network_mode="none")
+    assert restored._container is old
+    assert box.status == "exited" and reader._container.status == "running"
+    reader.release()
+    restored.release()
+    assert docker.repo.sandbox_budget()["used_bytes"] == 0
+
+
+@pytest.mark.parametrize("mode", ["none", "bridge"])
+def test_mismatched_network_is_rejected_on_lookup_and_cached_io(docker, monkeypatch, mode):
+    monkeypatch.setenv("MOSSWORK_AGENT_ISOLATION", "docker")
+    monkeypatch.setenv("MOSSWORK_SANDBOX_NETWORK", mode)
+    handle = backend(network_mode=mode)
+    box = handle._container
+    box.attrs["NetworkSettings"]["Networks"]["extra"] = {}
+    with pytest.raises(RuntimeError, match="network policy"):
+        backend(network_mode=mode)
+    with pytest.raises(RuntimeError, match="network policy"):
+        handle.execute("unexpected")
+    box.stop()
+    box.attrs.pop("NetworkSettings")
+    box.attrs["HostConfig"]["NetworkMode"] = "host"
+    with pytest.raises(RuntimeError, match="network policy"):
+        handle.download_files([])
+    assert box.status == "exited"
+    box.attrs["HostConfig"]["NetworkMode"] = mode
+    handle.download_files([])
+    assert box.status == "running"
+    handle.release()
+
+
+def test_networked_initializer_is_never_reused(docker):
+    handle = backend()
+    handle.release()
+    del docker.items[handle._container.name]
+    helper = docker.items[handle._container.name + "_init"]
+    helper.attrs["HostConfig"]["NetworkMode"] = "bridge"
+    with pytest.raises(RuntimeError, match="network policy"):
+        backend()
+    assert helper.status == "exited"
+
+
+def test_untrusted_bridge_spec_is_denied_before_docker(docker, monkeypatch):
+    monkeypatch.setenv("MOSSWORK_AGENT_ISOLATION", "docker")
+    monkeypatch.delenv("MOSSWORK_SANDBOX_NETWORK", raising=False)
+    with pytest.raises(ValueError, match="MOSSWORK_SANDBOX_NETWORK"):
+        backend(network_mode="bridge")
+    assert not docker.items
+    assert docker.repo.sandbox_budget()["used_bytes"] == 0
+
+
+def test_unconfirmed_writer_blocks_mode_change(docker, monkeypatch):
+    monkeypatch.setenv("MOSSWORK_AGENT_ISOLATION", "docker")
+    monkeypatch.setenv("MOSSWORK_SANDBOX_NETWORK", "bridge")
+    docker.fail_start = "unknown"
+    with pytest.raises(TimeoutError):
+        backend()
+    docker.fail_start = False
+    with pytest.raises(ExecutionConflict, match="workspace_stop_unconfirmed"):
+        backend(network_mode="bridge")
+    assert len(docker.items) == 2
+    assert docker.repo.sandbox_budget()["used_bytes"] == MEMORY
+    backend().release()
+
+
+def test_missing_registered_volume_is_not_recreated(docker):
+    docker.volumes.get = Mock(side_effect=NotFound("volume"))
+    docker.volumes.create = Mock()
+    docker.repo.requires_restored_volume = Mock(return_value=True)
+    with pytest.raises(ExecutionConflict, match="workspace_volume_missing"):
+        backend()
+    docker.volumes.create.assert_not_called()
+    assert not docker.items
 
 
 @pytest.mark.parametrize(

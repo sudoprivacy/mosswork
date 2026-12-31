@@ -24,7 +24,11 @@ def sandbox(policy="c", *, owner=OLD, init=False):
     }
     if init:
         child.labels["mosswork.sandbox.init"] = "1"
-    child.attrs = {"Config": {"Cmd": ["sleep", "infinity"]}}
+    child.attrs = {
+        "Config": {"Cmd": ["sleep", "infinity"]},
+        "HostConfig": {"NetworkMode": "none" if init else "bridge"},
+        "Mounts": [{"Type": "volume", "Name": "mosswork_workspace_" + "f" * 24}],
+    }
     child.top.return_value = {"Processes": [["100", "sleep"]]}
     child.stop.side_effect = lambda **kw: setattr(child, "status", "exited")
     return child
@@ -33,6 +37,7 @@ def sandbox(policy="c", *, owner=OLD, init=False):
 @pytest.fixture
 def docker(monkeypatch):
     client = Mock()
+    client.volumes.get.return_value.attrs = {"Labels": {"mosswork.agent.id": "same-expert"}}
     parent = Mock(id=CURRENT, status="running")
     parent.labels = {
         "com.docker.compose.project": "moss-server",
@@ -69,7 +74,9 @@ def test_upgrade_keeps_every_live_container_of_the_same_expert_and_all_volumes(d
     docker.volumes.remove.assert_not_called()
 
 
-@pytest.mark.parametrize("case", ["busy", "worker", "foreign", "legacy", "init", "unknown"])
+@pytest.mark.parametrize(
+    "case", ["busy", "worker", "foreign", "legacy", "init", "unknown", "volume", "owner"]
+)
 def test_skip_unverified_or_active_sandbox(docker, case):
     child = sandbox(init=case == "init")
     if case == "busy":
@@ -84,6 +91,10 @@ def test_skip_unverified_or_active_sandbox(docker, case):
         child.status = "running"
     elif case == "unknown":
         child.top.side_effect = DockerException("unavailable")
+    elif case == "volume":
+        child.attrs["Mounts"][0]["Name"] = "foreign"
+    elif case == "owner":
+        docker.volumes.get.return_value.attrs = {"Labels": {"mosswork.agent.id": "another"}}
     docker.containers.list.return_value = [child]
     cleanup.prepare_monolith_sandboxes()
     child.stop.assert_not_called()

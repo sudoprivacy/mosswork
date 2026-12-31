@@ -57,6 +57,10 @@ def deploy(args: argparse.Namespace) -> None:
         prepare(install / "data", config, args.socket)
         values = read_config(config)
         values["MOSSWORK_BIND_ADDRESS"] = "0.0.0.0"
+    network = values.get("MOSSWORK_SANDBOX_NETWORK", "").strip().lower() or "none"
+    if network not in {"none", "bridge"}:
+        raise ValueError("MOSSWORK_SANDBOX_NETWORK must be none or bridge")
+    values["MOSSWORK_SANDBOX_NETWORK"] = network
     for key in ("SESSION", "OAUTH", "RUNTIME"):
         setting = f"MOSSWORK_ENTERPRISE_{key}_SECRET"
         if not values.get(setting):

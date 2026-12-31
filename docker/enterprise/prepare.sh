@@ -96,6 +96,7 @@ MOSSWORK_APP_PASSWORD=$(random_hex)
 IM_APP_PASSWORD=$(random_hex)
 MOSSWORK_BASE_IMAGE=moss-server-base:source
 MOSSWORK_APP_IMAGE=moss-server:source
+MOSSWORK_SANDBOX_NETWORK=none
 MOSSWORK_IM_IMAGE=moss-server-im:source
 MOSSWORK_ENTERPRISE_IMAGE=moss-enterprise:source
 MOSSWORK_ENTERPRISE_SESSION_SECRET=$(random_hex)

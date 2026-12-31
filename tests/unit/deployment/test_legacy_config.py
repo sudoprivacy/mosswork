@@ -77,6 +77,27 @@ def host(tmp_path, monkeypatch):
     )
 
 
+def test_network_is_local_to_deployment_without_reissuing_workers(host):
+    signed = host.issued.read_bytes()
+    key = "MOSSWORK_SANDBOX_NETWORK"
+    old = host.original.replace(b"MOSSWORK_SANDBOX_NETWORK=none\n", b"")
+    for suffix, mode in [
+        (b"", "none"),
+        (b"MOSSWORK_SANDBOX_NETWORK= Bridge \n", "bridge"),
+        (b"", "none"),
+    ]:
+        host.operator.write_bytes(old + suffix)
+        for _ in range(2):
+            host.run()
+            assert host.provisioning.config(host.effective)[key] == mode
+            assert host.issued.read_bytes() == signed
+            assert b"WORKER_OVERRIDES" not in host.effective.read_bytes()
+    host.exchange.assert_not_called()
+    host.operator.write_bytes(old + b"MOSSWORK_SANDBOX_NETWORK=host\n")
+    with pytest.raises(ValueError, match=key):
+        host.legacy.apply(host.site, host.operator, set())
+
+
 def test_web_pool_overlay_preserves_signed_routes_and_quota_overrides(host, monkeypatch):
     host.install("edge", "one")
     signed = host.issued.read_bytes()

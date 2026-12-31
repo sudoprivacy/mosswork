@@ -64,6 +64,28 @@ def host(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize(
+    ("value", "mode"), [("", "none"), (" none ", "none"), (" BrIdGe ", "bridge")]
+)
+def test_worker_network_is_a_persistent_deployment_setting(host, tmp_path, value, mode):
+    text = "APP_IP=10.0.1.158\nWORKER_ID=worker-a\n" + BUSINESS + COMMUNICATION
+    key = "MOSSWORK_SANDBOX_NETWORK"
+    original, services = host("all-in-one", text, join=True)
+    assert services["worker-a"]["environment"][key] == "none"
+    for _ in range(2):
+        settings, rendered = host("all-in-one", text + f"{key}={value}\n")
+        assert settings[key] == mode and settings["WORKERS"] == original["WORKERS"]
+        assert rendered["worker-a"]["environment"][key] == mode
+        assert all(
+            key not in svc.get("environment", {})
+            for role, svc in rendered.items()
+            if role != "worker-a"
+        )
+    with pytest.raises(ValueError, match=key):
+        host("all-in-one", text + f"{key}=host\n")
+    assert f"{key}={mode}" in (tmp_path / ".env").read_text().splitlines()
+
+
+@pytest.mark.parametrize(
     "field,expected", [("", 30), ("SANDBOX_SLOTS=", 30), ("SANDBOX_SLOTS=10", 10)]
 )
 def test_worker_container_limit(host, field, expected):
@@ -746,7 +768,14 @@ def test_pg_credentials_locked_before_writing_anything(host, tmp_path, field):
 
 
 @pytest.mark.parametrize(
-    "change", ["WORKER_IP=10.0.1.30", "WORKER_PORT=19188", "SANDBOX_SLOTS=4", "SANDBOX_CPUS=2"]
+    "change",
+    [
+        "WORKER_IP=10.0.1.30",
+        "WORKER_PORT=19188",
+        "SANDBOX_SLOTS=4",
+        "SANDBOX_CPUS=2",
+        "MOSSWORK_SANDBOX_NETWORK=bridge",
+    ],
 )
 def test_running_worker_changes_rejected_before_writes(host, tmp_path, monkeypatch, change):
     text = "WORKER_IP=10.0.1.29\nWORKER_ID=worker-a\nWORKER_JOIN_URL=http://10.0.1.158:19181\n"

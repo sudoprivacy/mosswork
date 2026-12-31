@@ -398,6 +398,20 @@ class MossworkServer(AgentHost):
 
         apply_env_file(env_file_path(self.paths.root))
         self._setup_logging()
+        self._sandbox_network = "none"
+        if self.role in {"monolith", "worker"}:
+            from octop import __version__
+            from octop.infra.backend.isolation import deployment_sandbox_network, isolation_enabled
+
+            self._sandbox_network = deployment_sandbox_network()
+            logger.info(
+                "sandbox role=%s node=%s version=%s isolated=%s network=%s",
+                self.role,
+                os.environ.get("MOSSWORK_NODE_ID", self.role),
+                __version__,
+                isolation_enabled(),
+                self._sandbox_network,
+            )
         from octop.infra.backend.grep_safety import install_safe_grep_fallback  # noqa: PLC0415
 
         install_safe_grep_fallback()
@@ -599,6 +613,7 @@ class MossworkServer(AgentHost):
             )
 
         registry = AgentManager(
+            sandbox_network=self._sandbox_network,
             acp_chats=acp_chats,
             repos=self.services.repos,
             paths=self.paths,
