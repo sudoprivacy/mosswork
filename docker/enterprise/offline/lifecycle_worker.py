@@ -24,6 +24,8 @@ def require(condition, message):
 
 
 def children(client, node, generation, project):
+    # This script runs in the previous release's image during an upgrade.
+    # Keep stop evidence independent of the target release's Python helpers.
     result = client.containers.list(
         all=True,
         filters={
@@ -36,12 +38,26 @@ def children(client, node, generation, project):
     )
     for child in result:
         labels = child.labels
+        policy = labels.get("mosswork.isolation.policy", "")
+        suffix = "_init" if labels.get("mosswork.sandbox.init") == "1" else ""
+        volumes = [m for m in child.attrs.get("Mounts", []) if m.get("Type") == "volume"]
         require(
             labels.get("org.mosswork.node") == node
             and labels.get("org.mosswork.incarnation") == generation
             and labels.get("mosswork.agent.id")
+            and re.fullmatch("[0-9a-f]{64}", policy)
+            and child.name == f"mosswork_private_{policy[:24]}{suffix}"
+            and len(volumes) == 1
+            and re.fullmatch("mosswork_workspace_[0-9a-f]{24}", volumes[0].get("Name", ""))
             and labels.get("com.docker.compose.project") in (None, project),
             f"Unexpected sandbox ownership: {child.id}",
+        )
+        volume = client.volumes.get(volumes[0]["Name"]).attrs
+        require(
+            not volume.get("Options")
+            and (volume.get("Labels") or {}).get("mosswork.agent.id")
+            == labels["mosswork.agent.id"],
+            f"Unexpected workspace ownership: {child.id}",
         )
     return result
 

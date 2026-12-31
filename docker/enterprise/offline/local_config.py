@@ -31,6 +31,7 @@ from provisioning import (
     normalize_worker,
     private_ip,
     require,
+    sandbox_network,
     site_origin,
     validate_data_root,
     web_endpoints,
@@ -61,6 +62,7 @@ FIELDS = {
     "SANDBOX_MEMORY",
     "SANDBOX_CPUS",
     "SANDBOX_PIDS_LIMIT",
+    "MOSSWORK_SANDBOX_NETWORK",
     *(
         prefix + field
         for prefix in ("DB_", "IM_DB_")
@@ -418,6 +420,8 @@ def prepare(site, host, code=""):
     if "worker" in roles and "control" not in roles:
         required(fields, "WORKER_IP")
     workers = [worker(fields)] if "worker" in roles else []
+    if workers:
+        settings["MOSSWORK_SANDBOX_NETWORK"] = sandbox_network(fields)
     settings["WORKER_ID"] = workers[0]["id"] if workers else ""
     settings.setdefault("WORKER_JOIN_URL", "")
     settings["WORKERS"] = {item["id"]: item for item in workers}
@@ -434,6 +438,7 @@ def prepare(site, host, code=""):
         previous = config(env)
         require(
             previous["WORKERS"] == settings["WORKERS"]
+            and sandbox_network(previous) == sandbox_network(settings)
             and previous["CONTROL_URL"] == settings.get("CONTROL_URL"),
             "修改运行中的 Worker 前请先执行 sudo ./stop.sh --role worker",
         )

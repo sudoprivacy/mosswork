@@ -1443,6 +1443,27 @@ def test_build_harness_config_respects_config_json_backend(manager: AgentManager
     assert cfg.backend == custom
 
 
+def test_isolated_network_is_fixed_at_manager_start(
+    manager: AgentManager, monkeypatch: Any
+) -> None:
+    monkeypatch.setenv("MOSSWORK_AGENT_ISOLATION", "docker")
+    monkeypatch.setenv("MOSSWORK_SANDBOX_IMAGE", "test:immutable")
+    monkeypatch.setenv("MOSSWORK_SANDBOX_NETWORK", " BrIdGe ")
+    online = AgentManager(repos=manager._repos, paths=manager._paths)
+    monkeypatch.setenv("MOSSWORK_SANDBOX_NETWORK", "none")
+    offline = AgentManager(repos=manager._repos, paths=manager._paths)
+    row = _row(config_json=json.dumps({"backend": {"network_mode": "host"}}))
+    first = online._backend_spec_for_row(row)
+    second = offline._backend_spec_for_row(row)
+    assert first["network_mode"] == "bridge" and second["network_mode"] == "none"
+    assert first["volume"] == second["volume"]
+    assert json.dumps([first, []], sort_keys=True) != json.dumps([second, []], sort_keys=True)
+    monkeypatch.setenv("MOSSWORK_SANDBOX_NETWORK", "host")
+    assert online._backend_spec_for_row(row) == first
+    with pytest.raises(ValueError, match="MOSSWORK_SANDBOX_NETWORK"):
+        AgentManager(repos=manager._repos, paths=manager._paths)
+
+
 def test_backend_spec_for_row_neutralizes_host_root_on_windows(
     manager: AgentManager, monkeypatch: Any
 ) -> None:

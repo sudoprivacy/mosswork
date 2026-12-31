@@ -19,6 +19,7 @@ from cryptography import x509
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
+from octop.infra.backend.isolation import parse_sandbox_network
 from octop.infra.execution.profiles import DEFAULT_NANO_CPUS, DEFAULT_PIDS_LIMIT, sandbox_limits
 
 PRIVATE = tuple(map(ipaddress.ip_network, ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")))
@@ -179,6 +180,10 @@ def validate_data_root(value):
     )
 
 
+def sandbox_network(settings):
+    return parse_sandbox_network(settings.get("MOSSWORK_SANDBOX_NETWORK"))
+
+
 def config(path):
     settings = {}
     for raw in path.read_text().splitlines():
@@ -188,6 +193,7 @@ def config(path):
         key, value = raw.split("=", 1)
         require(key not in settings, f"Duplicate setting {key}")
         settings[key] = value.strip().removeprefix("'").removesuffix("'")
+    settings["MOSSWORK_SANDBOX_NETWORK"] = sandbox_network(settings)
     require(NODE.fullmatch(settings["SITE_ID"]), "Invalid SITE_ID")
     validate_data_root(settings["DATA_ROOT"])
     local = settings.get("LOCAL_CONFIG") == "1"

@@ -1,5 +1,7 @@
 # 三层多机部署
 
+所有 Worker 的环境文件统一设置 `MOSSWORK_SANDBOX_NETWORK=none`（默认）或 `bridge`。新增或迁入节点接单前须核对。默认桥可能访问内网并允许数据外发，切换需排空并重建全部 Worker。见[专家沙箱联网](README.md#专家沙箱联网)。
+
 A 运行 Web、Control、一次性初始化、PostgreSQL 和通信服务。B、C 各运行一个 Worker，只有 Worker 挂载本机 Docker socket。员工始终使用 A 的一个 HTTPS 入口。A 停机会影响登录、管理和新任务。以下命令在对应主机的本地终端运行，两个 Worker 的资源参数分别按现场配置。
 
 ## 离线材料与网络

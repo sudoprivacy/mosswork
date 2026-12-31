@@ -20,19 +20,40 @@ def owner_labels() -> dict[str, str]:
     return _owner.copy()
 
 
+def owned_workspace_container(client: Any, child: Any) -> bool:
+    """Require a policy-derived name and one agent-owned workspace before retirement."""
+    labels = child.labels
+    policy = labels.get("mosswork.isolation.policy", "")
+    agent = labels.get("mosswork.agent.id")
+    suffix = "_init" if labels.get("mosswork.sandbox.init") == "1" else ""
+    if (
+        not agent
+        or not re.fullmatch("[0-9a-f]{64}", policy)
+        or child.name != f"mosswork_private_{policy[:24]}{suffix}"
+    ):
+        return False
+    volumes = [m for m in child.attrs.get("Mounts", []) if m.get("Type") == "volume"]
+    if len(volumes) != 1:
+        return False
+    volume = volumes[0].get("Name", "")
+    if not re.fullmatch("mosswork_workspace_[0-9a-f]{24}", volume):
+        return False
+    attrs = client.volumes.get(volume).attrs
+    return (
+        not attrs.get("Options") and (attrs.get("Labels") or {}).get("mosswork.agent.id") == agent
+    )
+
+
 def _reclaim(client: Any, child: Any, site: str, current: str) -> None:
     labels = child.labels
     old = labels.get(OWNER, "")
-    policy = labels.get("mosswork.isolation.policy", "")
     init = labels.get("mosswork.sandbox.init") == "1"
     if (
         labels.get(SITE) != site
         or old == current
         or not re.fullmatch("[0-9a-f]{64}", old)
-        or not re.fullmatch("[0-9a-f]{64}", policy)
-        or child.name != f"mosswork_private_{policy[:24]}" + ("_init" if init else "")
-        or not labels.get("mosswork.agent.id")
         or "org.mosswork.node" in labels
+        or not owned_workspace_container(client, child)
     ):
         return
     try:

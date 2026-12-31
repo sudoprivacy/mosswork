@@ -14,6 +14,7 @@ from provisioning import (
     material,
     normalize_worker,
     require,
+    sandbox_network,
     web_endpoints,
 )
 
@@ -291,6 +292,7 @@ def render(settings, targets, root, bundle, images, gid, *, check_only=False):
                     MOSSWORK_NODE_TASKS_PER_SANDBOX=str(entry["tasks_per_sandbox"]),
                     MOSSWORK_NODE_SANDBOX_MEMORY=str(entry["sandbox_memory"]),
                     MOSSWORK_AGENT_ISOLATION="docker",
+                    MOSSWORK_SANDBOX_NETWORK=sandbox_network(settings),
                     MOSSWORK_SANDBOX_IMAGE=images["app"]["ref"],
                     MOSSWORK_SANDBOX_HOST_DATA_DIR=str(app),
                     MOSSWORK_DEVICE_CHANNEL_ENABLED="true",

@@ -473,7 +473,13 @@ class AgentManager:
         acp_chats: AcpChats | None = None,
         managed_backend: ManagedExecutionBackend | None = None,
         local_chat_authority: ChatAuthority | None = None,
+        sandbox_network: str | None = None,
     ) -> None:
+        from octop.infra.backend.isolation import deployment_sandbox_network
+
+        self._sandbox_network = (
+            deployment_sandbox_network() if sandbox_network is None else sandbox_network
+        )
         self._repos = repos
         self._paths = paths
         from octop.config import MossworkConfig as _MossworkConfig  # noqa: PLC0415
@@ -1446,7 +1452,10 @@ class AgentManager:
             cfg = self._agent_config_dict(row)
             directory = self.resolve_workspace_dir(agent_id)
             spec = self._backend_spec_for_row(row, cfg=cfg, workspace_dir=directory)
-            backend = create_isolated_backend({**spec, "read_only_workspace": True})
+            backend = create_isolated_backend(
+                {**spec, "read_only_workspace": True, "network_mode": "none"},
+                deployment_network=self._sandbox_network,
+            )
             try:
                 workspace = BackendWorkspace(
                     adapt_backend_protocol(backend),
@@ -4013,7 +4022,11 @@ class AgentManager:
 
         if isolation_enabled():
             return isolated_spec(
-                self._paths, row.agent_id, workspace_dir, instance_key=f"{row.id}:{row.user_id}"
+                self._paths,
+                row.agent_id,
+                workspace_dir,
+                instance_key=f"{row.id}:{row.user_id}",
+                network_mode=self._sandbox_network,
             )
         if backend_spec is None:
             return default_agent_backend_spec(workspace_dir)
@@ -4116,7 +4129,10 @@ class AgentManager:
                         )
                     package_mounts[str(Path(host_data) / relative)] = directory
                 cached = create_isolated_backend(
-                    backend, package_mounts=package_mounts, managed_lifecycle=True
+                    backend,
+                    package_mounts=package_mounts,
+                    managed_lifecycle=True,
+                    deployment_network=self._sandbox_network,
                 )
                 self._isolated_backends[cache_key] = cached
             backend = cached

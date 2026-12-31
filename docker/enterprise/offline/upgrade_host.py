@@ -9,7 +9,7 @@ from dataclasses import asdict
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
-from provisioning import atomic, config, material, require
+from provisioning import atomic, config, material, require, sandbox_network
 from render import pg_connection
 
 
@@ -25,6 +25,8 @@ def legacy_config(settings, targets, materials):
     for key in ("PUBLIC_URL", "CONTROL_ENDPOINT", "WEB_ENDPOINT", "IM_ENDPOINT"):
         fields[key] = settings[key]
     fields["WORKER_JOIN_URL"] = settings["CONTROL_URL"]
+    if nodes:
+        fields["MOSSWORK_SANDBOX_NETWORK"] = sandbox_network(settings)
     if "pg" in targets:
         fields["PG_PORT"] = settings["PG_ENDPOINT"].rsplit(":", 1)[1]
     for prefix, purpose, secret, user, db in (
