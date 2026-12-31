@@ -38,6 +38,7 @@ from moss_harness.memory import MemoryRuntime
 from moss_harness.middleware.bootstrap import BootstrapMiddleware, bootstrap_marker_exists
 from moss_harness.middleware.checkpoint_ts import CheckpointTsMiddleware
 from moss_harness.middleware.context_usage import ContextUsageMiddleware
+from moss_harness.middleware.date_context import DateContextMiddleware
 from moss_harness.middleware.mcp_tools import MCPToolMiddleware
 from moss_harness.middleware.media_offload import MediaOffloadMiddleware
 from moss_harness.middleware.model_router import ModelRouterMiddleware
@@ -1518,6 +1519,7 @@ class HarnessAgent:
             )
 
         chain.append(CheckpointTsMiddleware())
+        chain.append(DateContextMiddleware(cfg.default_timezone))
 
         memory_mw = self._memory_runtime.build_middleware()
         if memory_mw is not None:
