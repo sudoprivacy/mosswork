@@ -195,6 +195,142 @@ async def test_text_im_skips_checkpoint() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("scenario", "expected"),
+    [
+        ("failed_model", "模型调用失败"),
+        ("raised", "内容生成未完成"),
+        ("push_failed", "未确认送达"),
+        ("no_read", "未取得"),
+        ("missing_panel", "未取得"),
+        ("stale", "数据时间"),
+        ("rolling", "数据时间"),
+        ("today_only", "数据时间"),
+        ("fixed_range", "数据时间"),
+        ("other_dashboard", "数据时间"),
+        ("misaligned", "数据时间"),
+        ("login", "授权"),
+        ("base_schema", "当日日期"),
+        ("base_stale", "当日日期"),
+        ("base_replay", "当日日期"),
+        ("base_ok", ""),
+        ("nonisolated", ""),
+        ("ok", ""),
+    ],
+)
+async def test_scheduled_web_report_checks_this_run_before_group_delivery(
+    scenario: str, expected: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from datetime import datetime, timedelta
+    from zoneinfo import ZoneInfo
+
+    from octop.infra.browser.public_dashboard import Dashboard
+    from octop.infra.browser.public_tools import scheduled_reads
+
+    monkeypatch.setenv(
+        "MOSSWORK_AGENT_ISOLATION", "none" if scenario == "nonisolated" else "docker"
+    )
+    url = "https://charts.example/public-dashboards/example"
+    session = _session(channel_type="feishu")
+    gateway = MagicMock()
+    gateway.run_in_session = _run_locked
+    gateway.require_session.return_value = session
+    gateway.push_session_text = AsyncMock()
+    gateway.notify_dashboard_push = AsyncMock()
+
+    async def _stream(_aid: str, _request: dict):
+        reads = scheduled_reads.get()
+        if scenario == "nonisolated":
+            assert reads is None
+            yield {"type": "token", "content": "report"}
+            return
+        assert reads == {}
+        if scenario == "raised":
+            raise RuntimeError("upstream 503 secret")
+        if scenario == "failed_model":
+            yield {"type": "token", "content": "[model_call_"}
+            yield {"type": "token", "content": "failed] 503 secret"}
+            return
+        if scenario == "login":
+            reads[url] = "authorization"
+        elif scenario != "no_read":
+            now = datetime(2026, 12, 31, 14, tzinfo=ZoneInfo("Asia/Shanghai"))
+            for offset in [0] if scenario == "today_only" else [0, 1]:
+                at = now - timedelta(days=offset)
+                if scenario == "misaligned" and offset:
+                    at -= timedelta(hours=2)
+                start = at.replace(hour=0)
+                if scenario == "rolling":
+                    start -= timedelta(days=30)
+                time = at - timedelta(days=7) if scenario == "stale" else at
+                dashboard = Dashboard(
+                    panels={"1": "Balance"}, fetched=now, time_selection=scenario != "fixed_range"
+                )
+                if scenario == "missing_panel":
+                    dashboard.panels["2"] = "Tokens"
+                dashboard.samples["1"] = [
+                    {
+                        "query_range": {
+                            "from": str(int(start.timestamp() * 1000)),
+                            "to": str(int(at.timestamp() * 1000)),
+                        },
+                        "timestamp_ms": int(time.timestamp() * 1000),
+                    }
+                ]
+                source = url + "-other" if scenario == "other_dashboard" and offset else url
+                reads[source + f"?day={offset}"] = dashboard
+        if scenario.startswith("base_"):
+            import json
+
+            if scenario != "base_replay":
+                yield {"type": "tool_call_chunk", "name": "feishu-cli__test_base", "id": "call"}
+            data: dict[str, Any] = {"fields": ["日期", "发券"]}
+            if scenario != "base_schema":
+                date = "2026-12-30" if scenario == "base_stale" else "2026-12-31"
+                data.update({"record_id_list": ["rec-1"], "data": [[date, 42]]})
+            yield {
+                "type": "tool_result",
+                "messages": [
+                    {
+                        "name": "feishu-cli__test_base",
+                        "tool_call_id": "call",
+                        "content": json.dumps({"data": data}),
+                    }
+                ],
+            }
+        yield {"type": "token", "content": "report"}
+
+    manager = MagicMock()
+    manager.stream = _stream
+    manager.get_row.return_value = None
+    manager.merge_turn_mcp_servers.return_value = None
+    repos = MagicMock()
+    repos.user_repo.get.return_value = None
+    service = CronDeliveryService(gateway=gateway, agent_manager=manager, repos=repos)
+    extra = "，结合飞书多维表格" if scenario.startswith("base_") else ""
+    command = _command(task_type="agent", prompt=f"日报，比较昨日同期 {url}{extra}")
+    if expected:
+        if scenario == "push_failed":
+            gateway.push_session_text.side_effect = RuntimeError("transport secret")
+        with pytest.raises(
+            RuntimeError, match="secret" if scenario in {"push_failed", "raised"} else expected
+        ):
+            await service.deliver(command)
+        if scenario == "push_failed":
+            gateway.push_session_text.assert_awaited_once()
+        else:
+            gateway.push_session_text.assert_not_awaited()
+        gateway.notify_dashboard_push.assert_awaited_once()
+        notice = gateway.notify_dashboard_push.await_args.args[2]
+        assert expected in notice and "secret" not in notice
+    else:
+        await service.deliver(command)
+        assert gateway.push_session_text.await_args.args[1] == "report"
+        gateway.notify_dashboard_push.assert_not_awaited()
+    assert scheduled_reads.get() is None
+
+
+@pytest.mark.asyncio
 async def test_agent_hitl_does_not_push() -> None:
     session = _session(channel_type=ThreadRegistry.CHANNEL_DASHBOARD)
 

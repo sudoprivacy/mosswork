@@ -8,6 +8,7 @@
 
 ### Added
 
+- Experts with Docker isolation can read public pages and capture screenshots through a temporary browser. Scheduled reports stop before delivery when the model fails or required dashboard data cannot be verified.
 - External event gift cards can be claimed on `/e/:qrToken`, redeemed into a RMB micro-CNY wallet, and billed with FEFO grants. Phone login uses Cloudflare Turnstile, with a mock switch for local tests. Production Compose runs PostgreSQL plus optional Nginx and cloudflared.
 - Let administrators inspect local server and browser error stacks from Advanced Settings without configuring telemetry.
 - Open a separate desktop error-log window from About mosswork, with shortcuts to native, per-account runtime and local server log folders.

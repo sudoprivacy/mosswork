@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import importlib
 import importlib.metadata
 import json
@@ -32,8 +33,10 @@ async def verify() -> dict[str, object]:
             raise RuntimeError(f"Unexpected upstream octop_{component}")
 
     from moss_browser import BrowserSession
+    from moss_browser.isolated_page import read_page
     from moss_browser.profile import ProfileManager
     from moss_browser.settings import MossBrowserSettings
+    from playwright.async_api import async_playwright
 
     from octop.api.routers.browser.env import _probe_env
 
@@ -70,11 +73,34 @@ async def verify() -> dict[str, object]:
         finally:
             await session.close(kill=True)
 
+    async def offline_resource(request: dict[str, object]) -> dict[str, object]:
+        return {
+            "status": 200,
+            "headers": {"content-type": "text/html"},
+            "data": base64.b64encode(
+                b"<body><script>document.body.innerText='Rendered offline'</script></body>"
+            ).decode(),
+        }
+
+    async with async_playwright() as playwright:
+        browser = await playwright.chromium.launch()
+        try:
+            page_result = await read_page(
+                browser,
+                {"url": "https://offline.invalid/", "timezone": "UTC", "screenshot": True},
+                offline_resource,
+            )
+            if page_result.get("text") != "Rendered offline" or not page_result.get("png"):
+                raise RuntimeError("The isolated page reader failed to render offline")
+        finally:
+            await browser.close()
+
     return {
         "uid": os.getuid(),
         "dependencies": dependencies,
         "browser": probe,
         "browser_launch_verified": True,
+        "isolated_reader_verified": True,
         "browser_screenshot_bytes": len(data),
     }
 

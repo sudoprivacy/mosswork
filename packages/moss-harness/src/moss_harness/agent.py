@@ -1345,11 +1345,12 @@ class HarnessAgent:
     def _build_tools(self) -> list[Any]:
         """Compose builtin + web-search + memory + user tools."""
         cfg = self._config
+        fetch, browser = cfg.isolated_web_tools or (web_fetch, browser_use)
         tools: list[Any] = [
             CurrentTimeTool(cfg.default_timezone).as_tool(),
-            web_fetch,
+            fetch,
             websearch,
-            browser_use,
+            browser,
             build_desktop_screenshot_tool(self._workspace),
             build_send_file_to_user_tool(self._workspace),
             *build_env_file_tools(self._workspace),
